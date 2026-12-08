@@ -1157,9 +1157,10 @@ its folder, whichever is less.
 
 **The key and the address.** The moment an operator's write gives the app a
 budget, Hohenheim mints its sandbox key and keeps it as the file secret
-`HOHENHEIM_SANDBOX_KEY`, and keeps Hohenheim's address (the main URL setting)
-as the variable `HOHENHEIM_URL`; a sweep each minute repairs a key that is
-missing or no longer live. The key reaches the app at its NEXT deploy, at
+`HOHENHEIM_SANDBOX_KEY`, and keeps Hohenheim's address as the variable
+`HOHENHEIM_URL` (see "Where an app calls" below); a sweep each minute repairs a
+key that is missing or no longer live and an address that changed. The key
+reaches the app at its NEXT deploy, at
 `/run/secrets/HOHENHEIM_SANDBOX_KEY`, with the address in its environment; a
 file secret's name and a digest of its value are part of what a release is
 made from, so until that deploy the app's health says its changes are not live.
@@ -1168,6 +1169,36 @@ and these routes refuse every other key (401 `sandbox_key_refused`). The moment
 the budget goes or the app is trashed the key is refused; then it is revoked,
 the app's sandboxes are destroyed and both values removed. Send it as
 `Authorization: Bearer <key>`.
+
+**Where an app calls.** An app on the control plane's own server calls the
+sandbox door: a listener of its own, `http://<gateway>:<port>`, where the
+gateway is the local Docker daemon's default bridge gateway (Docker's
+`host-gateway`, `172.17.0.1` on a stock daemon) and the port the admin setting
+`hohenheim.sandboxes.door_port` (3101 by default). The door serves the sandbox
+routes and nothing else: the panel, sign-in, sites, static files, sockets and
+every other route answer a plain 404 (`Not Found`, nothing more) there,
+whatever `Host` header is sent, and so does a caller outside the networks of
+this server's apps that hold a sandbox budget (judged by the connection's own
+address; `X-Forwarded-For`, `X-Forwarded-Proto` and `Forwarded` are not read).
+Every other error there is as plain (the status and its reason phrase, never
+a page or a trace), except the sandbox routes' own refusals listed below,
+which keep their JSON body; no cookie is set or read there. Each such app's
+network carries one firewall accept towards it, written only while the door
+really listens on that address, which goes when its budget goes; no other
+app's network reaches it, and no other port of the host opens to any app (the
+panel's stays closed). The port can be no port Hohenheim serves itself (the
+panel's, the proxy's HTTP and HTTPS ports, the DNS and inside DNS ports, the
+SFTP port, the published port range): such a setting is refused. The door
+listens only while such an app exists. An app on a LINKED server is not served
+by the door: its `HOHENHEIM_URL` stays the main URL, which that app needs
+reachable from its server (a private main URL is dropped by its network's
+policy); a forward over the server's ssh lane is not built yet. The sandbox
+routes keep answering on the main URL too. Changing the port moves the door
+within a minute and hands each app on this server its new address, live from
+its next deploy. A daemon without a default bridge leaves the door closed and
+says so on the dashboard; an app that holds the door's address keeps it (a
+deploy meanwhile keeps it in the release, and its calls fail to connect until
+the bridge is back), and only an app that never had one is handed the main URL.
 
 **The key is a bearer token.** A request cannot prove which process or release
 of the app sent it: whoever reads the file holds the app's sandboxes, every

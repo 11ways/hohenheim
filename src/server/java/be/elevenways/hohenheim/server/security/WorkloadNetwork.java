@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.security;
 
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -23,11 +24,19 @@ import java.util.Map;
  * @param ipv4Subnet  CIDR of the network's v4 subnet, e.g. {@code 172.18.0.0/16}
  * @param ipv4Gateway the bridge gateway address (the host, from inside the container)
  * @param ipv6Subnet  CIDR of the v6 subnet when the network is v6-enabled, else null
+ * @param owner       the record the daemon's own labels name as the network's owner, null when they name none
  */
 public record WorkloadNetwork(@NonNull String name,
                               @NonNull String ipv4Subnet,
                               @NonNull String ipv4Gateway,
-                              @Nullable String ipv6Subnet) {
+                              @Nullable String ipv6Subnet,
+                              OwnerLabels.@Nullable Owner owner) {
+
+    /** A network whose owner is not read. */
+    public WorkloadNetwork(@NonNull String name, @NonNull String ipv4Subnet, @NonNull String ipv4Gateway,
+                           @Nullable String ipv6Subnet) {
+        this(name, ipv4Subnet, ipv4Gateway, ipv6Subnet, null);
+    }
 
     /**
      * Build the policy input from a {@code /networks/{id}} inspection payload.
@@ -84,6 +93,7 @@ public record WorkloadNetwork(@NonNull String name,
                 + " v6-reachable container is a bypass, not a partial win -- recreate the"
                 + " network without IPv6 or give it a v6 subnet the policy can cover.");
         }
-        return new WorkloadNetwork(name, v4Subnet, v4Gateway, v6Subnet);
+        return new WorkloadNetwork(name, v4Subnet, v4Gateway, v6Subnet,
+            OwnerLabels.parse(inspect.get("Labels") instanceof Map<?, ?> labels ? labels : null));
     }
 }

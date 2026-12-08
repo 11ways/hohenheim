@@ -258,7 +258,8 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                                                   @NonNull Set<Integer> planned,
                                                   IsolationFindings.@NonNull StopCut cut) {
         String name = HostModel.nameOf(serverId);
-        WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(name);
+        // One pass over the host's networks: which of them reach the sandbox door is read once, not per network.
+        WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(name).pass();
         if (!policy.isEnabled()) {
             // The pre-enforcement decision: deploys refuse, running workloads keep
             // working, and the sweep says ON THE RECORD that it cannot verify them.

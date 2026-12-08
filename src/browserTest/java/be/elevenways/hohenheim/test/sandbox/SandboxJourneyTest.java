@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.sandbox;
 
+import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimChannels;
@@ -11,10 +12,14 @@ import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.SandboxAccessModel;
 import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.cms.TrafficActivityHandler;
+import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -22,18 +27,25 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.sandbox.SandboxApi;
 import be.elevenways.hohenheim.server.sandbox.SandboxBudget;
+import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
+import be.elevenways.hohenheim.server.security.WorkloadNetwork;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.SweepSandboxes;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -56,6 +68,7 @@ import be.elevenways.zenit.common.channel.KeyedChannel;
 import be.elevenways.zenit.common.channel.SessionClock;
 import be.elevenways.zenit.common.channel.SyncedRefs;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.Leases;
@@ -67,18 +80,26 @@ import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.routing.EndpointRoute;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.Principal;
+import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduleKind;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.http.Doors;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.FakeChannelLink;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpRequest;
@@ -91,6 +112,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -99,7 +121,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * An app's task sandboxes through its own sandbox key, on a fake daemon: made within its budget and its server's room,
  * a command, its time and its output limit, a file in and out, one use at a time, its request slots, the idle sweep, a
  * kill that cannot start, a removal its server refuses, the key's reach, the app's delete and trash, a restart's
- * orphan, the allowance as the operator's word, and Hohenheim's own variable names as nobody else's.
+ * orphan, the allowance as the operator's word, Hohenheim's own variable names as nobody else's, and the sandbox door
+ * an app of this server calls them through.
  *
  * AIDEV-NOTE: hermetic, so what a real kernel does (no network, the memory kill, the pid limit, the folder size) is
  * proven live on a real daemon (Daystrom, 2026-12-07), never here; here the daemon answers what
@@ -597,6 +620,9 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
      */
     @Test
     void theAllowanceIsTheOperatorsWordAndItsGrantHandsTheKeyAtOnce() throws Exception {
+        // The local daemon the address is read from (SandboxDoor): one without a default bridge, so the main URL.
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
         Model instances = Models.get(InstanceModel.class);
         UUID tenantId = ApiSupport.user(PREFIX + "tenant@hohenheim.local", "Sandbox Tenant");
         UserPrincipal tenant = new UserPrincipal(tenantId, "Sandbox Tenant");
@@ -841,6 +867,311 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                 HohenheimCapabilities.CONFIG);
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.withdrawFrom(asking));
             HardDeletes.byId(instances, asking);
+            FakeDockerDaemon.restore();
+            daemon.close();
+        }
+    }
+
+    /**
+     * Journey: an app of this server calls its sandboxes through the sandbox door, which serves them alone, to the
+     * networks of this server's apps that hold sandboxes alone, and listens only while such an app exists; a deploy
+     * changes nothing by itself, and an app granted before the door gets the door's address by the sweep, live from
+     * its next deploy. No network is opened to the door while its listener does not hold the address, the door's port
+     * is never one Hohenheim serves, its address never flaps, a stale read never publishes over a newer one, a
+     * withdrawal closes it at once and a pass reads it once whatever the number of networks.
+     */
+    @Test
+    void anAppOfThisServerCallsItsSandboxesThroughADoorServingThemAlone() throws Exception {
+        FakeApps lane = FakeApps.install(APP.database());
+        FakeDockerDaemon daemon = lane.daemon();
+        Integer savedPort = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.DOOR_PORT);
+        int port = freeDoorPort();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.DOOR_PORT, port);
+        Model instances = Models.get(InstanceModel.class);
+        int caller = app("door-caller", 1, 128, 0, 0);
+        int other = app("door-other", 1, 128, 0, 0);
+        String doorUrl = "http://127.0.0.1:" + port;
+        String doorRule = "ip saddr 127.0.0.1/32 ip daddr 127.0.0.1 tcp dport " + port + " accept";
+        WorkloadNetworkPolicy local = WorkloadNetworkPolicy.forHost(HostModel.nameOf(HostModel.localHostId()));
+        Map<Integer, Map<String, Object>> allowedBefore = new LinkedHashMap<>();
+        try {
+            // 0. No app of this server holds sandboxes: the class's own apps have their allowance taken (the end gives
+            //    it back), so no sweep below grants them.
+            for (int held : List.of(appA, appB)) {
+                Row row = instances.findById(held);
+                if (row != null && SandboxBudget.of(row).any()) {
+                    allowedBefore.put(held, new LinkedHashMap<>(InstanceModel.settingsOf(row)));
+                    grant(held, 0);
+                }
+            }
+            assertThat(Models.get(SandboxAccessModel.class).find().noCache().count())
+                .as("step 0: no app holds sandboxes").isZero();
+
+            // 1. A deploy changes nothing by itself: the caller deployed, its release on a network of its own, and
+            //    after the sweep nothing listens, its network carries no door accept and it holds no address.
+            ApplicationReleases.converge(caller, Map.of());
+            String callerNet = releaseNetwork(daemon, caller);
+            daemon.seedNetwork(PREFIX + "other-net", OwnerLabels.of(InstanceModel.MODEL_ID, other), "127.0.0.2/32",
+                "127.0.0.2");
+            new SweepSandboxes().executor(null);
+            WorkloadNetwork callerNetwork = WorkloadNetwork.fromInspect(new DockerClient().inspectNetwork(callerNet));
+            List<String> closed = local.inputRules(callerNetwork, Egress.OPEN);
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 1: the door listens nowhere").isEmpty();
+            assertThat(closed).as("step 1: the caller's network carries no door accept").doesNotContain(doorRule);
+            assertThat(addressOf(caller)).as("step 1: and the caller holds no address").isNull();
+            assertThat(ApplicationReleases.configPending(instances.findById(caller)))
+                .as("step 1: its changes are live").isFalse();
+
+            // 2. Granted on an installation whose daemon has no default bridge (one before the door): its key and the
+            //    main URL, and still nothing listens.
+            grant(caller, 1);
+            String key = keyOf(caller);
+            assertThat(key).as("step 2: its key").isNotBlank();
+            assertThat(addressOf(caller)).as("step 2: the main URL").isEqualTo(MAIN_URL);
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 2: nothing listens without the bridge").isEmpty();
+            ApplicationReleases.converge(caller, Map.of());
+            callerNet = releaseNetwork(daemon, caller);
+            callerNetwork = WorkloadNetwork.fromInspect(new DockerClient().inspectNetwork(callerNet));
+
+            // 3. The daemon's default bridge (the door's address): the sweep hands the app the door's address, which
+            //    is a change not live until its next deploy; the door listens on the bridge gateway at the door port,
+            //    and the caller's network carries exactly one accept more, towards it, right after the reply leg; the
+            //    other app's network, without sandboxes, none.
+            daemon.seedNetwork("bridge", Map.of(), "127.0.0.0/8", "127.0.0.1");
+            new SweepSandboxes().executor(null);
+            assertThat(addressOf(caller)).as("step 3: THE ASSERTION, the door's address").isEqualTo(doorUrl);
+            assertThat(ApplicationReleases.configPending(instances.findById(caller)))
+                .as("step 3: its changes are not live").isTrue();
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 3: the door listens on its address alone")
+                .extracting(listening -> String.valueOf(listening.bound()))
+                .containsExactly(String.valueOf(new InetSocketAddress("127.0.0.1", port)));
+            List<String> opened = new ArrayList<>(closed);
+            opened.add(1, doorRule);
+            assertThat(local.inputRules(callerNetwork, Egress.OPEN))
+                .as("step 3: THE ASSERTION, exactly one accept more, towards the door").containsExactlyElementsOf(opened);
+            WorkloadNetwork otherNetwork = WorkloadNetwork.fromInspect(new DockerClient().inspectNetwork(PREFIX
+                + "other-net"));
+            assertThat(String.join("\n", local.inputRules(otherNetwork, Egress.OPEN)))
+                .as("step 3: the other app's network reaches no door").doesNotContain("dport " + port + " ");
+            ApplicationReleases.converge(caller, Map.of());
+            assertThat(ApplicationReleases.configPending(instances.findById(caller)))
+                .as("step 3: live from its next deploy").isFalse();
+            releaseNetwork(daemon, caller);
+            new SweepSandboxes().executor(null);
+
+            // 4. Through the door from the caller's network: its sandboxes answer, whatever Host is sent and whatever
+            //    a forwarded-for header claims; a call without a key is the route's own refusal. The panel, sign-in, a
+            //    static file and a path nothing serves answer the door's plain 404, naming nothing.
+            for (String host : List.of("127.0.0.1:" + port, "sandbox-journey.example", "evil.example")) {
+                assertThat(statusOf(atDoor("127.0.0.1", port, host, "/api/v1/sandboxes", key)))
+                    .as("step 4: THE ASSERTION, listed through the door with Host %s", host).isEqualTo(200);
+            }
+            assertThat(statusOf(atDoor("127.0.0.1", port, "x", "/api/v1/sandboxes", null)))
+                .as("step 4: without its key, the route's own refusal").isEqualTo(401);
+            for (String path : List.of("/admin", "/login", "/cms.js", "/api/v1/instances", "/nothing-here")) {
+                String answer = atDoor("127.0.0.1", port, "sandbox-journey.example", path, key);
+                assertThat(statusOf(answer)).as("step 4: %s at the door", path).isEqualTo(404);
+                assertThat(answer.substring(answer.indexOf("\r\n\r\n") + 4))
+                    .as("step 4: %s answers the plain 404", path).isEqualTo("Not Found");
+            }
+            assertThat(call(key, "GET", "/api/v1/sandboxes", null).statusCode())
+                .as("step 4: the main port still serves the same route").isEqualTo(200);
+
+            // 5. From the other app's network (no sandboxes), the caller's own key is not enough: 404.
+            assertThat(statusOf(atDoor("127.0.0.2", port, "127.0.0.1:" + port, "/api/v1/sandboxes", key)))
+                .as("step 5: THE ASSERTION, a peer outside the door's networks is not answered").isEqualTo(404);
+
+            // 6. A reconcile that read earlier never publishes over one that read later: an older read of no app
+            //    leaves the door listening.
+            callerNetwork = WorkloadNetwork.fromInspect(new DockerClient().inspectNetwork(releaseNetwork(daemon,
+                caller)));
+            long earlier = SandboxDoor.ticket();
+            SandboxDoor.reconcile();
+            SandboxDoor.reconcile(earlier, List.of());
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 6: THE ASSERTION, the stale read is dropped")
+                .extracting(Doors.Listening::listens).containsExactly(true);
+
+            // 7. One pass over the host's networks reads which of them reach the door, and the host's public ports,
+            //    once: the door's own read (its rows, their apps, their releases) costs as much for three networks as
+            //    for one.
+            List<WorkloadNetwork> networks = List.of(callerNetwork, otherNetwork, callerNetwork);
+            assertThat(doorStatements(networks)).as("step 7: THE ASSERTION, the door's read of three networks")
+                .isEqualTo(doorStatements(networks.subList(0, 1))).isGreaterThan(1);
+            assertThat(passStatements(local, networks)).as("step 7: THE ASSERTION, a pass's rules for three networks")
+                .isEqualTo(passStatements(local, networks.subList(0, 1)));
+
+            // 8. The door's port is never one Hohenheim serves itself: each such port is refused by its rule, read
+            //    from its own setting, and the door keeps its port.
+            Map<String, Integer> own = new LinkedHashMap<>();
+            for (SettingDefinition<Integer> setting : List.of(ServerSettings.Network.PORT,
+                    HohenheimSettings.Proxy.HTTP_PORT, HohenheimSettings.Proxy.HTTPS_PORT, HohenheimSettings.Dns.PORT,
+                    HohenheimSettings.Networks.INSIDE_DNS_PORT, HohenheimSettings.Sftp.PORT)) {
+                own.put(setting.getPath(), Zenit.SETTINGS_VALUES.getValue(setting));
+            }
+            int firstPublished = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Instances.PUBLIC_PORT_FIRST);
+            own.put("the published window's first port", firstPublished);
+            own.put("the published window's last port", firstPublished
+                + Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Instances.PUBLIC_PORT_COUNT) - 1);
+            own.forEach((what, taken) -> assertThat(catchThrowable(() -> Zenit.SETTINGS_VALUES.setValue(
+                    HohenheimSettings.Sandboxes.DOOR_PORT, taken)))
+                .as("step 8: %s (%s) is refused", what, taken).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("hohenheim_sandboxes_door_port_free"));
+            assertThat(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.DOOR_PORT))
+                .as("step 8: the door keeps its port").isEqualTo(port);
+
+            // 9. A port another program holds: the door cannot listen there and says so, and no network is opened
+            //    towards it; back on its own port, the accept returns.
+            try (ServerSocket held = new ServerSocket(freeDoorPort(), 1, InetAddress.getByName("127.0.0.1"))) {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.DOOR_PORT, held.getLocalPort());
+                new SweepSandboxes().executor(null);
+                assertThat(Doors.listening(SandboxDoor.KIND)).as("step 9: it does not listen")
+                    .extracting(Doors.Listening::listens).containsExactly(false);
+                assertThat(doorAttention()).as("step 9: and says why")
+                    .containsExactly("The sandbox door cannot listen on 127.0.0.1:" + held.getLocalPort());
+                assertThat(local.inputRules(callerNetwork, Egress.OPEN))
+                    .as("step 9: THE ASSERTION, no accept while nothing of the door listens there")
+                    .containsExactlyElementsOf(closed);
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.DOOR_PORT, port);
+            }
+            new SweepSandboxes().executor(null);
+            assertThat(local.inputRules(callerNetwork, Egress.OPEN)).as("step 9: listening again, the accept is back")
+                .containsExactlyElementsOf(opened);
+            assertThat(addressOf(caller)).as("step 9: and the door's address").isEqualTo(doorUrl);
+
+            // 10. The daemon's default bridge goes: the door listens nowhere and says it has no address, no network
+            //     reaches it, and the caller keeps the door's address it holds, never the main URL meanwhile; the
+            //     bridge back, the door listens there again and nothing of the app changed.
+            new DockerClient().removeNetwork("bridge");
+            new SweepSandboxes().executor(null);
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 10: it listens nowhere").isEmpty();
+            assertThat(doorAttention()).as("step 10: and says so").containsExactly("The sandbox door has no address");
+            assertThat(local.inputRules(callerNetwork, Egress.OPEN)).as("step 10: no accept")
+                .containsExactlyElementsOf(closed);
+            assertThat(addressOf(caller)).as("step 10: THE ASSERTION, the caller keeps the door's address")
+                .isEqualTo(doorUrl);
+            daemon.seedNetwork("bridge", Map.of(), "127.0.0.0/8", "127.0.0.1");
+            new SweepSandboxes().executor(null);
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 10: listening again")
+                .extracting(Doors.Listening::listens).containsExactly(true);
+            assertThat(doorAttention()).as("step 10: with nothing to say").isEmpty();
+            assertThat(ApplicationReleases.configPending(instances.findById(caller)))
+                .as("step 10: and nothing of the app changed").isFalse();
+
+            // 11. Withdrawn, as its delete or move does it: the door stops listening at once, nothing answers on its
+            //     address, the accept goes and so does the address.
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.withdrawFrom(caller));
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 11: THE ASSERTION, the door listens nowhere")
+                .isEmpty();
+            assertThat(catchThrowable(() -> atDoor("127.0.0.1", port, "x", "/api/v1/sandboxes", key)))
+                .as("step 11: nothing answers on its address").isInstanceOf(IOException.class);
+            assertThat(local.inputRules(callerNetwork, Egress.OPEN)).as("step 11: and the accept is gone")
+                .containsExactlyElementsOf(closed);
+            assertThat(addressOf(caller)).as("step 11: and the address").isNull();
+
+            // 12. Taken back, so no app holds sandboxes: a pass answers every network with one read of the rows.
+            grant(caller, 0);
+            assertThat(Doors.listening(SandboxDoor.KIND)).as("step 12: the door listens nowhere").isEmpty();
+            assertThat(doorStatements(networks)).as("step 12: THE ASSERTION, one statement for three networks")
+                .isEqualTo(1);
+            assertThat(passStatements(local, networks)).as("step 12: a pass's rules, flat")
+                .isEqualTo(passStatements(local, networks.subList(0, 1)));
+        } finally {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.DOOR_PORT, savedPort);
+            for (int app : List.of(caller, other)) {
+                ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.withdrawFrom(app));
+                ApplicationReleases.destroyFor(app);
+                HardDeletes.byId(instances, app);
+            }
+            // The class's apps get their allowance back on a daemon without a door, as they had it.
+            if (daemon.gatewayOf("bridge") != null) {
+                new DockerClient().removeNetwork("bridge");
+            }
+            allowedBefore.forEach((held, settings) -> {
+                Row row = instances.findById(held);
+                row.set(InstanceModel.SETTINGS, settings);
+                instances.save(row);
+            });
+            lane.close();
+        }
+    }
+
+    /** Sets the app's operator allowance, in the operator's own write. */
+    private static void grant(int appId, int sandboxes) {
+        Row row = Models.get(InstanceModel.class).findById(appId);
+        row.set(InstanceModel.SETTINGS, settingsWith(row, ApplicationKind.SANDBOXES_ALLOWED.getName(), sandboxes));
+        row.set(InstanceModel.SETTINGS, settingsWith(row, ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(),
+            sandboxes == 0 ? 0 : 128));
+        Models.get(InstanceModel.class).save(row);
+    }
+
+    /**
+     * Places the app's serving release's own network on the daemon, labelled as the release's, on 127.0.0.1/32: the
+     * address this test's own connections come from.
+     *
+     * @return its name
+     */
+    private static String releaseNetwork(FakeDockerDaemon daemon, int appId) {
+        int release = Objects.requireNonNull(ApplicationReleases.ownedServing(appId), "its release").get(InstanceModel.ID);
+        String name = WorkloadNetworks.networkName(ControllerScope.handle(ControllerScope.KIND_INSTANCE, release));
+        daemon.seedNetwork(name, OwnerLabels.of(InstanceModel.MODEL_ID, release), "127.0.0.1/32", "127.0.0.1");
+        return name;
+    }
+
+    /** One raw request to the door from {@code from}, so the peer and the Host header are the test's to choose. */
+    private static String atDoor(String from, int port, String host, String path, String key) throws IOException {
+        try (Socket socket = new Socket()) {
+            socket.bind(new InetSocketAddress(from, 0));
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 5_000);
+            socket.setSoTimeout(10_000);
+            String request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nX-Forwarded-For: 127.0.0.2\r\n"
+                + (key == null ? "" : "Authorization: Bearer " + key + "\r\n") + "Connection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static int statusOf(String answer) {
+        return Integer.parseInt(answer.substring(answer.indexOf(' ') + 1, answer.indexOf(' ') + 4));
+    }
+
+    /** @return a free port the door may take: none of the published window, which the door's rule refuses */
+    private static int freeDoorPort() throws IOException {
+        int first = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Instances.PUBLIC_PORT_FIRST);
+        int count = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Instances.PUBLIC_PORT_COUNT);
+        while (true) {
+            int port = FreePorts.tcpAndUdp();
+            if (port < first || port >= first + count) {
+                return port;
+            }
+        }
+    }
+
+    /** @return the attention titles the sandbox door raises now, in English */
+    private static List<String> doorAttention() {
+        List<AttentionItem> items = new ArrayList<>();
+        AttentionCollector.sandboxDoor(items);
+        return items.stream().map(item -> MicrocopyText.say(item.title())).toList();
+    }
+
+    /** @return the statements one read of the door runs to answer every network */
+    private static int doorStatements(List<WorkloadNetwork> networks) {
+        Function<WorkloadNetwork, InetSocketAddress> pass = SandboxDoor.reachPass();
+        return statements(() -> networks.forEach(pass::apply));
+    }
+
+    /** @return the statements one pass of the policy runs to write the input rules of every network */
+    private static int passStatements(WorkloadNetworkPolicy policy, List<WorkloadNetwork> networks) {
+        WorkloadNetworkPolicy pass = policy.pass();
+        return statements(() -> networks.forEach(network -> pass.inputRules(network, Egress.OPEN)));
+    }
+
+    private static int statements(Runnable work) {
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(SandboxAccessModel.class)
+            .getResolvedDatasource());
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            return probe.statementsOf(work).executed().size();
         }
     }
 

@@ -2242,5 +2242,32 @@ public class HohenheimSettings {
             .suffix("s")
             .description("The longest one command may run; an app may ask a shorter time")
             .build();
+
+        /**
+         * The port of the sandbox door, the listener of its own that serves the sandbox routes alone to the apps of
+         * this server that hold a sandbox budget; it listens on the local Docker daemon's default bridge gateway.
+         */
+        public static final SettingDefinition<Integer> DOOR_PORT = GROUP
+            .buildSetting("door_port", Integer.class)
+            .inputName("sandbox_door_port")
+            .writePermission(HohenheimSources.ADMIN_SYSTEM)
+            .defaultValue(3101)
+            .description("The port of the sandbox door: the apps of this server with a sandbox budget reach the "
+                + "sandbox API there, and nothing else of Hohenheim; from 1 to 65535")
+            .build();
+
+        private static final MicrocopyKey DOOR_PORT_WORDS = HohenheimMicrocopy.VIOLATIONS.copy()
+            .declareKey(Sandboxes.class, "setting_sandbox_door_port");
+
+        /** Refuses a door port outside 1 to {@link Instances#MAX_PORT}, judged against the proposed state. */
+        public static final SettingsRule DOOR_PORT_IN_RANGE = SettingsRule.named("hohenheim_sandboxes_door_port")
+            .reads(DOOR_PORT)
+            .check(proposed -> {
+                Integer port = proposed.get(DOOR_PORT);
+                return port == null || port >= 1 && port <= Instances.MAX_PORT ? null
+                    : "sandboxes.door_port is " + port + "; it must be between 1 and " + Instances.MAX_PORT;
+            })
+            .says(DOOR_PORT_WORDS.copy().withArg("max", Instances.MAX_PORT))
+            .addTo(Zenit.SETTINGS_VALUES);
     }
 }

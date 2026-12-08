@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim;
 
 import be.elevenways.protoblast.common.http.HttpMethod;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.data.DataPage;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.routing.EndpointRoute;
@@ -1786,6 +1787,12 @@ public class HohenheimEndpoints {
         .keyBy(RateLimitPolicy.KeyBy.CREDENTIAL)
         .named("hh_sandbox");
 
+    /**
+     * The door kind every sandbox route joins: a listener of its own that serves the sandbox routes alone, to the app
+     * networks of this server that hold a sandbox budget (SandboxDoor); the routes answer on the main port as well.
+     */
+    public static final Identifier SANDBOX_DOOR = HohenheimIds.id("sandbox_door");
+
     public static final Endpoint<Object> API_V1_SANDBOX_LIST = sandboxRoute("api_v1_sandbox_list", HttpMethod.GET,
         false, null);
     public static final Endpoint<Object> API_V1_SANDBOX_CREATE = sandboxRoute("api_v1_sandbox_create",
@@ -1822,6 +1829,7 @@ public class HohenheimEndpoints {
             .addRoute(path.build())
             .authenticatesItself()
             .refusesUnverifiedKeysWith(SANDBOX_KEY_REFUSED)
+            .servedAtDoor(SANDBOX_DOOR)
             .cache(ResponseCachePolicy.noStore())
             .rateLimit(SANDBOX_LIMIT)
             .build();

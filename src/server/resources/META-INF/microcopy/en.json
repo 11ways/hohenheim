@@ -25397,6 +25397,13 @@
   "sandbox_server_failed": {"text": "The sandbox's server could not do this right now; try again later.", "scope": "violations"},
   "sandbox_no_room": {"text": "There is no room for a sandbox of {$memory} MB right now; try again later.", "scope": "violations"},
   "setting_sandbox_file_kb": {"text": "A sandbox file may be at least 1 KB and at most 16 MB", "scope": "violations"},
+  "setting_sandbox_door_port": {"text": "The sandbox door's port is a whole number from 1 to {$max}", "scope": "violations"},
+  "setting_sandbox_door_port_taken": {"text": "The sandbox door needs a port of its own: not the panel's, the proxy's HTTP or HTTPS port, a DNS port, the SFTP port or a port of the published range.", "scope": "violations"},
+  "sandbox_door_unbound": {"text": "The sandbox door cannot listen on {$address}", "scope": "attention_title"},
+  "sandbox_door_unaddressed": [
+    {"text": "The sandbox door has no address", "scope": "attention_title"},
+    {"text": "The local Docker daemon has no default bridge network, so the sandbox door listens nowhere. Apps that already hold its address keep it and reach their sandboxes again once the bridge is back; apps granted meanwhile are handed the main URL.", "scope": "attention_detail"}
+  ],
   "variable_key_reserved": {"text": "'{$key}' is a name Hohenheim hands an app itself; choose another name.", "scope": "violations"},
   "sandbox_key_refused": {"text": "Only an app's sandbox key reaches its sandboxes.", "scope": "violations"},
   "sandbox_not_found": {"text": "This app has no sandbox with that id.", "scope": "violations"},
@@ -25449,6 +25456,8 @@
   "settings.hohenheim.sandboxes.idle_minutes.help": "A sandbox unused this long is destroyed.",
   "settings.hohenheim.sandboxes.timeout_seconds.label": "Longest command",
   "settings.hohenheim.sandboxes.timeout_seconds.help": "The longest one command may run. An app may ask for a shorter time; past it the command's processes are killed.",
+  "settings.hohenheim.sandboxes.door_port.label": "Sandbox door port",
+  "settings.hohenheim.sandboxes.door_port.help": "The port of the sandbox door. An app on this server with a sandbox budget reaches the sandbox API there, on the address it is handed as HOHENHEIM_URL, and nothing else of Hohenheim. It listens only while such an app exists.",
   "variable_system_owned": {"text": "'{$key}' is set by Hohenheim itself; nobody can change or remove it.", "scope": "violations"},
   "sandbox_grant_shadowed": {"text": "This app has a variable of its own named '{$key}', the name Hohenheim gives an app with sandboxes; rename that variable first.", "scope": "violations"},
   "variable_set_by_hohenheim": {"text": "Set by Hohenheim", "scope": "hohenheim_field"},

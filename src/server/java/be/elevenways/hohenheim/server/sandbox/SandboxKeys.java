@@ -32,6 +32,7 @@ import be.elevenways.zenit.server.http.ExternalUrls;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -72,7 +73,7 @@ public final class SandboxKeys {
     /** The app's file secret holding its sandbox key: {@code /run/secrets/HOHENHEIM_SANDBOX_KEY}. */
     public static final String KEY_VARIABLE = SystemVariables.SANDBOX_KEY;
 
-    /** The app's plain variable holding Hohenheim's address, the installation's main URL. */
+    /** The app's plain variable holding Hohenheim's address: the sandbox door's on this server, else the main URL. */
     public static final String ADDRESS_VARIABLE = SystemVariables.URL;
 
     private static final String LABEL = "sandboxes";
@@ -181,8 +182,11 @@ public final class SandboxKeys {
      */
     public static int reconcile() {
         boolean imagesListed = !SandboxBudget.installationImages().isEmpty();
-        List<Row> accesses = Models.get(SandboxAccessModel.class).find().noCache().all();
+        // The door publishes what this read saw only if no reconcile that read later published first.
+        long ticket = SandboxDoor.ticket();
+        List<Row> accesses = allAccesses();
         if (!imagesListed && accesses.isEmpty()) {
+            SandboxDoor.reconcile(ticket, accesses);
             return 0;
         }
         Lease sole = Leases.of(Models.get(SandboxAccessModel.class).getResolvedDatasource())
@@ -216,33 +220,57 @@ public final class SandboxKeys {
                         failed.getMessage());
                 }
             }
+            if (changed > 0) {
+                SandboxDoor.reconcile();
+            } else {
+                SandboxDoor.reconcile(ticket, accesses);
+            }
             return changed;
         }
     }
 
     /**
-     * Revokes the app's sandbox key and destroys its sandboxes: its delete or move does this first. An app without an
-     * access row holds neither, so it takes no lease and waits for nothing.
+     * Revokes the app's sandbox key and destroys its sandboxes, then closes the door to it: its delete or move does
+     * this first. An app without an access row holds neither, so it takes no lease and waits for nothing.
      *
      * @return whether no sandbox of it is left (one its server keeps stays being removed, for the sweep)
      */
     public static boolean withdrawFrom(int appId) {
         // As the system: its caller (an operator's destroy, a move) holds no authority over keys it never sees.
-        return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
-            () -> !holdsAccess(appId) || Sandboxes.holdingApp(appId, RECONCILE_WAIT_SECONDS, () -> {
+        return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> {
+            if (!holdsAccess(appId)) {
+                return true;
+            }
+            boolean gone = Sandboxes.holdingApp(appId, RECONCILE_WAIT_SECONDS, () -> {
                 Row access = accessOf(appId);
                 return access != null ? withdraw(access) : Sandboxes.destroyAllOf(appId);
-            }));
+            });
+            SandboxDoor.reconcile();
+            return gone;
+        });
     }
 
-    /** Reconciles one app after its write committed; a failure waits for the sweep, which reconciles it again. */
+    /** Reconciles one app after its write committed, then the door; a failure waits for the sweep. */
     private static void follow(int appId) {
         try {
-            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES,
-                () -> reconcileApp(appId, !holdersOf(appId).isEmpty()));
+            ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> {
+                reconcileApp(appId, !holdersOf(appId).isEmpty());
+                SandboxDoor.reconcile();
+            });
         } catch (RuntimeException failed) {
             Blast.log("SANDBOX: the sandbox key of app", appId, "waits for the sweep:", failed.getMessage());
         }
+    }
+
+    /** @return every access row, read now */
+    static @NonNull List<Row> allAccesses() {
+        return Models.get(SandboxAccessModel.class).find().noCache().all();
+    }
+
+    /** @return whether the app may use sandboxes now: a live application with a sandbox budget */
+    static boolean allowed(@Nullable Row app) {
+        return app != null && ApplicationKind.ID.toString().equals(app.get(InstanceModel.KIND))
+            && SandboxBudget.of(app).any();
     }
 
     /**
@@ -259,9 +287,7 @@ public final class SandboxKeys {
         return Sandboxes.holdingApp(appId, RECONCILE_WAIT_SECONDS, () -> {
             Row access = accessOf(appId);
             Row app = Sandboxes.liveApp(appId);
-            boolean allowed = app != null && ApplicationKind.ID.toString().equals(app.get(InstanceModel.KIND))
-                && SandboxBudget.of(app).any();
-            if (allowed && app != null) {
+            if (app != null && allowed(app)) {
                 return ensure(appId, access, app);
             }
             if (access != null) {
@@ -291,7 +317,8 @@ public final class SandboxKeys {
     }
 
     /**
-     * Makes the app's files hold a live key of its own and Hohenheim's address as configured now.
+     * Makes the app's files hold a live key of its own and Hohenheim's address as it stands now: the sandbox door's
+     * for an app of this server (SandboxDoor), the configured main URL otherwise.
      *
      * AIDEV-NOTE: the file's key is checked by presenting it, as the routes do: a file whose token is no live key of
      * this app (none, revoked, another's) is replaced by a new key, which revokes every other. A presentation stamps
@@ -336,13 +363,38 @@ public final class SandboxKeys {
                 VariableDelivery.FILE);
             changed = true;
         }
-        String address = ExternalUrls.configuredBase();
+        String address = addressFor(appId, app, variables);
         if (address != null && !address.equals(variables.systemValue(appId, ADDRESS_VARIABLE))) {
             variables.handSystemValue(appId, ADDRESS_VARIABLE, VariableKind.PLAIN, address,
                 VariableDelivery.ENVIRONMENT);
             changed = true;
         }
         return changed;
+    }
+
+    /**
+     * The address the app is handed, which never flaps: an app on another server gets the main URL; an app of this
+     * server the door's, and while the local daemon cannot be read or has no default bridge, what it holds stays if it
+     * holds a door's URL, so only an app that never had one is handed the main URL then (AttentionCollector says the
+     * door has no address meanwhile).
+     */
+    private static @Nullable String addressFor(int appId, @NonNull Row app, @NonNull InstanceVariables variables) {
+        String main = ExternalUrls.configuredBase();
+        if (!SandboxDoor.isLocal(app)) {
+            return main;
+        }
+        String held = variables.systemValue(appId, ADDRESS_VARIABLE);
+        try {
+            String door = SandboxDoor.url();
+            if (door != null) {
+                return door;
+            }
+        } catch (IOException unread) {
+            Blast.log("SANDBOX: the door's address for app", appId, "could not be read, its address stays:",
+                unread.getMessage());
+            return held != null ? held : main;
+        }
+        return held != null && SandboxDoor.isDoorUrl(held) ? held : main;
     }
 
     /**

@@ -22,10 +22,12 @@ import be.elevenways.hohenheim.test.live.LiveLane;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Tag;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -267,6 +269,38 @@ class WorkloadNetworkPolicyTest {
                     .as("step 3: re-opening restores the same public service at %s", host)
                     .isEqualTo("REACHABLE");
             }
+
+            // 4. A network whose app holds sandboxes reaches the sandbox door, an address of the host's own, on the
+            //    door's port alone: not that address on another port, not the gateway on the door's port; and its
+            //    accept goes when the door names the network no more. The door's listener answers before any policy,
+            //    and the plain policy drops it, so the reach is the accept's.
+            String doorAddress = "172.31.200.1";
+            int doorPort = FreePorts.tcpAndUdp();
+            netns.setup("ip", "addr", "add", doorAddress + "/32", "dev", "lo");
+            netns.listenInHost(doorPort);
+            policy.remove(network.name());
+            assertThat(netns.probe(tenant, doorAddress, doorPort)).as("step 4: the door listens before isolation")
+                .isEqualTo("REACHABLE");
+            policy.apply(network, Egress.OPEN);
+            assertThat(netns.probe(tenant, doorAddress, doorPort)).as("step 4: the plain policy drops the door")
+                .isEqualTo("BLOCKED");
+            AtomicReference<InetSocketAddress> door = new AtomicReference<>(
+                new InetSocketAddress(doorAddress, doorPort));
+            WorkloadNetworkPolicy withDoor = new WorkloadNetworkPolicy(netns.nftRunner(), () -> true)
+                .withDoor(() -> reached -> door.get());
+            withDoor.apply(network, Egress.OPEN);
+            assertThat(netns.probe(tenant, doorAddress, doorPort))
+                .as("step 4: THE ASSERTION, the door answers the network it names").isEqualTo("REACHABLE");
+            assertThat(netns.probe(tenant, doorAddress, HOST_SERVICE_PORT))
+                .as("step 4: the door's address on another port stays dropped").isEqualTo("BLOCKED");
+            assertThat(netns.probe(tenant, TENANT_GATEWAY, doorPort))
+                .as("step 4: the gateway on the door's port stays dropped").isEqualTo("BLOCKED");
+            door.set(null);
+            assertThat(withDoor.isEnforced(network, Egress.OPEN))
+                .as("step 4: a door that names the network no more reads as diverged").isFalse();
+            withDoor.apply(network, Egress.OPEN);
+            assertThat(netns.probe(tenant, doorAddress, doorPort)).as("step 4: and the repair drops it again")
+                .isEqualTo("BLOCKED");
         }
     }
 

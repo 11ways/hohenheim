@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
 import be.elevenways.hohenheim.server.cms.RoleGatedKindReads;
 import be.elevenways.hohenheim.server.project.ProjectDoors;
+import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.security.HohenheimSecurity;
 import be.elevenways.zenit.auth.server.ZenitAuthModule;
 import be.elevenways.zenit.cms.server.boot.CmsBoot;
@@ -85,6 +86,9 @@ public final class HohenheimHostWiring implements ZenitModule {
         CmsPanels.installLandingRedirect();
         // A project's addresses: doors where its people sign in and find only its things (ProjectDoors).
         ProjectDoors.install();
+        // The sandbox door: the sandbox routes alone, on a listener of their own for this server's apps that hold a
+        // sandbox budget; it listens nowhere until the sandbox sweep finds such an app (SandboxDoor).
+        SandboxDoor.install();
 
         // Native security engine: local event sink, event vocabulary, own-IP
         // guard, nftables setup + resync, ban-cache warmup. Before the first

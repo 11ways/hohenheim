@@ -78,7 +78,10 @@ class SettingsGroupCoverageTest {
         // How long the proxy's and the DNS server's traffic totals are kept (4bc90ff59).
         "traffic",
         // A person's dev namespace: the base domain handles sit under (docs/dev-tunnel.md).
-        "dev");
+        "dev",
+        // An app's task sandboxes and their door (docs/paas-api.md "Task sandboxes"); drifted out of this pin when it
+        // landed, caught 2026-12-08.
+        "sandboxes");
 
     @Test
     void everyDeclaredSettingsGroupIsGuaranteedBeforeValuesLoad() {

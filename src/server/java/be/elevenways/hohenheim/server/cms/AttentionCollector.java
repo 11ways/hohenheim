@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.auth.ProteusSignIn;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.task.BackupControlPlane;
@@ -42,6 +43,7 @@ import be.elevenways.zenit.common.task.TaskCatalog;
 import be.elevenways.zenit.common.task.TaskDescriptor;
 import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
+import be.elevenways.zenit.server.http.Doors;
 import be.elevenways.zenit.server.task.TaskRunErrors;
 import be.elevenways.hohenheim.HohenheimViolations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -134,6 +136,7 @@ public final class AttentionCollector {
         ClusterAttention.blindAskers(items);
         controlPlaneBackupDestination(items);
         sftpServer(items);
+        sandboxDoor(items);
         traffic(items);
         proteusSignIn(items);
         if (HohenheimRoles.enabled(Role.DNS)) {
@@ -180,6 +183,26 @@ public final class AttentionCollector {
         }
         items.add(item(AttentionSeverity.WARNING, "folder-tree", HohenheimMicrocopy.ATTENTION_TITLE.of("sftp_server"),
             literal(failure), sftpSettingsTarget(), HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_settings")));
+    }
+
+    /**
+     * Each address the sandbox door was asked to listen on and cannot, with the reason its listener gave, and a door
+     * that has no address at all while apps of this server hold sandboxes.
+     */
+    public static void sandboxDoor(@NonNull List<AttentionItem> items) {
+        for (Doors.Listening listening : Doors.listening(SandboxDoor.KIND)) {
+            String failure = listening.failure();
+            if (failure != null) {
+                String address = listening.address().getHostString() + ":" + listening.address().getPort();
+                items.add(item(AttentionSeverity.WARNING, "box", HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("sandbox_door_unbound").withArg("address", address), literal(failure)));
+            }
+        }
+        if (SandboxDoor.unaddressed()) {
+            items.add(item(AttentionSeverity.WARNING, "box",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("sandbox_door_unaddressed"),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("sandbox_door_unaddressed")));
+        }
     }
 
     /**

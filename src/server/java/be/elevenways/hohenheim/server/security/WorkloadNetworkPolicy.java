@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -12,9 +13,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -69,6 +73,12 @@ public final class WorkloadNetworkPolicy {
     private final @NonNull Supplier<PublicPorts> publicPorts;
     private final @NonNull HostShell host;
 
+    /** Reads which networks reach the sandbox door on this applier's host: one answer per network, per read. */
+    private final @NonNull Supplier<Function<WorkloadNetwork, @Nullable InetSocketAddress>> doors;
+
+    /** The read of the pass this applier belongs to ({@link #pass}), null to read afresh at every question. */
+    private final @Nullable Function<WorkloadNetwork, @Nullable InetSocketAddress> passDoors;
+
     /**
      * AIDEV-NOTE: TEST SEAM and the only one. Production code never calls
      * {@link #overrideForTest}; it exists because the alternative is that every test that
@@ -82,8 +92,12 @@ public final class WorkloadNetworkPolicy {
     private static final BooleanSupplier ENABLED_SETTING =
         () -> HohenheimSettings.isOn(HohenheimSettings.Security.NFTABLES_ENABLED);
 
+    /**
+     * AIDEV-NOTE: the only applier that knows the sandbox door: it programs the controller's own kernel, where the
+     * door listens (SandboxDoor). An applier for a linked server's kernel opens nothing towards it.
+     */
     private static final WorkloadNetworkPolicy PRODUCTION = new WorkloadNetworkPolicy(
-        new NftRunner.Sudo(), ENABLED_SETTING);
+        new NftRunner.Sudo(), ENABLED_SETTING).withDoor(SandboxDoor::reachPass);
 
     /** An applier for the proxy's own host, whose apps reach every port the proxy serves the public there. */
     public WorkloadNetworkPolicy(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled) {
@@ -99,12 +113,51 @@ public final class WorkloadNetworkPolicy {
     /** @param host the shell of the host whose kernel this applier programs, which its routes are read through */
     public WorkloadNetworkPolicy(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled,
                                  @NonNull Supplier<PublicPorts> publicPorts, @NonNull HostShell host) {
+        this(runner, enabled, publicPorts, host, () -> network -> null, null);
+    }
+
+    private WorkloadNetworkPolicy(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled,
+                                  @NonNull Supplier<PublicPorts> publicPorts, @NonNull HostShell host,
+                                  @NonNull Supplier<Function<WorkloadNetwork, @Nullable InetSocketAddress>> doors,
+                                  @Nullable Function<WorkloadNetwork, @Nullable InetSocketAddress> passDoors) {
         this.runner = runner;
         this.chains = new NftChains(runner, WorkloadNetworkPolicy::table);
         this.bridgeChains = new NftChains(runner, "bridge", WorkloadNetworkPolicy::table);
         this.enabled = enabled;
         this.publicPorts = publicPorts;
         this.host = host;
+        this.doors = doors;
+        this.passDoors = passDoors;
+    }
+
+    /**
+     * This applier, opening the sandbox door to each network a read of {@code doors} names; read at every apply and
+     * check, or once per {@link #pass}, so a grant or a withdrawal counts at the next of either.
+     *
+     * @param doors a fresh read of the door each network reaches on this applier's host, null for one that reaches
+     *              none; a read may defer its work to its first question and answer every later one from it
+     */
+    public @NonNull WorkloadNetworkPolicy withDoor(
+            @NonNull Supplier<Function<WorkloadNetwork, @Nullable InetSocketAddress>> doors) {
+        return new WorkloadNetworkPolicy(this.runner, this.enabled, this.publicPorts, this.host, doors, null);
+    }
+
+    /**
+     * This applier for one pass over many networks (a sweep of a host): the host's public ports and which networks
+     * reach the sandbox door are each read once, at their first question, for all of them, so the pass costs the same
+     * reads whatever the number of networks.
+     */
+    public @NonNull WorkloadNetworkPolicy pass() {
+        AtomicReference<PublicPorts> ports = new AtomicReference<>();
+        Supplier<PublicPorts> once = () -> {
+            PublicPorts read = ports.get();
+            if (read == null) {
+                read = this.publicPorts.get();
+                ports.set(read);
+            }
+            return read;
+        };
+        return new WorkloadNetworkPolicy(this.runner, this.enabled, once, this.host, this.doors, this.doors.get());
     }
 
     /**
@@ -599,7 +652,9 @@ public final class WorkloadNetworkPolicy {
      * @return the rules {@link #apply} writes into the input chain, in its order
      */
     public @NonNull List<String> inputRules(@NonNull WorkloadNetwork network, @NonNull Egress egress) {
-        return inputRules(network, egress, this.publicPorts.get());
+        Function<WorkloadNetwork, @Nullable InetSocketAddress> reach = this.passDoors != null ? this.passDoors
+            : this.doors.get();
+        return inputRules(network, egress, this.publicPorts.get(), reach.apply(network));
     }
 
     /**
@@ -614,11 +669,22 @@ public final class WorkloadNetworkPolicy {
      * controls, never the private admin port or any other host port.
      * NONE egress gets no exception. Docker's embedded resolver lives INSIDE the
      * container at 127.0.0.11, so container DNS does not traverse this hook.
+     *
+     * AIDEV-NOTE: the sandbox door is the one private exception: a network whose app holds a sandbox budget reaches
+     * exactly the door's address on exactly its port, accepted right after the reply leg so no host deny below can
+     * take it, and it goes the moment the door names the network no more (the sweep's exact check sees the accept
+     * nothing expects). IPv4 alone: the door listens on an IPv4 address.
+     *
+     * @param door the sandbox door this network reaches, null for none
      */
-    static @NonNull List<String> inputRules(@NonNull WorkloadNetwork network,
-                                           @NonNull Egress egress, @NonNull PublicPorts ports) {
+    static @NonNull List<String> inputRules(@NonNull WorkloadNetwork network, @NonNull Egress egress,
+                                           @NonNull PublicPorts ports, @Nullable InetSocketAddress door) {
         List<String> rules = new ArrayList<>();
         rules.add("ct state established,related accept");
+        if (door != null && door.getAddress() != null && door.getAddress().getAddress().length == 4) {
+            rules.add("ip saddr " + network.ipv4Subnet() + " ip daddr " + door.getAddress().getHostAddress()
+                + " tcp dport " + door.getPort() + " accept");
+        }
         String v6 = network.ipv6Subnet();
         if (egress == Egress.OPEN) {
             rules.add("ip saddr " + network.ipv4Subnet() + " ip daddr " + network.ipv4Subnet()

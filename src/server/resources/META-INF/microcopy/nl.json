@@ -25397,6 +25397,13 @@
   "sandbox_server_failed": {"text": "De server van de sandbox kon dit nu niet doen; probeer het later opnieuw.", "scope": "violations"},
   "sandbox_no_room": {"text": "Er is nu geen ruimte voor een sandbox van {$memory} MB; probeer het later opnieuw.", "scope": "violations"},
   "setting_sandbox_file_kb": {"text": "Een sandboxbestand mag minstens 1 KB en hoogstens 16 MB zijn", "scope": "violations"},
+  "setting_sandbox_door_port": {"text": "De poort van de sandboxdeur is een geheel getal van 1 tot {$max}", "scope": "violations"},
+  "setting_sandbox_door_port_taken": {"text": "De sandboxdeur heeft een eigen poort nodig: niet die van het paneel, de HTTP- of HTTPS-poort van de proxy, een DNS-poort, de SFTP-poort of een poort uit het gepubliceerde bereik.", "scope": "violations"},
+  "sandbox_door_unbound": {"text": "De sandboxdeur kan niet luisteren op {$address}", "scope": "attention_title"},
+  "sandbox_door_unaddressed": [
+    {"text": "De sandboxdeur heeft geen adres", "scope": "attention_title"},
+    {"text": "De lokale Docker-daemon heeft geen standaard bridge-netwerk, dus de sandboxdeur luistert nergens. Apps die haar adres al hebben, houden het en bereiken hun sandboxen weer zodra de bridge terug is; apps die intussen toegang krijgen, krijgen de hoofd-URL.", "scope": "attention_detail"}
+  ],
   "variable_key_reserved": {"text": "'{$key}' is een naam die Hohenheim zelf aan een app geeft; kies een andere naam.", "scope": "violations"},
   "sandbox_key_refused": {"text": "Alleen de sandboxsleutel van een app bereikt haar sandboxen.", "scope": "violations"},
   "sandbox_not_found": {"text": "Deze app heeft geen sandbox met dat id.", "scope": "violations"},
@@ -25449,6 +25456,8 @@
   "settings.hohenheim.sandboxes.idle_minutes.help": "Een sandbox die zo lang niet gebruikt is, wordt verwijderd.",
   "settings.hohenheim.sandboxes.timeout_seconds.label": "Langste commando",
   "settings.hohenheim.sandboxes.timeout_seconds.help": "Het langst dat een commando mag lopen. Een app mag een kortere tijd vragen; daarna worden de processen van het commando gestopt.",
+  "settings.hohenheim.sandboxes.door_port.label": "Poort van de sandboxdeur",
+  "settings.hohenheim.sandboxes.door_port.help": "De poort van de sandboxdeur. Een app op deze server met een sandboxbudget bereikt daar de sandbox-API, op het adres dat ze als HOHENHEIM_URL krijgt, en verder niets van Hohenheim. Ze luistert alleen zolang zo'n app bestaat.",
   "variable_system_owned": {"text": "'{$key}' wordt door Hohenheim zelf gezet; niemand kan het wijzigen of verwijderen.", "scope": "violations"},
   "sandbox_grant_shadowed": {"text": "Deze app heeft een eigen variabele '{$key}', de naam die Hohenheim een app met sandboxen geeft; geef die variabele eerst een andere naam.", "scope": "violations"},
   "variable_set_by_hohenheim": {"text": "Gezet door Hohenheim", "scope": "hohenheim_field"},

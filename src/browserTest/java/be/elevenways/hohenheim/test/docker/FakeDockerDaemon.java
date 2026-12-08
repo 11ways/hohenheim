@@ -846,6 +846,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.networks.put(name, networkOf(name, Map.of(), subnet, null, false));
     }
 
+    /** Place a network of {@code subnet} with its gateway and labels, as the daemon's own bridge or a release's is. */
+    public synchronized void seedNetwork(@NonNull String name, @NonNull Map<String, String> labels,
+                                         @NonNull String subnet, @NonNull String gateway) {
+        this.networks.put(name, networkOf(name, labels, subnet, gateway, false));
+    }
+
     /** @return the named network's IPv4 subnet, null when the daemon holds no such network */
     public synchronized @Nullable String subnetOf(@NonNull String name) {
         Map<String, Object> network = this.networks.get(name);

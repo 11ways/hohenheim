@@ -10,9 +10,12 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.sandbox.SandboxStreamBound;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
@@ -64,7 +67,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * An app's task sandboxes on the REAL Docker daemon of the primary live host, through a running Hohenheim and the
  * app's own key: the key file in the app's own release, that release's isolation read back from the live host's own
- * kernel (a public address reached, every private range dropped), what the kernel and the daemon enforce on a sandbox
+ * kernel (a public address reached, every private range dropped), the sandbox door's accept in that kernel (one
+ * network reaches the door, no other port and no other network), what the kernel and the daemon enforce on a sandbox
  * (no network, no app data or Docker socket, nothing written outside /work, links, pipes and devices never read or
  * replaced, a fork bomb, a memory hog, a full /work, a background process outliving its command, a streamed command
  * whose reader stops), the idle sweep and the app's trash, with the latencies printed.
@@ -112,7 +116,7 @@ class SandboxLiveTest {
         datasource = APP.database();
         savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
-        String machine = remote.trustTarget().substring(remote.trustTarget().indexOf('@') + 1);
+        String machine = machine();
         try (DatagramSocket probe = new DatagramSocket()) {
             probe.connect(new InetSocketAddress(machine, 22));
             mainUrl = "http://" + probe.getLocalAddress().getHostAddress() + ":" + URI.create(APP.baseUrl()).getPort();
@@ -276,6 +280,11 @@ class SandboxLiveTest {
         assertThat(TenantNetworkRanges.denies(URI.create(mainUrl).getHost()))
             .as("step 1d: the main URL's address is in a dropped range").isTrue();
 
+        // 1e. The sandbox door's accept in the live host's own kernel, through the product's policy writer for it:
+        //     see sandboxDoorInTheLiveKernel. This app, on a linked server, keeps the main URL (1d): the door serves
+        //     the apps of the controller's own server.
+        sandboxDoorInTheLiveKernel(machine());
+
         // 2. No network: only the loopback interface, and an address outside does not answer.
         Map<String, Object> net = shell(first, "ls /sys/class/net; wget -q -T 3 -O- http://1.1.1.1 2>&1 || echo NONET");
         System.out.println("=== step 2: " + net);
@@ -424,6 +433,113 @@ class SandboxLiveTest {
             .isEqualTo(401);
         assertThat(onDaemon(last)).as("step 11: its sandbox is gone from the daemon").isEmpty();
         System.out.println("=== step 11: trash to sandboxes gone " + trashMs + " ms");
+    }
+
+    /**
+     * Two networks the product makes on the live host, A and B, under its policy writer for that host's kernel, which
+     * opens the sandbox door to A alone; a listener on the host's default bridge gateway at the door port. A reaches
+     * it only once A's accept is written, never the host's LAN address on the panel's port nor the gateway there; B
+     * never reaches it.
+     *
+     * AIDEV-NOTE: the listener is a throwaway one (busybox nc on the host's network, named sp1-), not the product's
+     * door: the door listens beside its controller, and this controller is not the live host. So this proves the
+     * kernel half on a real server (the accept, its scope, the drops around it, the bridge gateway reached from a
+     * network of the product's) and not the listener; the product's own listener on a real server is first seen at
+     * the next deploy.
+     */
+    private static void sandboxDoorInTheLiveKernel(String machine) throws Exception {
+        String gateway = WorkloadNetwork.fromInspect(docker.inspectNetwork("bridge")).ipv4Gateway();
+        int port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.DOOR_PORT);
+        int panel = 3000;
+        String listener = "sp1-door-listener";
+        WorkloadNetworkPolicy plain = Db.supply(datasource, () -> WorkloadNetworkPolicy.forHost(HOST));
+        InetSocketAddress door = new InetSocketAddress(gateway, port);
+        String a = "sp1-door-a";
+        String b = "sp1-door-b";
+        WorkloadNetworkPolicy opening = plain.withDoor(() -> network -> network.name()
+            .equals(WorkloadNetworks.networkName(a)) ? door : null);
+        try {
+            remote.hostCommand("docker", "run", "-d", "--rm", "--network", "host", "--name", listener, IMAGE,
+                "nc", "-lk", "-s", gateway, "-p", String.valueOf(port), "-e", "echo", "door");
+            assertThat(probe(null, gateway, port)).as("step 1e: the listener answers on the host itself")
+                .isEqualTo("got=door");
+            Db.run(datasource, () -> {
+                try {
+                    WorkloadNetworks.ensure(docker, plain, a, OwnerLabels.of(InstanceModel.MODEL_ID, 990_001),
+                        Egress.OPEN);
+                    WorkloadNetworks.ensure(docker, opening, b, OwnerLabels.of(InstanceModel.MODEL_ID, 990_002),
+                        Egress.OPEN);
+                } catch (IOException failed) {
+                    throw new IllegalStateException(failed);
+                }
+            });
+            String netA = WorkloadNetworks.networkName(a);
+            String netB = WorkloadNetworks.networkName(b);
+            assertThat(probe(netA, gateway, port)).as("step 1e: without the accept, A does not reach the door")
+                .isEqualTo("got=");
+
+            WorkloadNetwork networkA = WorkloadNetwork.fromInspect(docker.inspectNetwork(netA));
+            Db.run(datasource, () -> {
+                try {
+                    opening.apply(networkA, Egress.OPEN);
+                } catch (IOException failed) {
+                    throw new IllegalStateException(failed);
+                }
+            });
+            String input = remote.hostCommand("nft", "list", "chain", "inet", WorkloadNetworkPolicy.table(),
+                WorkloadNetworkPolicy.inputChain(WorkloadNetworkPolicy.chainKey(netA)));
+            System.out.println("=== step 1e: " + networkA + "\n" + input);
+            List<String> rules = input.lines().map(String::strip)
+                .filter(line -> line.startsWith("ct ") || line.startsWith("ip ")).toList();
+            assertThat(rules.subList(0, 2)).as("step 1e: the live kernel holds A's accept right after the reply leg")
+                .containsExactly("ct state established,related accept", "ip saddr " + networkA.ipv4Subnet()
+                    + " ip daddr " + gateway + " tcp dport " + port + " accept");
+            assertThat(probe(netA, gateway, port)).as("step 1e: THE ASSERTION, A reaches the door with its accept")
+                .isEqualTo("got=door");
+            assertThat(reaches(netA, machine, panel)).as("step 1e: A still does not reach the host's LAN address on"
+                + " the panel's port").isFalse();
+            assertThat(reaches(netA, gateway, panel)).as("step 1e: nor the gateway on the panel's port").isFalse();
+            assertThat(reaches(null, machine, panel)).as("step 1e: which listens (the host reaches it)").isTrue();
+            assertThat(probe(netB, gateway, port)).as("step 1e: THE ASSERTION, B, another network of the product,"
+                + " does not reach A's door").isEqualTo("got=");
+        } finally {
+            Db.run(datasource, () -> {
+                for (String handle : List.of(a, b)) {
+                    try {
+                        WorkloadNetworks.teardown(docker, plain, handle);
+                    } catch (IOException kept) {
+                        System.out.println("=== cleanup: " + handle + " -> " + kept.getMessage());
+                    }
+                }
+            });
+            System.out.println("=== cleanup: " + listener + " -> "
+                + remote.hostCommand("sh", "-c", HostShell.quote("docker rm -f " + listener + " 2>&1; true")));
+        }
+    }
+
+    /**
+     * @param network the network of the container the connection is made from; null for the host's own network (the
+     *                host has no nc of its own)
+     * @return {@code got=} and what a connection to the address answered
+     */
+    private static String probe(String network, String address, int port) throws IOException {
+        return from(network, "r=$(nc -w 3 " + address + " " + port + " </dev/null 2>&1); echo \"got=$r\"");
+    }
+
+    /** @return whether a connection to the address opens, from a container on the network or the host's own */
+    private static boolean reaches(String network, String address, int port) throws IOException {
+        return "OPEN".equals(from(network, "nc -z -w 3 " + address + " " + port + " && echo OPEN || echo SHUT"));
+    }
+
+    /** @return what the shell line printed in a throwaway container on the network (null: the host's own) */
+    private static String from(String network, String line) throws IOException {
+        return remote.hostCommand("docker", "run", "--rm", "--network", network == null ? "host" : network, IMAGE,
+            "sh", "-c", HostShell.quote(line)).strip();
+    }
+
+    /** @return the live host's own address, the one this controller reaches it on */
+    private static String machine() {
+        return remote.trustTarget().substring(remote.trustTarget().indexOf('@') + 1);
     }
 
     /** @return the sandbox's processes as the daemon lists them, one command line per line */
