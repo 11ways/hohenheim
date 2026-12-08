@@ -1,0 +1,7 @@
+{#- The one quiet line under a public record's name that answers differently on a local network (board FO162 screen
+    3): "On the local network of Kumulus it answers 10.47.0.2.", the network linked to its page. Blank for a name
+    that answers alike everywhere. -#}
+{% declare value: InsideAnswerCell %}
+{% if value != null %}
+<span data-hh-inside-answer>{{ t("ln_inside_on", scope: "local_network") }} {% if value.href != "" %}<a href={% value.href %}>{{ value.network }}</a>{% else %}{{ value.network }}{% /if %} {{ value.answers }}</span>
+{% /if %}

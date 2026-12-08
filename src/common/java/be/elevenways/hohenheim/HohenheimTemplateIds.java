@@ -130,6 +130,8 @@ public final class HohenheimTemplateIds {
     /** A server's shared folders on its overview (board FO153 screen 1). */
     public static final Identifier WIDGET_HOST_SHARED_FOLDERS = Identifier.of("hohenheim",
         "cms/widget-host-shared-folders");
+    public static final Identifier LOCAL_NETWORK_PAGE = Identifier.of("hohenheim", "cms/local-network-page");
+    public static final Identifier CELL_INSIDE_ANSWER = Identifier.of("hohenheim", "cms/cell/inside-answer");
 
     private HohenheimTemplateIds() {
     }

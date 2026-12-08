@@ -303,6 +303,94 @@ public final class NetworkSubnets {
         return blocks;
     }
 
+    /** The host's IPv4 addresses, one line per address: {@code 2: enp5s0 inet 10.47.1.99/16 ...}. */
+    static final String ADDRESS_TABLE = "ip -4 -o addr show";
+
+    /** The line between the route table and the address table in the one read of {@link #readLocalNetwork}. */
+    private static final String TABLES_APART = "--hohenheim-addresses--";
+
+    /**
+     * One read of a server's local network through one device.
+     *
+     * @param range   the block the device reaches directly, {@code 10.47.0.0/16}
+     * @param address the server's own address in it
+     * @param gateway the default route's gateway when it leaves by this device, else null
+     */
+    public record LocalNetworkRead(@NonNull String range, @NonNull String address, @Nullable String gateway) {
+    }
+
+    /**
+     * Reads the block a device reaches directly ({@link #localNetworksOf}, the first one), the server's own address in
+     * it and the default gateway it leaves by, in one shell call.
+     *
+     * @param device the device to read, the {@code lan_parent}
+     * @throws IOException when the host does not answer, or the device reaches no block or holds no address in it
+     */
+    public static @NonNull LocalNetworkRead readLocalNetwork(@NonNull HostShell host, @NonNull String device)
+            throws IOException {
+        HostShell.Result read = host.run(ROUTE_TABLE + " && echo '" + TABLES_APART + "' && " + ADDRESS_TABLE);
+        if (!read.ok()) {
+            throw new IOException("the server's routes and addresses could not be read (" + read.text().trim() + ")");
+        }
+        return localNetworkOf(read.text(), device);
+    }
+
+    /** @return {@link #readLocalNetwork}'s answer for its shell text */
+    static @NonNull LocalNetworkRead localNetworkOf(@NonNull String text, @NonNull String device) throws IOException {
+        int apart = text.indexOf(TABLES_APART);
+        String routes = apart < 0 ? text : text.substring(0, apart);
+        String addresses = apart < 0 ? "" : text.substring(apart + TABLES_APART.length());
+        List<String> blocks = localNetworksOf(routes, device);
+        if (blocks.isEmpty()) {
+            throw new IOException(device + " reaches no block directly");
+        }
+        String range = blocks.getFirst();
+        IpRanges.Range block = rangeOf(range);
+        String address = null;
+        for (String line : addresses.split("\n")) {
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length < 4 || !fields[1].equals(device) || !"inet".equals(fields[2])) {
+                continue;
+            }
+            String own = fields[3].contains("/") ? fields[3].substring(0, fields[3].indexOf('/')) : fields[3];
+            if (block != null && block.matches(IpRanges.parseLiteral(own))) {
+                address = own;
+                break;
+            }
+        }
+        if (address == null) {
+            throw new IOException(device + " holds no address in " + range);
+        }
+        String gateway = null;
+        for (String line : routes.split("\n")) {
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length >= 8 && fields[0].equals(device) && "00000000".equals(fields[1])
+                    && "00000000".equals(fields[7]) && !"00000000".equals(fields[2])) {
+                try {
+                    gateway = IpRanges.format(toBytes(Integer.reverseBytes(Integer.parseUnsignedInt(fields[2], 16))));
+                } catch (NumberFormatException unreadable) {
+                    gateway = null;
+                }
+                break;
+            }
+        }
+        return new LocalNetworkRead(range, address, gateway);
+    }
+
+    /** @return a block written {@code address/prefix} as a range, null when it is none */
+    public static IpRanges.@Nullable Range rangeOf(@Nullable String block) {
+        if (block == null || !block.contains("/")) {
+            return null;
+        }
+        int slash = block.indexOf('/');
+        try {
+            return IpRanges.Range.of(block.substring(0, slash).trim(), Integer.parseInt(block.substring(slash + 1)
+                .trim()));
+        } catch (IllegalArgumentException unreadable) {
+            return null;
+        }
+    }
+
     /** @return whether a Docker refusal says the block overlaps a network another create made first */
     private static boolean overlapRefusal(DockerClient.@NonNull ApiException refused) {
         String message = String.valueOf(refused.getMessage()).toLowerCase(Locale.ROOT);

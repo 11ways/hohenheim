@@ -115,6 +115,10 @@ public final class HohenheimSlugs {
     public static final String SHARED_FOLDER_USES = "shared-folder-uses";
     /** The one VPN connection, a tab under Settings beside Git connections (board FO154 frame 6). */
     public static final String VPN = "vpn";
+    /** A server's local network: its page is the first row of its server's Networks card (LocalNetworkModel). */
+    public static final String LOCAL_NETWORKS = "local-networks";
+    /** The names added by hand to a local network: on its page (NetworkNameModel). */
+    public static final String NETWORK_NAMES = "network-names";
 
     private HohenheimSlugs() {
     }

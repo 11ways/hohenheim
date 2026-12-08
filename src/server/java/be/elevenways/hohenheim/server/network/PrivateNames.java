@@ -57,6 +57,9 @@ public final class PrivateNames {
     /** The label of a network's way in for the VPN; no network and no device may be named so. */
     public static final String WAY_IN = "way-in";
 
+    /** The label under the ending that a server's local network's apps are named in: {@code <app>.local.<ending>}. */
+    public static final String LOCAL = "local";
+
     private static final String ENDING_WAS = "hohenheim.private-names.ending-was";
 
     private static volatile boolean installed;
@@ -157,15 +160,17 @@ public final class PrivateNames {
     }
 
     /**
-     * @param records   rows of one private zone
-     * @param networkAt the page of a network by its id
-     * @param vpnPage   the VPN connection's page
-     * @return each row as its whole name, its address and what made it: its network, or the VPN for a device's name;
-     *         the networks read in one query, whatever the rows
+     * @param records        rows of one private zone
+     * @param networkAt      the page of a network by its id
+     * @param vpnPage        the VPN connection's page
+     * @param localNetworkAt the page of a local network by its id
+     * @return each row as its whole name, its address and what made it: its network, its local network, or the VPN
+     *         for a device's name; the networks and local networks read in one query each, whatever the rows
      */
     public static @NonNull List<PrivateNamesView.Name> namesOf(@NonNull List<Row> records, @NonNull String origin,
                                                                @NonNull IntFunction<String> networkAt,
-                                                               @NonNull String vpnPage) {
+                                                               @NonNull String vpnPage,
+                                                               @NonNull IntFunction<String> localNetworkAt) {
         Set<Integer> networkIds = new HashSet<>();
         for (Row record : records) {
             if (madeByNetwork(record)) {
@@ -179,6 +184,7 @@ public final class PrivateNames {
                 networkNames.put(network.get(NetworkModel.ID), String.valueOf((Object) network.get(NetworkModel.NAME)));
             }
         }
+        Map<Integer, Microcopy> localNetworks = LocalNetworks.namesOf(records);
         List<PrivateNamesView.Name> names = new ArrayList<>();
         for (Row record : records) {
             String name = Objects.requireNonNullElse(record.get(DnsRecordModel.NAME), "@");
@@ -189,6 +195,9 @@ public final class PrivateNames {
             if (network != null) {
                 names.add(new PrivateNamesView.Name(whole, address, Microcopy.literal(network),
                     networkAt.apply(networkId)));
+            } else if (localNetworks.get(networkId) instanceof Microcopy local
+                    && GeneratedDnsRecords.SOURCE_LOCAL_NETWORK.equals(record.get(DnsRecordModel.GENERATED_BY))) {
+                names.add(new PrivateNamesView.Name(whole, address, local, localNetworkAt.apply(networkId)));
             } else if (GeneratedDnsRecords.SOURCE_VPN_DEVICE.equals(record.get(DnsRecordModel.GENERATED_BY))) {
                 names.add(new PrivateNamesView.Name(whole, address,
                     HohenheimMicrocopy.DNS_ZONE.of("private_zone_the_vpn"), vpnPage));

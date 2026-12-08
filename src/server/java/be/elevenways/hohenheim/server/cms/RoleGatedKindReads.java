@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.GameProxyBackendModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
@@ -17,6 +18,7 @@ import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
@@ -78,6 +80,9 @@ public final class RoleGatedKindReads {
         operatorsRead(WatchedThingModel.REF);
         // An app's task sandbox has no panel entry: operators read it and destroy it through their tools.
         operatorsRead(SandboxModel.REF);
+        // A server's local network and the names added to it: operators read them, as their page and tools are theirs.
+        operatorsRead(LocalNetworkModel.REF);
+        operatorsRead(NetworkNameModel.REF);
         // A zone is read where its records are: a tenant reaches the zones holding his names (TenantScopes.DNS_ZONES).
         scopeReads(DnsZoneModel.REF, TenantScopes.DNS_ZONES);
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);

@@ -1,0 +1,728 @@
+package be.elevenways.hohenheim.test.network;
+
+import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.model.DnsRecordModel;
+import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
+import be.elevenways.hohenheim.server.dns.DnsAudience;
+import be.elevenways.hohenheim.server.dns.DnsForwarder;
+import be.elevenways.hohenheim.server.dns.DnsResponder;
+import be.elevenways.hohenheim.server.dns.DnsServer;
+import be.elevenways.hohenheim.server.dns.DnsZoneStore;
+import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.network.LocalNetworkListener;
+import be.elevenways.hohenheim.server.network.LocalNetworkNames;
+import be.elevenways.hohenheim.server.network.LocalNetworks;
+import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
+import be.elevenways.hohenheim.server.network.OwnNetworkState;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
+import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
+import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.DnsFixtures;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeIncusSocket;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastLog;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violation;
+import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.test.support.DatasourceProbe;
+import org.junit.jupiter.api.Test;
+import org.xbill.DNS.ARecord;
+import org.xbill.DNS.DClass;
+import org.xbill.DNS.Flags;
+import org.xbill.DNS.Message;
+import org.xbill.DNS.Name;
+import org.xbill.DNS.Rcode;
+import org.xbill.DNS.Record;
+import org.xbill.DNS.SOARecord;
+import org.xbill.DNS.Section;
+import org.xbill.DNS.Type;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * A server's local network and the names Hohenheim answers on it (board FO162 screens 1 and 3): the record a
+ * {@code lan_parent} makes, off and silent until switched on; then one listener at the network's address answering
+ * the sites this server's proxy serves, its apps and the names added by hand, to senders of the range alone, every
+ * other name forwarded to the name servers given and cached; a public record answering differently inside says so
+ * on its zone; switched off, the listener and the apps' private rows go.
+ *
+ * AIDEV-NOTE: the network is read through the one reader from a fake shell answering the server's kernel on loopback
+ * (127.0.0.0/30, the server at 127.0.0.1, the router 127.0.0.2), counting every read; the log lines of the local
+ * networks are counted through the log sink. The loop rule refuses every loopback resolver, and a fake upstream can
+ * live on no other address (127.0.0.3 here, a name server of the network itself): those steps write the list past the
+ * hooks. The clock is moved past a backoff with {@code Now.setOffset}, never waited out.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+class LocalNetworkNamesJourneyTest extends HohenheimTestBase {
+
+    private static final String PREFIX = "n1ln-";
+    private static final String ZONE = "n1ln-world.test";
+
+    @Test
+    void aLocalNetworkAnswersItsOwnNamesToItsOwnMachinesOnceSwitchedOn() throws Exception {
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Dns.PORT);
+        Integer proxyPort = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTP_PORT);
+        ProxyServer previousProxy = ServerMain.getProxyServer();
+        cleanUp.push(() -> {
+            Now.setOffset(Duration.ZERO);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.PORT, port);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, proxyPort);
+            LocalNetworkListener.setForwarding(DnsForwarder.TIMEOUT_PER_SERVER, 53,
+                LocalNetworkListener.FORWARDS_IN_FLIGHT);
+            LocalNetworkListener.follow();
+        });
+        // The server's kernel as the fake shell answers it: n1test0 holds 127.0.0.1 in 127.0.0.0/30, the router at
+        // 127.0.0.2; every read counted, and silent on demand.
+        AtomicInteger hostReads = new AtomicInteger();
+        AtomicBoolean hostSilent = new AtomicBoolean();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        HostShell.SHELLS.install(row -> {
+            HostShell shell = real.of(row);
+            return (script, timeout) -> {
+                if (!script.contains("/proc/net/route")) {
+                    return shell.run(script, timeout);
+                }
+                hostReads.incrementAndGet();
+                return hostSilent.get() ? new HostShell.Result(1, "Device \"n1test0\" does not exist.")
+                    : new HostShell.Result(0, KERNEL);
+            };
+        });
+        cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
+        // Every log line of the local networks, counted; every line still printed.
+        List<String> said = new CopyOnWriteArrayList<>();
+        BlastLog.LogSink sinkBefore = BlastLog.getLogSink();
+        BlastLog.setLogSink(args -> {
+            if (args.length > 0 && String.valueOf(args[0]).startsWith("LOCAL NETWORK")) {
+                said.add(String.valueOf(args[0]));
+            }
+            if (sinkBefore != null) {
+                sinkBefore.log(args);
+            } else {
+                System.out.println(BlastLog.createArgString(args));
+            }
+        });
+        cleanUp.push(() -> BlastLog.setLogSink(sinkBefore));
+        try (FakeIncusSocket incus = FakeIncusSocket.start()) {
+            int free;
+            try (DatagramSocket probe = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
+                free = probe.getLocalPort();
+            }
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Dns.PORT, free);
+            int serverId = HostFixtures.admittedIncusHost(PREFIX + "kumulus");
+            cleanUp.push(() -> HostFixtures.remove(serverId));
+            Row server = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            server.set(HostModel.MODE, HostModel.MODE_LOCAL);
+            server.set(HostModel.INCUS_URL, incus.url());
+            Models.get(HostModel.class).save(server);
+            assertThat(Models.get(LocalNetworkModel.class).findOfServer(serverId))
+                .as("step 0: a server without a lan_parent has no local network").isNull();
+
+            // 1. The server is given its lan_parent: its local network is made with it, names off, nothing read.
+            server.set(HostModel.LAN_PARENT, "n1test0");
+            Models.get(HostModel.class).save(server);
+            Row network = Objects.requireNonNull(Models.get(LocalNetworkModel.class).findOfServer(serverId),
+                "step 1: the record appears with its lan_parent");
+            int id = network.get(LocalNetworkModel.ID);
+            assertThat((Boolean) network.get(LocalNetworkModel.NAMES_ON)).as("step 1: names are off").isFalse();
+            assertThat(adminGet("/admin/" + HohenheimSlugs.HOSTS + "/" + serverId + "/page/overview").body())
+                .as("step 1: the first row of the server's Networks card").contains("data-hh-server-local-network");
+
+            // 2. Rulings 5 and 1a: off is inert. Five minutes of the task: no host command, no write, no log line;
+            //    nothing listens, the private zone holds no row of it, the address is free.
+            LocalNetworks.keep();
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(LocalNetworkModel.class)
+                .getResolvedDatasource());
+            int saidBefore = said.size();
+            DatasourceProbe.Statements minutes;
+            try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                minutes = probe.statementsOf(() -> {
+                    for (int minute = 0; minute < 5; minute++) {
+                        LocalNetworks.keep();
+                    }
+                });
+            }
+            assertThat(hostReads.get()).as("step 2: no host command").isZero();
+            assertThat(writesIn(minutes)).as("step 2: no write").isEmpty();
+            assertThat(said.size()).as("step 2: no log line").isEqualTo(saidBefore);
+            assertThat(LocalNetworkListener.answering()).as("step 2: no network answers").doesNotContainKey(id);
+            assertThat(LocalNetworkListener.boundPort(id)).as("step 2: no listener").isEqualTo(-1);
+            assertThat(appRows(id)).as("step 2: no row in the private zone").isEmpty();
+            try (DatagramSocket taken = new DatagramSocket(new InetSocketAddress("127.0.0.1", free))) {
+                assertThat(taken.isBound()).as("step 2: no socket holds the address").isTrue();
+            }
+
+            // 2b. Ruling 1b: the page reads the network on demand, once while the read stands.
+            String pageUrl = "/admin/" + HohenheimSlugs.LOCAL_NETWORKS + "/" + id + "/page/"
+                + HohenheimSlugs.Tab.SUMMARY;
+            adminGet(pageUrl);
+            assertThat(hostReads.get()).as("step 2b: the first opening reads the server").isOne();
+            assertThat(List.of((String) network(id).get(LocalNetworkModel.RANGE),
+                    (String) network(id).get(LocalNetworkModel.ADDRESS),
+                    (String) network(id).get(LocalNetworkModel.GATEWAY)))
+                .as("step 2b: read from the kernel").containsExactly("127.0.0.0/30", "127.0.0.1", "127.0.0.2");
+            adminGet(pageUrl);
+            assertThat(hostReads.get()).as("step 2b: a second opening within the hour reads nothing").isOne();
+
+            // 3. A site this server's proxy answers, a public record for it, and an app on the network; a disabled
+            //    site and a site whose app runs on another machine beside them.
+            Row site = ProxyTestSupport.setupSite("hohenheim:static", PREFIX + "shop", PREFIX + "shop",
+                Map.of("root_path", "/tmp"));
+            cleanUp.push(() -> HardDeletes.row(Models.get(SiteModel.class), site));
+            ProxyTestSupport.addDomain(site, "shop." + ZONE, SiteDomainModel.MATCH_EXACT, null, false);
+            ProxyTestSupport.addDomain(site, "^re[0-9]+\\." + ZONE.replace(".", "\\.") + "$",
+                SiteDomainModel.MATCH_REGEX, null, false);
+            Row off = ProxyTestSupport.setupSite("hohenheim:static", PREFIX + "off", PREFIX + "off",
+                Map.of("root_path", "/tmp"));
+            cleanUp.push(() -> HardDeletes.row(Models.get(SiteModel.class), off));
+            ProxyTestSupport.addDomain(off, "off." + ZONE, SiteDomainModel.MATCH_EXACT, null, false);
+            Row disabled = Objects.requireNonNull(Models.get(SiteModel.class).findById(off.get(SiteModel.ID)));
+            disabled.set(SiteModel.ENABLED, false);
+            Models.get(SiteModel.class).save(disabled);
+            int elsewhere = HostFixtures.admittedIncusHost(PREFIX + "feeny");
+            cleanUp.push(() -> HostFixtures.remove(elsewhere));
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(elsewhere))
+                .assign(HostModel.INCUS_URL, "https://127.0.0.9:8443").bypassBehaviours().updateAll();
+            int farApp = bareApp(cleanUp, elsewhere, "far");
+            Row farSite = ProxyTestSupport.setupInstanceSite(PREFIX + "farsite", PREFIX + "farsite", farApp);
+            cleanUp.push(() -> HardDeletes.row(Models.get(SiteModel.class), farSite));
+            ProxyTestSupport.addDomain(farSite, "far." + ZONE, SiteDomainModel.MATCH_EXACT, null, false);
+            int zone = DnsFixtures.createZone(ZONE);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(DnsZoneModel.class), zone));
+            int publicRecord = DnsFixtures.record(zone, "shop", "A", "203.0.113.10");
+            DnsZoneStore.INSTANCE.reload();
+            ProxyServer proxy = ProxyTestSupport.startProxy();
+            ServerMain.adoptProxyServer(proxy);
+            cleanUp.push(() -> {
+                ServerMain.adoptProxyServer(previousProxy);
+                proxy.stop();
+            });
+            int app = app(cleanUp, incus, serverId, "web", "127.0.0.2");
+            String ending = PrivateNames.ending();
+            String appName = OwnNetworks.labelOf(PREFIX + "web") + ".local." + ending;
+
+            // 3b. Ruling 2: no network may newly take the label local; one that held it stays writable, and names
+            //     are not switched on beside it.
+            OwnNetworks.overrideForTest(new InertMachine());
+            cleanUp.push(() -> OwnNetworks.overrideForTest(null));
+            assertThat(violation(() -> network(serverId, "local"))).as("step 3b: a new network named local")
+                .isEqualTo("A network cannot be named local: that name is kept for the apps on a server's local"
+                    + " network");
+            int held = network(serverId, PREFIX + "old");
+            cleanUp.push(() -> HardDeletes.byId(Models.get(NetworkModel.class), held));
+            Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(held))
+                .assign(NetworkModel.NAME, "local").assign(NetworkModel.LABEL, "local").bypassBehaviours()
+                .updateAll();
+            Row kept = Objects.requireNonNull(Models.get(NetworkModel.class).findById(held));
+            kept.set(NetworkModel.NAME, "Local");
+            Models.get(NetworkModel.class).save(kept);
+            assertThat((String) Models.get(NetworkModel.class).findById(held).get(NetworkModel.NAME))
+                .as("step 3b: the network that held the label saves").isEqualTo("Local");
+            assertThat(violation(() -> answer(network(id), "192.0.2.53"))).as("step 3b: names beside it")
+                .isEqualTo("The network Local is labelled local, so its names would answer for the apps on this"
+                    + " local network: rename it first");
+            HardDeletes.byId(Models.get(NetworkModel.class), held);
+
+            // 4. The resolver list refuses a loop: one of this server's own addresses.
+            assertThat(violation(() -> answer(network(id), "127.0.0.1"))).as("step 4: a loop is refused in words")
+                .isEqualTo("127.0.0.1 is an address of " + PREFIX + "kumulus itself: asking it would ask this name"
+                    + " server again");
+
+            // 5. Ruling 1d and the half-bound listener: another program holds the port over TCP, so the switch-on
+            //    binds nothing. Said once on the page and once in the log, UDP let go, retried after its backoff.
+            int saidAt5 = said.size();
+            try (ServerSocket heldTcp = new ServerSocket()) {
+                heldTcp.bind(new InetSocketAddress("127.0.0.1", free));
+                answer(network(id), "192.0.2.53");
+                assertThat(LocalNetworkListener.boundPort(id)).as("step 5: nothing listens").isEqualTo(-1);
+                assertThat(LocalNetworkListener.failureOf(id)).as("step 5: why is kept for the page").isNotNull();
+                assertThat(adminGet(pageUrl).body()).as("step 5: the page says it")
+                    .contains("data-hh-local-network-bind-failure");
+                try (DatagramSocket udp = new DatagramSocket(new InetSocketAddress("127.0.0.1", free))) {
+                    assertThat(udp.isBound()).as("step 5: the UDP half was let go").isTrue();
+                }
+                for (int minute = 0; minute < 3; minute++) {
+                    LocalNetworks.keep();
+                }
+                assertThat(said.subList(saidAt5, said.size())).as("step 5: one line for the refused bind")
+                    .containsExactly("LOCAL NETWORK: nothing could listen on");
+            }
+            Now.setOffset(Duration.ofMinutes(2));
+            LocalNetworks.keep();
+            Now.setOffset(Duration.ZERO);
+            assertThat(LocalNetworkListener.boundPort(id)).as("step 5: past the backoff it binds").isEqualTo(free);
+            assertThat(said.subList(saidAt5, said.size())).as("step 5: and says so once")
+                .containsExactly("LOCAL NETWORK: nothing could listen on",
+                    "LOCAL NETWORK: names are answered again on");
+            assertThat(appRows(id)).as("step 5: the app is named in the private zone")
+                .extracting(row -> (String) row.get(DnsRecordModel.VALUE)).containsExactly("127.0.0.2");
+
+            // 5b. Ruling 1c: names on, the task reads every minute and writes nothing while no fact changed.
+            int readsAt5b = hostReads.get();
+            DatasourceProbe.Statements followed;
+            try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                followed = probe.statementsOf(() -> {
+                    for (int minute = 0; minute < 3; minute++) {
+                        LocalNetworks.keep();
+                    }
+                });
+            }
+            assertThat(hostReads.get() - readsAt5b).as("step 5b: one read a minute").isEqualTo(3);
+            assertThat(writesIn(followed)).as("step 5b: no write of the network itself")
+                .noneMatch(sql -> sql.contains("local_networks"));
+
+            // 5c. Ruling 1d: the server falls silent: one line, one read until the backoff ends, the page says so;
+            //     it answers again: one line.
+            hostSilent.set(true);
+            int saidAt5c = said.size();
+            int readsAt5c = hostReads.get();
+            for (int minute = 0; minute < 3; minute++) {
+                LocalNetworks.keep();
+            }
+            assertThat(hostReads.get() - readsAt5c).as("step 5c: the backoff holds the next reads").isOne();
+            assertThat(adminGet(pageUrl).body()).as("step 5c: the page says it")
+                .contains(PREFIX + "kumulus did not answer when its network was read");
+            hostSilent.set(false);
+            Now.setOffset(Duration.ofMinutes(2));
+            LocalNetworks.keep();
+            Now.setOffset(Duration.ZERO);
+            assertThat(said.subList(saidAt5c, said.size())).as("step 5c: one line each way")
+                .containsExactly("LOCAL NETWORK: the network of", "LOCAL NETWORK: the network of");
+            assertThat(LocalNetworks.readFailureOf(id)).as("step 5c: answered again").isNull();
+
+            // 6. A name added by hand; one already answered is refused in words; the tool adds one the same way and
+            //    refuses a tenant (ruling 5c).
+            addName(network(id), "nas", "127.0.0.3");
+            assertThat(violation(() -> addName(network(id), appName, "127.0.0.9"))).as("step 6: an app's name")
+                .isEqualTo(appName + " is already the name of an app on this network");
+            assertThat(violation(() -> addName(network(id), "shop." + ZONE, "127.0.0.9"))).as("step 6: a site's")
+                .isEqualTo("shop." + ZONE + " is already answered here for a site on this server");
+            assertThat(violation(() -> addName(network(id), "nas", "127.0.0.9"))).as("step 6: one added already")
+                .isEqualTo("nas.local." + ending + " is already added to this network");
+            URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+            McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+            String code = McpCalls.code(LocalNetworkModel.MODEL_ID, id, TenantConduits.operator());
+            McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser()
+                .get(UserModel.ID), "Test Admin");
+            McpHttpSession.Answer added = admin.call("local_network_name_set", Map.of("local_network", code,
+                "name", "viatool", "address", "127.0.0.2"));
+            assertThat(added.error()).as("step 6: the operator's tool adds a name: " + added.text()).isFalse();
+            UUID tenantId = ApiSupport.user(PREFIX + "tenant@n1ln.test", PREFIX + "Tenant");
+            McpHttpSession tenant = McpCalls.presetSession(mcp, endpoint, tenantId, PREFIX + "Tenant");
+            assertThat(tenant.call("local_network_set", Map.of("code", code, "names_on", false)).error())
+                .as("step 6: a tenant may not switch it").isTrue();
+            assertThat(tenant.call("local_network_name_set", Map.of("local_network", code, "name", "mine",
+                "address", "127.0.0.2")).error()).as("step 6: nor add a name").isTrue();
+            assertThat(Boolean.TRUE.equals(network(id).get(LocalNetworkModel.NAMES_ON))).as("step 6: still on")
+                .isTrue();
+
+            // 7. It answers the site with the server's address, the app and the added name, over UDP and TCP.
+            assertThat(addressOf(DnsFixtures.udpQuery(free, "shop." + ZONE, Type.A, false, true)))
+                .as("step 7: the site, answered with the server's address").isEqualTo("127.0.0.1");
+            Message appAnswer = DnsFixtures.udpQuery(free, appName, Type.A, false, true);
+            assertThat(addressOf(appAnswer)).as("step 7: the app").isEqualTo("127.0.0.2");
+            assertThat(appAnswer.getHeader().getFlag(Flags.AA)).as("step 7: as the authority").isTrue();
+            assertThat(appAnswer.getHeader().getFlag(Flags.RA)).as("step 7: recursion offered").isTrue();
+            assertThat(addressOf(DnsFixtures.tcpQuery("127.0.0.1", free, "nas.local." + ending, Type.A)))
+                .as("step 7: the added name, over TCP").isEqualTo("127.0.0.3");
+            assertThat(DnsFixtures.udpQuery(free, "nothing.local." + ending, Type.A, false, true).getHeader()
+                .getRcode()).as("step 7: another private name is never forwarded").isEqualTo(Rcode.NXDOMAIN);
+
+            // 8. A sender outside the range gets no answer at all.
+            assertThrows(SocketTimeoutException.class, () -> askFrom("127.0.0.5", free, appName, 700),
+                "step 8: nothing comes back to 127.0.0.5");
+
+            // 9. Every other name goes to the name servers given (a fake upstream at 127.0.0.3), the second ask out of
+            //    the cache; a name that does not exist too, as long as its SOA allows (ruling 4); the name server
+            //    itself asking is never passed on (ruling 3).
+            AtomicInteger asked = new AtomicInteger();
+            InetAddress far = InetAddress.getByName("198.51.100.7");
+            DnsServer upstream = DnsServer.answering(List.of(new DnsAudience.Side(
+                Objects.requireNonNull(NetworkSubnets.rangeOf("127.0.0.0/8")), query -> {
+                    asked.incrementAndGet();
+                    Message reply = new Message(query.getHeader().getID());
+                    reply.getHeader().setFlag(Flags.QR);
+                    reply.addRecord(query.getQuestion(), Section.QUESTION);
+                    Name name = query.getQuestion().getName();
+                    if (name.toString().startsWith("gone.")) {
+                        reply.getHeader().setRcode(Rcode.NXDOMAIN);
+                        reply.addRecord(soa(), Section.AUTHORITY);
+                    } else {
+                        reply.addRecord(new ARecord(name, DClass.IN, 300, far), Section.ANSWER);
+                    }
+                    return new DnsResponder.Answer(reply, null);
+                })));
+            assertThat(upstream.startAt("the fake upstream", "127.0.0.3", 0, null, HohenheimSettings.Dns.PORT))
+                .as("step 9: the fake upstream listens").isTrue();
+            cleanUp.push(upstream::stop);
+            LocalNetworkListener.setForwarding(Duration.ofSeconds(2), upstream.getUdpPort(),
+                LocalNetworkListener.FORWARDS_IN_FLIGHT);
+            resolversPastTheHooks(id, "127.0.0.3");
+            assertThat(addressOf(DnsFixtures.udpQuery(free, "far.n1ln.example", Type.A, false, true)))
+                .as("step 9: forwarded").isEqualTo("198.51.100.7");
+            assertThat(addressOf(DnsFixtures.udpQuery(free, "far.n1ln.example", Type.A, false, true)))
+                .as("step 9: again").isEqualTo("198.51.100.7");
+            assertThat(asked.get()).as("step 9: the second answer came from the cache").isEqualTo(1);
+            assertThat(List.of(DnsFixtures.udpQuery(free, "gone.n1ln.example", Type.A, false, true).getHeader()
+                    .getRcode(), DnsFixtures.udpQuery(free, "gone.n1ln.example", Type.A, false, true).getHeader()
+                    .getRcode())).as("step 9: no such name, twice").containsExactly(Rcode.NXDOMAIN, Rcode.NXDOMAIN);
+            assertThat(asked.get()).as("step 9: the second no came from the cache").isEqualTo(2);
+            assertThat(askFrom("127.0.0.3", free, "loop.n1ln.example", 3000).getHeader().getRcode())
+                .as("step 9: the name server itself asking is never passed on").isEqualTo(Rcode.SERVFAIL);
+            assertThat(addressOf(askFrom("127.0.0.3", free, appName, 3000)))
+                .as("step 9: but it is answered the network's own names").isEqualTo("127.0.0.2");
+            assertThat(asked.get()).as("step 9: nothing reached the upstream from it").isEqualTo(2);
+            assertThat(DnsFixtures.udpQuery(free, ZONE, Type.AXFR, false, true).getHeader().getRcode())
+                .as("step 9: a zone transfer is never forwarded").isEqualTo(Rcode.REFUSED);
+
+            // 10. Forwards in flight are bounded (ruling 3): with room for one, a question while it waits answers
+            //     SERVFAIL at once; a name server that never answers gives SERVFAIL within the timeout.
+            CountDownLatch arrived = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            DnsServer slow = DnsServer.answering(List.of(new DnsAudience.Side(
+                Objects.requireNonNull(NetworkSubnets.rangeOf("127.0.0.0/8")), query -> {
+                    arrived.countDown();
+                    ThreadWaits.hold(release);
+                    return null;
+                })));
+            assertThat(slow.startAt("the slow upstream", "127.0.0.3", 0, null, HohenheimSettings.Dns.PORT))
+                .as("step 10: the slow upstream listens").isTrue();
+            cleanUp.push(slow::stop);
+            cleanUp.push(release::countDown);
+            LocalNetworkListener.setForwarding(Duration.ofSeconds(2), slow.getUdpPort(), 1);
+            LocalNetworkListener.follow();
+            AtomicReference<Thread> waiting = new AtomicReference<>();
+            CompletableFuture<Integer> first = ThreadWaits.started("n1ln-first", waiting,
+                () -> rcodeOf(free, "first.n1ln.example"));
+            ThreadWaits.await(arrived, Duration.ofSeconds(5), "step 10: the first question reached the upstream");
+            long started = System.nanoTime();
+            assertThat(rcodeOf(free, "second.n1ln.example")).as("step 10: over the limit").isEqualTo(Rcode.SERVFAIL);
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).as("step 10: at once")
+                .isLessThan(Duration.ofMillis(1000));
+            release.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS)).as("step 10: the first ends as its upstream does")
+                .isEqualTo(Rcode.SERVFAIL);
+            try (DatagramSocket silent = new DatagramSocket(new InetSocketAddress("127.0.0.3", 0))) {
+                LocalNetworkListener.setForwarding(Duration.ofMillis(400), silent.getLocalPort(),
+                    LocalNetworkListener.FORWARDS_IN_FLIGHT);
+                LocalNetworkListener.follow();
+                long asking = System.nanoTime();
+                Message dead = DnsFixtures.udpQuery(free, "dead.n1ln.example", Type.A, false, true);
+                assertThat(dead.getHeader().getRcode()).as("step 10: SERVFAIL").isEqualTo(Rcode.SERVFAIL);
+                assertThat(Duration.ofNanos(System.nanoTime() - asking)).as("step 10: within the timeout")
+                    .isLessThan(Duration.ofSeconds(3));
+            }
+
+            // 11. The page: facts, the app with its address, the names and why, the regex site left out in words; a
+            //     disabled site and one whose app runs elsewhere are no names here (ruling 5a).
+            String page = adminGet(pageUrl).body();
+            assertThat(page).as("step 11: the facts").contains("127.0.0.1 to 127.0.0.2").contains("127.0.0.1")
+                .contains("The router, 127.0.0.2");
+            assertThat(page).as("step 11: the app on it with its address")
+                .contains("data-hh-local-network-app=\"" + app + "\"").contains("127.0.0.2");
+            assertThat(page).as("step 11: the names").contains("data-hh-local-network-name=\"shop." + ZONE + "\"")
+                .contains("data-hh-local-network-name=\"" + appName + "\"")
+                .contains("data-hh-local-network-name=\"nas.local." + ending + "\"")
+                .contains("data-hh-local-network-name=\"viatool.local." + ending + "\"")
+                .contains("The world gets 203.0.113.10.");
+            assertThat(page).as("step 11: the regex site, in one muted line")
+                .contains("Sites matched by a pattern are not names, so they are not answered here.");
+            assertThat(proxy.getDispatcher().servedNamesOn("127.0.0.1").names())
+                .extracting(SiteDispatcher.ServedName::hostname).as("step 11: the proxy serves the far site")
+                .contains("far." + ZONE).doesNotContain("off." + ZONE);
+            assertThat(page).as("step 11: neither the disabled site nor the far one is a name here")
+                .doesNotContain("off." + ZONE).doesNotContain("far." + ZONE);
+
+            // 12. Screen 3: the public record answering differently inside says so, with a link to the network.
+            String records = adminGet("/admin/" + HohenheimSlugs.DNS_ZONES + "/" + zone + "/page/records").body();
+            assertThat(records).as("step 12: the quiet line under shop").contains("data-hh-inside-answer")
+                .contains(pageUrl).contains("it answers 127.0.0.1.");
+            assertThat(publicRecord).isPositive();
+
+            // 13. The page's read stays flat as apps and names grow.
+            List<DatasourceProbe.Statements> reads = new ArrayList<>();
+            for (int round = 0; round < 2; round++) {
+                for (int more = 0; round == 1 && more < 2; more++) {
+                    app(cleanUp, incus, serverId, "more" + more, "127.0.0.3");
+                    addName(network(id), "more" + more, "10.0.0." + (more + 1));
+                }
+                Row read = network(id);
+                Runnable names = () -> LocalNetworkNames.read(read, true);
+                names.run();
+                try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                    reads.add(probe.statementsOf(names));
+                }
+            }
+            reads.get(0).requireFlat(reads.get(1), "step 13: the page's read flat as apps and names grow");
+
+            // 14. Switched off: the listener stops, the apps' private rows go, the added names stay, and the task
+            //     reads the server no more.
+            Row switchedOff = network(id);
+            switchedOff.set(LocalNetworkModel.NAMES_ON, false);
+            Models.get(LocalNetworkModel.class).save(switchedOff);
+            assertThat(LocalNetworkListener.boundPort(id)).as("step 14: unbound").isEqualTo(-1);
+            assertThat(appRows(id)).as("step 14: the apps' rows are gone").isEmpty();
+            assertThat(Models.get(NetworkNameModel.class).findOfLocalNetworks(List.of(id))).as("step 14: kept")
+                .hasSize(4);
+            try (DatagramSocket taken = new DatagramSocket(new InetSocketAddress("127.0.0.1", free))) {
+                assertThat(taken.isBound()).as("step 14: the socket is free again").isTrue();
+            }
+            int readsAt14 = hostReads.get();
+            for (int minute = 0; minute < 3; minute++) {
+                LocalNetworks.keep();
+            }
+            assertThat(hostReads.get()).as("step 14: off, the task reads nothing").isEqualTo(readsAt14);
+        } finally {
+            while (!cleanUp.isEmpty()) {
+                cleanUp.pop().run();
+            }
+        }
+    }
+
+    /** The route table and address table the fake shell answers for the server's kernel. */
+    private static final String KERNEL = String.join("\n",
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
+        "n1test0\t00000000\t0200007F\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+        "n1test0\t0000007F\t00000000\t0001\t0\t0\t0\tFCFFFFFF\t0\t0\t0",
+        "--hohenheim-addresses--",
+        "7: n1test0    inet 127.0.0.1/30 brd 127.0.0.3 scope host n1test0",
+        "");
+
+    /** @return the statements among these that write */
+    private static List<String> writesIn(DatasourceProbe.Statements statements) {
+        List<String> writes = new ArrayList<>();
+        for (String sql : statements.executed()) {
+            String verb = sql.strip().toUpperCase(Locale.ROOT);
+            if (verb.startsWith("INSERT") || verb.startsWith("UPDATE") || verb.startsWith("DELETE")) {
+                writes.add(sql);
+            }
+        }
+        return writes;
+    }
+
+    /** @return the answer to one question asked from {@code from}; throws on silence */
+    private static Message askFrom(String from, int port, String name, int timeoutMillis) throws Exception {
+        try (DatagramSocket socket = new DatagramSocket(new InetSocketAddress(from, 0))) {
+            socket.setSoTimeout(timeoutMillis);
+            byte[] wire = Message.newQuery(Record.newRecord(Name.fromString(name + "."), Type.A, DClass.IN)).toWire();
+            socket.send(new DatagramPacket(wire, wire.length, InetAddress.getByName("127.0.0.1"), port));
+            DatagramPacket received = new DatagramPacket(new byte[4096], 4096);
+            socket.receive(received);
+            return new Message(Arrays.copyOf(received.getData(), received.getLength()));
+        }
+    }
+
+    /** @return the rcode of one question asked from 127.0.0.1 */
+    private static int rcodeOf(int port, String name) {
+        try {
+            return DnsFixtures.udpQuery(port, name, Type.A, false, true).getHeader().getRcode();
+        } catch (Exception unanswered) {
+            throw new IllegalStateException(unanswered);
+        }
+    }
+
+    /** @return the SOA a fake upstream answers a name that does not exist with: one minute of no */
+    private static SOARecord soa() {
+        try {
+            Name zone = Name.fromString("n1ln.example.");
+            return new SOARecord(zone, DClass.IN, 60, Name.fromString("ns.n1ln.example."),
+                Name.fromString("hostmaster.n1ln.example."), 1, 3600, 600, 86400, 60);
+        } catch (Exception unreadable) {
+            throw new IllegalStateException(unreadable);
+        }
+    }
+
+    /** @return a new network of one's own on the server, through the model's hooks */
+    private static int network(int serverId, String name) {
+        Row row = Models.get(NetworkModel.class).createEmptyRow();
+        row.set(NetworkModel.SERVER_ID, serverId);
+        row.set(NetworkModel.NAME, name);
+        Models.get(NetworkModel.class).save(row);
+        return row.get(NetworkModel.ID);
+    }
+
+    /** @return an app row on the server, never deployed */
+    private static int bareApp(Deque<Runnable> cleanUp, int serverId, String name) {
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, PREFIX + name);
+        row.set(InstanceModel.KIND, "hohenheim:system_container");
+        row.set(InstanceModel.HOST_ID, serverId);
+        row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", "alpine/3.22")));
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        cleanUp.push(() -> {
+            PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, id);
+            HardDeletes.byId(Models.get(InstanceModel.class), id);
+        });
+        return id;
+    }
+
+    /** A machine that makes no network: the networks of one's own this journey needs are rows alone. */
+    private static final class InertMachine implements OwnNetworks.Applier {
+
+        @Override
+        public void apply(OwnNetworkState state, OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public void remove(int networkId, OwnNetworkMachine machine) {
+        }
+
+        @Override
+        public List<NetworkSubnets.Used> used(OwnNetworkMachine machine) {
+            return List.of();
+        }
+
+        @Override
+        public GuestCardOutcome changeCard(int instanceId, NetworkCard was, NetworkCard now) {
+            return GuestCardOutcome.NONE;
+        }
+    }
+
+    /** @return the network as stored now */
+    private static Row network(int id) {
+        return Objects.requireNonNull(Models.get(LocalNetworkModel.class).findById(id));
+    }
+
+    /** Runs the dialog's Answer names here as the operator. */
+    private static void answer(Row network, String resolvers) {
+        OperationPipeline.invoke(OperationRequest.of(LocalNetworkParts.ANSWER, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator()).subjects(List.of(network)).form(Map.of("resolvers", resolvers)));
+    }
+
+    /** Runs the Add a name dialog as the operator. */
+    private static void addName(Row network, String name, String address) {
+        OperationPipeline.invoke(OperationRequest.of(LocalNetworkParts.ADD_NAME, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator()).subjects(List.of(network))
+            .form(Map.of("name", name, "address", address)));
+    }
+
+    /** Writes the resolvers past the loop rule, which refuses the loopback address every fake upstream lives on. */
+    private static void resolversPastTheHooks(int id, String resolvers) {
+        Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.ID.eq(id))
+            .assign(LocalNetworkModel.RESOLVERS, resolvers).updateAll();
+        LocalNetworkListener.follow();
+    }
+
+    /** @return the refusal's English words */
+    private static String violation(Runnable write) {
+        Violations refused = assertThrows(Violations.class, write::run);
+        List<String> words = new ArrayList<>();
+        for (Violation violation : refused) {
+            words.add(MicrocopyText.say(violation.message()));
+        }
+        return String.join(" / ", words);
+    }
+
+    /** @return the first A answer's address, "" without one */
+    private static String addressOf(Message answer) {
+        for (Record record : answer.getSection(Section.ANSWER)) {
+            if (record instanceof ARecord address) {
+                return address.getAddress().getHostAddress();
+            }
+        }
+        return "";
+    }
+
+    /** @return the private zone's rows written for the local network's apps */
+    private static List<Row> appRows(int id) {
+        return Models.get(DnsRecordModel.class).find()
+            .where(DnsRecordModel.GENERATED_BY.eq(GeneratedDnsRecords.SOURCE_LOCAL_NETWORK))
+            .where(DnsRecordModel.GENERATED_FOR_ID.eq(id)).all();
+    }
+
+    /** @return a running app on the server's local network, its fake daemon reporting it at {@code address} */
+    private static int app(Deque<Runnable> cleanUp, FakeIncusSocket incus, int serverId, String name, String address) {
+        Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", "alpine/3.22"));
+        settings.put(GuestNetworkMode.SETTING, GuestNetworkMode.LOCAL_NETWORK.token());
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, PREFIX + name);
+        row.set(InstanceModel.KIND, "hohenheim:system_container");
+        row.set(InstanceModel.HOST_ID, serverId);
+        row.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(row);
+        int id = row.get(InstanceModel.ID);
+        cleanUp.push(() -> {
+            PortLedger.releaseOwnerFully(InstanceModel.MODEL_ID, id);
+            HardDeletes.byId(Models.get(InstanceModel.class), id);
+        });
+        String handle = new InstanceService().resolve(id).spec().handle();
+        incus.daemon.instances.put(handle, new LinkedHashMap<>(Map.of("expanded_devices",
+            Map.of(IncusNetworkPolicy.NIC, Map.of("type", "nic", "nictype", "macvlan", "parent", "n1test0")))));
+        incus.daemon.instanceNetworks.put(handle, Map.of(IncusNetworkPolicy.NIC, Map.of("type", "broadcast",
+            "addresses", List.of(Map.of("family", "inet", "address", address, "scope", "global")))));
+        incus.daemon.instanceStatus = "Running";
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+            .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+        return id;
+    }
+}

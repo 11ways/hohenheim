@@ -156,6 +156,8 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, GameProxyBackendParts.admin(), Role.INSTANCES);
         addIf(peers, NetworkParts.admin(), NetworkParts.ROLE);
         addIf(peers, NetworkMemberParts.admin(), NetworkParts.ROLE);
+        addIf(peers, LocalNetworkParts.admin(), NetworkParts.ROLE);
+        addIf(peers, LocalNetworkParts.names(), NetworkParts.ROLE);
         addIf(peers, SharedFolderParts.admin(), SharedFolderParts.ROLE);
         addIf(peers, SharedFolderUseParts.admin(), SharedFolderParts.ROLE);
         addIf(peers, BackupTargetParts.admin(), Role.INSTANCES);

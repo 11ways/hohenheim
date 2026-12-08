@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.task.MonitorStacks;
 import be.elevenways.hohenheim.server.task.PollGitSources;
 import be.elevenways.hohenheim.server.task.CheckDnsDelegations;
 import be.elevenways.hohenheim.server.task.CleanOldOutages;
+import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.task.MirrorDnsPeers;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
@@ -137,7 +138,8 @@ class HohenheimTaskBootstrapTest {
         VerifyWorkloadIsolation.class,
         WatchSiteOutages.class,
         WatchRemoteFolders.class,
-        SweepSandboxes.class);
+        SweepSandboxes.class,
+        KeepLocalNetworks.class);
 
     private static TaskService service;
 

@@ -1,6 +1,6 @@
 {# A server's networks of its own on its overview (board FO154 screen 1): each with its apps, its way out, whether it
    is reachable over the VPN and its addresses, Make a network beside the heading, and the line saying what an app on
-   none of them is. #}
+   none of them is; its local network first, saying whether Hohenheim answers names there (board FO162). #}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerNetworksView = null %}
 
@@ -15,7 +15,7 @@
         {% /if %}
     </pl-card-header>
     <pl-card-content>
-        {% if data.networks %}
+        {% if data.networks or data.local != null %}
         <pl-table>
             <pl-table-header><pl-table-row>
                 <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("net_network", scope: "own_network") }}</pl-table-head>
@@ -25,6 +25,15 @@
                 <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("net_subnet", scope: "own_network") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
+                {% if data.local != null %}
+                <pl-table-row data-hh-server-local-network>
+                    <pl-table-cell nowrap={% true %}><a href={% data.local.href %}>{{ data.local.label }}</a></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}></pl-table-cell>
+                    <pl-table-cell nowrap={% true %} data-hh-server-local-network-names>{{ data.local.names }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}><span class="font-mono">{{ data.local.addresses }}</span></pl-table-cell>
+                </pl-table-row>
+                {% /if %}
                 {% each data.networks as network key network.key %}
                 <pl-table-row attr:data-hh-server-network={% network.key %}>
                     <pl-table-cell nowrap={% true %}><a href={% network.href %}>{{ network.name }}</a></pl-table-cell>

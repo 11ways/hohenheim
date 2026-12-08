@@ -51,6 +51,10 @@ import java.util.Map;
  * group_id) in place of M023's installation-wide shared_folders_group, as each machine's ledger hands its own numbers
  * out; every stored row already meets it, so no row changes. down() first refuses, before it writes anything, while
  * two servers hold one number (the old index could not be made), then puts the old index back.
+ * A server's local network and the names added to it (lane hh-n1, 2026-12-08): local_networks, one row per server
+ * with a lan_parent (CASCADE with its server; names off on every row it is made with), and network_names, a name added
+ * by hand to a local network (CASCADE with it) or later to a network of one's own (network_id, nullable, CASCADE),
+ * both new tables; down() drops both first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -131,10 +135,40 @@ public final class M025_SandboxesAndComputers extends HohenheimMigration {
             table.dropIndex("shared_folders_group");
             table.unique("shared_folders_server_group", List.of("server_id", "group_id"));
         });
+        // A server's local network and the names added to it (lane hh-n1, 2026-12-08).
+        builder.createTable("local_networks", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("names_on", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("resolvers", ColumnType.STRING, column -> column.nullable(true).maxLength(512));
+            table.addColumn("range_read", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("address_read", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("gateway_read", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("read_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("local_networks_server_id_unique", List.of("server_id"));
+        });
+        builder.createTable("network_names", table -> {
+            table.id();
+            table.addColumn("local_network_id", ColumnType.INTEGER, column -> column.nullable(true)
+                .references("local_networks", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("network_id", ColumnType.INTEGER,
+                column -> column.nullable(true).references("networks", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("name", ColumnType.STRING, column -> column.nullable(false).maxLength(253));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(false).maxLength(64));
+            table.addColumn("created_by", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.timestamps();
+            table.unique("network_names_local_network_name", List.of("local_network_id", "name"));
+            table.addIndex("network_names_network_id_index", List.of("network_id"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A server's local network and the names added to it (lane hh-n1, 2026-12-08).
+        builder.dropTable("network_names");
+        builder.dropTable("local_networks");
         // A folder's group number unique per server (lane hh-cc3, 2026-12-08): refused while two servers share one.
         builder.data("refuse while two servers' shared folders hold one group number", "1",
             M025_SandboxesAndComputers::refuseSharedGroupNumbers);

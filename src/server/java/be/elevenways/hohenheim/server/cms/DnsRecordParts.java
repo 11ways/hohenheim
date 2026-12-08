@@ -6,21 +6,27 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.network.InsideAnswerCell;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.dns.DnsNames;
+import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
+import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.CmsActionResult;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.resource.QuickCreateSpec;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
+import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceReads;
 import be.elevenways.zenit.cms.common.resource.ResourceList;
@@ -128,13 +134,16 @@ public final class DnsRecordParts {
         .build();
 
     private final TableSpec<Row> tableSpec = TableSpec.<Row>builder()
-        .column(ColumnSpec.fromField(DnsRecordModel.NAME).filterable().build())
+        .column(ColumnSpec.fromField(DnsRecordModel.NAME).filterable().subtext(INSIDE_ANSWER).build())
         .column(ColumnSpec.fromField(DnsRecordModel.TYPE).filterable().build())
         // An operator copies a record's value into a resolver check far more often
         // than they read it, so the cell carries the copy chip.
         .column(ColumnSpec.fromField(DnsRecordModel.VALUE).filterable().copyable().build())
         .column(ColumnSpec.fromField(DnsRecordModel.TTL).build())
         .column(ColumnSpec.fromField(DnsRecordModel.ENABLED).filterable().build())
+        // Board FO162 screen 3: one quiet line under a name that answers differently on a local network here.
+        .column(ColumnSpec.virtual(INSIDE_ANSWER, HohenheimMicrocopy.LOCAL_NETWORK.of("ln_inside_answer"))
+            .renderer(HohenheimTemplateIds.CELL_INSIDE_ANSWER).hidden().build())
         // AIDEV-NOTE: managed_by is a COLUMN rather than a badge because the zone's
         // Records tab renders this same spec: the tab used to show a bare "managed"
         // pill, which named neither the owner nor the reason. A column that says
@@ -244,6 +253,9 @@ public final class DnsRecordParts {
      * zone edit, which is exactly the lie this override exists to remove.
      */
     public @Nullable Object cellValue(@NonNull Row row, @NonNull ColumnSpec column) {
+        if (INSIDE_ANSWER.equals(column.name())) {
+            return CellMapper.Computed.orEmpty(insideAnswerOf(row));
+        }
         // The value cell prints the rdata the way a resolver does: MX priority and the SRV
         // priority/weight/port live in the type's sub-schema, so without them five MX rows
         // to one target render as five identical lines. Presentation only -- the stored
@@ -264,6 +276,31 @@ public final class DnsRecordParts {
         // quantity, so it must never pick up locale digit grouping ("3,600" is not a TTL).
         return HohenheimMicrocopy.DNS_RECORD.of("ttl_zone_default")
             .withArg("ttl", String.valueOf(DnsZoneModel.defaultTtlOf(zone)));
+    }
+
+    /** The hidden column naming where a record's name answers differently inside, drawn under its name. */
+    private static final String INSIDE_ANSWER = "inside_answer";
+
+    /** @return the quiet line of a record whose whole name answers differently on a local network here, else null */
+    private static @Nullable InsideAnswerCell insideAnswerOf(@NonNull Row record) {
+        Integer zoneId = record.get(DnsRecordModel.ZONE_ID);
+        String owner = record.get(DnsRecordModel.NAME);
+        if (zoneId == null || owner == null || LocalNetworkListener.answering().isEmpty()) {
+            return null;
+        }
+        for (DnsZoneSnapshot zone : DnsZoneStore.INSTANCE.zones()) {
+            if (zone.getZoneId() != zoneId) {
+                continue;
+            }
+            LocalNetworkListener.Inside inside = LocalNetworkListener.insideAnswerOf(
+                DnsNames.absolute(zone.getOriginString(), owner));
+            return inside == null ? null : new InsideAnswerCell(
+                HohenheimMicrocopy.LOCAL_NETWORK.of("ln_network_of").withArg("server", inside.server()),
+                CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.LOCAL_NETWORKS, inside.localNetworkId(),
+                    HohenheimSlugs.Tab.SUMMARY).toUrl(),
+                HohenheimMicrocopy.LOCAL_NETWORK.of("ln_inside_answers").withArg("address", inside.address()));
+        }
+        return null;
     }
 
     /** @return the zone a request is scoped to through its {@code ?zone_id=} prefill, or null (also without one) */

@@ -32,7 +32,7 @@ import java.util.Set;
  * delegated children, EDNS sizing with UDP truncation. Recursion, transfers
  * and out-of-zone names are refused.
  */
-public final class DnsResponder {
+public final class DnsResponder implements DnsView {
 
     /** EDNS payload we advertise and the ceiling we honor from clients (DNS flag day 2020). */
     static final int EDNS_PAYLOAD = 1232;
@@ -111,6 +111,7 @@ public final class DnsResponder {
      *
      * @return the answer, or null when the query must be dropped
      */
+    @Override
     public @Nullable Answer answer(@NonNull Message query) {
         Header header = query.getHeader();
         if (header.getFlag(Flags.QR)) {

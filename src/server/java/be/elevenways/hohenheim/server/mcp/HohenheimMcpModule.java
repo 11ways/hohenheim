@@ -106,7 +106,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
         NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
-        SandboxModel.MODEL_ID);
+        SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -289,6 +289,13 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(NetworkMemberModel.MODEL_ID, RecordSource.of(NetworkMemberModel.REF).project(
             NetworkMemberModel.LABEL, NetworkMemberModel.INSTANCE_ID, NetworkMemberModel.ADDRESS,
             NetworkMemberModel.TAKES_WAY_OUT, NetworkMemberModel.NETWORK_ID).search(NetworkMemberModel.LABEL));
+        // A server's local network (one per server with a lan_parent), and the names added to it (list kind=
+        // local_network_name of=LN1).
+        made.put(LocalNetworkModel.MODEL_ID, RecordSource.of(LocalNetworkModel.REF).project(
+            LocalNetworkModel.SERVER_ID, LocalNetworkModel.NAMES_ON, LocalNetworkModel.RESOLVERS,
+            LocalNetworkModel.RANGE, LocalNetworkModel.ADDRESS, LocalNetworkModel.GATEWAY));
+        made.put(NetworkNameModel.MODEL_ID, RecordSource.of(NetworkNameModel.REF).project(NetworkNameModel.NAME,
+            NetworkNameModel.ADDRESS, NetworkNameModel.LOCAL_NETWORK_ID).search(NetworkNameModel.NAME));
         // The shared folders, and the apps using each (list kind=shared_folder_app).
         made.put(SharedFolderModel.MODEL_ID, RecordSource.of(SharedFolderModel.REF).project(SharedFolderModel.NAME,
             SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID, SharedFolderModel.QUOTA_BYTES,

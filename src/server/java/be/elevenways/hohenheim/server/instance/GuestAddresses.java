@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.runtime.GuestAddressSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.protoblast.common.Blast;
@@ -11,7 +12,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * THE address of an app: the interfaces its guest holds and their addresses, as its server's daemon reports them right
@@ -62,6 +66,44 @@ public final class GuestAddresses {
                 unreadable.getMessage());
             return new Reading(List.of(), "network_unreachable");
         }
+    }
+
+    /**
+     * The addresses of the guests of several apps on one server, each read as {@link #of} reads one, the driver of a
+     * kind built once for them all, so a page listing them asks the database the same whatever their number.
+     *
+     * AIDEV-NOTE: a guest's handle is its id's controller-scoped handle ({@code InstanceSpec.forInstance}), as every
+     * guest kind names its workload, so no spec is resolved per app.
+     *
+     * @param serverName the name of the server every app runs on
+     * @return each app's reading by its id; never throws
+     */
+    public static @NonNull Map<Integer, Reading> ofAll(@NonNull String serverName, @NonNull List<Row> apps) {
+        Map<Integer, Reading> readings = new LinkedHashMap<>();
+        Map<String, Object> drivers = new HashMap<>();
+        for (Row app : apps) {
+            Integer id = app.get(InstanceModel.ID);
+            if (!InstanceModel.STATUS_RUNNING.equals(app.get(InstanceModel.STATUS))) {
+                readings.put(id, new Reading(List.of(), "network_not_running"));
+                continue;
+            }
+            InstanceKindHandler handler = InstanceKinds.handlerOf(app);
+            if (handler == null) {
+                readings.put(id, new Reading(List.of(), null));
+                continue;
+            }
+            try {
+                Object driver = drivers.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.KIND)),
+                    kind -> handler.runtimeFor(serverName));
+                readings.put(id, driver instanceof GuestAddressSupport support ? new Reading(support.guestAddresses(
+                    ControllerScope.handle(ControllerScope.KIND_INSTANCE, id), READ_TIMEOUT_MS), null)
+                    : new Reading(List.of(), null));
+            } catch (Exception unreadable) {
+                Blast.log("GUEST ADDRESSES: addresses of instance", id, "unreadable:", unreadable.getMessage());
+                readings.put(id, new Reading(List.of(), "network_unreachable"));
+            }
+        }
+        return readings;
     }
 
     /** @return how one interface is named: with the network it is on when the daemon names one */

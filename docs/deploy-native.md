@@ -125,6 +125,28 @@ reads empty. An import is judged against that store: twice the file (its measure
 there, 8 GB where the store's filesystem holds Hohenheim's own database, and a store on the filesystem of the
 import's pool counts the file against that pool too. An export is judged the same way against the backups store.
 
+### Names on the server's local network
+
+Every server with a `lan_parent` has a local network (`local_networks`, code LN): the first row of its Networks card.
+Its range, the server's own address on it and the default gateway are read from the server's kernel
+(`/proc/net/route` and `ip -4 -o addr show`): while names are off only when its page opens on a read older than an
+hour or the "Answer names here" dialog opens, so an idle network runs no command, writes nothing and logs nothing;
+while names are on every minute (`keep_local_networks`), the row written only when a fact changed. A failed read or
+bind is logged once when it starts failing and once when it recovers, retried with a backoff of up to an hour, and
+said on the page. "Answer names here" is off on every network until an operator switches it on, and a deploy
+switches nothing on; it is refused while a network of one's own is labelled `local`.
+Switched on (only for the machine Hohenheim itself runs on), Hohenheim answers on the network's server address,
+port `hohenheim.dns.port`, UDP and TCP, to senders inside the range alone; every other sender gets no answer at all.
+It answers the sites this server's proxy serves (exact and wildcard names; regex ones are not names) with the
+server's address, every app on the network as `<app>.local.<ending>` (also written into the private zone), and the
+names added by hand; every other name is asked at the name servers given, in order, cached, and never a name under
+the private ending or a zone transfer. A name server that is one of the server's own addresses is refused: asking
+it would loop; and a question from one of the network's own name servers is never passed on, so two servers naming
+each other cannot pass a name between them for ever. A name that does not exist is cached as long as its SOA allows,
+at most five minutes; at most 64 forwards wait on name servers at once, a question past that answers SERVFAIL. Point the machines at it in the router's DHCP; while Hohenheim restarts no name is answered for some
+seconds, so give them the router as their second name server. Until the host firewall exists the sender check is
+the only gate: nftables is not changed for it.
+
 ### Supported disk layouts
 
 In production the volume root is its own mounted btrfs (or ZFS) filesystem or subvolume; its parents (`<prefix>`,

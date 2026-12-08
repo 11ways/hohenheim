@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
@@ -246,8 +247,16 @@ public final class NetworkParts {
                     Microcopy.literal(""))));
         }
         String make = admin ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.NETWORKS, serverId).toUrl() : "";
+        // Its local network first (board FO162): the network the server itself is on, never made here.
+        Row lan = Models.get(LocalNetworkModel.class).findOfServer(serverId);
+        ServerNetworksView.Local local = lan == null ? null : new ServerNetworksView.Local(
+            CmsRoutes.subpage(panelSlug, HohenheimSlugs.LOCAL_NETWORKS, lan.get(LocalNetworkModel.ID),
+                HohenheimSlugs.Tab.SUMMARY).toUrl(), HohenheimMicrocopy.LOCAL_NETWORK.of("ln_singular"),
+            Objects.requireNonNullElse(OwnNetworks.spanOf(lan.get(LocalNetworkModel.RANGE)), Microcopy.literal("")),
+            Boolean.TRUE.equals(lan.get(LocalNetworkModel.NAMES_ON))
+                ? HohenheimMicrocopy.LOCAL_NETWORK.of("ln_answers_names") : Microcopy.literal(""));
         return new ServerNetworksView(rows, make, HohenheimMicrocopy.OWN_NETWORK.of("net_lead")
-            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME))));
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME))), local);
     }
 
     /** The addresses card of the make form: the block read in words, the field folded under "Change". */

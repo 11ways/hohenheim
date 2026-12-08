@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
+import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.PrivateNames;
@@ -127,6 +128,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         SharedFolders.install();
         // The one label under a real zone where the private names live; a changed one renames them all.
         PrivateNames.install();
+        // A server with a lan_parent keeps its local network; its switch, its name servers and its added names answer
+        // to one set of rules, and the names it answers follow every change.
+        LocalNetworks.install();
         // A site's upstream kind and its instance link agree, and a TLS passthrough site
         // carries no HTTP gate -- AFTER TenantWrites so a tenant writing one of those frozen
         // operator columns is refused as frozen, not by the shape rule.

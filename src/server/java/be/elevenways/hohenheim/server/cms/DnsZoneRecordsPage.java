@@ -274,7 +274,9 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
             vars.put("privateZone", true);
             vars.put("privateNames", PrivateNames.namesOf(records, Objects.requireNonNullElse(origin, ""),
                 networkId -> CmsRoutes.subpage(PANEL, HohenheimSlugs.NETWORKS, networkId, HohenheimSlugs.Tab.SUMMARY)
-                    .toUrl(), CmsRoutes.list(PANEL, HohenheimSlugs.VPN).toUrl()));
+                    .toUrl(), CmsRoutes.list(PANEL, HohenheimSlugs.VPN).toUrl(),
+                localNetworkId -> CmsRoutes.subpage(PANEL, HohenheimSlugs.LOCAL_NETWORKS, localNetworkId,
+                    HohenheimSlugs.Tab.SUMMARY).toUrl()));
         } else {
             // The Change link's verdict is asked only of a zone that carries the label.
             vars.put("livingHere", PrivateNames.viewOf(zone, zone.get(DnsZoneModel.PRIVATE_NAMES) != null

@@ -25,6 +25,7 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.session.SessionStore;
+import be.elevenways.zenit.server.http.HostPattern;
 import be.elevenways.zenit.server.http.TrustedProxies;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import io.undertow.server.HttpHandler;
@@ -43,10 +44,12 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,6 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.SSLContext;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -933,6 +937,52 @@ public class SiteDispatcher implements HttpHandler {
     public boolean hasTlsPassthroughRoutes() {
         RouteTable generation = routes;
         return tlsPassthroughRoutes.hasPassthroughRoutes(generation.tlsRoutes);
+    }
+
+    /**
+     * One name the proxy answers on a listener, with the site it serves.
+     *
+     * @param pattern the wildcard it is, null for an exact name
+     */
+    public record ServedName(@NonNull String hostname, @Nullable HostPattern pattern, int siteId,
+                             @NonNull String siteName) {
+    }
+
+    /**
+     * The names the proxy answers on a listener.
+     *
+     * @param patternsLeftOut whether a site matched by a regular expression answers there too, which no name says
+     */
+    public record ServedNames(@NonNull List<ServedName> names, boolean patternsLeftOut) {
+    }
+
+    /**
+     * THE names this proxy answers on one listener address now, read from the route table it serves: each exact and
+     * wildcard name of a site, exact names first; previews, routes without a site and a moved app's forward (it
+     * answers from another server now) are left out; a disabled site holds no route.
+     */
+    public @NonNull ServedNames servedNamesOn(@NonNull String listenerIp) {
+        RouteTable generation = this.routes;
+        List<ServedName> names = new ArrayList<>();
+        for (Map.Entry<String, List<RouteEntry>> bucket : new TreeMap<>(generation.exactRoutes).entrySet()) {
+            for (RouteEntry entry : bucket.getValue()) {
+                if (entry.siteId > 0 && entry.until == null && entry.acceptsListener(listenerIp)) {
+                    names.add(new ServedName(bucket.getKey(), null, entry.siteId, entry.siteName));
+                    break;
+                }
+            }
+        }
+        for (WildcardRoute route : generation.wildcardRoutes) {
+            if (route.entry().siteId > 0 && route.entry().until == null && route.entry().acceptsListener(listenerIp)) {
+                names.add(new ServedName(route.pattern().text(), route.pattern(), route.entry().siteId,
+                    route.entry().siteName));
+            }
+        }
+        boolean patterns = false;
+        for (RegexRoute route : generation.regexRoutes) {
+            patterns |= route.entry().siteId > 0 && route.entry().acceptsListener(listenerIp);
+        }
+        return new ServedNames(List.copyOf(names), patterns);
     }
 
     /**

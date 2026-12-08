@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.quota.QuotaReconciler;
@@ -177,6 +178,10 @@ public class ServerMain {
             // or the zone store is served: a server keeping guests without the DNS role, and a DNS-only one.
             HostStep.onAny(List.of(HohenheimRoles.Role.INSTANCES, HohenheimRoles.Role.DNS), "inside names",
                 "inside name listener not started, no networks are kept here", ServerMain::startInsideNames),
+            // The names answered on this machine's local networks where an operator switched them on; nothing at all
+            // while none is (the keep every minute follows from then on).
+            HostStep.on(HohenheimRoles.Role.INSTANCES, "local network names",
+                "local network names not answered, no guests are kept here", LocalNetworkListener::follow),
             // SFTP to app files, when the operator turned it on: the Files tab's third lane, on
             // every node that serves the Files tab. A failure to bind is kept for the dashboard's
             // attention band, never a refused boot.
@@ -211,6 +216,7 @@ public class ServerMain {
                     insideDnsServer.stop();
                 }
                 VpnDnsListener.stop();
+                LocalNetworkListener.stop();
             }),
             // What the stopped listeners counted is written before the files' process ends.
             HostStep.always("traffic totals", HohenheimTraffic::stop),

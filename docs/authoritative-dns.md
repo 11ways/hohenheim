@@ -218,3 +218,17 @@ delegation check reports a served apex set that disagrees with them as
 `apex_undeclared`. Seeded once, never re-asserted: the apex NS rows stay ordinary
 records an operator may edit. The migration procedure that relies on it is
 `docs/dns-migration.md`.
+
+## Names on a local network
+
+A server's local network (`deploy-native.md`, "Names on the server's local network") can have Hohenheim answer
+names to the machines of that network alone. One `DnsServer` decides per SENDER which view answers it
+(`DnsAudience`): where the public listener holds every address on the same port, the local network rides its
+socket; elsewhere a listener of its own binds the network's address. A sender outside every range is answered by
+the public responder where it shares the public socket, and gets nothing where the listener is the network's own.
+The names are ONE read (`LocalNetworkNames`), shared by the page and the listener: the proxy's served names answered
+with the server's address, the network's apps as `<app>.local.<ending>` (written into the private zone with
+`generated_by=local_network`, whose "Belongs to" links to the network), and the names added by hand
+(`network_names`). Every other name is forwarded to the name servers given (`DnsForwarder`: dnsjava's
+`ExtendedResolver`, a bounded `Cache`, a timeout per name server, SERVFAIL when none answers). A public record whose
+name answers differently on a local network says so in one line on its zone's Records tab.

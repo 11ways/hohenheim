@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.cms.DnsOperations;
 import be.elevenways.hohenheim.server.cms.DnsPeerParts;
 import be.elevenways.hohenheim.server.cms.GameDomainResource;
 import be.elevenways.hohenheim.server.cms.InstanceQuotaParts;
+import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
 import be.elevenways.hohenheim.server.cms.NetworkMemberParts;
 import be.elevenways.hohenheim.server.cms.NetworkParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
@@ -57,6 +58,7 @@ final class HohenheimSetupTools {
     private static final String PROXY_APP = "proxy_app";
     private static final String NEGOTIATE_KEY = "negotiate_key";
     private static final String NETWORK = "network";
+    private static final String LOCAL_NETWORK = "local_network";
 
     private HohenheimSetupTools() {
     }
@@ -107,6 +109,18 @@ final class HohenheimSetupTools {
                 HohenheimTools.words("mcp_tool_network_app_set"), HohenheimTools.writes())
             .subject(NETWORK, HohenheimTools.words("mcp_code_network_app_set"))
             .route(NetworkMemberParts.WRITES.set(), HohenheimMcpAnswers::changed)
+            .build();
+        // A server's local network: changed by its code (its switch and where other names are asked), never made.
+        McpHostTool localNetworkSet = McpCodeTool.builder("local_network_set",
+                HohenheimTools.words("mcp_tool_local_network_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_local_network_set"))
+            .route(LocalNetworkParts.WRITES.change(), HohenheimMcpAnswers::changed)
+            .build();
+        // A name added to a local network is named by the network's code and the name as typed.
+        McpHostTool localNetworkNameSet = McpCodeTool.builder("local_network_name_set",
+                HohenheimTools.words("mcp_tool_local_network_name_set"), HohenheimTools.writes())
+            .subject(LOCAL_NETWORK, HohenheimTools.words("mcp_code_local_network_name_set"))
+            .route(LocalNetworkParts.NAME_WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
         // A shared folder: made on its server, changed by its code; deleted by the delete tool, refused while used.
         McpHostTool sharedFolderSet = McpCodeTool.builder("shared_folder_set",
@@ -181,8 +195,8 @@ final class HohenheimSetupTools {
             .route(WatchedThingParts.CHANGE, HohenheimMcpAnswers::changed)
             .build();
         return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,
-            networkSet, networkAppSet, sharedFolderSet, sharedFolderAppSet, buildHookSet, quotaSet, certificateSet,
-            certificateSign, zoneImport, peerSet, watchSet);
+            networkSet, networkAppSet, localNetworkSet, localNetworkNameSet, sharedFolderSet, sharedFolderAppSet,
+            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet, watchSet);
     }
 
     /** A hook made or given a new URL, by its code: the URL waits for the caller's account on its app's tab. */

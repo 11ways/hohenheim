@@ -13,11 +13,24 @@ import java.util.List;
  *
  * @param make  the make form under this server, empty for a reader offered none
  * @param after the line under the list: what an app on none of them is
+ * @param local the server's local network, drawn as the first row (board FO162); null for a server without one
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
-public record ServerNetworksView(@NonNull List<Network> networks, @NonNull String make, @NonNull Microcopy after) {
+public record ServerNetworksView(@NonNull List<Network> networks, @NonNull String make, @NonNull Microcopy after,
+                                 @Nullable Local local) {
+
+    /**
+     * The server's local network: its page and its range, and whether Hohenheim answers names on it.
+     *
+     * @param addresses its range, "10.47.0.1 to 10.47.255.254"; empty while unread
+     * @param names     "Answers names" while names are on, empty otherwise
+     */
+    @HawkeyeClass
+    public record Local(@NonNull String href, @NonNull Microcopy label, @NonNull Microcopy addresses,
+                        @NonNull Microcopy names) {
+    }
 
     /**
      * One network.

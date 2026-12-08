@@ -59,6 +59,9 @@ public final class GeneratedDnsRecords {
     /** {@code generated_by} token for the names of the VPN's devices, attributed to the VPN connection. */
     public static final String SOURCE_VPN_DEVICE = "vpn_device";
 
+    /** {@code generated_by} token for the names of the apps on a server's local network, attributed to it. */
+    public static final String SOURCE_LOCAL_NETWORK = "local_network";
+
     private static volatile boolean installed;
 
     private GeneratedDnsRecords() {

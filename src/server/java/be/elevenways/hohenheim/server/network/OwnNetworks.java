@@ -792,6 +792,12 @@ public final class OwnNetworks {
             throw Violations.ofField(NetworkModel.NAME.getName(), name,
                 HohenheimMicrocopy.VIOLATIONS.of("network_named_like_device").withArg("name", label));
         }
+        // The local networks' apps are named under this label (LocalNetworkNames): no network may take it. One that
+        // held it before the rule keeps it and stays writable; switching names on beside it is refused instead.
+        if (PrivateNames.LOCAL.equals(label) && (stored == null || !label.equals(stored.get(NetworkModel.LABEL)))) {
+            throw Violations.ofField(NetworkModel.NAME.getName(), name,
+                HohenheimMicrocopy.VIOLATIONS.of("network_named_local").withArg("name", label));
+        }
         row.set(NetworkModel.NAME, name.trim());
         if (stored != null && !label.equals(stored.get(NetworkModel.LABEL))) {
             context.setAttribute(RELABELLED, true);

@@ -80,6 +80,8 @@ public final class DnsServer {
         return limit != null ? limit : 0;
     });
     private volatile @Nullable SecondaryZoneService secondaryService;
+    /** Who may ask and which view answers each: everyone from this server's responder until sides are given. */
+    private volatile DnsAudience audience;
 
     public DnsServer() {
         this(new DnsResponder(DnsZoneStore.INSTANCE), new AxfrResponder(DnsZoneStore.INSTANCE));
@@ -91,12 +93,42 @@ public final class DnsServer {
      * @param axfrResponder null to refuse every transfer
      */
     public DnsServer(@NonNull DnsResponder responder, @Nullable AxfrResponder axfrResponder) {
+        this(responder, axfrResponder, DnsAudience.everyone(responder));
+    }
+
+    /**
+     * @param responder answers what no view can (an unparseable datagram's FORMERR) and sizes every answer
+     * @param audience  who may ask, and which view answers each
+     */
+    private DnsServer(@NonNull DnsResponder responder, @Nullable AxfrResponder axfrResponder,
+                      @NonNull DnsAudience audience) {
         this.responder = responder;
         this.axfrResponder = axfrResponder;
+        this.audience = audience;
+    }
+
+    /**
+     * @return a listener answering these sides alone, nobody else and no zone transfer, not started: a network's own
+     *         listener where no wildcard listener holds its port
+     */
+    public static @NonNull DnsServer answering(@NonNull List<DnsAudience.Side> sides) {
+        return new DnsServer(new DnsResponder(qname -> null), null, new DnsAudience(sides, null));
+    }
+
+    /** Answers these senders from their own views from now on, everyone else as before; an empty list takes none. */
+    public void answerSides(@NonNull List<DnsAudience.Side> sides) {
+        this.audience = this.audience.withSides(sides);
+    }
+
+    /** @return whether it listens on every address of its family, where no other listener can bind its port */
+    public boolean holdsEveryAddress() {
+        DatagramSocket socket = this.udpSocket;
+        return this.running && socket != null && socket.getLocalAddress().isAnyLocalAddress();
     }
 
     private volatile boolean running;
     private volatile @Nullable Microcopy startupFailure;
+    private volatile @Nullable String startupDetail;
     private @Nullable DatagramSocket udpSocket;
     private @Nullable ServerSocket tcpSocket;
     /* One runner per transport and start: its loop, then a virtual thread per query or connection. */
@@ -133,14 +165,41 @@ public final class DnsServer {
     public boolean startAt(@NonNull String which, @NonNull String bindAddress, int port,
                            @Nullable SettingDefinition<String> addressSetting,
                            @NonNull SettingDefinition<Integer> portSetting) {
+        Microcopy refused = this.bindAt(bindAddress, port, addressSetting, portSetting);
+        if (refused != null) {
+            Blast.log("DNS:", which, "failed to bind on", bindAddress + ":" + port, "-", this.startupDetail);
+        }
+        return refused == null;
+    }
+
+    /**
+     * {@link #startAt} without its log line, for a caller that logs once per change of state itself.
+     *
+     * @return why it does not listen, null when it does
+     */
+    public @Nullable Microcopy startQuietlyAt(@NonNull String bindAddress, int port,
+                                              @NonNull SettingDefinition<Integer> portSetting) {
+        return this.bindAt(bindAddress, port, null, portSetting);
+    }
+
+    /** @return the failure's own text of the last refused start, for the log; null after a start */
+    public @Nullable String getStartupDetail() {
+        return this.startupDetail;
+    }
+
+    private @Nullable Microcopy bindAt(@NonNull String bindAddress, int port,
+                                       @Nullable SettingDefinition<String> addressSetting,
+                                       @NonNull SettingDefinition<Integer> portSetting) {
         try {
             this.start(bindAddress, port);
-            return true;
+            this.startupDetail = null;
+            return null;
         } catch (IOException | RuntimeException failed) {
-            this.startupFailure = ListenerBindFailures.explainAt(failed, bindAddress, port, addressSetting,
+            Microcopy refused = ListenerBindFailures.explainAt(failed, bindAddress, port, addressSetting,
                 portSetting);
-            Blast.log("DNS:", which, "failed to bind on", bindAddress + ":" + port, "-", failed.getMessage());
-            return false;
+            this.startupFailure = refused;
+            this.startupDetail = failed.getMessage();
+            return refused;
         }
     }
 
@@ -303,6 +362,11 @@ public final class DnsServer {
             byte[] wire = new byte[packet.getLength()];
             System.arraycopy(packet.getData(), packet.getOffset(), wire, 0, packet.getLength());
             InetSocketAddress client = (InetSocketAddress) packet.getSocketAddress();
+            // Who may ask is decided before anything is read: a sender no view takes gets nothing at all.
+            DnsView view = this.audience.viewFor(client.getAddress());
+            if (view == null) {
+                continue;
+            }
             // Started as the question arrived, so the answer's time includes its wait for a thread.
             Now.Stopwatch started = Now.stopwatch();
 
@@ -334,7 +398,7 @@ public final class DnsServer {
                     // SLIP verdict answers truncated so real clients retry over TCP.
                     // The verdict keys on the COMPUTED response so an NXDOMAIN flood
                     // with random subdomains shares one per-zone bucket.
-                    DnsResponder.Answer computed = this.responder.answer(parsed);
+                    DnsResponder.Answer computed = view.answer(parsed);
                     if (computed == null) {
                         return;
                     }
@@ -389,7 +453,8 @@ public final class DnsServer {
             }
 
             InetAddress peer = socket.getInetAddress();
-            if (!this.acquireTcpSlot(peer)) {
+            DnsView view = this.audience.viewFor(peer);
+            if (view == null || !this.acquireTcpSlot(peer)) {
                 Closeables.closeQuietly(socket);
                 continue;
             }
@@ -400,7 +465,7 @@ public final class DnsServer {
             try {
                 runner.startThread(() -> {
                     try {
-                        this.handleTcpConnection(socket);
+                        this.handleTcpConnection(socket, view);
                     }
                     finally {
                         deadline.cancel();
@@ -464,7 +529,7 @@ public final class DnsServer {
             ? question.getName().toString(true).toLowerCase(Locale.ROOT) : "-");
     }
 
-    private void handleTcpConnection(@NonNull Socket socket) {
+    private void handleTcpConnection(@NonNull Socket socket, @NonNull DnsView view) {
         try {
             socket.setSoTimeout(TCP_IDLE_TIMEOUT_MS);
             DataInputStream in = new DataInputStream(socket.getInputStream());
@@ -503,7 +568,9 @@ public final class DnsServer {
                     }
                 }
 
-                byte[] reply = this.responder.respondToWire(wire, true);
+                DnsResponder.Answer answered = parsed == null ? null : view.answer(parsed);
+                byte[] reply = parsed == null ? this.responder.respondToWire(wire, true)
+                    : answered == null ? null : this.responder.wireFor(parsed, answered.response(), true);
                 if (reply == null) {
                     return;
                 }
