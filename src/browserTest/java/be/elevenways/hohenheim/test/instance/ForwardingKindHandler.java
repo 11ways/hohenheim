@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.SnapshotPause;
 import be.elevenways.hohenheim.server.instance.HostPreparation;
 import be.elevenways.hohenheim.server.instance.ImportedSettings;
+import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
@@ -116,6 +117,18 @@ public abstract class ForwardingKindHandler implements InstanceKindHandler {
     @Override public boolean usesRuntimeImage() { return this.real.usesRuntimeImage(); }
     @Override public boolean requiresRuntimeImage() { return this.real.requiresRuntimeImage(); }
     @Override public boolean supportsSiteUpstream() { return this.real.supportsSiteUpstream(); }
+    @Override public boolean rootIsPoolFolder() { return this.real.rootIsPoolFolder(); }
+    @Override public @NonNull Egress egress() { return this.real.egress(); }
+
+    @Override
+    public boolean keepsMountsReadOnly(@NonNull Map<String, Object> settings) {
+        return this.real.keepsMountsReadOnly(settings);
+    }
+
+    @Override
+    public boolean writesAsServerNumbers(@NonNull Map<String, Object> settings) {
+        return this.real.writesAsServerNumbers(settings);
+    }
 
     @Override
     public @NonNull PutOnlineReach reachOf(@NonNull Map<String, Object> settings) {

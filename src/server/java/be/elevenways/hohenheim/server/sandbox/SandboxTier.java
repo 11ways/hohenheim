@@ -99,6 +99,9 @@ public interface SandboxTier {
     /** @return where a relative file path and a command start, inside the sandbox */
     @NonNull String workPath();
 
-    /** Adds the members only this tier answers to a sandbox as the app reads it. */
+    /** Adds the members only this tier answers to a sandbox as the app reads it, its folders among them. */
     void describe(@NonNull Row sandbox, @NonNull Map<String, Object> body);
+
+    /** @return whether a sandbox of this tier mounts the app's own folders ({@code folders} on its make and change) */
+    boolean takesFolders();
 }

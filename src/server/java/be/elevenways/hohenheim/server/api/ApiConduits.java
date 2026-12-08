@@ -169,7 +169,8 @@ public final class ApiConduits {
                      SANDBOX_FILE_MISSING, SANDBOX_FILE_TOO_LARGE, SANDBOX_GONE, SANDBOX_UNAVAILABLE,
                      SANDBOX_IN_FLIGHT, SANDBOX_KEY_REFUSED, SANDBOX_TIER_NOT_ALLOWED, SANDBOX_NETWORK_NOT_ALLOWED,
                      SANDBOX_DISK_BUDGET_REACHED, SANDBOX_NO_INCUS_HERE, SANDBOX_TIER_KEEPS_NOTHING,
-                     SANDBOX_STOPPED -> throw refusal;
+                     SANDBOX_STOPPED, SANDBOX_FOLDER_BUDGET_REACHED, SANDBOX_FOLDER_IN_USE, SANDBOX_FOLDER_NOT_FOUND,
+                     SANDBOX_FOLDER_QUOTA_UNENFORCED -> throw refusal;
             };
         }
         if (reason instanceof ZenitRefusalReason zenit) {

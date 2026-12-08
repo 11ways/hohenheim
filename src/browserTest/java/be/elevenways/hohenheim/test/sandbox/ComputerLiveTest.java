@@ -5,18 +5,23 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SandboxModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.sandbox.Computers;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
@@ -70,8 +75,14 @@ class ComputerLiveTest {
     private static final String INCUS_HOST = "cc2-live-computers-incus";
     private static final String DOCKER_HOST = "cc2-live-computers-docker";
     private static final String PREFIX = "cc2-";
+    /** What the folders journey (lane hh-cc3) names: its folder on the live host. */
+    private static final String FOLDER_PREFIX = "cc3-";
+    private static final String FOLDER = FOLDER_PREFIX + "shared";
     private static final String IMAGE = "debian/13";
     private static final Duration LONG_CALL = Duration.ofSeconds(300);
+    /** The live host's helper-confined volume root, where its shared folders live. */
+    private static final String VOLUME_ROOT = System.getProperty("hohenheim.live.volume.root",
+        "/opt/hohenheim/data/volumes");
 
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
@@ -100,6 +111,7 @@ class ComputerLiveTest {
         if (datasource != null && appId != null) {
             Db.run(datasource, () -> {
                 System.out.println("=== cleanup: computers removed -> " + Computers.removeAllOf(appId));
+                System.out.println("=== cleanup: folders removed -> " + SandboxFolders.removeAllOf(appId));
                 System.out.println("=== cleanup: key withdrawn -> " + ExecutionIdentity.supplyAsSystem(
                     HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.withdrawFrom(appId)));
                 HardDeletes.byId(Models.get(InstanceModel.class), appId);
@@ -287,15 +299,143 @@ class ComputerLiveTest {
         assertThat(left).as("step 12: THE ASSERTION, nothing cc2- or of this controller left").isEmpty();
     }
 
+    /**
+     * Journey: one folder of the app, with a size limit, mounted by its computers at once on the real Incus: two write
+     * it and see each other's writes, the size limit holds, a third mounts it read only, a change of a running one's
+     * folders takes at its restart, the folder cannot be removed while a computer has it and goes once they are gone.
+     */
+    @Test
+    void anAppsOwnFolderIsSharedByItsComputers() throws Exception {
+        assertThat(key).as("the app's key, handed at its grant").isNotBlank();
+        allowFolders();
+        // 0. The Incus server's volume root is the one its helper confines folders to (the live host's own install's,
+        //    btrfs on daystrom; this run's folder is cc3- named inside it), read afresh as an operator's Check again
+        //    does: a folder's size limit is kept only on btrfs, ZFS or XFS with project quotas.
+        String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, VOLUME_ROOT);
+        try {
+            VolumeBackends.Detection detection = Db.supply(datasource, () -> VolumeBackends.runAndStore(INCUS_HOST));
+            System.out.println("=== folders step 0: " + detection.detail());
+            assertThat(detection.backend()).as("folders step 0: the volume root keeps a size limit")
+                .isEqualTo(HostFixtures.btrfs());
+            sharedFolderJourney();
+        } finally {
+            Db.run(datasource, () -> System.out.println("=== folders cleanup: computers -> "
+                + Computers.removeAllOf(appId) + ", folders -> " + SandboxFolders.removeAllOf(appId)));
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
+        }
+    }
+
+    private void sharedFolderJourney() throws Exception {
+        // 1. A folder of 16 MB on the Incus of the app's own machine.
+        HttpResponse<String> made = call("POST", "/api/v1/sandbox-folders", "{\"name\": \"" + FOLDER
+            + "\", \"quota_mb\": 16}", LONG_CALL);
+        System.out.println("=== folders step 1: " + made.statusCode() + " " + made.body());
+        assertThat(made.statusCode()).as("folders step 1: made (%s)", made.body()).isEqualTo(201);
+        String folder = String.valueOf(json(made).get("id"));
+        String hostPath = Db.supply(datasource, () -> SharedFolders.hostPathOf(Models.get(SharedFolderModel.class)
+            .findNamed(Models.get(HostModel.class).findByName(INCUS_HOST).get(HostModel.ID), FOLDER)));
+        System.out.println("=== folders step 1: on the host " + remote.hostCommand("ls", "-ldn", hostPath));
+
+        // 2. Two computers that read and write it, made with it.
+        String writes = "[{\"folder\": \"" + folder + "\", \"path\": \"/srv/shared\", \"writes\": true}]";
+        int a = ((Number) make(256, 1, writes).get("id")).intValue();
+        int b = ((Number) make(256, 1, writes).get("id")).intValue();
+        System.out.println("=== folders step 2: A's config\n" + remote.hostCommand("incus", "config", "show",
+            handleOf(a)));
+
+        // 3. A writes, B reads and appends, A sees the append.
+        // AIDEV-NOTE: red on daystrom 2026-12-08: the exec lane runs root without the folder's group (Incus gives an
+        // exec no supplementary groups) and the folder lets only its group write, so A's write is denied here. The
+        // mechanism that puts a computer's commands in its writable folders' groups is an open decision.
+        assertThat(shell(a, "echo a > /srv/shared/from-a", 60)).as("folders step 3: A writes")
+            .containsEntry("exit_code", 0);
+        assertThat(shell(b, "cat /srv/shared/from-a && echo b >> /srv/shared/from-a", 60))
+            .as("folders step 3: B reads it and appends").containsEntry("exit_code", 0).containsEntry("stdout", "a\n");
+        assertThat(shell(a, "cat /srv/shared/from-a", 60)).as("folders step 3: THE ASSERTION, A sees the append")
+            .containsEntry("stdout", "a\nb\n");
+
+        // 4. What B made is nobody's in A, as their numbers are apart, and still A's group's to write.
+        shell(b, "echo b > /srv/shared/from-b", 60);
+        Map<String, Object> seen = shell(a, "stat -c '%u %g %A' /srv/shared/from-b; echo a >> /srv/shared/from-b "
+            + "&& cat /srv/shared/from-b", 60);
+        System.out.println("=== folders step 4: in A " + seen + "; on the host "
+            + remote.hostCommand("ls", "-ln", hostPath) + remote.hostCommand("getfacl", "-n", hostPath + "/from-b"));
+        assertThat(seen.get("stdout").toString()).as("folders step 4: B's file is nobody's in A")
+            .startsWith("65534 ");
+        assertThat(seen).as("folders step 4: THE ASSERTION, and A writes it through the folder's group")
+            .containsEntry("exit_code", 0);
+
+        // 5. A write past the size limit fails inside the computer.
+        Map<String, Object> past = shell(a, "dd if=/dev/zero of=/srv/shared/big bs=1M count=32 2>&1; echo end $?; "
+            + "rm -f /srv/shared/big", 120);
+        System.out.println("=== folders step 5: " + past);
+        assertThat(past.get("stdout").toString()).as("folders step 5: THE ASSERTION, refused past 16 MB")
+            .containsIgnoringCase("quota").doesNotContain("end 0");
+
+        // 6. A third computer mounts it read only: it reads and cannot write.
+        int c = ((Number) make(256, 1, "[{\"folder\": \"" + folder + "\", \"path\": \"/srv/shared\"}]").get("id"))
+            .intValue();
+        Map<String, Object> reader = shell(c, "cat /srv/shared/from-a; touch /srv/shared/from-c 2>&1; echo end $?",
+            60);
+        System.out.println("=== folders step 6: " + reader);
+        assertThat(reader.get("stdout").toString()).as("folders step 6: THE ASSERTION, read, never written")
+            .startsWith("a\nb\n").containsIgnoringCase("read-only").doesNotContain("end 0");
+
+        // 7. A running computer's folders change at its next start, and the answer says so.
+        HttpResponse<String> changed = call("PUT", "/api/v1/sandboxes/" + a + "/folders", "{\"folders\": [{\"folder\": \""
+            + folder + "\", \"path\": \"/mnt/shared\", \"writes\": true}]}", LONG_CALL);
+        assertThat(json(changed)).as("folders step 7: changed (%s)", changed.body())
+            .containsEntry("folders_effective", "next_start");
+        post(a, "/stop");
+        post(a, "/start");
+        assertThat(shell(a, "cat /mnt/shared/from-a; test -e /srv/shared/from-a || echo moved", 60))
+            .as("folders step 7: THE ASSERTION, mounted at its new path after the restart")
+            .containsEntry("stdout", "a\nb\nmoved\n");
+
+        // 8. Not removed while a computer has it; once they are gone it goes, its directory with it.
+        HttpResponse<String> busy = call("DELETE", "/api/v1/sandbox-folders/" + folder, null, LONG_CALL);
+        assertThat(List.of(busy.statusCode(), String.valueOf(ApiSupport.codeOf(busy.body()))))
+            .as("folders step 8: refused while attached (%s)", busy.body())
+            .isEqualTo(List.of(409, "sandbox_folder_in_use"));
+        for (int sandbox : List.of(a, b, c)) {
+            assertThat(call("DELETE", "/api/v1/sandboxes/" + sandbox, null, LONG_CALL).body())
+                .as("folders step 8: computer removed").contains("\"destroyed\"");
+        }
+        HttpResponse<String> gone = call("DELETE", "/api/v1/sandbox-folders/" + folder, null, LONG_CALL);
+        assertThat(gone.statusCode()).as("folders step 8: removed (%s)", gone.body()).isEqualTo(200);
+        assertThat(remote.hostCommand("sh", "-c", "'test -e " + hostPath + " && echo kept || echo gone'").strip())
+            .as("folders step 8: its directory with it").isEqualTo("gone");
+
+        // 9. Nothing of this class or this controller is left on the daemon.
+        String left = leftOnHost();
+        System.out.println("=== folders step 9: left -> [" + left + "]");
+        assertThat(left).as("folders step 9: THE ASSERTION, nothing left").isEmpty();
+    }
+
     /** @return the instances and volumes of this class or this controller the live host's Incus still holds */
     private static String leftOnHost() {
         try {
             String scope = Db.supply(datasource, () -> ControllerScope.scoped(""));
             return remote.hostCommand("sh", "-c", "'(incus list -f csv -c n; incus storage volume list default "
-                + "-f csv -c n) | grep -e " + PREFIX + " -e " + scope + " || true'").strip();
+                + "-f csv -c n) | grep -e " + PREFIX + " -e " + FOLDER_PREFIX + " -e " + scope + " || true'").strip();
         } catch (IOException | RuntimeException unread) {
             return "unread: " + unread.getMessage();
         }
+    }
+
+    /** Allows the app three computers of 256 MB together running and 64 MB of its own folders, as an operator does. */
+    private static void allowFolders() {
+        Db.run(datasource, () -> {
+            Row row = Models.get(InstanceModel.class).findById(appId);
+            Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+            settings.put(ApplicationKind.COMPUTERS_ALLOWED.getName(), 3);
+            settings.put(ApplicationKind.COMPUTER_MEMORY_ALLOWED_MB.getName(), 1024);
+            settings.put(ApplicationKind.FOLDER_ALLOWED_MB.getName(), 64);
+            settings.put(ApplicationKind.FOLDER_LARGEST_MB.getName(), 64);
+            row.set(InstanceModel.SETTINGS, settings);
+            Models.get(InstanceModel.class).save(row);
+        });
     }
 
     /** @return the guest's state as the live host's Incus says it */
@@ -392,8 +532,13 @@ class ComputerLiveTest {
     }
 
     private static Map<String, Object> make(int memoryMb, int diskGb) throws Exception {
+        return make(memoryMb, diskGb, "[]");
+    }
+
+    private static Map<String, Object> make(int memoryMb, int diskGb, String folders) throws Exception {
         HttpResponse<String> answer = call("POST", "/api/v1/sandboxes", "{\"tier\": \"computer\", \"image\": \""
-            + IMAGE + "\", \"memory_mb\": " + memoryMb + ", \"disk_gb\": " + diskGb + "}", LONG_CALL);
+            + IMAGE + "\", \"memory_mb\": " + memoryMb + ", \"disk_gb\": " + diskGb + ", \"folders\": " + folders
+            + "}", LONG_CALL);
         assertThat(answer.statusCode()).as("made (%s)", answer.body()).isEqualTo(201);
         return json(answer);
     }

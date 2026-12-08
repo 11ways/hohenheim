@@ -1811,19 +1811,47 @@ public class HohenheimEndpoints {
         HttpMethod.POST, true, "start");
     public static final Endpoint<Object> API_V1_SANDBOX_STOP = sandboxRoute("api_v1_sandbox_stop", HttpMethod.POST,
         true, "stop");
+    public static final Endpoint<Object> API_V1_SANDBOX_FOLDERS = sandboxRoute("api_v1_sandbox_folders",
+        HttpMethod.PUT, true, "folders");
+
+    /** An app's own folder, by its code ({@code SF12}). */
+    public static final ParameterDefinition<String> SANDBOX_FOLDER_ID = ParameterDefinition.builder(String.class)
+        .name("folderId")
+        .stringResolver(code -> code)
+        .build();
+
+    public static final Endpoint<Object> API_V1_SANDBOX_FOLDER_LIST = sandboxRoute("api_v1_sandbox_folder_list",
+        HttpMethod.GET, "sandbox-folders", null, null);
+    public static final Endpoint<Object> API_V1_SANDBOX_FOLDER_CREATE = sandboxRoute(
+        "api_v1_sandbox_folder_create", HttpMethod.POST, "sandbox-folders", null, null);
+    public static final Endpoint<Object> API_V1_SANDBOX_FOLDER_DESTROY = sandboxRoute(
+        "api_v1_sandbox_folder_destroy", HttpMethod.DELETE, "sandbox-folders", SANDBOX_FOLDER_ID, null);
 
     /**
-     * THE declaration of a sandbox route: {@code /api/v1/sandboxes}, then the sandbox's id and a verb.
+     * A sandbox route: {@code /api/v1/sandboxes}, then the sandbox's id and a verb.
      *
      * @param one  whether the path names one sandbox
      * @param verb the segment after the sandbox's id, null for none
      */
     private static @NonNull Endpoint<Object> sandboxRoute(@NonNull String id, @NonNull HttpMethod method, boolean one,
                                                           @Nullable String verb) {
+        return sandboxRoute(id, method, "sandboxes", one ? SANDBOX_ID : null, verb);
+    }
+
+    /**
+     * THE declaration of a route of the sandbox door: {@code /api/v1/<collection>}, then the parameter naming one of
+     * its members and a verb.
+     *
+     * @param one  the parameter naming one member, null for the whole collection
+     * @param verb the segment after the member, null for none
+     */
+    private static @NonNull Endpoint<Object> sandboxRoute(@NonNull String id, @NonNull HttpMethod method,
+                                                          @NonNull String collection,
+                                                          @Nullable ParameterDefinition<?> one, @Nullable String verb) {
         EndpointRoute.Builder path = EndpointRoute.builder().setMethod(method)
-            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter().addStatic("sandboxes");
-        if (one) {
-            path.addDelimiter().addParameter(SANDBOX_ID);
+            .addStatic("api").addDelimiter().addStatic("v1").addDelimiter().addStatic(collection);
+        if (one != null) {
+            path.addDelimiter().addParameter(one);
         }
         if (verb != null) {
             path.addDelimiter().addStatic(verb);

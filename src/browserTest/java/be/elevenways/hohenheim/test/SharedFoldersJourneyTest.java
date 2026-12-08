@@ -449,6 +449,44 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(Models.get(SharedFolderUseModel.class).findPair(labId, privilegedId))
                 .as("step 3b: at once, as it does not run").isNull();
 
+            times.step("3b2");
+            // 3b2. A folder an app owns, as an operator meets it: its read names its owner; it is given to no other
+            //      app, the operator's own write included; one rule of where a folder is mounted refuses a directory
+            //      of the guest's own system and a folder at or inside another's path; the operator removes it.
+            McpHttpSession.Answer ownedMade = admin.call("shared_folder_set", Map.of("server",
+                McpCalls.code(HostModel.MODEL_ID, incusId, operator), "name", "owned-" + tag));
+            assertThat(ownedMade.error()).as("step 3b2: " + ownedMade.text()).isFalse();
+            int ownedId = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId, "owned-" + tag))
+                .get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(ownedId));
+            // As the sandbox side leaves it (SandboxFolders, its own purpose): owned by the media app.
+            Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(ownedId))
+                .assign(SharedFolderModel.OWNER_APP_ID, media).updateAll();
+            String ownedCode = McpCalls.code(SharedFolderModel.MODEL_ID, ownedId, operator);
+            assertThat(admin.call("read", Map.of("codes", List.of(ownedCode))).text())
+                .as("step 3b2: its read names its owner").contains(mediaCode);
+            assertRefused(admin.call("shared_folder_app_set", Map.of("app", privilegedCode, "folder", ownedCode,
+                "container_path", "/owned", "writes", true)), "step 3b2: given to another app",
+                "only that app's computers use it");
+            assertRefused(admin.call("shared_folder_app_set", Map.of("app", privilegedCode, "folder", labCode,
+                "container_path", "/etc", "writes", true)), "step 3b2: a directory of its system",
+                "is part of the system");
+            assertThat(admin.call("shared_folder_app_set", Map.of("app", privilegedCode, "folder", labCode,
+                "container_path", "/srv/lab", "writes", true)).error()).as("step 3b2: given at /srv/lab").isFalse();
+            McpHttpSession.Answer lab2 = admin.call("shared_folder_set", Map.of("server",
+                McpCalls.code(HostModel.MODEL_ID, incusId, operator), "name", "lab2-" + tag));
+            assertThat(lab2.error()).as("step 3b2: " + lab2.text()).isFalse();
+            int lab2Id = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incusId, "lab2-" + tag))
+                .get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(lab2Id));
+            assertRefused(admin.call("shared_folder_app_set", Map.of("app", privilegedCode, "folder",
+                McpCalls.code(SharedFolderModel.MODEL_ID, lab2Id, operator), "container_path", "/srv/lab/inner",
+                "writes", true)), "step 3b2: inside another folder's path", "another folder of the app is mounted");
+            HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.INSTANCE_ID.eq(privilegedId));
+            assertThat(admin.call("delete", Map.of("code", ownedCode)).error()).as("step 3b2: the operator removes it")
+                .isFalse();
+            assertThat(Models.get(SharedFolderModel.class).findById(ownedId)).as("step 3b2: gone").isNull();
+
             times.step("3c");
             // 3c. The folders' list reads where each lives and how many apps use it in the same statements for one
             //     folder as for two on two servers: its page's cells read the folders' servers' areas and uses once.

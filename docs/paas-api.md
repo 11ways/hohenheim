@@ -1330,15 +1330,15 @@ ignored:
 | `memory_mb` (make) | optional, within `memory_mb` (409 `sandbox_budget_reached`) | required, 128 to 262144 (422 `sandbox_input_refused`), within `running_memory_mb` (503 `sandbox_unavailable`) |
 | `disk_gb` (make) | refused (422 `sandbox_input_refused`) | required, within `disk_gb` and the largest (409 `sandbox_disk_budget_reached`) |
 | `network` (make) | `none` only (403 `sandbox_network_not_allowed` for any other) | `internet` when allowed (403 `sandbox_network_not_allowed` for `none` or any other) |
-| `folders` (make) | empty only (422 `sandbox_input_refused`) | empty only (422 `sandbox_input_refused`) |
+| `folders` (make) | empty only (422 `sandbox_input_refused`) | the app's own folders, each `{folder, path, writes}` (below) |
 | `user`, `cwd` (exec) | refused (422 `sandbox_input_refused`) | a user number; an absolute path |
 | `start` (exec, files) | ignored: a task never stops | `false` answers 409 `sandbox_stopped` for a stopped one |
 | start, stop routes | 422 `sandbox_tier_keeps_nothing` | the computer, started or stopped |
 
 | Route | Body / query | Answer |
 | --- | --- | --- |
-| `GET /api/v1/sandboxes` | | `{sandboxes: [...], budget: {sandboxes, memory_mb, charged_mb, work_mb, images, tiers, networks, computers, computer_images, running_memory_mb, disk_gb, folder_mb}}` |
-| `POST /api/v1/sandboxes` | a task: `{"image": "python:3.13-alpine", "memory_mb": 128}` (memory optional); a computer: `{"tier": "computer", "image": "debian/13", "memory_mb": 512, "disk_gb": 2, "network": "internet"}` (network optional) | 201, the sandbox |
+| `GET /api/v1/sandboxes` | | `{sandboxes: [...], budget: {sandboxes, memory_mb, charged_mb, work_mb, images, tiers, networks, computers, computer_images, running_memory_mb, disk_gb, folder_mb, folder_largest_mb, folder_used_mb}}` |
+| `POST /api/v1/sandboxes` | a task: `{"image": "python:3.13-alpine", "memory_mb": 128}` (memory optional); a computer: `{"tier": "computer", "image": "debian/13", "memory_mb": 512, "disk_gb": 2, "network": "internet", "folders": [{"folder": "SF3", "path": "/srv/shared", "writes": true}]}` (network and folders optional) | 201, the sandbox |
 | `GET /api/v1/sandboxes/{id}` | | the sandbox |
 | `POST /api/v1/sandboxes/{id}/start` | | the sandbox, started (a task: 422 `sandbox_tier_keeps_nothing`) |
 | `POST /api/v1/sandboxes/{id}/stop` | | the sandbox, stopped (a task: 422 `sandbox_tier_keeps_nothing`) |
@@ -1346,14 +1346,18 @@ ignored:
 | `POST /api/v1/sandboxes/{id}/exec` | `{"command": ["python3", "run.py"], "timeout_seconds": 30, "stream": false}`; a computer also `"user": 1000`, `"cwd": "/srv"`, `"start": false` | `{exit_code, timed_out, memory_killed, destroyed, truncated, stdout_bytes, stderr_bytes, started, stdout, stderr}` |
 | `POST /api/v1/sandboxes/{id}/files?path=data/in.csv` | the file's bytes; `&start=false` | `{id, path, bytes, started}` |
 | `GET /api/v1/sandboxes/{id}/files?path=out.json` | `&start=false` | the file's bytes; header `Hohenheim-Sandbox-Started: true` when it was started for it |
+| `PUT /api/v1/sandboxes/{id}/folders` | `{"folders": [{"folder": "SF3", "path": "/srv/shared", "writes": true}]}`, the whole list (a task: 422 `sandbox_input_refused`) | the sandbox; `folders_effective: "next_start"` when the computer runs |
+| `GET /api/v1/sandbox-folders` | | `{folders: [{id, name, quota_mb, used_bytes, used_by}]}` |
+| `POST /api/v1/sandbox-folders` | `{"name": "notes", "quota_mb": 512}` | 201, the folder `{id, name, quota_mb, used_bytes, used_by}` |
+| `DELETE /api/v1/sandbox-folders/{id}` | | `{id, status: "destroyed"}`; 409 `sandbox_folder_in_use` while a computer has it |
 
 A sandbox reads as `{id, image, state, memory_mb, charged_mb, cpu_percent, pids,
 work_mb, work_path, last_used_at, tier, network, disk_gb, folders}`: `state` is
 `starting`, `ready`, `stopped` (a computer) or `removing`; a task's `network` is
 `none` and its `disk_gb` null; a computer's `charged_mb` and `work_mb` are 0 (it
 holds its memory of `running_memory_mb` while it runs), its `pids` its process
-limit and its `work_path` `/root`. `folders` is empty, and a make sending a
-non-empty `folders` is refused (422 `sandbox_input_refused`) until folders come.
+limit and its `work_path` `/root`. `folders` lists the computer's uses of the
+app's own folders, each `{folder, path, writes}`; a task's is empty.
 `command` is a list of words, never a shell line
 (`["sh", "-c", "..."]` when the app wants a shell). `exit_code` is -1 when the
 time ran out (`timed_out: true`; every process of the command was killed, the
@@ -1383,10 +1387,54 @@ Files past `hohenheim.sandboxes.file_kb` are refused
 either way. One command or file at a time per sandbox, and at most 4 requests
 of one app at once (429 `sandbox_in_flight`). Images that declare a `VOLUME`
 are refused (422 `sandbox_image_not_allowed`).
+
+**The app's own folders.** A folder several computers of the app mount at once
+is a shared folder the app owns, made with `POST /api/v1/sandbox-folders` on
+the Incus host of the app's own machine. `id` is its code (`SF3`), `name` one
+plain path segment (letters, digits, `.`, `_`, `-`, never all digits) unique on
+that machine (422 `sandbox_input_refused` otherwise), `quota_mb` its size limit
+in MB, required: a write past it fails inside the computer with "disk quota
+exceeded". `used_bytes` is what it holds now (null where its storage cannot
+say) and `used_by` the ids of the sandboxes whose computers mount it. The
+operator allows the room of all of an app's folders together, each counted at
+its size limit (`folder_allowed_mb`, 0 by default), and the largest one
+(`folder_largest_mb`, 0: the total is the only bound); the budget answers them
+as `folder_mb` and `folder_largest_mb`, and `folder_used_mb` what the app's
+folders hold of it. A make past either answers 409
+`sandbox_folder_budget_reached`; a machine whose storage cannot keep a size
+limit (a plain filesystem) makes none (422 `sandbox_folder_quota_unenforced`).
+A computer mounts folders named on its make or by `PUT .../folders`, which
+replaces its whole list of the app's folders: `folder` is an id of the app's
+own (404 `sandbox_folder_not_found` for any other, another app's or an
+operator's folder included), `path` an absolute path inside the computer,
+never `/`, `..`, `.`, a directory of its own system (`/etc`, `/usr`, `/var`,
+`/root`, `/home`, `/tmp` and the like) or inside `/proc`, `/sys`, `/dev`,
+`/run` or `/boot`, and no two folders at the same path or one inside another
+(422 `sandbox_input_refused`); `writes` is false (read only) unless sent true.
+A computer takes its folders when it starts: a change of a running one answers
+`folders_effective: "next_start"` and is mounted after its next stop and start.
+A writing use passes the folder's own group into the computer, but a command
+the app runs there runs as root without that group, and the folder lets only
+its group write: a command cannot write in it yet (measured on a live Incus,
+2026-12-08). A folder is removed by the app (409 `sandbox_folder_in_use` while
+a computer mounts it, running or stopped; removing that computer frees it),
+by an operator, or with the app: deleting the app names its folders in the
+confirmation and removes them after its computers, as its purge does, and a
+folder its server keeps refuses the delete. The app's allowance going, its key
+withdrawn or its trash removes nothing, and no folder is removed for its age.
+Moving the app between servers or hosts is refused while it owns folders,
+naming them (422 `app_move_has_folders`, or `app_move_has_computers_and_folders`).
+An app's own folder is in no backup yet, as no shared folder is: its owner
+app's backup does not carry it, and a restore or copy of the app brings none
+back. Operators see owned folders among the shared folders (the list's "Folder
+of app" column, `get SF3` naming its owner), read and remove them, and cannot
+give one an owner, move it to another or let any other app use it.
 Refusals answer `{status, code, message}` with that status: 403
 `sandboxes_not_allowed`, 403 `sandbox_tier_not_allowed`, 403
 `sandbox_network_not_allowed`, 409 `sandbox_budget_reached` (also a computer
-past `computers_allowed`), 409 `sandbox_disk_budget_reached`, 422
+past `computers_allowed`), 409 `sandbox_disk_budget_reached`, 409
+`sandbox_folder_budget_reached`, 409 `sandbox_folder_in_use`, 404
+`sandbox_folder_not_found`, 422 `sandbox_folder_quota_unenforced`, 422
 `sandbox_image_not_allowed`, 422 `sandbox_no_incus_here`, 422
 `sandbox_tier_keeps_nothing`, 409 `sandbox_stopped`, 409 `sandbox_busy` (also
 a computer still starting), 422 `sandbox_input_refused`,

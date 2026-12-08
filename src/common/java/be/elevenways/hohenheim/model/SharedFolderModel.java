@@ -204,6 +204,15 @@ public class SharedFolderModel extends Model {
         .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_refusal")).visibleIn(EditView.DETAIL)
         .build());
 
+    /**
+     * The app this folder was made for through its sandbox key, used by that app's computers alone; null for a folder of
+     * its server, as every folder an operator makes. Set once, by the sandbox side, and changed by nobody.
+     */
+    public static final IntegerField OWNER_APP_ID = SCHEMA.addField(IntegerField.builder().name("owner_app_id")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_owner"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(InstanceModel.MODEL_ID)))
+        .filterable(false).build());
+
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes());
 
     static {
@@ -222,6 +231,14 @@ public class SharedFolderModel extends Model {
     /** @return the folder named so on that server, null for none */
     public @Nullable Row findNamed(int serverId, @NonNull String name) {
         return find().noCache().where(SERVER_ID.eq(serverId)).and(NAME.eq(name)).first();
+    }
+
+    /** @return the folders the apps own, by name, read through shared_folders_owner_app_id_index */
+    public @NonNull List<Row> findOwnedBy(@NonNull List<Integer> appIds) {
+        if (appIds.isEmpty()) {
+            return List.of();
+        }
+        return find().noCache().where(OWNER_APP_ID.in(appIds)).orderBy(NAME, SortOrder.ASC).all();
     }
 
     private static final Noun NOUN = new Noun(Map.of(

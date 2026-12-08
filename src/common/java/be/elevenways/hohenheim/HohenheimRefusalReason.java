@@ -218,7 +218,23 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
 
     /** The computer is stopped and the call asked not to start it. */
     SANDBOX_STOPPED("sandbox_stopped", 409, DomainRefusal.Recovery.NEVER,
-        "The computer is stopped");
+        "The computer is stopped"),
+
+    /** The app's folders would hold more than its folder allowance, in all or in one. */
+    SANDBOX_FOLDER_BUDGET_REACHED("sandbox_folder_budget_reached", 409, DomainRefusal.Recovery.NEVER,
+        "This app's folders have no more room to give"),
+
+    /** A computer of the app still mounts the folder, running or stopped. */
+    SANDBOX_FOLDER_IN_USE("sandbox_folder_in_use", 409, DomainRefusal.Recovery.NEVER,
+        "A computer of this app still uses the folder"),
+
+    /** The folder named is none of the app's own: not there, another app's or a folder of its server. */
+    SANDBOX_FOLDER_NOT_FOUND("sandbox_folder_not_found", 404, DomainRefusal.Recovery.NEVER,
+        "This app owns no such folder"),
+
+    /** The storage of the app's machine cannot keep a folder within a size limit, so it makes none for an app. */
+    SANDBOX_FOLDER_QUOTA_UNENFORCED("sandbox_folder_quota_unenforced", 422, DomainRefusal.Recovery.NEVER,
+        "This app's server cannot keep a folder within a size limit");
 
     static {
         DomainRefusals.declare(values());

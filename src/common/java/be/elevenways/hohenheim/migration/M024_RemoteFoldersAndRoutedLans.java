@@ -78,6 +78,12 @@ import java.util.List;
  * delete, and instances.owner_app_id, the app a computer belongs to (null on every stored row, cleared when that app's
  * row goes), indexed (instances_owner_app_id_index) so an app's computers are read without a scan; down() drops the
  * index, then all five.
+ * Folders an app owns (lane hh-cc3, 2026-12-08): shared_folders.owner_app_id, the app a folder was made for through
+ * its sandbox key (null on every stored row: every folder made before belongs to its server alone), RESTRICTing the
+ * app's delete for good as its folders go first, indexed (shared_folders_owner_app_id_index) so an app's folders are
+ * read without a scan; and a folder's group number unique per server (shared_folders_server_group) in place of M023's
+ * installation-wide shared_folders_group, as each machine's ledger hands its own numbers out; down() puts the old
+ * index back (refused while two servers hold one number), then drops the owner's index and column, first of all.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -243,10 +249,27 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
                 column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.SET_NULL));
             table.addIndex("instances_owner_app_id_index", List.of("owner_app_id"));
         });
+        // Folders an app owns (lane hh-cc3, 2026-12-08).
+        builder.alterTable("shared_folders", table -> {
+            table.addColumn("owner_app_id", ColumnType.INTEGER,
+                column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
+            table.addIndex("shared_folders_owner_app_id_index", List.of("owner_app_id"));
+            // A group number is its machine's, from its helper's ledger: two machines hand the same one out, so it is
+            // unique per server, never across the installation (the first folder of a second machine was refused).
+            table.dropIndex("shared_folders_group");
+            table.unique("shared_folders_server_group", List.of("server_id", "group_id"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Folders an app owns (lane hh-cc3, 2026-12-08).
+        builder.alterTable("shared_folders", table -> {
+            table.dropIndex("shared_folders_server_group");
+            table.unique("shared_folders_group", List.of("group_id"));
+            table.dropIndex("shared_folders_owner_app_id_index");
+            table.dropColumn("owner_app_id");
+        });
         // Computers of an app (lane hh-cc1, 2026-12-08).
         builder.alterTable("instances", table -> {
             table.dropIndex("instances_owner_app_id_index");

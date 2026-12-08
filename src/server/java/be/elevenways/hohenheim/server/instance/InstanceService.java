@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationDeploys;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.sandbox.Computers;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -1123,6 +1124,10 @@ public final class InstanceService {
             // remove now refuses the delete too.
             if (!Computers.removeAllOf(instanceId)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computers_not_removed"));
+            }
+            // Its own folders go after its computers, which were their only users, as its confirmation named them.
+            if (!SandboxFolders.removeAllOf(instanceId)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("folders_not_removed"));
             }
             if (!SandboxKeys.withdrawFrom(instanceId)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));

@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.util.PosixPaths;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -81,6 +82,13 @@ public final class SharedFolders {
 
     /** What a shared folder may be called: a plain segment every filesystem, ZFS and SMB take, never all digits. */
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
+
+    /** Where no folder is mounted: in place of the guest's own system, which it would not start or run without. */
+    private static final Set<String> SYSTEM_PATHS = Set.of("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32",
+        "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var");
+
+    /** Where no folder is mounted inside either: the kernel's and the init's own trees. */
+    private static final List<String> SYSTEM_TREES = List.of("/boot", "/dev", "/proc", "/run", "/sys");
 
     private static final String DOOMED = "hohenheim.shared-folder.doomed";
 
@@ -494,7 +502,7 @@ public final class SharedFolders {
                     SharedFolderModel.REMOTE_VERSION,
                     SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
                     SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID,
-                    SharedFolderModel.HOST_USER_TICKETS)) {
+                    SharedFolderModel.HOST_USER_TICKETS, SharedFolderModel.OWNER_APP_ID)) {
                 if (row.changes(fixed, stored)) {
                     throw Violations.ofField(fixed.getName(), null,
                         HohenheimMicrocopy.VIOLATIONS.of("shared_folder_fixed"));
@@ -505,6 +513,11 @@ public final class SharedFolders {
                 throw secrets;
             }
             return;
+        }
+        // An owner is written by the sandbox side alone, at the folder's make: never by an operator or a tenant.
+        if (row.get(SharedFolderModel.OWNER_APP_ID) != null && !SandboxFolders.writesOwners()) {
+            throw Violations.ofField(SharedFolderModel.OWNER_APP_ID.getName(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_owner_kept"));
         }
         Integer serverId = row.get(SharedFolderModel.SERVER_ID);
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
@@ -1002,6 +1015,13 @@ public final class SharedFolders {
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_reads_undone").withArg("app", appName)
                     .withArg("folder", folderName));
         }
+        // A folder an app owns is used by that app's computers alone, whoever writes the use, an operator included.
+        Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
+        if (owner != null && !owner.equals(app.get(InstanceModel.OWNER_APP_ID))) {
+            throw Violations.ofField(SharedFolderUseModel.INSTANCE_ID.getName(), appId,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_not_owners").withArg("app", appName)
+                    .withArg("folder", folderName));
+        }
         // An app whose numbers are shifted on the server writes as a number the other machine does not know, where
         // that machine stores what is written under the writer's numbers (NFS by address; measured on daystrom).
         RemoteFolderKind remote = RemoteFolders.kindOf(folder);
@@ -1026,12 +1046,42 @@ public final class SharedFolders {
         }
         String inside = Objects.requireNonNullElse(row.afterWrite(SharedFolderUseModel.CONTAINER_PATH,
             stored), "").trim();
-        if (!inside.startsWith("/") || inside.equals("/") || inside.contains("//") || inside.endsWith("/")
-                || List.of(inside.split("/")).stream().anyMatch(part -> part.equals("..") || part.equals("."))) {
-            throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside,
-                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_invalid"));
+        Microcopy refused = pathRefusal(inside);
+        if (refused != null) {
+            throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside, refused);
+        }
+        for (Row other : model.findOfApp(appId)) {
+            if (!Objects.equals(other.get(SharedFolderUseModel.ID), row.get(SharedFolderUseModel.ID))
+                    && other.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null
+                    && nested(inside, other.get(SharedFolderUseModel.CONTAINER_PATH))) {
+                throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside,
+                    HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_nested").withArg("path", inside)
+                        .withArg("other", String.valueOf((Object) other.get(SharedFolderUseModel.CONTAINER_PATH))));
+            }
         }
         row.set(SharedFolderUseModel.CONTAINER_PATH, inside);
+    }
+
+    /**
+     * THE rule of where a use mounts its folder inside the app: an absolute path of plain segments, never the root, a
+     * directory of the guest's own system or a path inside the kernel's trees.
+     *
+     * @return why the path is refused, null for a path a folder may be mounted at
+     */
+    public static @Nullable Microcopy pathRefusal(@NonNull String inside) {
+        if (!inside.startsWith("/") || inside.equals("/") || inside.contains("//") || inside.endsWith("/")
+                || List.of(inside.split("/")).stream().anyMatch(part -> part.equals("..") || part.equals("."))) {
+            return HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_invalid");
+        }
+        if (SYSTEM_PATHS.contains(inside) || SYSTEM_TREES.stream().anyMatch(tree -> inside.startsWith(tree + "/"))) {
+            return HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_system").withArg("path", inside);
+        }
+        return null;
+    }
+
+    /** @return whether two mount paths are the same or one lies inside the other */
+    public static boolean nested(@NonNull String one, @Nullable String other) {
+        return other != null && (one.equals(other) || one.startsWith(other + "/") || other.startsWith(one + "/"));
     }
 
     /** @return the uses of one folder by app id, for a page that lists them */

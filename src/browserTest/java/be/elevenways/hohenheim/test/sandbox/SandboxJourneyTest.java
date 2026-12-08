@@ -17,6 +17,8 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.SandboxAccessModel;
 import be.elevenways.hohenheim.model.SandboxModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -35,6 +37,8 @@ import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateCapture;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -46,6 +50,7 @@ import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxApi;
 import be.elevenways.hohenheim.server.sandbox.SandboxBudget;
 import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.sandbox.SandboxTiers;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
@@ -65,6 +70,7 @@ import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
 import be.elevenways.protoblast.common.time.Now;
@@ -105,6 +111,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.http.Doors;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.FakeChannelLink;
@@ -186,8 +193,17 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES,
             "fake/unpinned:latest\n" + PINNED);
         // A sandbox is charged its memory plus its 64 MB folder: room for two of 48 MB, or one unasked of 64 MB.
-        appA = app("a", 2, 224, 2, 224);
-        appB = app("b", 1, 128, 1, 128);
+        // Made beside a daemon with no default bridge, so their grant hands them the main URL whatever the host's own
+        // Docker has: an address read off the real daemon would be held, and step 1 of the task journey would read it.
+        FakeDockerDaemon bridgeless = new FakeDockerDaemon();
+        bridgeless.install();
+        try {
+            appA = app("a", 2, 224, 2, 224);
+            appB = app("b", 1, 128, 1, 128);
+        } finally {
+            FakeDockerDaemon.restore();
+            bridgeless.close();
+        }
         UUID adminId = Models.get(UserModel.class).find()
             .where(UserModel.EMAIL.eq("test@hohenheim.local")).first().get(UserModel.ID);
         adminKey = ApiKeyService.create(adminId, PREFIX + "admin", List.of("hohenheim.*"), null).plaintext();
@@ -233,7 +249,7 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                     Map.entry("tiers", List.of("task")), Map.entry("networks", List.of("none")),
                     Map.entry("computers", 0), Map.entry("computer_images", List.of()),
                     Map.entry("running_memory_mb", 0), Map.entry("disk_gb", 0),
-                    Map.entry("folder_mb", 0)));
+                    Map.entry("folder_mb", 0), Map.entry("folder_largest_mb", 0), Map.entry("folder_used_mb", 0)));
 
             // 3. Made within the budget, by name and tag, confined as the hardening stamps it.
             HttpResponse<String> first = create(keyA, "fake/sandbox:1", 48);
@@ -537,7 +553,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                 for (EndpointRoute route : endpoint.getRoutes()) {
                     String path = "/" + route.toPattern().replaceAll("^/+", "")
                         .replaceAll("\\{[^}]*}", String.valueOf(appB));
-                    if (!path.startsWith("/api/") || path.startsWith("/api/v1/sandboxes")) {
+                    if (!path.startsWith("/api/") || path.startsWith("/api/v1/sandboxes")
+                            || path.startsWith("/api/v1/sandbox-folders")) {
                         continue;
                     }
                     String method = route.getMethod() == null ? "GET" : route.getMethod().name();
@@ -1174,6 +1191,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
         List<Integer> computers = new ArrayList<>();
         UUID tenantId = ApiSupport.user(PREFIX + "computer-tenant@hohenheim.local", "Computer Tenant");
         FakeGuests guests = new FakeGuests();
+        // The machine's volume storage for the app's folders (step 5b on), a directory per server.
+        FakeHostVolumes.install();
         try {
             // The app's machine runs Docker and Incus (one ssh target), the other app's runs Docker alone.
             int docker = remoteServer("cc-docker", HostModel.RUNTIME_DOCKER, "cc-machine");
@@ -1197,7 +1216,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                     Map.entry("charged_mb", 0), Map.entry("work_mb", 64), Map.entry("images", List.of(PINNED)),
                     Map.entry("tiers", List.of("task", "computer")), Map.entry("networks", List.of("none", "internet")),
                     Map.entry("computers", 3), Map.entry("computer_images", List.of("images:debian/13")),
-                    Map.entry("running_memory_mb", 512), Map.entry("disk_gb", 6), Map.entry("folder_mb", 0)));
+                    Map.entry("running_memory_mb", 512), Map.entry("disk_gb", 6), Map.entry("folder_mb", 600),
+                    Map.entry("folder_largest_mb", 512), Map.entry("folder_used_mb", 0)));
 
             // 1a. One image line rule for every list: the setting refuses a computer image line holding a no-break or
             //     other Unicode space, past 255 characters or of another remote, and keeps the list it had; the task
@@ -1372,6 +1392,75 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             }
             uncopied.assertAll();
 
+            // 5b. The app's own folders: a machine whose storage keeps no size limit makes none for it; given one, a
+            //     folder within the allowance is made on the Incus of the app's own machine, owned by the app, and
+            //     read by it alone; the budget answers the allowance and what its folders hold of it. An operator's
+            //     folder beside it has no owner; nobody but the sandbox side writes one, and the use rule keeps an
+            //     owned folder to its owner's computers, an operator's write included.
+            assertCode(call(keyC, "POST", "/api/v1/sandbox-folders", "{\"name\": \"notes\", \"quota_mb\": 64}"),
+                422, "sandbox_folder_quota_unenforced", "step 5b, a machine keeping no size limit");
+            HostFixtures.giveVolumeQuota(incus);
+            HttpResponse<String> notesMade = call(keyC, "POST", "/api/v1/sandbox-folders",
+                "{\"name\": \"" + PREFIX + "notes\", \"quota_mb\": 256}");
+            assertThat(notesMade.statusCode()).as("step 5b: made (%s)", notesMade.body()).isEqualTo(201);
+            String notesCode = String.valueOf(json(notesMade).get("id"));
+            Map<String, Object> notesRead = new LinkedHashMap<>(json(notesMade));
+            notesRead.remove("used_bytes");
+            assertThat(notesRead).as("step 5b: what the app reads of it")
+                .isEqualTo(Map.of("id", notesCode, "name", PREFIX + "notes", "quota_mb", 256, "used_by", List.of()));
+            Row notes = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incus, PREFIX + "notes"),
+                "step 5b: the folder");
+            assertThat(List.of(notesCode.startsWith("SF"), notes.get(SharedFolderModel.OWNER_APP_ID),
+                    notes.get(SharedFolderModel.QUOTA_BYTES)))
+                .as("step 5b: its code, owned by the app, its size limit").isEqualTo(List.of(true, appC, 256L << 20));
+            assertThat(call(keyC, "POST", "/api/v1/sandbox-folders", "{\"name\": \"" + PREFIX + "notes-2\", "
+                + "\"quota_mb\": 64}").statusCode()).as("step 5b: a second one").isEqualTo(201);
+            String notes2Code = RecordCodes.codeUnjudged(SharedFolderModel.MODEL_ID, String.valueOf((Object) Objects
+                .requireNonNull(Models.get(SharedFolderModel.class).findNamed(incus, PREFIX + "notes-2"))
+                .get(SharedFolderModel.ID)));
+            assertThat(((List<?>) json(call(keyC, "GET", "/api/v1/sandbox-folders", null)).get("folders")).size())
+                .as("step 5b: the app lists both").isEqualTo(2);
+            assertThat(json(call(keyD, "GET", "/api/v1/sandbox-folders", null)).get("folders"))
+                .as("step 5b: another app lists none of them").isEqualTo(List.of());
+            assertThat(((Map<?, ?>) json(call(keyC, "GET", "/api/v1/sandboxes", null)).get("budget"))
+                .get("folder_used_mb")).as("step 5b: what its folders hold of the allowance").isEqualTo(320);
+            Row films = Models.get(SharedFolderModel.class).createEmptyRow();
+            films.set(SharedFolderModel.SERVER_ID, incus);
+            films.set(SharedFolderModel.NAME, PREFIX + "films");
+            Models.get(SharedFolderModel.class).save(films);
+            String filmsCode = RecordCodes.codeUnjudged(SharedFolderModel.MODEL_ID,
+                String.valueOf((Object) films.get(SharedFolderModel.ID)));
+            assertThat((Object) films.get(SharedFolderModel.OWNER_APP_ID)).as("step 5b: an operator's folder")
+                .isNull();
+            Throwable claimedFolder = catchThrowable(() -> {
+                Row row = Models.get(SharedFolderModel.class).createEmptyRow();
+                row.set(SharedFolderModel.SERVER_ID, incus);
+                row.set(SharedFolderModel.NAME, PREFIX + "claimed");
+                row.set(SharedFolderModel.OWNER_APP_ID, appC);
+                Models.get(SharedFolderModel.class).save(row);
+            });
+            assertThat(claimedFolder instanceof Violations violations ? violations.all().getFirst().message().key()
+                : claimedFolder).as("step 5b: an owner written outside the sandbox side")
+                .isEqualTo("shared_folder_owner_kept");
+            Row moved = Models.get(SharedFolderModel.class).findById(notes.get(SharedFolderModel.ID));
+            moved.set(SharedFolderModel.OWNER_APP_ID, appD);
+            Throwable reowned = catchThrowable(() -> Models.get(SharedFolderModel.class).save(moved));
+            assertThat(reowned instanceof Violations violations ? violations.all().getFirst().message().key()
+                : reowned).as("step 5b: given to another app").isEqualTo("shared_folder_fixed");
+            int strayComputer = ownedRecord(appD, incus, "d-stray", 1);
+            Throwable elsewhere = catchThrowable(() -> {
+                Row use = Models.get(SharedFolderUseModel.class).createEmptyRow();
+                use.set(SharedFolderUseModel.FOLDER_ID, notes.get(SharedFolderModel.ID));
+                use.set(SharedFolderUseModel.INSTANCE_ID, strayComputer);
+                use.set(SharedFolderUseModel.CONTAINER_PATH, "/srv/notes");
+                use.set(SharedFolderUseModel.WRITES, true);
+                Models.get(SharedFolderUseModel.class).save(use);
+            });
+            HardDeletes.byId(instances, strayComputer);
+            assertThat(elsewhere instanceof Violations violations ? violations.all().getFirst().message().key()
+                : elsewhere).as("step 5b: an owned folder given to another app's computer on its machine")
+                .isEqualTo("shared_folder_use_not_owners");
+
             // 6. Every refusal of the contract, each row on its own, seeded and asked inside its own assertion, before
             //    any server is asked: the stopped computer stays stopped and no start reaches the fake Incus.
             Row task = seedTask(appC);
@@ -1393,9 +1482,57 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                 new ComputerRefusal("no network: a system container has no egress-none", "C", none, "POST", "",
                     "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1, \"network\": \"none\"}", 403,
                     "sandbox_network_not_allowed"),
-                new ComputerRefusal("folders before folders exist", "C", none, "POST", "",
-                    "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1, \"folders\": [{\"folder\": 1, "
-                        + "\"path\": \"/data\"}]}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("folders on a task", "C", none, "POST", "",
+                    "{\"image\": \"fake/sandbox:1\", \"memory_mb\": 48, \"folders\": [{\"folder\": \"" + notesCode
+                        + "\", \"path\": \"/data\"}]}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("folder: no quota", "C", none, "POST", "/api/v1/sandbox-folders",
+                    "{\"name\": \"x\"}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("folder: a name of digits alone", "C", none, "POST", "/api/v1/sandbox-folders",
+                    "{\"name\": \"1234\", \"quota_mb\": 1}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("folder: a name its machine holds", "C", none, "POST", "/api/v1/sandbox-folders",
+                    "{\"name\": \"" + PREFIX + "films\", \"quota_mb\": 1}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("folder: past the largest, within the total", "C", none, "POST",
+                    "/api/v1/sandbox-folders", "{\"name\": \"x\", \"quota_mb\": 513}", 409,
+                    "sandbox_folder_budget_reached"),
+                new ComputerRefusal("folder: past the total, within the largest", "C", none, "POST",
+                    "/api/v1/sandbox-folders", "{\"name\": \"x\", \"quota_mb\": 281}", 409,
+                    "sandbox_folder_budget_reached"),
+                new ComputerRefusal("folder: an app whose machine runs no Incus", "D", none, "POST",
+                    "/api/v1/sandbox-folders", "{\"name\": \"x\", \"quota_mb\": 1}", 422, "sandbox_no_incus_here"),
+                new ComputerRefusal("folder: its server's folder is no app's to remove", "C", none, "DELETE",
+                    "/api/v1/sandbox-folders/" + filmsCode, null, 404, "sandbox_folder_not_found"),
+                new ComputerRefusal("folder: another app's folder is not found", "D", none, "DELETE",
+                    "/api/v1/sandbox-folders/" + notesCode, null, 404, "sandbox_folder_not_found"),
+                new ComputerRefusal("attach: its server's folder is not found", "C", none, "PUT",
+                    "/" + stoppedId + "/folders", "{\"folders\": [{\"folder\": \"" + filmsCode + "\", \"path\": "
+                        + "\"/srv/films\"}]}", 404, "sandbox_folder_not_found"),
+                new ComputerRefusal("attach: on a make, another's folder costs no computer", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 128, \"disk_gb\": 1, \"folders\": [{\"folder\": \"" + filmsCode
+                        + "\", \"path\": \"/srv/films\"}]}", 404, "sandbox_folder_not_found"),
+                new ComputerRefusal("attach: a path of its system", "C", none, "PUT", "/" + stoppedId + "/folders",
+                    "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/etc\"}]}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("attach: inside the kernel's tree", "C", none, "PUT", "/" + stoppedId + "/folders",
+                    "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/proc/notes\"}]}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("attach: a relative path", "C", none, "PUT", "/" + stoppedId + "/folders",
+                    "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"srv/notes\"}]}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("attach: a path climbing out", "C", none, "PUT", "/" + stoppedId + "/folders",
+                    "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/srv/../etc\"}]}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("attach: two folders one inside the other", "C", none, "PUT",
+                    "/" + stoppedId + "/folders", "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": "
+                        + "\"/srv/a\"}, {\"folder\": \"" + notes2Code + "\", \"path\": \"/srv/a/b\"}]}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("attach: one folder twice", "C", none, "PUT", "/" + stoppedId + "/folders",
+                    "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/srv/a\"}, {\"folder\": \""
+                        + notesCode + "\", \"path\": \"/srv/b\"}]}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("attach: folders of the wrong shape", "C", none, "PUT",
+                    "/" + stoppedId + "/folders", "{\"folders\": \"" + notesCode + "\"}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("attach: a task takes none", "C", none, "PUT", "/" + taskId + "/folders",
+                    "{\"folders\": []}", 422, "sandbox_input_refused"),
                 new ComputerRefusal("a disk on a task", "C", none, "POST", "",
                     "{\"image\": \"fake/sandbox:1\", \"memory_mb\": 48, \"disk_gb\": 1}", 422,
                     "sandbox_input_refused"),
@@ -1462,7 +1599,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                         }
                     }
                     HttpResponse<String> answer = call("C".equals(row.app()) ? keyC : keyD, row.method(),
-                        "/api/v1/sandboxes" + row.path(), row.body() == null ? "{}" : row.body());
+                        row.path().startsWith("/api/") ? row.path() : "/api/v1/sandboxes" + row.path(),
+                        row.body() == null ? "{}" : row.body());
                     table.assertThat(answer.statusCode()).as("step 6, %s: status (%s)", row.name(), answer.body())
                         .isEqualTo(row.status());
                     table.assertThat(ApiSupport.codeOf(answer.body())).as("step 6, %s: code", row.name())
@@ -1485,7 +1623,40 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             table.assertThat(Models.get(SandboxModel.class).find().noCache()
                     .where(SandboxModel.INSTANCE_ID.in(List.of(appC, appD))).count())
                 .as("step 6: nor booked a row").isEqualTo(2L);
+            table.assertThat(List.of(Models.get(SharedFolderModel.class).findOwnedBy(List.of(appC, appD)).size(),
+                    Models.get(SharedFolderUseModel.class).findOf(notes.get(SharedFolderModel.ID)).size()))
+                .as("step 6: nor made a folder or a use").isEqualTo(List.of(2, 0));
             table.assertAll();
+
+            // 6b. A stopped computer takes its app's folder: the change is its whole list, read back, effective at its
+            //     start; the folder names it as its user and cannot be removed while it is attached; the app's move
+            //     names both its computers and its folders, and what its delete names is read once.
+            HttpResponse<String> attached = call(keyC, "PUT", "/api/v1/sandboxes/" + stoppedId + "/folders",
+                "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/srv/notes\", \"writes\": true}]}");
+            assertThat(attached.statusCode()).as("step 6b: attached (%s)", attached.body()).isEqualTo(200);
+            assertThat(json(attached)).as("step 6b: read back, stopped, so nothing waits")
+                .containsEntry("folders", List.of(Map.of("folder", notesCode, "path", "/srv/notes", "writes", true)))
+                .doesNotContainKey("folders_effective");
+            assertThat(((List<?>) json(call(keyC, "GET", "/api/v1/sandbox-folders", null)).get("folders")).stream()
+                    .map(folder -> (Map<?, ?>) folder).filter(folder -> notesCode.equals(folder.get("id")))
+                    .map(folder -> folder.get("used_by")).toList())
+                .as("step 6b: the folder names its user").isEqualTo(List.of(List.of(stoppedId)));
+            assertCode(call(keyC, "DELETE", "/api/v1/sandbox-folders/" + notesCode, null), 409,
+                "sandbox_folder_in_use", "step 6b, while attached");
+            assertThat(String.valueOf(Objects.requireNonNull(Computers.moveRefusal(instances.findById(appC))).key()))
+                .as("step 6b: the move names its computers and folders")
+                .isEqualTo("app_move_has_computers_and_folders");
+            assertThat(SandboxFolders.namesOwnedBy(List.of(appC, appD)))
+                .as("step 6b: what the delete names, in one read")
+                .isEqualTo(Map.of(appC, List.of(PREFIX + "notes", PREFIX + "notes-2")));
+            HttpResponse<String> detached = call(keyC, "PUT", "/api/v1/sandboxes/" + stoppedId + "/folders",
+                "{\"folders\": []}");
+            assertThat(List.of(json(detached).get("folders"), Models.get(SharedFolderUseModel.class)
+                    .findOfApp(computer).size()))
+                .as("step 6b: an empty list takes it off a stopped computer at once").isEqualTo(List.of(List.of(), 0));
+            HttpResponse<String> removed = call(keyC, "DELETE", "/api/v1/sandbox-folders/" + notes2Code, null);
+            assertThat(List.of(removed.statusCode(), Models.get(SharedFolderModel.class).findOwnedBy(List.of(appC))
+                    .size())).as("step 6b: a folder no computer has is removed").isEqualTo(List.of(200, 1));
 
             // 6a. A file past the file limit is read and refused before a stopped computer is started for it.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.FILE_KB, 1);
@@ -1502,7 +1673,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
 
             // 7. A make: its record and row are written, owned, on the isolation rules, and its guest runs.
             HttpResponse<String> made = call(keyC, "POST", "/api/v1/sandboxes",
-                "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1}");
+                "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1, \"folders\": [{\"folder\": \"" + notesCode
+                    + "\", \"path\": \"/srv/notes\", \"writes\": true}]}");
             assertThat(made.statusCode()).as("step 7: made (%s)", made.body()).isEqualTo(201);
             int madeId = ((Number) json(made).get("id")).intValue();
             Row madeRow = Models.get(SandboxModel.class).findById(madeId);
@@ -1513,6 +1685,11 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                     InstanceModel.settingsOf(madeRecord).get("network_mode"), guests.states()))
                 .as("step 7: ready, its app's, hidden behind the isolation rules, its one guest running")
                 .isEqualTo(List.of(SandboxModel.STATE_READY, appC, "hidden", List.of(ContainerState.RUNNING)));
+            assertThat(List.of(json(made).get("folders"), InstanceVolumes.workloadMounts(madeComputer)
+                    .get(SharedFolders.hostPathOf(notes))))
+                .as("step 7: its folder written with its record, so its first start mounts it")
+                .isEqualTo(List.of(List.of(Map.of("folder", notesCode, "path", "/srv/notes", "writes", true)),
+                    "/srv/notes"));
 
             // 7a. Stopped, its guest stops; then a start its server answers with a failure after the guest ran: the
             //     row says what runs (ready, read from the guest), never a guess.
@@ -1535,6 +1712,13 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             assertThat(List.of(Computers.namesOwnedBy(List.of(appC)).get(appC).size(), guests.starts.get()))
                 .as("step 7b: no record made, no start asked").isEqualTo(List.of(2, startsBefore));
             guests.failAfterRunning = false;
+
+            // 7e. A running computer's folders change for its next start, and the answer says so.
+            HttpResponse<String> changed = call(keyC, "PUT", "/api/v1/sandboxes/" + madeId + "/folders",
+                "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/mnt/notes\"}]}");
+            assertThat(json(changed)).as("step 7e: changed (%s)", changed.body())
+                .containsEntry("folders_effective", "next_start")
+                .containsEntry("folders", List.of(Map.of("folder", notesCode, "path", "/mnt/notes", "writes", false)));
 
             // 7c. Its guest is the one truth, read under its use lease, whoever started or stopped it: a read after
             //     the operator stopped it through its record says stopped; started by the operator while its row
@@ -1628,7 +1812,20 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             swept.assertThat(Models.get(SandboxModel.class).findById(stoppedId).get(SandboxModel.STATE))
                 .as("step 8: a young stopped computer stays as it was").isEqualTo(SandboxModel.STATE_STOPPED);
             swept.assertAll();
+
+            // 9. The app's delete: its computers go, their uses with them, then its folders, which nothing holds.
+            assertThat(Computers.removeAllOf(appC)).as("step 9: its computers removed").isTrue();
+            assertThat(Models.get(SharedFolderUseModel.class).findOf(notes.get(SharedFolderModel.ID)))
+                .as("step 9: their uses with them").isEmpty();
+            assertThat(SandboxFolders.removeAllOf(appC)).as("step 9: then its folders").isTrue();
+            assertThat(Models.get(SharedFolderModel.class).findOwnedBy(List.of(appC))).as("step 9: none left")
+                .isEmpty();
         } finally {
+            HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.INSTANCE_ID.in(
+                computers.isEmpty() ? List.of(-1) : computers));
+            HardDeletes.where(Models.get(SharedFolderModel.class), SharedFolderModel.NAME.in(List.of(PREFIX + "notes",
+                PREFIX + "notes-2", PREFIX + "films")));
+            FakeHostVolumes.uninstall();
             InstanceKinds.replace(new SystemContainerKind());
             WorkloadNetworkPolicy.overrideForTest(null);
             for (int app : apps) {
@@ -1740,7 +1937,10 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
         return row.get(HostModel.ID);
     }
 
-    /** @return an app on the server, allowed a task and three computers: 512 MB running, 6 GB of disk, 3 at most */
+    /**
+     * @return an app on the server, allowed a task and three computers (512 MB running, 6 GB of disk, 3 at most) and
+     *         600 MB of its own folders, 512 the largest
+     */
     private static int computerApp(String name, int serverId) {
         int appId = app(name, 1, 128, 1, 128);
         Row row = Models.get(InstanceModel.class).findById(appId);
@@ -1750,6 +1950,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
         settings.put(ApplicationKind.COMPUTER_DISK_ALLOWED_GB.getName(), 6);
         settings.put(ApplicationKind.COMPUTER_DISK_LARGEST_GB.getName(), 3);
         settings.put(ApplicationKind.SANDBOX_NETWORKS_ALLOWED.getName(), "internet");
+        settings.put(ApplicationKind.FOLDER_ALLOWED_MB.getName(), 600);
+        settings.put(ApplicationKind.FOLDER_LARGEST_MB.getName(), 512);
         row.set(InstanceModel.SETTINGS, settings);
         row.set(InstanceModel.HOST_ID, serverId);
         Models.get(InstanceModel.class).save(row);

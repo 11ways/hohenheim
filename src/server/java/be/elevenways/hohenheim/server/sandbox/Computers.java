@@ -175,6 +175,8 @@ public final class Computers {
                         "largest", budget.largestDiskGb() > 0 ? budget.largestDiskGb() : budget.diskGb()));
             }
             requireRunningRoom(appId, null, memory.intValue(), budget);
+            // Read before the row is written: a folder of another app or at a refused path costs no computer.
+            List<SandboxFolders.Attach> folders = SandboxFolders.asked(appId, sent.get("folders"));
             Row sandbox = book(appId, incus, image, memory.intValue(), disk.intValue(), network);
             // Held from the row's first write until the make answers, so the sweep never settles or removes a
             // computer being made, however long its start takes (removeUnlessInUse, settleUnlessInUse).
@@ -184,15 +186,19 @@ public final class Computers {
                 throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_BUSY, "sandbox_busy", null);
             }
             try (use) {
-                return madeHolding(live, sandbox, incus, image, memory.intValue(), disk.intValue(), network);
+                return madeHolding(live, sandbox, incus, image, memory.intValue(), disk.intValue(), network, folders);
             }
         });
     }
 
-    /** Writes and starts the computer of a booked row; its caller holds the app's lease and the row's use lease. */
+    /**
+     * Writes and starts the computer of a booked row, its uses of the app's folders written with its record so its
+     * first start mounts them; its caller holds the app's lease and the row's use lease.
+     */
     private static @NonNull Row madeHolding(@NonNull Row live, @NonNull Row sandbox, @NonNull Row incus,
                                             @NonNull String image, int memoryMb, int diskGb,
-                                            @NonNull SandboxNetwork network) {
+                                            @NonNull SandboxNetwork network,
+                                            @NonNull List<SandboxFolders.Attach> folders) {
         int computerId;
         try {
             // The record and the row's link to it are one write: a make cut short between them leaves neither.
@@ -200,6 +206,9 @@ public final class Computers {
                 int made = createInstance(live, sandbox, incus, image, memoryMb, diskGb, network);
                 sandbox.set(SandboxModel.COMPUTER_ID, made);
                 Models.get(SandboxModel.class).save(sandbox);
+                if (!folders.isEmpty()) {
+                    SandboxFolders.attach(made, live.get(InstanceModel.ID), folders);
+                }
                 return made;
             });
         } catch (RuntimeException failed) {
@@ -300,7 +309,7 @@ public final class Computers {
     }
 
     /** @return the Incus host row of the app's own machine, null when that machine runs no Incus Hohenheim knows */
-    private static @Nullable Row incusOf(@NonNull Row app) {
+    static @Nullable Row incusOf(@NonNull Row app) {
         Integer serverId = app.get(InstanceModel.HOST_ID);
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
         return server == null ? null : OwnNetworkMachine.of(server).incus();
@@ -321,6 +330,25 @@ public final class Computers {
             ensureRunning(stored, true);
             return stored;
         }
+    }
+
+    /**
+     * Makes a computer's uses of its app's folders exactly those asked, under the app's lease; a running computer
+     * takes the change at its next start, as every app takes a changed folder.
+     *
+     * @throws DomainRefusal SANDBOX_GONE for one being removed, SANDBOX_INPUT_REFUSED, SANDBOX_FOLDER_NOT_FOUND
+     */
+    static void changeFolders(@NonNull Row sandbox, @Nullable Object asked) {
+        int appId = sandbox.get(SandboxModel.INSTANCE_ID);
+        Sandboxes.holdingApp(appId, Sandboxes.MAKE_WAIT_SECONDS, () -> {
+            Row stored = reread(sandbox);
+            if (SandboxModel.STATE_REMOVING.equals(stored.get(SandboxModel.STATE))) {
+                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_GONE, "sandbox_gone", null);
+            }
+            List<SandboxFolders.Attach> folders = SandboxFolders.asked(appId, asked);
+            SandboxFolders.attach(computerIdOf(stored), appId, folders);
+            return null;
+        });
     }
 
     /**
@@ -728,6 +756,8 @@ public final class Computers {
                     + " answers:", HohenheimViolations.reasonOf(unremoved));
                 return false;
             }
+            // Its record is gone, soft-deleted with no remove hook: its uses go here, so its folders are free.
+            SandboxFolders.forgetUsesOf(computerId);
         }
         Models.get(SandboxModel.class).delete(sandbox);
         return true;
@@ -798,8 +828,15 @@ public final class Computers {
                 .withArg("computers", String.valueOf((Object) instance.get(InstanceModel.NAME)))
                 .withArg("app", owner == null ? "#" + ownerId : String.valueOf((Object) owner.get(InstanceModel.NAME)));
         }
-        List<String> names = namesOwnedBy(List.of(instance.get(InstanceModel.ID)))
-            .getOrDefault(instance.get(InstanceModel.ID), List.of());
+        int appId = instance.get(InstanceModel.ID);
+        List<String> names = namesOwnedBy(List.of(appId)).getOrDefault(appId, List.of());
+        // Its own folders live on its machine's storage and do not move with it either (SandboxFolders).
+        List<String> folders = SandboxFolders.namesOwnedBy(List.of(appId)).getOrDefault(appId, List.of());
+        if (!folders.isEmpty()) {
+            return HohenheimMicrocopy.VIOLATIONS.of(names.isEmpty() ? "app_move_has_folders"
+                : "app_move_has_computers_and_folders").withArg("computers", String.join(", ", names))
+                .withArg("folders", String.join(", ", folders));
+        }
         return names.isEmpty() ? null : HohenheimMicrocopy.VIOLATIONS.of("app_move_has_computers")
             .withArg("computers", String.join(", ", names));
     }
@@ -844,6 +881,7 @@ public final class Computers {
     private static boolean removeOrphan(@NonNull Row orphan) {
         try {
             asComputers(system -> destroy(orphan));
+            SandboxFolders.forgetUsesOf(orphan.get(InstanceModel.ID));
             return true;
         } catch (RuntimeException unremoved) {
             Blast.log("SANDBOX: the computer", orphan.get(InstanceModel.NAME), "of app",
@@ -978,6 +1016,10 @@ public final class Computers {
                 return false;
             }
             Models.get(SandboxModel.class).delete(stored);
+            Integer computerId = stored.get(SandboxModel.COMPUTER_ID);
+            if (computerId != null) {
+                SandboxFolders.forgetUsesOf(computerId);
+            }
             return true;
         }
     }

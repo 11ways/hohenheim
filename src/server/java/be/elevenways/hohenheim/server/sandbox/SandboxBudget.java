@@ -35,14 +35,17 @@ import java.util.Set;
  * @param largestDiskGb   the largest root disk one computer may have; 0 leaves {@link #diskGb} the only bound
  * @param computerImages  the Incus images its computers may run
  * @param networks        the tokens of the networks it may put a sandbox on beyond a task's none
+ * @param folderMb        the most all its folders together may hold, each counted at its size limit, in MB
+ * @param largestFolderMb the largest size limit one folder may have; 0 leaves {@link #folderMb} the only bound
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record SandboxBudget(int count, int memoryMb, @NonNull List<String> images, int computers, int runningMemoryMb,
                             int diskGb, int largestDiskGb, @NonNull List<String> computerImages,
-                            @NonNull List<String> networks) {
+                            @NonNull List<String> networks, int folderMb, int largestFolderMb) {
 
-    private static final SandboxBudget NONE = new SandboxBudget(0, 0, List.of(), 0, 0, 0, 0, List.of(), List.of());
+    private static final SandboxBudget NONE = new SandboxBudget(0, 0, List.of(), 0, 0, 0, 0, List.of(), List.of(), 0,
+        0);
 
     /** @return whether the app may hold any sandbox at all, of any tier */
     public boolean any() {
@@ -81,7 +84,9 @@ public record SandboxBudget(int count, int memoryMb, @NonNull List<String> image
             number(settings, ApplicationKind.COMPUTER_DISK_ALLOWED_GB.getName()),
             number(settings, ApplicationKind.COMPUTER_DISK_LARGEST_GB.getName()),
             List.copyOf(computerImages),
-            List.copyOf(lines(settings.get(ApplicationKind.SANDBOX_NETWORKS_ALLOWED.getName()))));
+            List.copyOf(lines(settings.get(ApplicationKind.SANDBOX_NETWORKS_ALLOWED.getName()))),
+            number(settings, ApplicationKind.FOLDER_ALLOWED_MB.getName()),
+            number(settings, ApplicationKind.FOLDER_LARGEST_MB.getName()));
     }
 
     /**

@@ -293,6 +293,7 @@ public final class SharedFolderParts {
     /** @return the operator's shared folders, each page the folder's one page (SharedFolderPage) and its history */
     public static @NonNull PanelResource<Row> admin() {
         RelationPick server = RelationPick.of(SharedFolderModel.SERVER_ID, HostModel.MODEL_ID).build();
+        RelationPick owner = RelationPick.of(SharedFolderModel.OWNER_APP_ID, InstanceModel.MODEL_ID).build();
         // AIDEV-NOTE: no record source serves storage areas (they are a server's facts, StorageAreas), so where it
         // lives is a pick of every server's areas, each offered while its own server is the one chosen beside it.
         Select<Integer> area = Select.of(SharedFolderModel.AREA_ID).options(OptionSource.dynamic(context -> areas()))
@@ -364,6 +365,7 @@ public final class SharedFolderParts {
             .column(ColumnSpec.virtual(LIVES_ON_COLUMN, HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on")).build())
             .column(ColumnSpec.virtual(APPS_COLUMN, HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by")).build())
             .column(ColumnSpec.fromField(SharedFolderModel.SERVER_ID).relation(server).hidden().build())
+            .column(ColumnSpec.fromField(SharedFolderModel.OWNER_APP_ID).relation(owner).build())
             .build();
         ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(ListChrome.MINIMAL)
             .search(SharedFolderModel.NAME).emptyDescription(HohenheimMicrocopy.SHARED_FOLDER.of("sf_empty"));

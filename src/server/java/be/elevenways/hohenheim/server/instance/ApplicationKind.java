@@ -283,6 +283,18 @@ public final class ApplicationKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_networks_allowed"))
             .help(HohenheimMicrocopy.HELP.of("sandbox_networks_allowed")).build());
 
+    /** What an operator allows all the app's own folders together, each counted at its size limit, in MB. */
+    public static final IntegerField FOLDER_ALLOWED_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("folder_allowed_mb").validator(Range.of(0, 10_000_000)).suffix("MB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("folder_allowed_mb"))
+            .help(HohenheimMicrocopy.HELP.of("folder_allowed_mb")).build());
+
+    /** The largest size limit one folder of the app may have; empty or 0 leaves the total as the only bound. */
+    public static final IntegerField FOLDER_LARGEST_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("folder_largest_mb").validator(Range.of(0, 10_000_000)).suffix("MB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("folder_largest_mb"))
+            .help(HohenheimMicrocopy.HELP.of("folder_largest_mb")).build());
+
     /**
      * The settings an operator alone writes: the app's sandbox allowance.
      *
@@ -294,7 +306,7 @@ public final class ApplicationKind implements InstanceKindHandler {
      */
     public static final List<Field<?, ?>> OPERATOR_SETTINGS = List.of(SANDBOXES_ALLOWED, SANDBOX_MEMORY_ALLOWED_MB,
         COMPUTERS_ALLOWED, COMPUTER_MEMORY_ALLOWED_MB, COMPUTER_DISK_ALLOWED_GB, COMPUTER_DISK_LARGEST_GB,
-        COMPUTER_IMAGES_ALLOWED, SANDBOX_NETWORKS_ALLOWED);
+        COMPUTER_IMAGES_ALLOWED, SANDBOX_NETWORKS_ALLOWED, FOLDER_ALLOWED_MB, FOLDER_LARGEST_MB);
 
     /** @return whether the settings grant anything only an operator may grant: an operator setting not empty or 0 */
     public static boolean grantsOperatorSettings(@NonNull Map<String, ?> settings) {
@@ -357,7 +369,7 @@ public final class ApplicationKind implements InstanceKindHandler {
             SANDBOXES.getName(), SANDBOX_MEMORY_MB.getName(), SANDBOX_IMAGES.getName(), SANDBOXES_ALLOWED.getName(),
             SANDBOX_MEMORY_ALLOWED_MB.getName(), COMPUTERS_ALLOWED.getName(), COMPUTER_MEMORY_ALLOWED_MB.getName(),
             COMPUTER_DISK_ALLOWED_GB.getName(), COMPUTER_DISK_LARGEST_GB.getName(), COMPUTER_IMAGES_ALLOWED.getName(),
-            SANDBOX_NETWORKS_ALLOWED.getName())));
+            SANDBOX_NETWORKS_ALLOWED.getName(), FOLDER_ALLOWED_MB.getName(), FOLDER_LARGEST_MB.getName())));
     }
 
     /** @return the pre-deploy command's time limit in seconds: the stored value clamped to its bounds, else 300 */

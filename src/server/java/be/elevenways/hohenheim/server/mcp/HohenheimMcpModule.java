@@ -292,7 +292,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         // The shared folders, and the apps using each (list kind=shared_folder_app).
         made.put(SharedFolderModel.MODEL_ID, RecordSource.of(SharedFolderModel.REF).project(SharedFolderModel.NAME,
             SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID, SharedFolderModel.QUOTA_BYTES,
-            SharedFolderModel.GROUP_ID).search(SharedFolderModel.NAME));
+            SharedFolderModel.GROUP_ID, SharedFolderModel.OWNER_APP_ID).search(SharedFolderModel.NAME));
         made.put(SharedFolderUseModel.MODEL_ID, RecordSource.of(SharedFolderUseModel.REF).project(
             SharedFolderUseModel.FOLDER_ID, SharedFolderUseModel.INSTANCE_ID, SharedFolderUseModel.CONTAINER_PATH,
             SharedFolderUseModel.WRITES, SharedFolderUseModel.TAKEN_AWAY_AT)

@@ -46,6 +46,7 @@ import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.sandbox.Computers;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -434,9 +435,9 @@ public final class InstanceParts {
                 stranded.getOrDefault((Integer) instance.get(InstanceModel.ID), Doomed.NONE)));
     }
 
-    /** What one app's delete takes with it beyond itself: the live sites it disables and the computers it removes. */
-    private record Doomed(@NonNull List<String> sites, @NonNull List<String> computers) {
-        static final Doomed NONE = new Doomed(List.of(), List.of());
+    /** What one app's delete takes with it beyond itself: the live sites it disables, its computers and folders. */
+    private record Doomed(@NonNull List<String> sites, @NonNull List<String> computers, @NonNull List<String> folders) {
+        static final Doomed NONE = new Doomed(List.of(), List.of(), List.of());
     }
 
     /**
@@ -454,12 +455,14 @@ public final class InstanceParts {
         }
         Map<Integer, List<String>> sites = InstanceExposure.liveSiteNamesExposing(ids);
         Map<Integer, List<String>> computers = Computers.namesOwnedBy(ids);
+        Map<Integer, List<String>> folders = SandboxFolders.namesOwnedBy(ids);
         Map<Integer, Doomed> doomed = new LinkedHashMap<>();
         for (int id : ids) {
             List<String> exposing = sites.getOrDefault(id, List.of());
             List<String> owned = computers.getOrDefault(id, List.of());
-            if (!exposing.isEmpty() || !owned.isEmpty()) {
-                doomed.put(id, new Doomed(exposing, owned));
+            List<String> ownedFolders = folders.getOrDefault(id, List.of());
+            if (!exposing.isEmpty() || !owned.isEmpty() || !ownedFolders.isEmpty()) {
+                doomed.put(id, new Doomed(exposing, owned, ownedFolders));
             }
         }
         return doomed;
@@ -1112,6 +1115,14 @@ public final class InstanceParts {
         Microcopy held = instance == null ? null : heldConfirmation(instance, "delete_confirm_held");
         if (held != null) {
             return DeleteConfirmation.body(held);
+        }
+        if (instance != null && !doomed.folders().isEmpty()) {
+            List<String> owned = new ArrayList<>(doomed.computers());
+            owned.addAll(doomed.folders());
+            return DeleteConfirmation.body(doomed.sites().isEmpty()
+                ? HohenheimMicrocopy.INSTANCE.of("delete_confirm_owned").withArg("owned", String.join(", ", owned))
+                : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding_owned")
+                    .withArg("sites", String.join(", ", doomed.sites())).withArg("owned", String.join(", ", owned)));
         }
         if (instance != null && !doomed.computers().isEmpty()) {
             String computers = String.join(", ", doomed.computers());

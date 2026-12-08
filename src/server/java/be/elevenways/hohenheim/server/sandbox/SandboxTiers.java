@@ -125,6 +125,17 @@ public final class SandboxTiers {
         @Override
         public void describe(@NonNull Row sandbox, @NonNull Map<String, Object> body) {
             body.put("disk_gb", null);
+            body.put("folders", List.of());
+        }
+
+        /**
+         * AIDEV-NOTE: a task's container is made from its own confined spec (Sandboxes), never through an app
+         * record and its mount driver, and a use names an app record: mounting a folder into it would be a second
+         * mount mechanism, so it takes none.
+         */
+        @Override
+        public boolean takesFolders() {
+            return false;
         }
 
         private @NonNull RuntimeException keepsNothing() {
@@ -237,6 +248,12 @@ public final class SandboxTiers {
         @Override
         public void describe(@NonNull Row sandbox, @NonNull Map<String, Object> body) {
             body.put("disk_gb", sandbox.get(SandboxModel.DISK_GB));
+            body.put("folders", SandboxFolders.attachedTo(sandbox));
+        }
+
+        @Override
+        public boolean takesFolders() {
+            return true;
         }
     });
 
@@ -381,6 +398,11 @@ public final class SandboxTiers {
         @Override
         public void describe(@NonNull Row sandbox, @NonNull Map<String, Object> body) {
             throw unbuilt();
+        }
+
+        @Override
+        public boolean takesFolders() {
+            return false;
         }
 
         private @NonNull IllegalStateException unbuilt() {

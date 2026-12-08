@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.sandbox.Computers;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.Operation;
@@ -224,6 +225,10 @@ public final class InstancePurges {
         // it. Its trash withdrew its sandboxes; one its server kept then still names it (RESTRICT) and goes first.
         if (!Computers.removeAllOf(id)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computers_not_removed"));
+        }
+        // Its own folders, kept since its trash, go for good after its computers; one its server keeps names it.
+        if (!SandboxFolders.removeAllOf(id)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("folders_not_removed"));
         }
         if (!SandboxKeys.withdrawFrom(id)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));

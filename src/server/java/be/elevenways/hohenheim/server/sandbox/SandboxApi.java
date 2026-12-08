@@ -105,8 +105,10 @@ public final class SandboxApi {
             answered.put("computer_images", budget.computerImages());
             answered.put("running_memory_mb", budget.runningMemoryMb());
             answered.put("disk_gb", budget.diskGb());
-            // Folders come with the folders wave: none yet.
-            answered.put("folder_mb", 0);
+            // An app's own folders: what an operator allows them together, the largest one, and what they hold of it.
+            answered.put("folder_mb", budget.folderMb());
+            answered.put("folder_largest_mb", budget.largestFolderMb());
+            answered.put("folder_used_mb", SandboxFolders.usedMb(appId));
             body.put("budget", answered);
             return HandlerSupport.json(body);
         }));
@@ -120,8 +122,9 @@ public final class SandboxApi {
             }
             SandboxNetwork network = SandboxNetworks.resolve(tier, sent.get("network"), budget);
             Object folders = sent.get("folders");
-            if (folders != null && !(folders instanceof List<?> listed && listed.isEmpty())) {
-                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_folders_not_yet", null);
+            if (!tier.takesFolders() && folders != null && !(folders instanceof List<?> listed && listed.isEmpty())) {
+                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_task_takes_no_folders",
+                    null);
             }
             Row made = tier.make(app, sent, network);
             conduit.setResponseStatus(201);
@@ -141,6 +144,38 @@ public final class SandboxApi {
         HohenheimEndpoints.API_V1_SANDBOX_EXEC.setHandler(SandboxApi::exec);
         HohenheimEndpoints.API_V1_SANDBOX_PUT.setHandler(conduit -> owned(conduit, sandbox -> put(conduit, sandbox)));
         HohenheimEndpoints.API_V1_SANDBOX_GET.setHandler(conduit -> owned(conduit, sandbox -> get(conduit, sandbox)));
+        HohenheimEndpoints.API_V1_SANDBOX_FOLDERS.setHandler(conduit -> owned(conduit, sandbox -> {
+            Map<?, ?> sent = jsonOf(conduit);
+            if (!SandboxTiers.require(sandbox).takesFolders()) {
+                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_task_takes_no_folders",
+                    null);
+            }
+            Computers.changeFolders(sandbox, sent.get("folders") == null ? List.of() : sent.get("folders"));
+            Map<String, Object> body = described(Sandboxes.observed(sandbox));
+            if (!SandboxModel.STATE_STOPPED.equals(body.get("state"))) {
+                // A workload takes its folders when it is made: a running computer mounts the change once restarted.
+                body.put("folders_effective", "next_start");
+            }
+            return HandlerSupport.json(body);
+        }));
+        HohenheimEndpoints.API_V1_SANDBOX_FOLDER_LIST.setHandler(conduit -> admitted(conduit,
+            app -> HandlerSupport.json(Map.of("folders", SandboxFolders.listed(app.get(InstanceModel.ID))))));
+        HohenheimEndpoints.API_V1_SANDBOX_FOLDER_CREATE.setHandler(conduit -> admitted(conduit, app -> {
+            Map<String, Object> made = SandboxFolders.make(app, jsonOf(conduit));
+            conduit.setResponseStatus(201);
+            return HandlerSupport.json(made);
+        }));
+        HohenheimEndpoints.API_V1_SANDBOX_FOLDER_DESTROY.setHandler(conduit -> admitted(conduit, app -> {
+            Row folder = SandboxFolders.ownedBy(app.get(InstanceModel.ID),
+                conduit.getParameter(HohenheimEndpoints.SANDBOX_FOLDER_ID));
+            if (folder == null) {
+                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FOLDER_NOT_FOUND, "sandbox_folder_not_found",
+                    null);
+            }
+            SandboxFolders.remove(folder);
+            return HandlerSupport.json(Map.of("id", conduit.getParameter(HohenheimEndpoints.SANDBOX_FOLDER_ID),
+                "status", "destroyed"));
+        }));
     }
 
     /**
@@ -425,8 +460,6 @@ public final class SandboxApi {
         SandboxNetwork network = SandboxNetworks.of(sandbox.get(SandboxModel.NETWORK));
         body.put("network", network == null ? sandbox.get(SandboxModel.NETWORK) : network.token());
         tier.describe(sandbox, body);
-        // Folders come with the folders wave: none yet.
-        body.put("folders", List.of());
         return body;
     }
 
