@@ -1996,7 +1996,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=28
+HELPER_VERSION=29
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2816,7 +2816,7 @@ usage() {
     printf '       hohenheim-helper volume-revert <path> <snapshot>\n' >&2
     printf '       hohenheim-helper volume-own <path> <uid>\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
-    printf '       hohenheim-helper volume-write <path> <uid|keep>\n' >&2
+    printf '       hohenheim-helper volume-write <path> <uid|keep> [confined]\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet|bridge <table> | chain inet|bridge <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
@@ -4141,7 +4141,14 @@ case "$verb" in
         tar --numeric-owner -cf - .
         ;;
     volume-write)
-        [ $# -eq 2 ] || usage
+        # A volume's or a shared folder's content put back from its archive: only into an empty folder, as GNU tar
+        # writes through a directory link it finds standing there, and a listing that fails is no empty folder. A
+        # shared folder's content, which its tenant wrote, is put back confined (since 29): with no device node, as tar
+        # runs without CAP_MKNOD and one in the archive fails the write in tar's words, and no file keeps a set-user or
+        # set-group bit, a directory keeping its set-group bit (how a shared folder's group carries); the links the
+        # archive itself carries tar makes only once every member is out, so a member through one fails. A declared
+        # volume's content keeps its device nodes and set-id bits, as the volume it was read from held them.
+        [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$3" = confined ]; } || usage
         volume "$1"
         rel="$BELOW"
         case "$2" in
@@ -4154,7 +4161,21 @@ case "$verb" in
                 ;;
         esac
         enter "$VOLUME_ROOT" "$rel"
-        tar --numeric-owner -xf -
+        listed="$(ls -A .)" || refuse "'$1' could not be listed; nothing was changed"
+        [ -z "$listed" ] || refuse "'$1' is not empty: content is put back only into an empty folder"
+        if [ $# -eq 3 ]; then
+            # bash's command -v also names a file it cannot run, which is as missing here.
+            setpriv_path="$(command -v setpriv 2>/dev/null || true)"
+            [ -n "$setpriv_path" ] && [ -x "$setpriv_path" ] \
+                || refuse "setpriv is missing (package util-linux); nothing was changed"
+            status=0
+            setpriv --bounding-set=-mknod -- tar --numeric-owner -xf - || status=$?
+            # What an unpack that failed part way left keeps no such bit either; its failure is said after.
+            find . -xdev ! -type d ! -type l -perm /6000 -exec chmod ug-s -- {} +
+            [ "$status" -eq 0 ] || exit "$status"
+        else
+            tar --numeric-owner -xf -
+        fi
         [ "$2" = keep ] || chown -R -h "$2:$2" .
         ;;
     nft-apply)

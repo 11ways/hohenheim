@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
 
 /**
  * THE volume mechanism of the instance tier: Hohenheim-owned host directories under
@@ -960,8 +961,7 @@ public final class InstanceVolumes {
         try {
             for (Row volume : declared) {
                 Located located = locate(volume, server);
-                VolumeOperations onArea = operations.of(located);
-                held.snapshots.add(new Held.Copy(volume, onArea.snapshot(located.hostPath(), label), onArea));
+                held.take(volume, located.hostPath(), operations.of(located), label);
             }
         } catch (RuntimeException failed) {
             held.close();
@@ -971,22 +971,33 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Every declared volume of an owner as one instant left it: read-only snapshots, archived after they were taken
-     * and removed on close, whatever the archive did.
+     * Directories of the host's volume storage as one instant left each: read-only snapshots, archived after they were
+     * taken and removed on close, whatever the archive did. Every declared volume of an owner ({@link #hold}), or the
+     * folders an app owns (SharedFolders.holdOwned): one snapshot and archive mechanism for both.
      */
     public static final class Held implements AutoCloseable {
 
-        /** One held folder: its row, its read-only copy's host path and the operations of the area it lies on. */
+        /** One held directory: its row, its read-only copy's host path and the operations of the area it lies on. */
         private record Copy(@NonNull Row volume, @NonNull String path, @NonNull VolumeOperations operations) {
         }
 
-        /** Each volume's copy, in declaration order. */
+        /** Each directory's copy, in the order they were held. */
         private final List<Copy> snapshots = new ArrayList<>();
 
-        private Held() {
+        Held() {
         }
 
-        /** @return whether no volume was snapshotted: the owner declares none */
+        /**
+         * Snapshots one directory read-only and holds it beside the others.
+         *
+         * @param row the row the directory is read for, handed back by {@link #read}
+         */
+        void take(@NonNull Row row, @NonNull String hostPath, @NonNull VolumeOperations operations,
+                  @NonNull String label) {
+            this.snapshots.add(new Copy(row, operations.snapshot(hostPath, label), operations));
+        }
+
+        /** @return whether no directory was snapshotted: the owner declares none */
         public boolean isEmpty() {
             return this.snapshots.isEmpty();
         }
@@ -997,17 +1008,40 @@ public final class InstanceVolumes {
          */
         public @NonNull List<Archived> archive(@NonNull Path directory, long maxBytesPerVolume) {
             List<Archived> archived = new ArrayList<>();
-            for (Copy held : this.snapshots) {
-                Row volume = held.volume();
-                Path file = directory.resolve("host-volume-" + (archived.size() + 1) + ".tar");
-                long size = held.operations().archive(held.path(), file, maxBytesPerVolume);
+            for (Read read : this.read(directory, "host-volume-", maxBytesPerVolume, (volume, failed) -> failed)) {
+                Row volume = read.row();
                 archived.add(new Archived(volume.get(InstanceVolumeModel.NAME),
                     volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
                     Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
                     Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
-                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), file, size));
+                    Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)), read.file(), read.size()));
             }
             return archived;
+        }
+
+        /** One held directory read: the row it was held for and the tar of its snapshot. */
+        public record Read(@NonNull Row row, @NonNull Path file, long size) {
+        }
+
+        /**
+         * @param prefix what each tar's name starts with, its position (from 1) and {@code .tar} following
+         * @param failed what is thrown for the row whose snapshot the host could not read, given why
+         * @return each snapshot's contents as a tar in {@code directory}, in the order they were held
+         */
+        @NonNull List<Read> read(@NonNull Path directory, @NonNull String prefix, long maxBytesPerDirectory,
+                                 @NonNull BiFunction<Row, RuntimeException, RuntimeException> failed) {
+            List<Read> read = new ArrayList<>();
+            for (Copy held : this.snapshots) {
+                Path file = directory.resolve(prefix + (read.size() + 1) + ".tar");
+                long size;
+                try {
+                    size = held.operations().archive(held.path(), file, maxBytesPerDirectory);
+                } catch (RuntimeException unread) {
+                    throw failed.apply(held.volume(), unread);
+                }
+                read.add(new Read(held.volume(), file, size));
+            }
+            return read;
         }
 
         /** One held volume's kept snapshot: what an app snapshot holds instead of a copy of its files. */
@@ -1279,7 +1313,7 @@ public final class InstanceVolumes {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown")
                     .withArg("name", content.getKey()));
             }
-            operations.of(located).restore(located.hostPath(), content.getValue(), ownerUid);
+            operations.of(located).restore(located.hostPath(), content.getValue(), ownerUid, false);
         }
     }
 

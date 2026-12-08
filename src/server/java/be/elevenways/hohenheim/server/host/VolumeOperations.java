@@ -184,12 +184,15 @@ public interface VolumeOperations {
     }
 
     /**
-     * Unpack a tar {@link #archive} wrote into the (fresh) volume.
+     * Unpack a tar {@link #archive} wrote into the volume, refused unless it holds nothing: every caller makes it fresh.
      *
      * @param ownerUid the uid every unpacked entry is given to, or null to keep the captured owners: a workspace's
      *                 files belong to its derived uid, which a restored record does not share with its source
+     * @param confined whether the content is its tenant's own writing (a shared folder's), unpacked through the
+     *                 helper alone, version {@link PrivilegedHelper#CONFINED_WRITE_SINCE} or later, with no device node
+     *                 and no file keeping a set-id bit; false puts a declared volume's back as it was archived
      */
-    void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid);
+    void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid, boolean confined);
 
     /**
      * Measures the filesystem holding a path.
@@ -341,7 +344,8 @@ public interface VolumeOperations {
             throw refuse();
         }
 
-        @Override public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid) {
+        @Override public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+                                      boolean confined) {
             throw refuse();
         }
 

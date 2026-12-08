@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.key.IdentityKey;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.orm.field.DoubleField;
@@ -231,6 +232,12 @@ public final class ApplicationKind implements InstanceKindHandler {
             .help(HohenheimMicrocopy.HELP.of("sandbox_images")).build());
 
     /**
+     * The declared fact: an operator's allowance of the app (TenantWrites keeps it the operator's), never part of what
+     * a release is made from (ReleaseEngine's source fingerprint leaves it out), so changing one makes no release.
+     */
+    public static final IdentityKey<Boolean> OPERATOR_ALLOWANCE = IdentityKey.create("hohenheim_operator_allowance");
+
+    /**
      * The most sandboxes an operator allows the app at once.
      *
      * AIDEV-NOTE: the app gets the lower of what it asks and what this allows (SandboxBudget), so a declaration never
@@ -239,64 +246,69 @@ public final class ApplicationKind implements InstanceKindHandler {
     public static final IntegerField SANDBOXES_ALLOWED = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("sandboxes_allowed").validator(Range.of(0, 50))
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandboxes_allowed"))
-            .help(HohenheimMicrocopy.HELP.of("sandboxes_allowed")).build());
+            .help(HohenheimMicrocopy.HELP.of("sandboxes_allowed")).attribute(OPERATOR_ALLOWANCE, true).build());
 
     /** The most memory an operator allows all the app's sandboxes together. */
     public static final IntegerField SANDBOX_MEMORY_ALLOWED_MB = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("sandbox_memory_allowed_mb").validator(Range.of(0, 65536)).suffix("MB")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_memory_allowed_mb"))
-            .help(HohenheimMicrocopy.HELP.of("sandbox_memory_allowed_mb")).build());
+            .help(HohenheimMicrocopy.HELP.of("sandbox_memory_allowed_mb")).attribute(OPERATOR_ALLOWANCE, true)
+            .build());
 
     /** The most computers an operator allows the app to hold, running or stopped; empty or 0 allows none. */
     public static final IntegerField COMPUTERS_ALLOWED = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("computers_allowed").validator(Range.of(0, 50))
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computers_allowed"))
-            .help(HohenheimMicrocopy.HELP.of("computers_allowed")).build());
+            .help(HohenheimMicrocopy.HELP.of("computers_allowed")).attribute(OPERATOR_ALLOWANCE, true).build());
 
     /** The memory an operator allows the app's running computers together; a stopped computer holds none. */
     public static final IntegerField COMPUTER_MEMORY_ALLOWED_MB = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("computer_memory_allowed_mb").validator(Range.of(0, 262144)).suffix("MB")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_memory_allowed_mb"))
-            .help(HohenheimMicrocopy.HELP.of("computer_memory_allowed_mb")).build());
+            .help(HohenheimMicrocopy.HELP.of("computer_memory_allowed_mb")).attribute(OPERATOR_ALLOWANCE, true)
+            .build());
 
     /** The root disk an operator allows all the app's computers together. */
     public static final IntegerField COMPUTER_DISK_ALLOWED_GB = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("computer_disk_allowed_gb").validator(Range.of(0, 100000)).suffix("GB")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_disk_allowed_gb"))
-            .help(HohenheimMicrocopy.HELP.of("computer_disk_allowed_gb")).build());
+            .help(HohenheimMicrocopy.HELP.of("computer_disk_allowed_gb")).attribute(OPERATOR_ALLOWANCE, true)
+            .build());
 
     /** The largest root disk one computer of the app may have; empty or 0 leaves the total as the only bound. */
     public static final IntegerField COMPUTER_DISK_LARGEST_GB = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("computer_disk_largest_gb").validator(Range.of(0, 100000)).suffix("GB")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_disk_largest_gb"))
-            .help(HohenheimMicrocopy.HELP.of("computer_disk_largest_gb")).build());
+            .help(HohenheimMicrocopy.HELP.of("computer_disk_largest_gb")).attribute(OPERATOR_ALLOWANCE, true)
+            .build());
 
     /** The images of the installation's computer list the app's computers may run, one per line; empty: all. */
     public static final StringField COMPUTER_IMAGES_ALLOWED = SETTINGS_SCHEMA.addField(
         StringField.builder().name("computer_images_allowed")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_images_allowed"))
-            .help(HohenheimMicrocopy.HELP.of("computer_images_allowed")).build());
+            .help(HohenheimMicrocopy.HELP.of("computer_images_allowed")).attribute(OPERATOR_ALLOWANCE, true).build());
 
     /** The networks an operator allows the app's sandboxes on, one per line (internet); empty allows none. */
     public static final StringField SANDBOX_NETWORKS_ALLOWED = SETTINGS_SCHEMA.addField(
         StringField.builder().name("sandbox_networks_allowed")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_networks_allowed"))
-            .help(HohenheimMicrocopy.HELP.of("sandbox_networks_allowed")).build());
+            .help(HohenheimMicrocopy.HELP.of("sandbox_networks_allowed")).attribute(OPERATOR_ALLOWANCE, true)
+            .build());
 
     /** What an operator allows all the app's own folders together, each counted at its size limit, in MB. */
     public static final IntegerField FOLDER_ALLOWED_MB = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("folder_allowed_mb").validator(Range.of(0, 10_000_000)).suffix("MB")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("folder_allowed_mb"))
-            .help(HohenheimMicrocopy.HELP.of("folder_allowed_mb")).build());
+            .help(HohenheimMicrocopy.HELP.of("folder_allowed_mb")).attribute(OPERATOR_ALLOWANCE, true).build());
 
     /** The largest size limit one folder of the app may have; empty or 0 leaves the total as the only bound. */
     public static final IntegerField FOLDER_LARGEST_MB = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name("folder_largest_mb").validator(Range.of(0, 10_000_000)).suffix("MB")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("folder_largest_mb"))
-            .help(HohenheimMicrocopy.HELP.of("folder_largest_mb")).build());
+            .help(HohenheimMicrocopy.HELP.of("folder_largest_mb")).attribute(OPERATOR_ALLOWANCE, true).build());
 
     /**
-     * The settings an operator alone writes: the app's sandbox allowance.
+     * The settings an operator alone writes, each declaring {@link #OPERATOR_ALLOWANCE}: the app's sandbox allowance.
      *
      * AIDEV-NOTE: a tenant's update cannot move them (TenantWrites freezes every settings member but the image's), a
      * tenant's create carrying one is refused (TenantWrites.refuseOperatorGuestSettings), and a restore or copy to a
@@ -304,9 +316,15 @@ public final class ApplicationKind implements InstanceKindHandler {
      * them, as it is the same app. "Operator" is a holder of the operator panel (HohenheimAccess.isAdmin); the
      * installation's sandbox limits and image list are settings of the admin access (HohenheimSettings.Sandboxes).
      */
-    public static final List<Field<?, ?>> OPERATOR_SETTINGS = List.of(SANDBOXES_ALLOWED, SANDBOX_MEMORY_ALLOWED_MB,
-        COMPUTERS_ALLOWED, COMPUTER_MEMORY_ALLOWED_MB, COMPUTER_DISK_ALLOWED_GB, COMPUTER_DISK_LARGEST_GB,
-        COMPUTER_IMAGES_ALLOWED, SANDBOX_NETWORKS_ALLOWED, FOLDER_ALLOWED_MB, FOLDER_LARGEST_MB);
+    public static final List<Field<?, ?>> OPERATOR_SETTINGS = SETTINGS_SCHEMA.getFields().values().stream()
+        .filter(field -> Boolean.TRUE.equals(field.getAttribute(OPERATOR_ALLOWANCE))).<Field<?, ?>>map(f -> f)
+        .toList();
+
+    /** @return whether the stored setting of that name is an operator's allowance ({@link #OPERATOR_ALLOWANCE}) */
+    public static boolean isOperatorAllowance(@NonNull String name) {
+        Field<?, ?> field = SETTINGS_SCHEMA.getFields().get(name);
+        return field != null && Boolean.TRUE.equals(field.getAttribute(OPERATOR_ALLOWANCE));
+    }
 
     /** @return whether the settings grant anything only an operator may grant: an operator setting not empty or 0 */
     public static boolean grantsOperatorSettings(@NonNull Map<String, ?> settings) {

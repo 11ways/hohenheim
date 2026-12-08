@@ -165,6 +165,9 @@ public class InstanceBackupModel extends Model {
     /** The summary key naming the host-directory volumes a backup carries, written by the manifest's summary. */
     public static final String SUMMARY_HOST_VOLUMES = "host_volumes";
 
+    /** The summary key naming the folders the app owns that a backup carries; absent when it carries none. */
+    public static final String SUMMARY_FOLDERS = "folders";
+
     /** The summary key naming how the app was held still for its folders' snapshot (SnapshotPause's token). */
     public static final String SUMMARY_SNAPSHOT = "snapshot";
 
@@ -190,6 +193,11 @@ public class InstanceBackupModel extends Model {
     /** @return the host volumes (names) this backup carries, empty for one written before they were captured */
     public static @NonNull List<String> hostVolumesOf(@NonNull Row backup) {
         return summaryNamesOf(backup, SUMMARY_HOST_VOLUMES);
+    }
+
+    /** @return the owned folders (the app's own names) this backup carries, empty for one that carries none */
+    public static @NonNull List<String> foldersOf(@NonNull Row backup) {
+        return summaryNamesOf(backup, SUMMARY_FOLDERS);
     }
 
     private static @NonNull List<String> summaryNamesOf(@NonNull Row backup, @NonNull String key) {

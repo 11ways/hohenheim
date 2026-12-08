@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
@@ -163,6 +164,80 @@ class BackupArchiveTest {
             .as("step 2: a newer manifest version is refused, naming what is readable")
             .isInstanceOf(IOException.class)
             .hasMessageContaining("reads versions 1 to " + BackupManifest.FORMAT_VERSION);
+
+        // 3. A manifest of an app owning no folder is the version-4 shape but for its version: no folders key at all,
+        //    and the same map at version 4, what every live installation's archives hold, still reads.
+        Map<String, Object> current = new LinkedHashMap<>(manifest("0".repeat(64), 0).toMap());
+        assertThat(current).as("step 3: no folders key").doesNotContainKey("folders");
+        Map<String, Object> older = new LinkedHashMap<>(current);
+        older.put("version", BackupManifest.VERSION_FOLDERS - 1);
+        assertThat(BackupManifest.fromMap(older).folders()).as("step 3: a version 4 manifest reads, carrying none")
+            .isEmpty();
+    }
+
+    /**
+     * The folders an app owns ride its archive as their own verified payloads: name, size limit, group, uses and the
+     * bytes they held in the manifest, each extracted by its name, the row's summary naming them; only a manifest
+     * carrying folders is version 5, and a version-4 manifest naming folders or a folder with a size limit that is
+     * not positive is refused whole.
+     */
+    @Test
+    void anAppsOwnFoldersRideTheArchiveWithTheirUses() throws IOException {
+        EncryptionKeyring keyring = EncryptionKeyring.loadOrCreate(tmp.resolve("folders.keys"));
+        Path data = Files.write(tmp.resolve("data.tar"), new byte[] {1, 2, 3});
+        Path notes = Files.writeString(tmp.resolve("folder-1.tar"), "notes-content");
+        BackupManifest.FolderEntry entry = new BackupManifest.FolderEntry("notes", 16L << 20, 2_000_100,
+            List.of(new BackupManifest.FolderUse("cc-computer", "/srv/notes", true)),
+            new BackupManifest.PayloadEntry("folder-1.tar", BackupArchive.sha256Of(notes), Files.size(notes)), 13L);
+        BackupManifest withFolder = manifest(BackupArchive.sha256Of(data), 3).withFolders(List.of(entry));
+
+        // 1. Archived, verified and extracted by its name, byte-identical; the manifest keeps all it said.
+        Path archive = tmp.resolve("folders.hib");
+        BackupArchive.create(withFolder, Map.of("data.tar", data, BackupArchive.FOLDER_PREFIX + "folder-1.tar",
+            notes), archive, keyring);
+        BackupArchive.Opened opened = BackupArchive.openVerified(archive, tmp, keyring);
+        assertThat(opened.manifest().folders()).as("step 1: name, limit, group, uses and payload kept")
+            .containsExactly(entry);
+        assertThat(Files.readString(BackupArchive.extractFolders(opened, tmp.resolve("folders-out")).get("notes")))
+            .as("step 1: extracted by its name").isEqualTo("notes-content");
+        Files.deleteIfExists(opened.zip());
+        assertThat(withFolder.toSummary().get(InstanceBackupModel.SUMMARY_FOLDERS)).as("step 1: the summary names it")
+            .isEqualTo(List.of("notes"));
+
+        // 2. A folder payload that disagrees with its checksum refuses the whole archive by its entry.
+        Path corrupt = tmp.resolve("bad-folders.hib");
+        BackupArchive.create(withFolder, Map.of("data.tar", data, BackupArchive.FOLDER_PREFIX + "folder-1.tar",
+            Files.writeString(tmp.resolve("other.tar"), "other")), corrupt, keyring);
+        assertThat(catchThrowable(() -> BackupArchive.openVerified(corrupt, tmp, keyring)))
+            .as("step 2: refused by the entry's name").isInstanceOf(IOException.class)
+            .hasMessageContaining("folders/folder-1.tar");
+
+        // 3. Folders under a version older than the one that writes them: refused whole, never read without them.
+        Map<String, Object> older = new LinkedHashMap<>(withFolder.toMap());
+        older.put("version", BackupManifest.VERSION_FOLDERS - 1);
+        assertThat(catchThrowable(() -> BackupManifest.fromMap(older))).as("step 3: refused")
+            .isInstanceOf(IOException.class).hasMessageContaining("folders");
+
+        // 4. (review of 2026-12-08) A backup is written as version 4, exactly as before folders, unless it carries
+        //    one: then 5, which a build reading 1..4 refuses.
+        BackupManifest written = withSource(BackupManifest.VERSION_WITHOUT_FOLDERS, "hohenheim:application", Map.of());
+        assertThat(List.of(written.withFolders(List.of()).version(), written.withFolders(List.of(entry)).version(),
+                written.withFolders(List.of()).toMap().containsKey("folders")))
+            .as("step 4: THE ASSERTION, a folder-less backup is version 4 with no folders key, one with a folder 5")
+            .isEqualTo(List.of(BackupManifest.VERSION_WITHOUT_FOLDERS, BackupManifest.VERSION_FOLDERS, false));
+
+        // 5. A folder whose size limit is zero or negative (no limit, to a make) is refused whole, never made so.
+        for (long quota : new long[] {0, -1}) {
+            Map<String, Object> unlimited = new LinkedHashMap<>(withFolder.toMap());
+            Map<String, Object> folder = new LinkedHashMap<>();
+            ((Map<?, ?>) ((List<?>) unlimited.get("folders")).getFirst())
+                .forEach((key, value) -> folder.put(String.valueOf(key), value));
+            folder.put("quota_bytes", quota);
+            unlimited.put("folders", List.of(folder));
+            assertThat(catchThrowable(() -> BackupManifest.fromMap(unlimited)))
+                .as("step 5: THE ASSERTION, a size limit of %d is refused", quota).isInstanceOf(IOException.class)
+                .hasMessageContaining("not positive");
+        }
     }
 
     /** A git source restored from a manifest older than version 4 keeps the off its missing auto_deploy meant then. */

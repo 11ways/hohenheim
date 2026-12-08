@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -32,6 +33,7 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -231,6 +233,158 @@ public final class SharedFolders {
         }
         return names;
     }
+
+    // -- what an owner app's backup carries ----------------------------------------------
+
+    /**
+     * One folder an app owns as its backup read it.
+     *
+     * @param name      the app's own name for it ({@link #ownName}), its stored name for one stored before that part was
+     * @param uses      its uses by the app's computers, taken away ones left out
+     * @param usedBytes what it held as its storage counts it against its size limit, read once its snapshot was
+     *                  taken; null where the storage could not say
+     */
+    public record ArchivedFolder(@NonNull String name, @Nullable Long quotaBytes, @Nullable Integer group,
+                                 @NonNull List<BackupManifest.FolderUse> uses, @NonNull Path file, long size,
+                                 @Nullable Long usedBytes) {
+    }
+
+    /**
+     * Reads every folder an app owns from a read-only snapshot of each, taken now while its computers run (one
+     * mechanism with a declared volume's, InstanceVolumes.Held), into {@code directory}: each tar bounded by
+     * {@code maxBytes}, the folder's own content by its size limit. The snapshots go once read, whatever came of it.
+     *
+     * AIDEV-NOTE: consistent per folder, never across folders nor with the app's own data: btrfs and ZFS snapshot a
+     * folder atomically while its writers run; on XFS the helper's snapshot is a reflink copy (cp -a), file by file, so
+     * a file written during the copy may be read half old, half new (its own volumes' copy is taken with the app
+     * stopped instead, SnapshotInstant). No computer is stopped for a folder.
+     *
+     * @param folders the app's folders, as SharedFolderModel.findOwnedBy read them
+     * @throws Violations {@code instance_backup_folder_failed} naming the folder that could not be snapshotted or read
+     */
+    public static @NonNull List<ArchivedFolder> archiveOwned(@NonNull List<Row> folders, @NonNull Path directory,
+                                                             long maxBytes) {
+        if (folders.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, List<BackupManifest.FolderUse>> uses = keptUses(folders);
+        Map<Integer, Long> used = new HashMap<>();
+        List<ArchivedFolder> archived = new ArrayList<>();
+        try (InstanceVolumes.Held held = new InstanceVolumes.Held()) {
+            for (Row folder : folders) {
+                Row server = serverOf(folder);
+                try {
+                    if (server == null || RemoteFolders.isRemote(folder)) {
+                        throw new IllegalStateException("its server is gone");
+                    }
+                    StorageAreas.Area area = areaOf(folder, server);
+                    held.take(folder, pathOn(area, folder.get(SharedFolderModel.NAME)),
+                        StorageAreas.operations(server, area), "backup");
+                } catch (RuntimeException unheld) {
+                    throw folderFailed(folder, unheld);
+                }
+                used.put(folder.get(SharedFolderModel.ID), usedBytes(folder));
+            }
+            for (InstanceVolumes.Held.Read read : held.read(directory, "folder-", maxBytes,
+                    SharedFolders::folderFailed)) {
+                Row folder = read.row();
+                Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
+                String stored = folder.get(SharedFolderModel.NAME);
+                String own = owner == null ? null : ownName(owner, stored);
+                archived.add(new ArchivedFolder(own == null ? stored : own, limitOf(folder),
+                    folder.get(SharedFolderModel.GROUP_ID),
+                    uses.getOrDefault((Integer) folder.get(SharedFolderModel.ID), List.of()), read.file(),
+                    read.size(), used.get((Integer) folder.get(SharedFolderModel.ID))));
+            }
+        }
+        return archived;
+    }
+
+    /** @return the backup's refusal naming the folder it could not read and why */
+    private static @NonNull RuntimeException folderFailed(@NonNull Row folder, @NonNull RuntimeException failed) {
+        Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
+        String stored = folder.get(SharedFolderModel.NAME);
+        String own = owner == null ? null : ownName(owner, stored);
+        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_folder_failed")
+            .withArg("name", own == null ? stored : own).withArg("reason", HohenheimViolations.reasonOf(failed)));
+        refused.initCause(failed);
+        return refused;
+    }
+
+    /** @return per folder, its uses not taken away, each by its computer's name, in one read of each table */
+    private static @NonNull Map<Integer, List<BackupManifest.FolderUse>> keptUses(@NonNull List<Row> folders) {
+        List<Integer> ids = folders.stream().map(folder -> (Integer) folder.get(SharedFolderModel.ID)).toList();
+        List<Row> uses = Models.get(SharedFolderUseModel.class).find().noCache()
+            .where(SharedFolderUseModel.FOLDER_ID.in(ids)).all();
+        if (uses.isEmpty()) {
+            return Map.of();
+        }
+        Set<Integer> computers = new LinkedHashSet<>();
+        uses.forEach(use -> computers.add(use.get(SharedFolderUseModel.INSTANCE_ID)));
+        Map<Integer, String> names = new HashMap<>();
+        for (Row computer : Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.in(List.copyOf(computers))).all()) {
+            names.put(computer.get(InstanceModel.ID), computer.get(InstanceModel.NAME));
+        }
+        Map<Integer, List<BackupManifest.FolderUse>> kept = new HashMap<>();
+        for (Row use : uses) {
+            String computer = names.get((Integer) use.get(SharedFolderUseModel.INSTANCE_ID));
+            if (computer != null && use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                kept.computeIfAbsent(use.get(SharedFolderUseModel.FOLDER_ID), ignored -> new ArrayList<>())
+                    .add(new BackupManifest.FolderUse(computer, use.get(SharedFolderUseModel.CONTAINER_PATH),
+                        Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))));
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * Puts a folder's content back as a backup holds it, under the directory's lock: a folder that stood is destroyed
+     * and made again empty with its size limit first (a replace, never a merge), one just made is filled as it is;
+     * the tar is unpacked confined to the folder (VolumeOperations.restore) keeping its owners, refused into a folder
+     * that holds anything, and the folder is given its group again, as its make gives it.
+     *
+     * AIDEV-NOTE: the tar carries owners, groups and modes, never ACLs: the folder itself gets its default ACL back
+     * here, a directory inside it keeps its setgid bit and group but not the default ACL it inherited.
+     *
+     * @param replace whether the folder stood before the restore, so what it holds now goes first
+     * @throws GoneAfterEmptying when a folder that stood was destroyed and its server could not make it again
+     */
+    public static void putBack(@NonNull Row folder, @NonNull Path tar, boolean replace) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        StorageAreas.Area area = areaOf(folder, server);
+        VolumeOperations operations = StorageAreas.operations(server, area);
+        String path = pathOn(area, folder.get(SharedFolderModel.NAME));
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server.get(HostModel.ID), path))) {
+            if (replace) {
+                operations.destroy(path);
+                try {
+                    operations.create(path);
+                } catch (RuntimeException failed) {
+                    throw new GoneAfterEmptying(failed);
+                }
+                Long limit = limitOf(folder);
+                if (limit != null) {
+                    operations.setQuota(path, limit);
+                }
+            }
+            operations.restore(path, tar, null, true);
+            operations.share(path, folder.get(SharedFolderModel.GROUP_ID));
+        }
+    }
+
+    /**
+     * A put-back of a folder that stood, which destroyed it and whose server could not make it again: its row names a
+     * folder its server does not hold until a restore in place makes it again (the row stands, so that restore
+     * replaces it as one that stood, its destroy finding nothing).
+     */
+    public static final class GoneAfterEmptying extends RuntimeException {
+
+        GoneAfterEmptying(@NonNull RuntimeException cause) {
+            super(cause.getMessage(), cause);
+        }
+    }
+
 
     // -- what the drivers ask --------------------------------------------------------------
 
@@ -670,7 +824,10 @@ public final class SharedFolders {
             });
             claimed.made().set(claimed.operations().create(claimed.path()));
         }
-        claimed.number().set(claimed.operations().claimGroup(claimed.path(), null));
+        // A folder its owner's backup makes again asks back the number it had, so the files it puts back keep their
+        // group; that number is the sandbox side's alone to ask (SandboxFolders.restore), never an operator's.
+        Integer asked = owner != null && SandboxFolders.writesOwners() ? row.get(SharedFolderModel.GROUP_ID) : null;
+        claimed.number().set(claimed.operations().claimGroup(claimed.path(), asked));
         row.set(SharedFolderModel.GROUP_ID, claimed.number().get());
     }
 

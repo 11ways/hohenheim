@@ -94,6 +94,12 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
      */
     public static final AtomicBoolean ALTER_NEXT_RESTORE = new AtomicBoolean();
 
+    /** The folder paths whose next restore the fake host refuses part way, as a helper meeting a device node does. */
+    public static final Set<String> RESTORE_FAILS = ConcurrentHashMap.newKeySet();
+
+    /** The folder paths whose make the fake host refuses, as a storage that cannot make a subvolume does. */
+    public static final Set<String> CREATE_FAILS = ConcurrentHashMap.newKeySet();
+
     /** What a fake host's volume storage counts, as btrfs's quota accounting does or does not. */
     public enum Accounting {
         /** It counts every folder. */
@@ -131,6 +137,8 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         accounting = Accounting.ON;
         DURING_SNAPSHOT.set(null);
         ALTER_NEXT_RESTORE.set(false);
+        RESTORE_FAILS.clear();
+        CREATE_FAILS.clear();
         return fake;
     }
 
@@ -181,6 +189,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public boolean create(@NonNull String hostPath) {
+            if (CREATE_FAILS.contains(hostPath)) {
+                throw new IllegalStateException("ERROR: cannot create subvolume '" + hostPath + "': No space left");
+            }
             try {
                 boolean made = !Files.exists(dir(hostPath));
                 Files.createDirectories(dir(hostPath));
@@ -476,11 +487,30 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return new Tar.Listing(entries, contents);
         }
 
+        /**
+         * As the helper's volume-write: only into an empty folder, confined or not alike here; a path of
+         * {@link #RESTORE_FAILS} fails part way.
+         */
         @Override
-        public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid) {
+        public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+                            boolean confined) {
             Path directory = dir(hostPath);
+            if (Files.isDirectory(directory)) {
+                try (Stream<Path> standing = Files.list(directory)) {
+                    if (standing.findAny().isPresent()) {
+                        throw new IllegalStateException("'" + hostPath + "' is not empty: content is put back only"
+                            + " into an empty folder");
+                    }
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+            boolean fails = RESTORE_FAILS.remove(hostPath);
             try (InputStream in = Files.newInputStream(source); ZipInputStream zip = new ZipInputStream(in)) {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                    if (fails) {
+                        throw new IllegalStateException("tar: ./dev/null: Cannot mknod: Operation not permitted");
+                    }
                     Path file = directory.resolve(entry.getName()).normalize();
                     Files.createDirectories(file.getParent());
                     byte[] content = zip.readAllBytes();

@@ -318,7 +318,10 @@ public final class InstanceBackupParts {
             .build();
     }
 
-    /** Restore in place: destructive, its confirmation naming the instance and the fresh backup taken first. */
+    /**
+     * Restore in place: destructive, its confirmation naming the instance and the fresh backup taken first, and for an
+     * app's backup carrying its folders, that those alone are put back.
+     */
     private static @NonNull PanelAction<Row> restoreInPlace() {
         Microcopy verb = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place");
         ConfirmationSpec confirm = ConfirmationSpec.verb(verb,
@@ -331,7 +334,8 @@ public final class InstanceBackupParts {
             .inlineInRow(false)
             .confirmation(confirm)
             .dynamicConfirmation(backup -> confirm.withBody(HohenheimMicrocopy.INSTANCE_BACKUP.of(
-                    "restore_in_place_confirm")
+                    InstanceBackupModel.foldersOf(backup).isEmpty() ? "restore_in_place_confirm"
+                        : "restore_in_place_confirm_folders")
                 .withArg("at", InstanceBackupModel.title(backup))))
             .build();
     }

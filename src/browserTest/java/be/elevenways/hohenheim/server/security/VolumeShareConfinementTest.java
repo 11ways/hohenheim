@@ -24,10 +24,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The privileged helper's shared-folder arms: volume-share gives a group only to a shared folder of a storage area,
- * only a group of the shared window and only the one the machine's ledger lets that folder hold, and volume-group
- * hands each folder one number of the machine's (never one a folder on its storage holds), lets unprivileged guests
- * map it and takes that back with the number, every other path or argument refused before anything changes.
- *
+ * only a group of the shared window and only the one the machine's ledger lets that folder hold, volume-group hands
+ * each folder one number of the machine's (never one a folder on its storage holds), lets unprivileged guests map it
+ * and takes that back with the number, every other path or argument refused before anything changes, and
+ * volume-write puts a folder's archived content back confined to it.
  * AIDEV-NOTE: run for real as NftHelperConfinementTest runs the nft arms (bash, the helper body the installer writes,
  * an unprivileged user namespace whose root maps no group of the window): a call volume-share accepts goes on to
  * chgrp, which then fails for want of that group, so its proof is "refused" (exit 77) versus "handed on", and a share
@@ -424,6 +424,74 @@ class VolumeShareConfinementTest {
         // 3. The window is full: refused in words.
         Files.createDirectories(root.resolve("shared/more"));
         assertRefused(run("volume-group", root + "/shared/more", "claim"), "step 3: full", "every group of");
+    }
+
+    /**
+     * (review of 2026-12-08) A folder's archive, its tenant's writing, is put back confined: only into an empty folder,
+     * never steering a write out of it, no file it holds keeping a set-user or set-group bit, a directory keeping its
+     * set-group bit; a declared volume's archive is put back as it was archived.
+     */
+    @Test
+    void aFoldersArchiveIsPutBackConfinedToIt() throws IOException {
+        Path work = Files.createDirectories(this.ledgerDirectory.resolve("archives"));
+        Path archive = HostFixtures.untrustedArchive(work, root + "/outside", "../../outside");
+        Path folder = Files.createDirectories(root.resolve("shared/restored"));
+
+        // 1. A folder that holds anything is refused before tar reads a byte: a link a tenant left standing there
+        //    would carry the archive's members out of it.
+        Files.createSymbolicLink(folder.resolve("x"), root.resolve("outside"));
+        Result standing = write("", folder, archive, true);
+        assertRefused(standing, "step 1: a folder holding a link", "is not empty");
+        assertThat(Files.exists(root.resolve("outside/through"))).as("step 1: THE ASSERTION, nothing written outside")
+            .isFalse();
+        Files.delete(folder.resolve("x"));
+
+        // 2. (second review of 2026-12-08) A listing that fails is no empty folder, and a machine without setpriv is
+        //    refused in the missing program's words, both before tar reads a byte.
+        assertRefused(write("mount --bind /bin/false \"$(command -v ls)\" && ", folder, archive, true),
+            "step 2: a listing that fails", "could not be listed; nothing was changed");
+        assertRefused(write("mount --bind /dev/null \"$(command -v setpriv)\" && ", folder, archive, true),
+            "step 2: no setpriv", "setpriv is missing (package util-linux); nothing was changed");
+        assertThat(List.of(Files.exists(root.resolve("outside/through")), Files.exists(folder.resolve("suid"))))
+            .as("step 2: THE ASSERTION, nothing written by either").isEqualTo(List.of(false, false));
+
+        // 3. Into the empty folder: the archive's own links lead nowhere while its members unpack, so the members
+        //    through them fail the write and nothing lands outside; what did land keeps no set-user or set-group bit
+        //    on a file, the directory its set-group bit.
+        Result written = write("", folder, archive, true);
+        assertThat(List.of(written.exitCode() != 0 && written.exitCode() != REFUSED,
+                written.stderr().contains("through")))
+            .as("step 3: the write fails on the members through the links (" + written.stderr().trim() + ")")
+            .isEqualTo(List.of(true, true));
+        assertThat(List.of(Files.exists(root.resolve("outside/through")), modeOf(folder.resolve("suid")),
+                modeOf(folder.resolve("sgid")), modeOf(folder.resolve("sgdir"))))
+            .as("step 3: THE ASSERTION, nothing outside, no file's bit kept, the directory's set-group bit kept")
+            .isEqualTo(List.of(false, "755", "755", "2775"));
+
+        // 4. (second review of 2026-12-08) A declared volume's archive, not asked confined, comes back as archived:
+        //    its files keep their set-id bits, as the volume it was read from held them; only into an empty folder.
+        Path volume = Files.createDirectories(root.resolve("42/restored"));
+        Result asArchived = write("", volume, archive, false);
+        assertThat(List.of(asArchived.exitCode() != REFUSED, Files.exists(root.resolve("outside/through")),
+                modeOf(volume.resolve("suid")), modeOf(volume.resolve("sgid"))))
+            .as("step 4: THE ASSERTION, unpacked as archived (" + asArchived.stderr().trim() + "), nothing outside")
+            .isEqualTo(List.of(true, false, "4755", "2755"));
+        assertRefused(write("", volume, archive, false), "step 4: a volume holding anything", "is not empty");
+    }
+
+    /**
+     * @return the helper's volume-write of the archive into the folder, confined or as archived, as root of the test's
+     *         namespace once the shell lines given ran
+     */
+    private Result write(String before, Path folder, Path archive, boolean confined) {
+        return inNamespace("sh", "-c", "mount --bind \"$1\" \"$1\" && " + before + "exec bash \"$2\" volume-write \"$3\""
+                + " keep" + (confined ? " " + PrivilegedHelper.CONFINED : "") + " < \"$4\"",
+            "sh", root.toString(), this.helper.toString(), folder.toString(), archive.toString());
+    }
+
+    /** @return the permission bits of a path, special ones included, as stat prints them in octal */
+    private static String modeOf(Path path) {
+        return NftRunner.Result.of(List.of("stat", "-c", "%a", path.toString()), null, 20).stdout().trim();
     }
 
     /** @return the number the helper hands the folder of that name, which it makes first: a claim asks one that is there */

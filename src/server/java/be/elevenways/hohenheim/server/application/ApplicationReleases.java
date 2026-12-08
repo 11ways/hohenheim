@@ -281,9 +281,8 @@ public final class ApplicationReleases {
                 // Unchanged source reuses its immutable release without resolving a new
                 // spec or rebuilding. A stopped workload restarts from that same image.
                 if (fingerprintable && serving != null
-                        && source.madeFrom(serving)
-                        && serverId == HostModel.canonicalHostId(
-                            serving.get(InstanceModel.HOST_ID))) {
+                        && serverId == HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID))
+                        && source.madeFromRecording(serving)) {
                     int servingId = serving.get(InstanceModel.ID);
                     InstanceStatus live =
                         reusableStatus(docker, servingId, storedSettings(serving));

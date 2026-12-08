@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 28;
+    public static final int VERSION = 29;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -112,6 +112,16 @@ public final class PrivilegedHelper {
      * failed on usermod, leaving the mapping with nothing to retry it, so it is never asked to release.
      */
     public static final int GROUP_RELEASE_SINCE = 28;
+
+    /**
+     * The lowest helper version whose {@link Verb#VOLUME_WRITE} takes {@link #CONFINED}: a shared folder's content, its
+     * tenant's writing, unpacked without device nodes or set-id files. A folder's restore asks it, refused in the
+     * too-old words below it before anything of the folder changes (SandboxFolders.planned).
+     */
+    public static final int CONFINED_WRITE_SINCE = 29;
+
+    /** The last argument of {@link Verb#VOLUME_WRITE} asking a confined unpack ({@link #CONFINED_WRITE_SINCE}). */
+    public static final String CONFINED = "confined";
 
     /**
      * The lowest helper version whose XFS project-quota branches make a folder: version 4 ended without a word on a
@@ -268,7 +278,10 @@ public final class PrivilegedHelper {
         /** {@code <snapshot>}: write a tar of one snapshot-tree copy to stdout, numeric owners kept. */
         VOLUME_READ("volume-read", 1),
 
-        /** {@code <path> <uid|keep>}: unpack a tar from stdin into the volume, then give every entry to the uid. */
+        /**
+         * {@code <path> <uid|keep> [confined]}: unpack a tar from stdin into the empty volume, then give every entry to
+         * the uid; confined ({@link #CONFINED_WRITE_SINCE}) with no device node and no file keeping a set-id bit.
+         */
         VOLUME_WRITE("volume-write", 1),
 
         /**

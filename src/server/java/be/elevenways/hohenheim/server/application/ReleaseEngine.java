@@ -145,7 +145,7 @@ public final class ReleaseEngine {
     /** The source identity of {@code settings}: what a release made of them now records, and what judges one made. */
     public static @NonNull SourceIdentity sourceIdentity(int applicationId, @NonNull Map<String, Object> settings) {
         Map<String, String> files = fileSecretDigests(applicationId);
-        return new SourceIdentity(applicationId, settings, files, fingerprint(applicationId, settings, files));
+        return new SourceIdentity(applicationId, settings, files, fingerprint(applicationId, settings, files, false));
     }
 
     /**
@@ -158,8 +158,30 @@ public final class ReleaseEngine {
 
         /** @return whether {@code release} was made from this source, judged as it was made ({@link #filesAsMade}) */
         public boolean madeFrom(@NonNull Row release) {
-            return this.matches(trimmed(ApplicationReleases.storedSettings(release).get("source_fingerprint")),
-                release);
+            return this.recordedAsNow(recordedBy(release), release) != null;
+        }
+
+        /**
+         * {@link #madeFrom}, a release that recorded this source in its {@link #formerFingerprint} recording it as a
+         * release made now does from here on, so a later change of an operator's allowance still matches it; the
+         * caller holds the application's operation lock.
+         */
+        public boolean madeFromRecording(@NonNull Row release) {
+            String recorded = recordedBy(release);
+            String now = this.recordedAsNow(recorded, release);
+            if (now != null && !now.equals(recorded)) {
+                ApplicationReleases.inScopeUnchecked(this.applicationId,
+                    () -> recordFingerprint(release.get(InstanceModel.ID), now));
+            }
+            return now != null;
+        }
+
+        /**
+         * @return the fingerprint a build before operator allowances were left out of it recorded for this source:
+         *         the same as {@link #fingerprint} while no allowance is set
+         */
+        public @NonNull String formerFingerprint() {
+            return ReleaseEngine.fingerprint(this.applicationId, this.settings, this.files, true);
         }
 
         /**
@@ -167,22 +189,62 @@ public final class ReleaseEngine {
          * @param release  the release that recorded it, which judges its files; null judges them as they are now
          */
         boolean matches(@NonNull String recorded, @Nullable Row release) {
+            return this.recordedAsNow(recorded, release) != null;
+        }
+
+        /**
+         * @return the fingerprint a release made now records for the source {@code recorded} names, when that is this
+         *         source in either form ({@link #formerFingerprint}), its files judged as {@link #matches} judges them;
+         *         null when it names another source
+         */
+        private @Nullable String recordedAsNow(@NonNull String recorded, @Nullable Row release) {
             if (recorded.isEmpty()) {
-                return false;
+                return null;
             }
-            if (recorded.equals(this.fingerprint)) {
-                return true;
+            String now = this.recordedAsNow(recorded, this.files, this.fingerprint);
+            if (now != null || this.files.isEmpty() || !filesAsMade(this.applicationId, release)) {
+                return now;
             }
-            return !this.files.isEmpty() && filesAsMade(this.applicationId, release)
-                && recorded.equals(ReleaseEngine.fingerprint(this.applicationId, this.settings, Map.of()));
+            return this.recordedAsNow(recorded, Map.of(),
+                ReleaseEngine.fingerprint(this.applicationId, this.settings, Map.of(), false));
+        }
+
+        /** @return {@code current} when {@code recorded} is it, or the former form of the same source and files */
+        private @Nullable String recordedAsNow(@NonNull String recorded, @NonNull Map<String, String> files,
+                                               @NonNull String current) {
+            if (recorded.equals(current)) {
+                return current;
+            }
+            boolean allowanceSet = this.settings.entrySet().stream()
+                .anyMatch(setting -> setting.getValue() != null && ApplicationKind.isOperatorAllowance(setting.getKey()));
+            return allowanceSet && recorded.equals(ReleaseEngine.fingerprint(this.applicationId, this.settings, files,
+                true)) ? current : null;
+        }
+
+        private static @NonNull String recordedBy(@NonNull Row release) {
+            return trimmed(ApplicationReleases.storedSettings(release).get("source_fingerprint"));
         }
     }
 
+    /**
+     * AIDEV-NOTE: an operator's allowance (ApplicationKind.OPERATOR_ALLOWANCE) is the operator's word on the app, read
+     * off the application itself, never something a release is made from, so a release made now leaves it out:
+     * changing one makes no release and refuses no backup (InstanceBackups.requireCoherentApplication). A key with no
+     * value was always left out, so an app with no allowance set keeps the fingerprint its releases recorded. A
+     * release a build before that recorded with one set holds the former form ({@code withAllowances}): it still
+     * matches by it while that allowance stands, and the first backup or reused converge that matches it so records
+     * the new form on it (SourceIdentity.madeFromRecording); a change of the allowance before that refuses its backups
+     * until then or the next deploy. The build the live servers ran on 2026-12-08 (7ac7f702f) declares none of the
+     * allowances, so no live release holds the former form with one set.
+     *
+     * @param withAllowances whether an allowance set is part of it, as builds before allowances were left out made it
+     */
     private static @NonNull String fingerprint(int applicationId, @NonNull Map<String, Object> settings,
-                                               @NonNull Map<String, String> files) {
+                                               @NonNull Map<String, String> files, boolean withAllowances) {
         TreeMap<String, Object> canonical = new TreeMap<>();
         settings.forEach((key, value) -> {
-            if (value != null && !VOLATILE_SETTINGS.contains(key)) {
+            if (value != null && !VOLATILE_SETTINGS.contains(key)
+                    && (withAllowances || !ApplicationKind.isOperatorAllowance(key))) {
                 canonical.put(key, value);
             }
         });
@@ -191,6 +253,15 @@ public final class ReleaseEngine {
         appendDatabaseLinks(text, applicationId);
         appendFileSecrets(text, files);
         return SecureTokens.sha256Hex(text.toString());
+    }
+
+    /** Records on a release the source fingerprint it is judged by from now on, its spec as it was. */
+    private static void recordFingerprint(int releaseId, @NonNull String fingerprint) {
+        Row adopting = reload(releaseId);
+        Map<String, Object> persisted = new LinkedHashMap<>(InstanceModel.settingsOf(adopting));
+        persisted.put("source_fingerprint", fingerprint);
+        adopting.set(InstanceModel.SETTINGS, persisted);
+        InstanceModel.saveConfiguration(adopting);
     }
 
     /**
@@ -445,11 +516,7 @@ public final class ReleaseEngine {
                 }
                 // The source fingerprint drifted (legacy row, new derivation input) but the
                 // SPEC did not: adopt the fingerprint so the fast lane hits from now on.
-                Row adopting = reload(servingId);
-                Map<String, Object> persisted = new LinkedHashMap<>(InstanceModel.settingsOf(adopting));
-                persisted.put("source_fingerprint", ownerFingerprint);
-                adopting.set(InstanceModel.SETTINGS, persisted);
-                InstanceModel.saveConfiguration(adopting);
+                recordFingerprint(servingId, ownerFingerprint);
                 finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), null,
                     "spec unchanged; fingerprint adopted without a deploy");
                 return new ApplicationReleases.Release(servingId, oldLive);

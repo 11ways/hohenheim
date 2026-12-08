@@ -121,7 +121,7 @@ class ZfsVolumeLiveTest {
                 .as("step 6: and its snapshot is gone again").isEqualTo("0");
             String copy = root + "/2/home";
             zfs.create(copy);
-            zfs.restore(copy, tar, null);
+            zfs.restore(copy, tar, null, false);
             assertThat(shell.run("cat " + HostShell.quote(copy + "/keep.txt")).text())
                 .as("step 6: the restored volume holds the archived contents").isEqualTo("changed");
             zfs.destroy(copy);

@@ -7,11 +7,15 @@ import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.protoblast.common.Blast;
@@ -27,6 +31,7 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -107,26 +112,22 @@ public final class SandboxFolders {
                 throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_KEY_REFUSED, "sandbox_key_refused", null);
             }
             Row live = Sandboxes.liveApp(appId);
-            SandboxBudget budget = live == null ? SandboxBudget.of(app) : SandboxBudget.of(live);
             Microcopy moving = MoveWork.refusal(live);
             if (moving != null) {
                 throw new DomainRefusal(HohenheimRefusalReason.SANDBOX_UNAVAILABLE, "the app is moving", moving);
             }
             Row incus = live == null ? null : Computers.incusOf(live);
-            if (incus == null) {
-                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_NO_INCUS_HERE, "sandbox_no_incus_here", null);
-            }
-            // A size limit is the allowance's whole meaning: a storage that cannot keep one makes no folder.
-            if (!StorageAreas.first(incus).kind().supportsQuota()) {
-                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FOLDER_QUOTA_UNENFORCED,
-                    "sandbox_folder_quota_unenforced", null);
-            }
-            long used = usedMb(appId);
-            boolean tooLarge = budget.largestFolderMb() > 0 && quotaMb > budget.largestFolderMb();
-            if (tooLarge || used + quotaMb > budget.folderMb()) {
-                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FOLDER_BUDGET_REACHED,
-                    "sandbox_folder_budget_reached", Map.of("quota", quotaMb, "used", used, "max", budget.folderMb(),
-                        "largest", budget.largestFolderMb() > 0 ? budget.largestFolderMb() : budget.folderMb()));
+            Refused gated = gate(live == null ? app : live, incus, Map.of(name, quotaMb));
+            if (gated != null) {
+                throw switch (gated.rule()) {
+                    case NO_INCUS -> Sandboxes.refused(HohenheimRefusalReason.SANDBOX_NO_INCUS_HERE,
+                        "sandbox_no_incus_here", null);
+                    case QUOTA_UNENFORCED -> Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FOLDER_QUOTA_UNENFORCED,
+                        "sandbox_folder_quota_unenforced", null);
+                    case PAST_ALLOWANCE -> Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FOLDER_BUDGET_REACHED,
+                        "sandbox_folder_budget_reached", Map.of("quota", quotaMb, "used", gated.usedMb(),
+                            "max", gated.maxMb(), "largest", gated.largestMb()));
+                };
             }
             Row made = ExecutionIdentity.supplyAsSystem(PURPOSE, () -> {
                 SharedFolderModel folders = Models.get(SharedFolderModel.class);
@@ -360,6 +361,399 @@ public final class SandboxFolders {
     public static @NonNull Map<Integer, List<String>> namesOwnedBy(@NonNull Collection<Integer> appIds) {
         return Computers.namesByOwner(Models.get(SharedFolderModel.class).findOwnedBy(List.copyOf(appIds)),
             folder -> folder.get(SharedFolderModel.OWNER_APP_ID), folder -> folder.get(SharedFolderModel.NAME));
+    }
+
+    // -- the owner's backup --------------------------------------------------------
+
+    /** One folder a restore of its owner's backup puts back: what the backup carries, and the folder standing now. */
+    private record PutBack(BackupManifest.@NonNull FolderEntry entry, @Nullable Row standing) {
+    }
+
+    /**
+     * What a restore of an app's folders did.
+     *
+     * @param folders  the folders put back, by the app's own names
+     * @param usesLeft each use a folder made again did not get back ("computer at /path"): its computer is gone, or it
+     *                 mounts another folder there now
+     */
+    public record PutBackFolders(@NonNull List<String> folders, @NonNull List<String> usesLeft) {
+    }
+
+    /**
+     * Refuses a restore of the app's folders that could not be done whole, before anything of the app changes: the
+     * same judgement {@link #restore} makes again under the app's lease.
+     *
+     * @throws Violations {@code backup_folders_no_incus}, {@code backup_folder_quota_unenforced},
+     *                    {@code backup_folder_in_use}, {@code backup_folder_too_large}, {@code backup_folder_group_taken},
+     *                    {@code backup_folder_left_standing}, {@code backup_folders_past_allowance} or the helper's
+     *                    too-old words ({@link PrivilegedHelper#CONFINED_WRITE_SINCE})
+     */
+    public static void requireRestorable(@NonNull Row app, @NonNull List<BackupManifest.FolderEntry> carried) {
+        planned(app, carried);
+    }
+
+    /**
+     * Puts the app's folders back as its backup holds them, under the app's lease, everything judged first
+     * ({@link #requireRestorable}): each folder deleted since is made again first, by the gate of a make
+     * ({@link #gate}), asking back the group it had, so a number its machine holds for another folder refuses the
+     * restore there with the folders made so far removed again and no standing folder touched; then each folder made
+     * again is filled, and only then each standing one replaced by its archived content (none of its computers may
+     * run), so a folder made again that cannot be filled (its directory held something) takes every folder made again
+     * away with it before a standing one is touched; last the uses of the ones made again are attached to the app's
+     * computers that still exist, by the rule the API's change of a computer's folders uses ({@link #attach}): a
+     * running one takes it at its next start. A folder the app made after the backup stays as it is.
+     *
+     * AIDEV-NOTE: a standing folder is replaced the way a declared volume is (InstanceVolumes.replaceAll): destroyed,
+     * made again with its size limit, then unpacked, never unpacked beside and swapped, so a failure part way loses
+     * what it held; every check that can be made is made before (the content fits its size limit, the machine keeps
+     * size limits, its helper unpacks confined), and the refusal names the backup taken just before as the way back.
+     *
+     * @param contents each folder's tar by the app's own name for it (BackupArchive.extractFolders)
+     * @param before   the title of the backup taken just before this restore, which a refusal names as the way back
+     * @throws Violations as {@link #requireRestorable}; {@code backup_folder_not_made} naming the folder its machine
+     *                    could not make again or fill, every folder made again removed and nothing of the app changed;
+     *                    {@code backup_folder_restore_failed} naming the standing folder its server could not fill,
+     *                    the folders put back before it and the backup taken before; or {@code backup_folder_gone} for
+     *                    one its server emptied and could not make again
+     */
+    public static @NonNull PutBackFolders restore(int appId, @NonNull List<BackupManifest.FolderEntry> carried,
+                                                  @NonNull Map<String, Path> contents, @NonNull Microcopy before) {
+        return Sandboxes.holdingApp(appId, Sandboxes.MAKE_WAIT_SECONDS, () -> {
+            Row app = Objects.requireNonNull(Sandboxes.liveApp(appId), "the app whose folders are restored");
+            List<PutBack> plan = planned(app, carried);
+            Row incus = Objects.requireNonNull(Computers.incusOf(app), "the app's Incus server");
+            Map<String, Row> remade = new LinkedHashMap<>();
+            for (PutBack put : plan) {
+                if (put.standing() != null) {
+                    continue;
+                }
+                try {
+                    remade.put(put.entry().name(), remade(appId, incus, put.entry()));
+                } catch (RuntimeException failed) {
+                    throw notMade(put.entry().name(), failed, remade.values(), incus);
+                }
+            }
+            List<String> folders = new ArrayList<>();
+            for (PutBack put : plan) {
+                if (put.standing() != null) {
+                    continue;
+                }
+                try {
+                    SharedFolders.putBack(remade.get(put.entry().name()), contentOf(contents, put.entry()), false);
+                } catch (RuntimeException failed) {
+                    throw notMade(put.entry().name(), failed, remade.values(), incus);
+                }
+                folders.add(put.entry().name());
+            }
+            for (PutBack put : plan) {
+                if (put.standing() == null) {
+                    continue;
+                }
+                BackupManifest.FolderEntry entry = put.entry();
+                try {
+                    SharedFolders.putBack(put.standing(), contentOf(contents, entry), true);
+                } catch (SharedFolders.GoneAfterEmptying gone) {
+                    throw notPutBack("backup_folder_gone", entry, (RuntimeException) gone.getCause(), folders, before);
+                } catch (RuntimeException failed) {
+                    throw notPutBack("backup_folder_restore_failed", entry, failed, folders, before);
+                }
+                folders.add(entry.name());
+            }
+            List<String> usesLeft = new ArrayList<>();
+            for (PutBack put : plan) {
+                if (put.standing() == null) {
+                    usesLeft.addAll(attachedAgain(appId, remade.get(put.entry().name()), put.entry().uses()));
+                }
+            }
+            return new PutBackFolders(plan.stream().map(put -> put.entry().name()).toList(), List.copyOf(usesLeft));
+        });
+    }
+
+    private static @NonNull Path contentOf(@NonNull Map<String, Path> contents,
+                                           BackupManifest.@NonNull FolderEntry entry) {
+        return Objects.requireNonNull(contents.get(entry.name()), "a folder's contents");
+    }
+
+    /** @return the refusal of a folder that could not be made again or filled, every folder made again removed */
+    private static @NonNull Violations notMade(@NonNull String name, @NonNull RuntimeException failed,
+                                               @NonNull Collection<Row> made, @NonNull Row incus) {
+        List<String> stayed = removeRemade(made, failed, incus);
+        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_not_made")
+            .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(failed))
+            .withArg("left", stayed.isEmpty() ? Microcopy.literal("") : HohenheimMicrocopy.VIOLATIONS
+                .of("backup_folders_made_again_left").withArg("names", String.join(", ", stayed))));
+        refused.initCause(failed);
+        return refused;
+    }
+
+    /** @return the refusal of a standing folder its server could not fill, naming the way back */
+    private static @NonNull Violations notPutBack(@NonNull String key, BackupManifest.@NonNull FolderEntry entry,
+                                                  @NonNull RuntimeException failed, @NonNull List<String> done,
+                                                  @NonNull Microcopy before) {
+        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(key).withArg("name", entry.name())
+            .withArg("reason", HohenheimViolations.reasonOf(failed))
+            .withArg("done", done.isEmpty() ? HohenheimMicrocopy.VIOLATIONS.of("backup_folders_none")
+                : Microcopy.literal(String.join(", ", done)))
+            .withArg("before", before));
+        refused.initCause(failed);
+        return refused;
+    }
+
+    /**
+     * Removes the folders a failed restore made again, each failure added to the restore's own.
+     *
+     * AIDEV-NOTE: each goes through the folder's removal (SharedFolders.afterFolderRemove), which destroys its directory
+     * and gives its group number back; a directory its server did not destroy is recorded as left, its number held
+     * until the settling removes it (SharedFolders.giveBackReleases), and named here.
+     *
+     * @return the app's own names of those still on their server: their removal failed, or their directory was left
+     */
+    private static @NonNull List<String> removeRemade(@NonNull Collection<Row> made, @NonNull RuntimeException failed,
+                                                      @NonNull Row incus) {
+        List<String> stayed = new ArrayList<>();
+        List<Row> removed = new ArrayList<>();
+        for (Row folder : made) {
+            try {
+                ExecutionIdentity.runAsSystem(PURPOSE, () -> Models.get(SharedFolderModel.class).delete(folder));
+                removed.add(folder);
+            } catch (RuntimeException kept) {
+                failed.addSuppressed(kept);
+                stayed.add(nameOf(folder));
+            }
+        }
+        if (!removed.isEmpty()) {
+            Set<String> left = new LinkedHashSet<>();
+            SharedFolders.leftOn(incus).forEach(one -> left.add(one.path()));
+            for (Row folder : removed) {
+                if (left.contains(SharedFolders.hostPathOf(folder))) {
+                    stayed.add(nameOf(folder));
+                }
+            }
+        }
+        return stayed;
+    }
+
+    /**
+     * @return each carried folder with the one standing now, the whole restore judged doable first: no computer of a
+     *         standing folder may run, every folder's content fits the size limit it lands in, a group asked back is
+     *         no other folder's in this installation (its machine answers for the rest when it is made), no directory
+     *         a removal left stands where one is made again, the folders made again pass the gate of a make, and the
+     *         machine's helper unpacks a folder confined
+     */
+    private static @NonNull List<PutBack> planned(@NonNull Row app, @NonNull List<BackupManifest.FolderEntry> carried) {
+        int appId = app.get(InstanceModel.ID);
+        Row incus = Computers.incusOf(app);
+        SharedFolderModel model = Models.get(SharedFolderModel.class);
+        List<PutBack> plan = new ArrayList<>();
+        Map<String, Long> made = new LinkedHashMap<>();
+        Map<String, SharedFolders.Left> left = new HashMap<>();
+        if (incus != null && !carried.isEmpty()) {
+            SharedFolders.leftOn(incus).forEach(one -> left.put(one.path(), one));
+        }
+        for (BackupManifest.FolderEntry entry : incus == null ? List.<BackupManifest.FolderEntry>of() : carried) {
+            int serverId = incus.get(HostModel.ID);
+            Row standing = model.findNamed(serverId, SharedFolders.ownedName(appId, entry.name()));
+            Long limit;
+            if (standing != null) {
+                List<String> running = runningUsers(standing);
+                if (!running.isEmpty()) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_in_use")
+                        .withArg("name", entry.name()).withArg("computers", String.join(", ", running)));
+                }
+                Long quota = standing.get(SharedFolderModel.QUOTA_BYTES);
+                limit = quota == null || quota <= 0 ? null : quota;
+            } else {
+                Integer group = entry.group();
+                if (group != null && model.find().noCache().where(SharedFolderModel.SERVER_ID.eq(serverId))
+                        .where(SharedFolderModel.GROUP_ID.eq(group)).count() > 0) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_group_taken")
+                        .withArg("name", entry.name()).withArg("group", group));
+                }
+                // A removal that could not destroy the folder's directory left it there with what it held: made
+                // again, the folder would hold that, so the restore waits until the settling removed it.
+                SharedFolders.Left leftover = left.get(SharedFolders.pathOn(StorageAreas.first(incus),
+                    SharedFolders.ownedName(appId, entry.name())));
+                if (leftover != null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_left_standing")
+                        .withArg("name", entry.name()).withArg("path", leftover.path())
+                        .withArg("why", leftover.reason().words())
+                        .withArg("server", String.valueOf((Object) incus.get(HostModel.NAME))));
+                }
+                limit = entry.quotaBytes();
+                made.put(entry.name(), limit == null ? null : Math.ceilDiv(limit, MIB));
+            }
+            if (limit != null && entry.heldBytes() > limit) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_too_large")
+                    .withArg("name", entry.name()).withArg("held", entry.heldBytes()).withArg("limit", limit));
+            }
+            plan.add(new PutBack(entry, standing));
+        }
+        Refused refused = gate(app, incus, made);
+        if (refused != null) {
+            throw Violations.ofForm(switch (refused.rule()) {
+                case NO_INCUS -> HohenheimMicrocopy.VIOLATIONS.of("backup_folders_no_incus")
+                    .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME)));
+                case QUOTA_UNENFORCED -> HohenheimMicrocopy.VIOLATIONS.of("backup_folder_quota_unenforced")
+                    .withArg("name", String.valueOf((Object) app.get(InstanceModel.NAME)));
+                case PAST_ALLOWANCE -> HohenheimMicrocopy.VIOLATIONS.of("backup_folders_past_allowance")
+                    .withArg("names", String.join(", ", refused.names())).withArg("needed", refused.neededMb())
+                    .withArg("used", refused.usedMb()).withArg("max", refused.maxMb())
+                    .withArg("largest", refused.largestMb());
+            });
+        }
+        // A folder's content is its tenant's writing: put back only by a helper that unpacks it confined.
+        if (!plan.isEmpty()) {
+            Microcopy older = PrivilegedHelperCheck.verbRefusal(PrivilegedHelperCheck.askedForVerb(incus,
+                PrivilegedHelper.Verb.VOLUME_WRITE, PrivilegedHelper.CONFINED_WRITE_SINCE),
+                PrivilegedHelper.Verb.VOLUME_WRITE, PrivilegedHelper.CONFINED_WRITE_SINCE);
+            if (older != null) {
+                throw Violations.ofForm(older);
+            }
+        }
+        return plan;
+    }
+
+    /** A rule of {@link #gate} that folders to be made break. */
+    private enum Gate {
+        /** The app's machine has no Incus that Hohenheim knows. */
+        NO_INCUS,
+        /** The storage its folders are made on cannot keep a size limit. */
+        QUOTA_UNENFORCED,
+        /** The folders together, or one alone, go past the app's folder allowance. */
+        PAST_ALLOWANCE
+    }
+
+    /**
+     * What {@link #gate} refused, with what its words name.
+     *
+     * @param names    the folders the rule refuses
+     * @param neededMb what the folders to make ask together
+     */
+    private record Refused(@NonNull Gate rule, @NonNull List<String> names, long neededMb, long usedMb, long maxMb,
+                           long largestMb) {
+    }
+
+    /**
+     * THE gate a folder made for the app passes, by its make and by a restore that makes it again: an Incus host of
+     * the app's own machine whose storage keeps a size limit, and the app's folders within its allowance, none past
+     * the largest one folder may have.
+     *
+     * @param limitsMb each folder to make by its own name, its size limit in MB (a make's within 1 to
+     *                 {@link #MAX_QUOTA_MB}, read so), null for a restored one its operator took the limit of, made
+     *                 again so and counted as nothing ({@link #usedMb}); empty for a restore that makes none, which
+     *                 still needs the host and a storage keeping limits for the ones it replaces
+     * @return why they may not be made, null when they may
+     */
+    private static @Nullable Refused gate(@NonNull Row app, @Nullable Row incus, @NonNull Map<String, Long> limitsMb) {
+        List<String> names = List.copyOf(limitsMb.keySet());
+        if (incus == null) {
+            return new Refused(Gate.NO_INCUS, names, 0, 0, 0, 0);
+        }
+        // A size limit is the allowance's whole meaning: a storage that cannot keep one makes no folder.
+        if (!StorageAreas.first(incus).kind().supportsQuota()) {
+            return new Refused(Gate.QUOTA_UNENFORCED, names, 0, 0, 0, 0);
+        }
+        if (limitsMb.isEmpty()) {
+            return null;
+        }
+        long needed = 0;
+        long largest = 0;
+        for (Long mb : limitsMb.values()) {
+            if (mb != null) {
+                needed += mb;
+                largest = Math.max(largest, mb);
+            }
+        }
+        SandboxBudget budget = SandboxBudget.of(app);
+        long used = usedMb(app.get(InstanceModel.ID));
+        long largestAllowed = budget.largestFolderMb() > 0 ? budget.largestFolderMb() : budget.folderMb();
+        if ((budget.largestFolderMb() > 0 && largest > budget.largestFolderMb()) || used + needed > budget.folderMb()) {
+            return new Refused(Gate.PAST_ALLOWANCE, names, needed, used, budget.folderMb(), largestAllowed);
+        }
+        return null;
+    }
+
+    /** @return the names of the computers holding a use of the folder whose guest may run: neither created nor stopped */
+    private static @NonNull List<String> runningUsers(@NonNull Row folder) {
+        List<Integer> computers = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
+            computers.add(use.get(SharedFolderUseModel.INSTANCE_ID));
+        }
+        if (computers.isEmpty()) {
+            return List.of();
+        }
+        List<String> running = new ArrayList<>();
+        for (Row computer : Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.in(computers)).all()) {
+            InstanceStatus status = InstanceStatus.forToken(computer.get(InstanceModel.STATUS));
+            if (status != InstanceStatus.STOPPED && status != InstanceStatus.CREATED) {
+                running.add(computer.get(InstanceModel.NAME));
+            }
+        }
+        return running;
+    }
+
+    /**
+     * @return the folder made again for the app as {@link #make} makes one, past the same gate ({@link #planned}),
+     *         asking back the group it had: its machine refuses one another folder holds there
+     */
+    private static @NonNull Row remade(int appId, @NonNull Row incus, BackupManifest.@NonNull FolderEntry entry) {
+        return ExecutionIdentity.supplyAsSystem(PURPOSE, () -> {
+            SharedFolderModel folders = Models.get(SharedFolderModel.class);
+            Row row = folders.createEmptyRow();
+            row.set(SharedFolderModel.SERVER_ID, incus.get(HostModel.ID));
+            row.set(SharedFolderModel.NAME, SharedFolders.ownedName(appId, entry.name()));
+            row.set(SharedFolderModel.QUOTA_BYTES, entry.quotaBytes());
+            row.set(SharedFolderModel.OWNER_APP_ID, appId);
+            row.set(SharedFolderModel.GROUP_ID, entry.group());
+            return folders.save(row);
+        });
+    }
+
+    /**
+     * Attaches a folder made again to the app's computers its backup names that still exist, each beside the folders
+     * it mounts now.
+     *
+     * @return each use not attached again, "computer at /path"
+     */
+    private static @NonNull List<String> attachedAgain(int appId, @NonNull Row folder,
+                                                       @NonNull List<BackupManifest.FolderUse> uses) {
+        List<String> left = new ArrayList<>();
+        for (BackupManifest.FolderUse use : uses) {
+            Row computer = Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.OWNER_APP_ID.eq(appId)).where(InstanceModel.NAME.eq(use.computer())).first();
+            try {
+                if (computer == null) {
+                    throw new IllegalStateException("the computer is gone");
+                }
+                int computerId = computer.get(InstanceModel.ID);
+                List<Attach> asked = new ArrayList<>(heldBy(appId, computerId));
+                asked.add(new Attach(folder, use.path(), use.writes()));
+                attach(computerId, appId, asked);
+            } catch (RuntimeException refused) {
+                Blast.log("SANDBOX: folder", folder.get(SharedFolderModel.NAME), "was not attached again to",
+                    use.computer(), "at", use.path(), "-", HohenheimViolations.reasonOf(refused));
+                left.add(use.computer() + " at " + use.path());
+            }
+        }
+        return left;
+    }
+
+    /** @return the uses of the app's folders a computer holds now, taken away ones left out, as {@link #attach} asks */
+    private static @NonNull List<Attach> heldBy(int appId, int computerId) {
+        Map<Integer, Row> owned = new HashMap<>();
+        for (Row folder : Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId))) {
+            owned.put(folder.get(SharedFolderModel.ID), folder);
+        }
+        List<Attach> held = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(computerId)) {
+            Row folder = owned.get((Integer) use.get(SharedFolderUseModel.FOLDER_ID));
+            if (folder != null && use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                held.add(new Attach(folder, use.get(SharedFolderUseModel.CONTAINER_PATH),
+                    Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))));
+            }
+        }
+        return held;
     }
 
     // -- answers ------------------------------------------------------------------

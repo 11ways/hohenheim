@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -77,6 +78,11 @@ class VolumeOperationsTest {
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
             this.scripts.add(script);
             return this.answer.apply(script);
+        }
+
+        @Override
+        public @NonNull Result runFeeding(@NonNull String script, @NonNull Path source, long timeoutSeconds) {
+            return this.run(script, timeoutSeconds);
         }
 
         String last() {
@@ -437,6 +443,29 @@ class VolumeOperationsTest {
         VolumeOperations.forBackend(HostFixtures.btrfs(), root).own(volume, 100042);
         assertThat(root.last()).as("step 3: root runs the bare commands")
             .doesNotContain(PrivilegedHelper.PATH).doesNotContain("sudo");
+
+        // 4. (second review of 2026-12-08) A declared volume's content is put back as it was archived, through the
+        //    helper's volume-write as before; a shared folder's, its tenant's writing, confined: through the helper
+        //    alone, asked at the version that confines it, refused in words where it is older or missing, a root
+        //    shell too, never a root shell's own commands.
+        btrfs.restore(volume, Path.of("/tmp/volume.tar"), null, false);
+        assertThat(shell.acted()).as("step 4: a volume's, as archived")
+            .startsWith(probe.apply("volume-write") + "volume-write '" + volume + "' 'keep'; else ")
+            .contains("sudo -n tar --numeric-owner -C '" + volume + "' -xf -")
+            .doesNotContain("setpriv").doesNotContain(PrivilegedHelper.CONFINED);
+        String folder = "/srv/data/shared/notes";
+        String confined = "if [ -x " + helper + " ]; then if grep -qxF '    volume-write)' " + helper
+            + " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge "
+            + PrivilegedHelper.CONFINED_WRITE_SINCE + " ] 2>/dev/null; then ";
+        String refusals = " volume-write '" + folder + "' 'keep' 'confined'; else { printf '%s\\n' "
+            + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi; else { printf '%s\\n' "
+            + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi";
+        btrfs.restore(folder, Path.of("/tmp/folder.tar"), null, true);
+        assertThat(shell.acted()).as("step 4: THE ASSERTION, a folder's confined, of helper 29 or later alone")
+            .isEqualTo(confined + "sudo -n " + helper + refusals);
+        VolumeOperations.forBackend(HostFixtures.btrfs(), root).restore(folder, Path.of("/tmp/folder.tar"), null, true);
+        assertThat(root.last()).as("step 4: a root shell's through the helper as well")
+            .isEqualTo(confined + helper + refusals);
     }
 
     /** Usage is parsed off the qgroup report, and an unreadable answer is -1, never 0. */

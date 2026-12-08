@@ -4,36 +4,51 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.VariableDelivery;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ArtifactDeploys;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
 import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
@@ -54,10 +69,17 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -77,6 +99,17 @@ class ApplicationBackupRecoveryTest {
 
     private static final String IMAGE = "sha256:" + "a".repeat(64);
     private static final byte[] IMAGE_BYTES = "immutable exported image fixture".getBytes(StandardCharsets.UTF_8);
+    /** The Incus server on the app's own machine that keeps the app's folders (step 7). */
+    private static final String FOLDER_SERVER = "backup-folders-incus";
+    /** The storage the app's folder backups go to (step 7). */
+    private static final String FOLDER_TARGET = "backup-folders-target";
+    /** An application id no record holds, whose source fingerprint reads no variable and no database. */
+    private static final int PINNED_APP = 987654;
+    /**
+     * The source fingerprint of {@code PINNED_APP} with the fixture settings of step 7a, as the build before allowances
+     * were left out of it (76e946e86) computes it: ReleaseEngine.fingerprint's text, hashed.
+     */
+    private static final String PINNED_FINGERPRINT = "03e3fa712a2605ecd9b894c76ccc90276341fc5cb6e23b6673d9ebdad499c514";
 
     @Test
     void restoreSurvivesSourceAndImageLossAndFailedCaptureRestartsSameRelease(@TempDir Path tmp)
@@ -119,6 +152,8 @@ class ApplicationBackupRecoveryTest {
                     app.set(InstanceModel.KIND, "hohenheim:application");
                     app.set(InstanceModel.HOST_ID, HostModel.localHostId());
                     app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+                    // Its operator allows it sandboxes from the start, so it holds its key; its folder allowance comes
+                    // after its release (step 7), as an operator gives one to a running app.
                     app.set(InstanceModel.SETTINGS, Map.of(ApplicationKind.SANDBOXES.getName(), 1,
                         ApplicationKind.SANDBOX_MEMORY_MB.getName(), 128,
                         ApplicationKind.SANDBOXES_ALLOWED.getName(), 1,
@@ -203,7 +238,284 @@ class ApplicationBackupRecoveryTest {
                         .anyMatch(reason -> reason.contains("could not be started again after the capture: "));
                     runtime.failStart = false;
                     ApplicationReleases.inScopeUnchecked(appId, () -> new InstanceService().deploy(servingId));
-                    Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
+
+                    // 7. The folders the app owns ride its backups and come back with them. A backup of an app
+                    //    owning none names none: its manifest's shape is the one it had, its version 4 as before.
+                    assertThat(InstanceBackupModel.foldersOf(Models.get(InstanceBackupModel.class).findById(backupId)))
+                        .as("step 7: a backup of an app owning no folder names none").isEmpty();
+                    Map<String, Object> plainSummary = RawValues.map((Object) Models.get(InstanceBackupModel.class)
+                        .findById(backupId).get(InstanceBackupModel.SUMMARY));
+                    assertThat(String.valueOf(plainSummary)).as("step 7: not even an empty list")
+                        .doesNotContain("folders=");
+                    assertThat(((Number) plainSummary.get("version")).intValue())
+                        .as("step 7: THE ASSERTION, written as version 4, which a build before folders reads")
+                        .isEqualTo(BackupManifest.VERSION_WITHOUT_FOLDERS);
+                    // Its machine's Incus keeps the app's folders on a storage that keeps a size limit (one directory
+                    // tree per host here); its backups go to a storage of its own.
+                    FakeHostVolumes volumes = FakeHostVolumes.install();
+                    Row incus = Models.get(HostModel.class).createEmptyRow();
+                    incus.set(HostModel.NAME, FOLDER_SERVER);
+                    incus.set(HostModel.MODE, HostModel.MODE_LOCAL);
+                    incus.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+                    Models.get(HostModel.class).save(incus);
+                    HostFixtures.giveVolumeQuota(incus.get(HostModel.ID));
+                    Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+                    storage.set(BackupTargetModel.NAME, FOLDER_TARGET);
+                    storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+                    storage.set(BackupTargetModel.SETTINGS, Map.of(LocalFolderStorageKind.FOLDER.getName(),
+                        Files.createDirectories(tmp.resolve("folder-target")).toString()));
+                    Models.get(BackupTargetModel.class).save(storage);
+                    Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                        .assign(InstanceModel.BACKUP_TARGET_ID, storage.get(BackupTargetModel.ID)).updateAll();
+
+                    // 7a. (review of 2026-12-08) Its operator allows it 64 MB of folders now, after its release: an
+                    //     allowance is the operator's word, never part of what a release is made from, so no backup
+                    //     is refused for it (7b) and the source fingerprint of an app with none set is the one its
+                    //     releases recorded before allowances were left out, pinned here from that build.
+                    //     (second review) A release a build before that recorded with an allowance set holds the
+                    //     former form: it still backs up, and that backup records the new form on it, so the change
+                    //     of the allowance that follows (48 to 64 MB) refuses no backup (7b).
+                    allowFolders(appId, 48);
+                    Row servingRow = ApplicationReleases.ownedServing(appId);
+                    Row owner = Models.get(InstanceModel.class).findById(appId);
+                    ReleaseEngine.SourceIdentity served = Objects.requireNonNull(
+                        InstanceBackups.servingSource(owner, servingRow), "the source the release serves");
+                    recordFingerprint(appId, servingRow.get(InstanceModel.ID), served.formerFingerprint());
+                    assertThat(served.formerFingerprint()).as("step 7a: the former form differs, an allowance set")
+                        .isNotEqualTo(served.fingerprint());
+                    backups.backupNow(appId);
+                    assertThat(ApplicationReleases.storedSettings(Models.get(InstanceModel.class)
+                            .findById(servingRow.get(InstanceModel.ID))).get("source_fingerprint"))
+                        .as("step 7a: THE ASSERTION, backed up, the release recording the new form from now on")
+                        .isEqualTo(served.fingerprint());
+                    allowFolders(appId, 64);
+                    Map<String, Object> fixture = Map.of("image", "fixture/app:1", "container_port", 8080,
+                        "environment_variables", Map.of("GREETING", "hello"));
+                    Map<String, Object> allowed = new LinkedHashMap<>(fixture);
+                    allowed.put(ApplicationKind.FOLDER_ALLOWED_MB.getName(), 64);
+                    allowed.put(ApplicationKind.SANDBOXES_ALLOWED.getName(), 2);
+                    assertThat(List.of(ReleaseEngine.sourceFingerprint(PINNED_APP, fixture),
+                            ReleaseEngine.sourceFingerprint(PINNED_APP, allowed)))
+                        .as("step 7a: THE ASSERTION, the pinned fingerprint, whatever the operator allows")
+                        .isEqualTo(List.of(PINNED_FINGERPRINT, PINNED_FINGERPRINT));
+                    // Two folders made through the app's own door, of 16 and 8 MB, each with a file in it; the
+                    // operator takes the size limit of logs away (second review: it is backed up and made again so).
+                    HttpResponse<String> made = call(sandboxKey, "POST", "/api/v1/sandbox-folders",
+                        "{\"name\": \"notes\", \"quota_mb\": 16}");
+                    assertThat(made.statusCode()).as("step 7a: made (%s)", made.body()).isEqualTo(201);
+                    HttpResponse<String> madeLogs = call(sandboxKey, "POST", "/api/v1/sandbox-folders",
+                        "{\"name\": \"logs\", \"quota_mb\": 8}");
+                    assertThat(madeLogs.statusCode()).as("step 7a: made (%s)", madeLogs.body()).isEqualTo(201);
+                    Row notes = ownedNamed(appId, "notes");
+                    Row logs = ownedNamed(appId, "logs");
+                    int group = notes.get(SharedFolderModel.GROUP_ID);
+                    Path notesDir = volumes.directoryOf(FOLDER_SERVER, SharedFolders.hostPathOf(notes));
+                    Path logsDir = volumes.directoryOf(FOLDER_SERVER, SharedFolders.hostPathOf(logs));
+                    Files.writeString(notesDir.resolve("kept.txt"), "as backed up");
+                    Files.writeString(logsDir.resolve("log.txt"), "logged");
+                    limitFolder(logs, null);
+
+                    // 7b. Its backup, the scheduled lane's own call, names them (by name, as the app lists them), the
+                    //     app's release running on, the allowance changed since that release; it is version 5.
+                    int withFolders = backups.backupNow(appId);
+                    assertThat(InstanceBackupModel.foldersOf(Models.get(InstanceBackupModel.class)
+                        .findById(withFolders))).as("step 7b: THE ASSERTION, the backup names the folders")
+                        .containsExactly("logs", "notes");
+                    assertThat(((Number) RawValues.map((Object) Models.get(InstanceBackupModel.class)
+                            .findById(withFolders).get(InstanceBackupModel.SUMMARY)).get("version")).intValue())
+                        .as("step 7b: carrying folders, version 5").isEqualTo(BackupManifest.VERSION_FOLDERS);
+                    assertThat(daemon.isRunning(servingHandle)).as("step 7b: the app runs on").isTrue();
+
+                    // 7c. A folder its server cannot read fails the backup in words naming it.
+                    FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                        throw new IllegalStateException("the folder's disk is gone");
+                    });
+                    Throwable unread = catchThrowable(() -> backups.backupNow(appId));
+                    FakeHostVolumes.DURING_SNAPSHOT.set(null);
+                    assertThat(unread instanceof Violations refused ? MicrocopyText.say(refused.all().getFirst()
+                            .message()) : String.valueOf(unread))
+                        .as("step 7c: THE ASSERTION, refused naming the folder and why")
+                        .contains("logs").contains("the folder's disk is gone");
+
+                    // 7d. (review of 2026-12-08) A standing folder whose size limit is now below what its backup
+                    //     holds is never emptied for it: the restore is refused before anything changes, naming it
+                    //     with both sizes.
+                    Files.writeString(notesDir.resolve("kept.txt"), "changed since");
+                    Files.writeString(notesDir.resolve("new.txt"), "written since");
+                    long backupsBefore = backupCount(appId);
+                    limitFolder(notes, 4L);
+                    Throwable tooLarge = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    assertThat(List.of(tooLarge instanceof Violations refused ? refused.all().getFirst().message()
+                            .key() : String.valueOf(tooLarge), Files.readString(notesDir.resolve("kept.txt")),
+                            backupCount(appId)))
+                        .as("step 7d: THE ASSERTION, refused as too large, the folder and the backups as they were")
+                        .isEqualTo(List.of("backup_folder_too_large", "changed since", backupsBefore));
+                    assertThat(MicrocopyText.say(((Violations) tooLarge).all().getFirst().message()))
+                        .as("step 7d: naming the folder and both sizes").contains("notes").contains("12")
+                        .contains("4");
+                    limitFolder(notes, 16L << 20);
+
+                    // 7d2. (second review of 2026-12-08) A machine whose helper is older than the one that unpacks a
+                    //      folder confined refuses the restore in the helper's too-old words, asked once more, before
+                    //      anything changes.
+                    int incusId = incus.get(HostModel.ID);
+                    HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(incusId)),
+                        PrivilegedHelperCheck.NAME, PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(
+                            PrivilegedHelper.CONFINED_WRITE_SINCE - 1), "the installer"));
+                    HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+                    HostShell.Shells realShells = HostShell.SHELLS.require();
+                    HostShell olderHelper = new HostShell() {
+                        @Override
+                        public HostShell.Result run(String script, long timeoutSeconds) {
+                            return script.contains(PrivilegedHelper.Verb.HELPER_VERSION.token())
+                                ? new HostShell.Result(0, (PrivilegedHelper.CONFINED_WRITE_SINCE - 1) + " 1")
+                                : new HostShell.Result(1, "no other script runs here");
+                        }
+
+                        @Override
+                        public boolean elevated() {
+                            return false;
+                        }
+                    };
+                    Throwable tooOld;
+                    try {
+                        HostShell.SHELLS.install(each -> each != null && Objects.equals(each.get(HostModel.ID), incusId)
+                            ? olderHelper : realShells.of(each));
+                        tooOld = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    } finally {
+                        HostShell.SHELLS.restoreInstalled(shellsBefore);
+                        HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(incusId)),
+                            PrivilegedHelperCheck.NAME, null);
+                    }
+                    String tooOldWords = said(tooOld);
+                    assertThat(List.of(tooOldWords.startsWith("This needs version "
+                            + PrivilegedHelper.CONFINED_WRITE_SINCE + " of the privileged helper of " + FOLDER_SERVER),
+                            Files.readString(notesDir.resolve("kept.txt")), backupCount(appId)))
+                        .as("step 7d2: THE ASSERTION, refused as too old (%s), the folder and the backups as they were",
+                            tooOldWords)
+                        .isEqualTo(List.of(true, "changed since", backupsBefore));
+
+                    // 7e. (review of 2026-12-08) The second folder its server fails part way: the first is put back,
+                    //     and the refusal names the failed one, the one put back and the backup taken first, which
+                    //     holds both as they were.
+                    Files.writeString(logsDir.resolve("log.txt"), "logged since");
+                    FakeHostVolumes.RESTORE_FAILS.add(SharedFolders.hostPathOf(notes));
+                    Throwable midway = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    FakeHostVolumes.RESTORE_FAILS.clear();
+                    Row taken = Models.get(InstanceBackupModel.class).find()
+                        .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).all().stream()
+                        .max(Comparator.comparingInt(row -> (Integer) row.get(InstanceBackupModel.ID)))
+                        .orElseThrow();
+                    assertThat(midway instanceof Violations refused ? refused.all().getFirst().message().key()
+                        : String.valueOf(midway)).as("step 7e: refused part way").isEqualTo(
+                            "backup_folder_restore_failed");
+                    assertThat(MicrocopyText.say(((Violations) midway).all().getFirst().message()))
+                        .as("step 7e: THE ASSERTION, naming the failed folder, the one put back and the way back")
+                        .contains("The folder notes").contains("put back before it: logs")
+                        .contains(MicrocopyText.say(InstanceBackupModel.title(taken)))
+                        .contains("Cannot mknod");
+                    assertThat(List.of(Files.readString(logsDir.resolve("log.txt")),
+                            InstanceBackupModel.foldersOf(taken)))
+                        .as("step 7e: logs put back, and the backup taken first holds both folders")
+                        .isEqualTo(List.of("logged", List.of("logs", "notes")));
+                    // 7f. (second review of 2026-12-08) A standing folder its server empties and cannot make again is
+                    //     refused in words saying its server holds no folder for it now, the way back named; the
+                    //     restore in place that follows makes it again (its row stands).
+                    FakeHostVolumes.CREATE_FAILS.add(SharedFolders.hostPathOf(notes));
+                    Throwable gone = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    FakeHostVolumes.CREATE_FAILS.clear();
+                    Row takenGone = Models.get(InstanceBackupModel.class).find()
+                        .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).all().stream()
+                        .max(Comparator.comparingInt(row -> (Integer) row.get(InstanceBackupModel.ID)))
+                        .orElseThrow();
+                    assertThat(List.of(gone instanceof Violations refused ? refused.all().getFirst().message().key()
+                            : String.valueOf(gone), Files.exists(notesDir), ownedNamed(appId, "notes").get(
+                            SharedFolderModel.ID)))
+                        .as("step 7f: refused as gone, its directory gone, its row standing")
+                        .isEqualTo(List.of("backup_folder_gone", false, notes.get(SharedFolderModel.ID)));
+                    assertThat(said(gone)).as("step 7f: THE ASSERTION, saying so, the one put back and the way back")
+                        .contains("its server holds no folder for it now").contains("put back before it: logs")
+                        .contains(MicrocopyText.say(InstanceBackupModel.title(takenGone))).contains("No space left");
+
+                    // 7f2. Restored in place: what the folders held since is gone, what they held is back, and the
+                    //      backup taken first is the way back.
+                    Files.writeString(logsDir.resolve("log.txt"), "logged since");
+                    Files.createDirectories(notesDir);
+                    Files.writeString(notesDir.resolve("kept.txt"), "changed since");
+                    Files.writeString(notesDir.resolve("new.txt"), "written since");
+                    InstanceBackups.InPlace back = backups.restoreInPlace(withFolders, () -> { });
+                    assertThat(back.folders()).as("step 7f2: the folders put back")
+                        .isEqualTo(new SandboxFolders.PutBackFolders(List.of("logs", "notes"), List.of()));
+                    assertThat(List.of(Files.readString(notesDir.resolve("kept.txt")),
+                            Files.exists(notesDir.resolve("new.txt")), Files.readString(logsDir.resolve("log.txt"))))
+                        .as("step 7f2: THE ASSERTION, the folders hold what their backup held")
+                        .isEqualTo(List.of("as backed up", false, "logged"));
+                    assertThat(InstanceBackupModel.foldersOf(Models.get(InstanceBackupModel.class)
+                        .findById(back.before()))).as("step 7f2: the backup taken first carries them too")
+                        .containsExactly("logs", "notes");
+
+                    // 7g. Removed by the app, they are made again within the allowance alone: under 16 MB of room the
+                    //     restore is refused before anything changes; given the room, a group its machine holds for
+                    //     another folder refuses it there before any folder is touched (review of 2026-12-08), the
+                    //     folder made again before it removed and, its directory left on its server, named (second
+                    //     review); that left directory refuses the next restore before anything changes, naming it
+                    //     and what to do; once the settling removed it they are back, notes with its group and size
+                    //     limit, logs with none, as it was.
+                    String code = String.valueOf(json(made).get("id"));
+                    String logsCode = String.valueOf(json(madeLogs).get("id"));
+                    assertThat(List.of(call(sandboxKey, "DELETE", "/api/v1/sandbox-folders/" + code, null).statusCode(),
+                            call(sandboxKey, "DELETE", "/api/v1/sandbox-folders/" + logsCode, null).statusCode()))
+                        .as("step 7g: removed").isEqualTo(List.of(200, 200));
+                    allowFolders(appId, 8);
+                    Throwable past = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    assertThat(past instanceof Violations refused ? String.valueOf(refused.all().getFirst().message()
+                            .key()) : String.valueOf(past))
+                        .as("step 7g: refused past the allowance").isEqualTo("backup_folders_past_allowance");
+                    assertThat(Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)))
+                        .as("step 7g: and nothing made").isEmpty();
+                    allowFolders(appId, 64);
+                    String elsewhere = SharedFolders.hostPathOf(notes).replace("/shared/", "/shared/other-install-");
+                    FakeHostVolumes.SHARED_GROUPS.get(FOLDER_SERVER).put(elsewhere, group);
+                    FakeHostVolumes.DESTROY_FAILS.add(SharedFolders.hostPathOf(logs));
+                    Throwable held = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    FakeHostVolumes.SHARED_GROUPS.get(FOLDER_SERVER).remove(elsewhere);
+                    assertThat(List.of(held instanceof Violations refused ? String.valueOf(refused.all().getFirst()
+                            .message().key()) : String.valueOf(held),
+                            Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)).size()))
+                        .as("step 7g: its machine's group refuses the make, the folder made before it removed")
+                        .isEqualTo(List.of("backup_folder_not_made", 0));
+                    assertThat(said(held)).as("step 7g: THE ASSERTION, naming the folder whose directory stays")
+                        .contains("Still on its server until the daily settling of its folders removes them")
+                        .endsWith(": logs");
+                    long backupsLeft = backupCount(appId);
+                    Throwable leftover = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    assertThat(List.of(leftover instanceof Violations refused ? String.valueOf(refused.all()
+                            .getFirst().message().key()) : String.valueOf(leftover), backupCount(appId)))
+                        .as("step 7g: the directory left refuses the restore before anything changes")
+                        .isEqualTo(List.of("backup_folder_left_standing", backupsLeft));
+                    assertThat(said(leftover)).as("step 7g: THE ASSERTION, naming it, where, why and what to do")
+                        .contains("The folder logs is not made again yet").contains(SharedFolders.hostPathOf(logs))
+                        .contains("the server did not remove it").contains("restore again after that");
+                    FakeHostVolumes.DESTROY_FAILS.clear();
+                    SharedFolders.settleLedgers();
+                    backups.restoreInPlace(withFolders, () -> { });
+                    Row again = ownedNamed(appId, "notes");
+                    Row logsAgain = ownedNamed(appId, "logs");
+                    assertThat(List.of(again.get(SharedFolderModel.NAME), again.get(SharedFolderModel.QUOTA_BYTES),
+                            again.get(SharedFolderModel.GROUP_ID), Files.readString(volumes.directoryOf(FOLDER_SERVER,
+                                SharedFolders.hostPathOf(again)).resolve("kept.txt"))))
+                        .as("step 7g: THE ASSERTION, made again with its name, size limit, group and content")
+                        .isEqualTo(List.of(notes.get(SharedFolderModel.NAME), 16L << 20, group, "as backed up"));
+                    assertThat(Arrays.asList(logsAgain.get(SharedFolderModel.QUOTA_BYTES), Files.readString(
+                            volumes.directoryOf(FOLDER_SERVER, SharedFolders.hostPathOf(logsAgain)).resolve("log.txt"))))
+                        .as("step 7g: THE ASSERTION, logs made again with no size limit, as it was, and its content")
+                        .isEqualTo(Arrays.asList(null, "logged"));
+
+                    // 7f. The app's key reaches no backup: every route but its sandbox routes refuses it.
+                    assertThat(call(sandboxKey, "GET", "/api/v1/instances/" + appId, null).statusCode())
+                        .as("step 7f: the app's key reads no record of it").isIn(401, 403, 404);
+                    // The restore as a new app below is of the backup carrying the folder.
+                    Row backup = Models.get(InstanceBackupModel.class).findById(withFolders);
                     Path sourcePath = ArtifactDeploys.acceptedArtifact(appId);
                     // The application is DESTROYED the way production destroys one: its
                     // releases go and the record is trashed, never hard-deleted -- a trashed
@@ -213,10 +525,16 @@ class ApplicationBackupRecoveryTest {
                     Files.deleteIfExists(sourcePath);
                     Files.delete(jar);
                     transport.hasImage = false;
-                    InstanceBackups.Restored restored = backups.restoreToNew(backup, target,
+                    InstanceBackups.Restored restored = backups.restoreToNew(backup,
+                        BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID)),
                         "recovered-upload-app", HostModel.localHostId());
                     assertThat(restored.instanceId()).isNotEqualTo(appId);
                     assertThat(restored.complete()).isTrue();
+                    assertThat(restored.foldersLeft() == null ? null : MicrocopyText.say(restored.foldersLeft()))
+                        .as("step 8: the folder it carries is named, not made: the new app holds no allowance")
+                        .contains("notes");
+                    assertThat(Models.get(SharedFolderModel.class).findOwnedBy(List.of(restored.instanceId())))
+                        .as("step 8: the new app owns no folder").isEmpty();
                     assertThat(Files.readAllBytes(ArtifactDeploys.acceptedArtifact(restored.instanceId())))
                         .isEqualTo(source);
                     int restoredRelease = ApplicationReleases.ownedServing(restored.instanceId()).get(InstanceModel.ID);
@@ -259,6 +577,7 @@ class ApplicationBackupRecoveryTest {
                 }
             });
         } finally {
+            FakeHostVolumes.uninstall();
             daemon.close();
             FakeDockerDaemon.restore();
             FieldEncryption.installKeyring(null);
@@ -273,6 +592,71 @@ class ApplicationBackupRecoveryTest {
     private static String systemHeld(int appId, String key) {
         return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
             () -> new InstanceVariables().heldValue(appId, key));
+    }
+
+    /** Allows the app that many MB of its own folders, one of them as large, as its operator does. */
+    private static void allowFolders(int appId, int mb) {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(app));
+        settings.put(ApplicationKind.FOLDER_ALLOWED_MB.getName(), mb);
+        settings.put(ApplicationKind.FOLDER_LARGEST_MB.getName(), mb);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+            .assign(InstanceModel.SETTINGS, settings).updateAll();
+    }
+
+    /** @return the app's folder of that own name, as it stands now */
+    private static Row ownedNamed(int appId, String name) {
+        return Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)).stream()
+            .filter(folder -> SharedFolders.ownedName(appId, name).equals(folder.get(SharedFolderModel.NAME)))
+            .findFirst().orElseThrow();
+    }
+
+    /** Gives the folder another size limit, or none, as an operator's edit stores it. */
+    private static void limitFolder(Row folder, Long bytes) {
+        Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folder.get(SharedFolderModel.ID)))
+            .assign(SharedFolderModel.QUOTA_BYTES, bytes).updateAll();
+    }
+
+    /** @return how many backups the app has, whatever came of them */
+    private static long backupCount(int appId) {
+        return Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(appId)).count();
+    }
+
+    /** Records on the app's release the source fingerprint given, as a build before this one recorded it. */
+    private static void recordFingerprint(int appId, int releaseId, String fingerprint) {
+        ApplicationReleases.inScopeUnchecked(appId, () -> {
+            Row release = Models.get(InstanceModel.class).findById(releaseId);
+            Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(release));
+            settings.put("source_fingerprint", fingerprint);
+            release.set(InstanceModel.SETTINGS, settings);
+            InstanceModel.saveConfiguration(release);
+        });
+    }
+
+    /** @return what a refusal says in English, or the throwable as it prints */
+    private static String said(Throwable thrown) {
+        return thrown instanceof Violations refused ? MicrocopyText.say(refused.all().getFirst().message())
+            : String.valueOf(thrown);
+    }
+
+    /** @return the app's call with its sandbox key to Hohenheim's own API */
+    private static HttpResponse<String> call(String key, String method, String path, String body) throws IOException {
+        try {
+            return APP.client().send(HttpRequest.newBuilder(URI.create(APP.baseUrl() + path))
+                .timeout(Duration.ofSeconds(60))
+                .header("Authorization", "Bearer " + key)
+                .header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> json(HttpResponse<String> answer) {
+        return (Map<String, Object>) Zenit.DRY.parseJsonTree(answer.body());
     }
 
     private static final class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport, FileStagingSupport {

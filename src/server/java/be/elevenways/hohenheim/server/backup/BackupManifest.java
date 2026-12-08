@@ -60,6 +60,8 @@ import be.elevenways.zenit.common.orm.model.Schema;
  * @param profile           the control-plane profile, or null for a version-1 manifest --
  *                          which DECLARES NOTHING about templates, variables or config
  *                          files rather than declaring them absent
+ * @param folders           the folders the app owns (SandboxFolders), each with its contents and uses; empty in an
+ *                          older manifest and for an app that owns none, which writes no {@code folders} entry at all
  * @param moved             what a move between servers carries beside the app (its code, its sites with their
  *                          addresses and certificates), null in every backup
  */
@@ -82,6 +84,7 @@ public record BackupManifest(int version,
                              @NonNull List<HostVolumeEntry> hostVolumes,
                              @Nullable InstanceProfile profile,
                              @Nullable ApplicationEntry application,
+                             @NonNull List<FolderEntry> folders,
                              @Nullable Map<String, Object> moved) {
 
     /**
@@ -101,7 +104,7 @@ public record BackupManifest(int version,
                           @Nullable ApplicationEntry application) {
         this(version, created, controllerVersion, instanceName, kind, payload, settings, imageReference, imageId,
             installMedia, extraNics, ownership, containerPort, portProtocol, volumes, disks, hostVolumes, profile,
-            application, null);
+            application, List.of(), null);
     }
 
     /** @return this manifest carrying a move's part */
@@ -109,7 +112,16 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, carried);
+            this.profile, this.application, this.folders, carried);
+    }
+
+    /** @return this manifest carrying the folders its app owns, written as {@link #VERSION_FOLDERS} when it holds any */
+    public @NonNull BackupManifest withFolders(@NonNull List<FolderEntry> owned) {
+        return new BackupManifest(owned.isEmpty() ? this.version : Math.max(this.version, VERSION_FOLDERS),
+            this.created, this.controllerVersion, this.instanceName, this.kind,
+            this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
+            this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
+            this.profile, this.application, List.copyOf(owned), this.moved);
     }
 
     /** The key of a move's part listing the files it carries beside the app, each as {@link #movedPayload} says it. */
@@ -145,8 +157,19 @@ public record BackupManifest(int version,
         return entry;
     }
 
-    /** The manifest format this build WRITES; it reads every version down to 1. */
-    public static final int FORMAT_VERSION = 4;
+    /** The newest manifest format this build writes ({@link #withFolders} says when); it reads every version down to 1. */
+    public static final int FORMAT_VERSION = 5;
+
+    /** The first format that may carry {@link #folders}: an older build refuses such an archive rather than drop them. */
+    public static final int VERSION_FOLDERS = 5;
+
+    /** The format a backup is written as when it carries no folder: the newest one a build before folders reads. */
+    public static final int VERSION_WITHOUT_FOLDERS = 4;
+
+    // AIDEV-NOTE: the bump to 5 carries the app's own folders, and only an archive that carries some is written as 5
+    // ({@link #withFolders}): one without any is written as 4, byte for byte the shape it had, so a build that reads
+    // 1..4 (a rollback, a server not updated yet that a move or restore lands on) still reads every backup of an app
+    // owning no folder. An archive WITH folders is refused whole by such a build, never restored with them left out.
 
     /** The first format: no {@link InstanceProfile} (see {@link #profile()}). */
     public static final int VERSION_WITHOUT_PROFILE = 1;
@@ -216,6 +239,32 @@ public record BackupManifest(int version,
      * lets one capture serve both drivers and both payload kinds (decided round r2r).
      */
     public record HostVolumeEntry(@NonNull VolumeDeclaration declaration, @NonNull PayloadEntry payload) {}
+
+    /**
+     * One folder the app owns ({@code SharedFolderModel.OWNER_APP_ID}) and its contents, archive entry
+     * {@code folders/<file>}: read from a read-only snapshot while its computers ran, put back by a restore in place of
+     * the app, never by a restore as a new app.
+     *
+     * @param name       the app's own name for it, without the part its stored name keeps it the app's by
+     * @param quotaBytes its size limit, null for none; a manifest giving one that is not positive is refused
+     * @param group      the group its machine handed it, which a folder made again asks back so its files keep theirs;
+     *                   null when unknown
+     * @param uses       its uses by the app's computers at the capture, taken away ones left out
+     * @param usedBytes  what the folder held at the capture as its storage counts it against the size limit, null
+     *                   where the storage could not say; a restore judges the size limit it lands in by it
+     */
+    public record FolderEntry(@NonNull String name, @Nullable Long quotaBytes, @Nullable Integer group,
+                              @NonNull List<FolderUse> uses, @NonNull PayloadEntry payload,
+                              @Nullable Long usedBytes) {
+
+        /** @return what the folder needs of the size limit it is put back into: its counted bytes, else its tar's */
+        public long heldBytes() {
+            return this.usedBytes != null ? this.usedBytes : this.payload.size();
+        }
+    }
+
+    /** One use of an owned folder: the computer by its name, where it mounts the folder and whether it writes there. */
+    public record FolderUse(@NonNull String computer, @NonNull String path, boolean writes) {}
 
     /** Stable runtime catalog identity and the immutable source/image needed after host loss. */
     public record ApplicationEntry(@NonNull Map<String, Object> runtimeImage,
@@ -354,6 +403,15 @@ public record BackupManifest(int version,
         return total;
     }
 
+    /** What the owned folders' payloads hold together. */
+    public long totalFolderBytes() {
+        long total = 0;
+        for (FolderEntry folder : this.folders) {
+            total = Math.addExact(total, folder.payload().size());
+        }
+        return total;
+    }
+
     /**
      * Whether the restored app lands folders on its host: its host volumes, or a container's volume tars, which land
      * on folders as named volumes once did; a whole-machine export lands in the daemon's pool, never a folder.
@@ -428,6 +486,29 @@ public record BackupManifest(int version,
             hostVolumeList.add(entry);
         }
         root.put("host_volumes", hostVolumeList);
+        if (!this.folders.isEmpty()) {
+            List<Map<String, Object>> folderList = new ArrayList<>();
+            for (FolderEntry folder : this.folders) {
+                Map<String, Object> entry = new LinkedHashMap<>(payloadMap(folder.payload()));
+                entry.put("name", folder.name());
+                entry.put("quota_bytes", folder.quotaBytes());
+                if (folder.usedBytes() != null) {
+                    entry.put("used_bytes", folder.usedBytes());
+                }
+                entry.put("group", folder.group());
+                List<Map<String, Object>> useList = new ArrayList<>();
+                for (FolderUse use : folder.uses()) {
+                    Map<String, Object> used = new LinkedHashMap<>();
+                    used.put("computer", use.computer());
+                    used.put("path", use.path());
+                    used.put("writes", use.writes());
+                    useList.add(used);
+                }
+                entry.put("uses", useList);
+                folderList.add(entry);
+            }
+            root.put("folders", folderList);
+        }
         if (this.application != null) {
             Map<String, Object> app = new LinkedHashMap<>();
             app.put("runtime_image", this.application.runtimeImage());
@@ -490,6 +571,9 @@ public record BackupManifest(int version,
         summary.put(InstanceBackupModel.SUMMARY_DISKS, this.disks.stream().map(DiskEntry::device).toList());
         summary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES,
             this.hostVolumes.stream().map(volume -> volume.declaration().name()).toList());
+        if (!this.folders.isEmpty()) {
+            summary.put(InstanceBackupModel.SUMMARY_FOLDERS, this.folders.stream().map(FolderEntry::name).toList());
+        }
         if (this.profile != null) {
             TemplateRef template = this.profile.template();
             summary.put("template", template != null ? template.name() : null);
@@ -607,11 +691,57 @@ public record BackupManifest(int version,
         BackupManifest manifest = new BackupManifest(version.intValue(), created, controllerVersion, name, kind,
             payload, typedSettings, imageReference, imageId, List.copyOf(installMedia),
             extraNics == null ? null : List.copyOf(extraNics), ownership, containerPort,
-            protocol, List.copyOf(volumes), disks, hostVolumes, profile, application);
+            protocol, List.copyOf(volumes), disks, hostVolumes, profile, application)
+            .withFolders(foldersFrom(root.get("folders"), version.intValue()));
         @SuppressWarnings("unchecked")
         Map<String, Object> moved = root.get("moved") instanceof Map<?, ?> carried
             ? (Map<String, Object>) carried : null;
         return moved == null ? manifest : manifest.withMoved(moved);
+    }
+
+    /**
+     * The owned folder inventory: absent (= none) in every manifest of an app that owns none, and refused in one
+     * older than {@link #VERSION_FOLDERS}, which never wrote it. Each name and payload file appears once.
+     */
+    private static @NonNull List<FolderEntry> foldersFrom(@Nullable Object value, int version) throws IOException {
+        if (value == null) {
+            return List.of();
+        }
+        if (version < VERSION_FOLDERS || !(value instanceof List<?> list)) {
+            throw new IOException("Backup manifest 'folders' is not a list of a version " + VERSION_FOLDERS
+                + " manifest");
+        }
+        List<FolderEntry> folders = new ArrayList<>();
+        for (Object element : list) {
+            if (!(element instanceof Map<?, ?> entry) || !(entry.get("uses") instanceof List<?> listedUses)) {
+                throw new IOException("Backup manifest folder entry is not a map with its uses");
+            }
+            String name = requireText(entry.get("name"), "folder name");
+            PayloadEntry payload = payloadFrom(entry);
+            Long quota = entry.get("quota_bytes") instanceof Number number ? number.longValue() : null;
+            if (quota != null && quota <= 0) {
+                throw new IOException("Backup manifest folder '" + name + "' has a size limit that is not positive");
+            }
+            Long used = entry.get("used_bytes") instanceof Number number ? number.longValue() : null;
+            if (used != null && used < 0) {
+                throw new IOException("Backup manifest folder '" + name + "' holds a negative size");
+            }
+            Integer group = entry.get("group") instanceof Number number ? number.intValue() : null;
+            List<FolderUse> uses = new ArrayList<>();
+            for (Object listed : listedUses) {
+                if (!(listed instanceof Map<?, ?> use) || !(use.get("writes") instanceof Boolean writes)) {
+                    throw new IOException("Backup manifest folder use is incomplete");
+                }
+                uses.add(new FolderUse(requireText(use.get("computer"), "folder use computer"),
+                    requireText(use.get("path"), "folder use path"), writes));
+            }
+            if (folders.stream().anyMatch(folder -> folder.name().equals(name)
+                    || folder.payload().file().equals(payload.file()))) {
+                throw new IOException("Invalid or duplicate backup folder inventory");
+            }
+            folders.add(new FolderEntry(name, quota, group, List.copyOf(uses), payload, used));
+        }
+        return List.copyOf(folders);
     }
 
     /** The host volume inventory, absent in a manifest written before host volumes were captured (= none). */

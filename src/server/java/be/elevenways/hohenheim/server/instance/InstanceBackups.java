@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.Retention;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -39,6 +40,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ImageIds;
 import be.elevenways.hohenheim.server.sandbox.Computers;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
@@ -472,12 +474,15 @@ public final class InstanceBackups {
             nativeSupport == null && (application || !volumes.isEmpty()),
             !application && InstanceVolumes.declaresAny(instanceId)));
 
+        // The folders the app owns ride its backup, read from snapshots while its computers run: this one indexed read
+        // is all a backup of an app owning none pays (SharedFolderModel.findOwnedBy).
+        List<Row> ownedFolders = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
         String stamp = UtcStamp.now();
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
         // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
         long cap = captureCap(owner, measuredData(instanceId, resolved, support, nativeSupport, volumes,
-            application));
+            application, ownedFolders));
         if (nativeSupport != null) {
             // The daemon's backups store holds each object of the export in turn: judged once, its warning told once.
             Microcopy slower;
@@ -672,19 +677,22 @@ public final class InstanceBackups {
                     hostVolumes.addAll(snapshots.archive(Files.createDirectories(staging.resolve("host-volumes")),
                         cap));
                 } catch (IOException | RuntimeException error) {
-                    FileTrees.deleteQuietly(staging);
-                    failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(owner, error)));
-                    Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
-                        "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
-                    refused.initCause(error);
-                    throw refused;
+                    throw captureFailed(attempt, instanceId, targetId, started, owner, staging, error);
                 }
             }
+        }
+        // The app's own folders, each read from a snapshot of its own now: no computer and not the app stops for them.
+        List<SharedFolders.ArchivedFolder> folders;
+        try {
+            folders = ownedFolders.isEmpty() ? List.of() : SharedFolders.archiveOwned(ownedFolders,
+                Files.createDirectories(staging.resolve("folders")), cap);
+        } catch (IOException | RuntimeException error) {
+            throw captureFailed(attempt, instanceId, targetId, started, owner, staging, error);
         }
         List<VolumeSnapshotSupport.CapturedVolume> captured = capturedHolder.get(0);
         ImageIdentity image = imageHolder.get(0);
         try {
-            requireWithinCap(owner, cap, captured, disks, hostVolumes);
+            requireWithinCap(owner, cap, captured, disks, hostVolumes, folders);
         } catch (Violations outgrown) {
             FileTrees.deleteQuietly(staging);
             failedRow(attempt, instanceId, targetId, started, null, stored(pastRoom(owner)));
@@ -693,7 +701,7 @@ public final class InstanceBackups {
         if (attempt.move != null) {
             try {
                 attempt.move.write(buildManifest(owner, image, payload, captured, disks, hostVolumes,
-                    applicationEntry), payloadFiles(applicationFiles, captured, disks, hostVolumes));
+                    applicationEntry, folders), payloadFiles(applicationFiles, captured, disks, hostVolumes, folders));
             } catch (IOException error) {
                 throw HohenheimViolations.instanceRefusal("instance_backup_failed", resolved.row(), error);
             } finally {
@@ -725,8 +733,8 @@ public final class InstanceBackups {
         Models.get(InstanceBackupModel.class).saveWritten(backup);
         try {
             BackupManifest manifest = buildManifest(owner, image, payload, captured, disks, hostVolumes,
-                applicationEntry);
-            Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes);
+                applicationEntry, folders);
+            Map<String, Path> files = payloadFiles(applicationFiles, captured, disks, hostVolumes, folders);
             Path archive = staging.resolve("archive.hib");
             long size = BackupArchive.create(manifest, files, archive, keyring());
             String localSha = BackupArchive.sha256Of(archive);
@@ -797,11 +805,29 @@ public final class InstanceBackups {
         return backup.get(InstanceBackupModel.ID);
     }
 
+    /**
+     * Ends a capture that failed once the workload runs again: its staging gone, its failed row written in the words
+     * the caller is refused in.
+     *
+     * @return the refusal to throw, the failure its cause
+     */
+    private @NonNull Violations captureFailed(@NonNull Attempt attempt, int instanceId,
+                                              @Nullable Integer targetId, @NonNull Instant started,
+                                              @NonNull Row owner, @NonNull Path staging, @NonNull Exception error) {
+        FileTrees.deleteQuietly(staging);
+        failedRow(attempt, instanceId, targetId, started, null, stored(captureWords(owner, error)));
+        Violations refused = Violations.ofForm(HohenheimViolations.instanceRefusalText(
+            "instance_backup_failed", owner, null).withArg("reason", captureWords(owner, error)));
+        refused.initCause(error);
+        return refused;
+    }
+
     /** @return every payload file of a capture by the name its archive entry takes */
     private static @NonNull Map<String, Path> payloadFiles(@NonNull Map<String, Path> applicationFiles,
                                                            @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
                                                            @NonNull List<NativeSnapshotSupport.ExportedDisk> disks,
-                                                           @NonNull List<InstanceVolumes.Archived> hostVolumes) {
+                                                           @NonNull List<InstanceVolumes.Archived> hostVolumes,
+                                                           @NonNull List<SharedFolders.ArchivedFolder> folders) {
         Map<String, Path> files = new LinkedHashMap<>(applicationFiles);
         for (VolumeSnapshotSupport.CapturedVolume volume : captured) {
             files.put(volume.file().getFileName().toString(), volume.file());
@@ -811,6 +837,9 @@ public final class InstanceBackups {
         }
         for (InstanceVolumes.Archived volume : hostVolumes) {
             files.put(BackupArchive.HOST_VOLUME_PREFIX + volume.file().getFileName(), volume.file());
+        }
+        for (SharedFolders.ArchivedFolder folder : folders) {
+            files.put(BackupArchive.FOLDER_PREFIX + folder.file().getFileName(), folder.file());
         }
         return files;
     }
@@ -830,9 +859,18 @@ public final class InstanceBackups {
      * @param notRestored one sentence per thing the archive declared and restore skipped
      * @param movedPorts  each fixed host port the target host already held, now one it picks ("game 30000/tcp")
      * @param poolMoved   the words saying the copy landed on another storage pool than its backup named, or null
+     * @param foldersLeft the words naming the folders of the app the backup carries and the new app does not get (a
+     *                    restored app holds no folder allowance, ApplicationKind.withoutOperatorSettings), or null;
+     *                    said apart from {@link #notRestored}, so {@link #complete} does not count them
      */
     public record Restored(int instanceId, @NonNull List<String> notRestored, @NonNull List<String> movedPorts,
-                           @Nullable Microcopy poolMoved) {
+                           @Nullable Microcopy poolMoved, @Nullable Microcopy foldersLeft) {
+
+        /** A restore that leaves no folder behind. */
+        public Restored(int instanceId, @NonNull List<String> notRestored, @NonNull List<String> movedPorts,
+                        @Nullable Microcopy poolMoved) {
+            this(instanceId, notRestored, movedPorts, poolMoved, null);
+        }
 
         /** Whether the restored record is everything the archive described. */
         public boolean complete() {
@@ -1536,7 +1574,8 @@ public final class InstanceBackups {
                     InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(),
                         declared, tars);
                 });
-                Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved);
+                Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
+                    foldersLeft(manifest));
                 if (records) {
                     recordRestore(newId, backupId, restored);
                 }
@@ -1564,7 +1603,8 @@ public final class InstanceBackups {
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
         }
-        Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved);
+        Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
+            foldersLeft(manifest));
         if (records) {
             recordRestore(newId, backupId, restored);
         }
@@ -1718,10 +1758,11 @@ public final class InstanceBackups {
      * target ({@code checked} runs once it held), then a fresh backup of the instance taken, then its volumes replaced
      * with the archive's (InstanceSnapshots.replaceVolumes, or replaceMachine for a whole-machine export).
      * AIDEV-NOTE: DATA only, as a snapshot restore is: settings, variables and config files stay as they are now, and
-     * the confirmation says so. An application and a backup carrying host volumes are refused with
-     * BACKUP_RESTORE_IN_PLACE_UNSUPPORTED (restore-to-new is their way back): the first replaces more than volumes, and
-     * a host volume may be mounted by another instance. A whole-machine export replaces the machine and the data disks
-     * it carries, keeping its record, its handle and its definition, MAC and address included, its way back a
+     * the confirmation says so. A backup of an application puts back only the folders the app owns
+     * ({@link #restoreFoldersInPlace}), and one carrying none is refused with BACKUP_RESTORE_IN_PLACE_UNSUPPORTED
+     * (restore-to-new is its way back), as it replaces more than volumes. A whole-machine export replaces the machine
+     * and the data disks it carries, keeping its record, its handle and its definition, MAC and address included, its
+     * way back a
      * daemon-side snapshot of each. The fresh backup is taken under the same claim of
      * the instance as the restore, so nothing is written between the two.
      *
@@ -1756,25 +1797,40 @@ public final class InstanceBackups {
 
     /**
      * Whether a backup can be restored in place, read from its non-sensitive summary as the offer asks it: a payload
-     * of a kind that is no application, a volume-lane one or a whole machine. {@link #restoreInPlace} asks the same of
-     * the opened archive; the host volumes it carries are replaced where their declarations still mount them.
+     * of a kind that is no application, a volume-lane one or a whole machine, or an application's that carries the
+     * folders it owns, which alone are put back. {@link #restoreInPlace} asks the same of the opened archive; the
+     * host volumes it carries are replaced where their declarations still mount them.
      */
     public static boolean restorableInPlace(@NonNull Row backup) {
         Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
         String kindId = Texts.stringOrNull(summary.get("kind"));
-        return kindId != null && InstanceKinds.getHandler(kindId) != null && !InstanceKinds.isReleaseManaged(kindId);
+        return kindId != null && InstanceKinds.getHandler(kindId) != null
+            && (!InstanceKinds.isReleaseManaged(kindId) || !InstanceBackupModel.foldersOf(backup).isEmpty());
+    }
+
+    /** @return the words naming the folders a backup carries that a restore as a new app does not make, null for none */
+    private static @Nullable Microcopy foldersLeft(@NonNull BackupManifest manifest) {
+        if (manifest.folders().isEmpty()) {
+            return null;
+        }
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_new_folders_left").withArg("folders",
+            String.join(", ", manifest.folders().stream().map(BackupManifest.FolderEntry::name).toList()));
     }
 
     /** {@link #restoreInPlace}'s body; the caller holds the instance's operation lock. */
     private @NonNull InPlace restoreInPlaceLocked(@NonNull Row backup, int instanceId, @NonNull StorageAdapter target,
                                      @NonNull Runnable checked) {
         int backupId = backup.get(InstanceBackupModel.ID);
+        // An application owns no container of its own to resolve: only its folders are put back, its serving release
+        // read for the room its backup taken first needs.
+        Row stored = requireRow(instanceId);
+        if (InstanceKinds.isReleaseManaged(stored.get(InstanceModel.KIND))) {
+            InstanceOperationGuard.requireOperable(stored);
+            return restoreFoldersInPlace(backup, stored, target, checked);
+        }
         Resolved resolved = this.instances.resolve(instanceId);
         InstanceOperationGuard.requireOperable(resolved.row());
         String kind = resolved.row().get(InstanceModel.KIND);
-        if (InstanceKinds.isReleaseManaged(kind)) {
-            throw unsupportedInPlace(backupId, "its instance is a " + kind);
-        }
         NativeSnapshotSupport machine = resolved.runtime() instanceof NativeSnapshotSupport lane ? lane : null;
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
         InstanceVolumes.requireRestorableInPlace(resolved.row(), HostModel.nameOf(resolved.serverId()));
@@ -1784,7 +1840,7 @@ public final class InstanceBackups {
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
             // -- ONE check of the whole sum, before anything is read or stops ------
             requireRestoreInPlaceRoom(resolved.row(), backup,
-                measuredData(instanceId, resolved, support, machine, volumes, false));
+                measuredData(instanceId, resolved, support, machine, volumes, false, List.of()));
 
             // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
             //    staged and unpacked, 5.35 GB, only to be emptied again) --
@@ -1870,7 +1926,7 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running());
+            return new InPlace(before, live.running(), null);
         } catch (IOException unreadable) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
                 .withArg("reason", HohenheimViolations.reasonOf(unreadable)));
@@ -1878,13 +1934,85 @@ public final class InstanceBackups {
             FileTrees.deleteQuietly(staging);
         }
     }
+
+    /**
+     * Puts the folders an application owns back as its backup holds them; its release, volumes, settings and
+     * computers stay as they are: restore-to-new brings the app's own data back, each computer's own machine backup
+     * its computer. Checked as it streams, then a fresh backup of the app (its folders as they are now included: the
+     * way back, which stops the app for its own volumes as every app backup does), then each folder put back
+     * (SandboxFolders.restore), the whole judged doable before anything of the app changes.
+     *
+     * @throws DomainRefusal BACKUP_RESTORE_IN_PLACE_UNSUPPORTED for a backup that carries none of the app's folders
+     */
+    private @NonNull InPlace restoreFoldersInPlace(@NonNull Row backup, @NonNull Row app,
+                                                   @NonNull StorageAdapter target, @NonNull Runnable checked) {
+        int backupId = backup.get(InstanceBackupModel.ID);
+        int instanceId = app.get(InstanceModel.ID);
+        String kind = app.get(InstanceModel.KIND);
+        if (InstanceBackupModel.foldersOf(backup).isEmpty()) {
+            throw unsupportedInPlace(backupId, "its instance is a " + kind + " and it carries none of its folders");
+        }
+        Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        try {
+            BackupManifest manifest;
+            try {
+                manifest = checkReadable(backup, target);
+            } catch (IOException corrupt) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
+                    .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
+            }
+            if (!kind.equals(manifest.kind()) || manifest.folders().isEmpty()) {
+                throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
+            }
+            List<Row> owned = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
+            Row serving = ApplicationReleases.ownedServing(instanceId);
+            if (serving == null) {
+                throw HohenheimViolations.instanceRefusal("instance_backup_failed", app,
+                    new IOException("Application has no serving release to capture"));
+            }
+            Long[] measured = new Long[1];
+            ApplicationReleases.inScopeUnchecked(instanceId, () -> {
+                Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
+                measured[0] = measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved), null,
+                    applicationVolumes(instanceId), true, owned);
+            });
+            requireRestoreInPlaceRoom(app, backup, manifest.totalFolderBytes(), measured[0]);
+            SandboxFolders.requireRestorable(app, manifest.folders());
+            checked.run();
+
+            int before = backupNow(instanceId, false);
+            BackupArchive.Opened opened = openVerified(backup, target, staging);
+            Map<String, Path> tars;
+            try {
+                tars = BackupArchive.extractFolders(opened, staging.resolve("folders"));
+            } finally {
+                // The staging folder's cleanup below covers what this leaves; its room is the folders' now.
+                FileTrees.deleteQuietly(opened.zip());
+            }
+            SandboxFolders.PutBackFolders put = SandboxFolders.restore(instanceId, manifest.folders(), tars,
+                InstanceBackupModel.title(Objects.requireNonNull(Models.get(InstanceBackupModel.class)
+                    .findById(before), "the backup taken just before")));
+            History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
+                HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
+            Blast.log("BACKUP: restored the folders", put.folders(), "of backup", backupId, "onto app", instanceId,
+                "after backup", before);
+            return new InPlace(before, true, put);
+        } catch (IOException unreadable) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
+                .withArg("reason", HohenheimViolations.reasonOf(unreadable)));
+        } finally {
+            FileTrees.deleteQuietly(staging);
+        }
+    }
+
     /**
      * What an in-place restore answers.
      *
-     * @param before the id of the backup taken just before the restore
-     * @param proven whether the app ran and its start proved the restored data; a stopped app is handed back stopped
+     * @param before  the id of the backup taken just before the restore
+     * @param proven  whether the app ran and its start proved the restored data; a stopped app is handed back stopped
+     * @param folders what a restore of an application's folders put back, null for every other in-place restore
      */
-    public record InPlace(int before, boolean proven) {
+    public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
@@ -2067,25 +2195,32 @@ public final class InstanceBackups {
 
     /** A serving image must never be paired with unapplied authored credentials/defaults. */
     private static void requireCoherentApplication(Row owner, Resolved serving) {
-        int applicationId = owner.get(InstanceModel.ID);
-        Path artifact = ArtifactDeploys.servingArtifact(applicationId);
-        Map<String, Object> servingSettings = RawValues.map(serving.row().get(InstanceModel.SETTINGS));
-        Map<String, Object> overrides = new LinkedHashMap<>(
-            ArtifactDeploys.sourceOverrides(applicationId));
-        // Keep the canonical artifact builder facts, but judge the SERVING source.
-        // A code-only rollback changes the forward pointer without changing config.
-        if (artifact != null) {
-            overrides.put("artifact_path", artifact.toAbsolutePath().toString());
-            overrides.put("commit_sha", servingSettings.get("commit_sha"));
-        }
-        ReleaseEngine.SourceIdentity desired = ReleaseEngine.sourceIdentity(applicationId,
-            ApplicationReleases.resolvedSettings(owner, overrides));
-        if (artifact == null || !desired.madeFrom(serving.row())) {
+        ReleaseEngine.SourceIdentity desired = servingSource(owner, serving.row());
+        if (desired == null || !desired.madeFromRecording(serving.row())) {
             throw HohenheimViolations.instanceRefusal("instance_backup_failed", owner, new IOException(
                 "Application configuration does not match its serving release. Settle"
                     + " unapplied settings, secrets or runtime defaults before taking a backup;"
                     + " refusing to combine a running image with different configuration"));
         }
+    }
+
+    /**
+     * @return the source an application's backup judges its serving release by: its configuration over the artifact
+     *         and commit that release serves; null while no artifact serves it
+     */
+    public static ReleaseEngine.@Nullable SourceIdentity servingSource(@NonNull Row owner, @NonNull Row serving) {
+        int applicationId = owner.get(InstanceModel.ID);
+        Path artifact = ArtifactDeploys.servingArtifact(applicationId);
+        if (artifact == null) {
+            return null;
+        }
+        Map<String, Object> servingSettings = RawValues.map(serving.get(InstanceModel.SETTINGS));
+        Map<String, Object> overrides = new LinkedHashMap<>(ArtifactDeploys.sourceOverrides(applicationId));
+        // Keep the canonical artifact builder facts, but judge the SERVING source.
+        // A code-only rollback changes the forward pointer without changing config.
+        overrides.put("artifact_path", artifact.toAbsolutePath().toString());
+        overrides.put("commit_sha", servingSettings.get("commit_sha"));
+        return ReleaseEngine.sourceIdentity(applicationId, ApplicationReleases.resolvedSettings(owner, overrides));
     }
 
     private BackupManifest.ApplicationEntry captureApplication(Row owner, Resolved serving,
@@ -2213,7 +2348,8 @@ public final class InstanceBackups {
             @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
             @NonNull List<NativeSnapshotSupport.ExportedDisk> exportedDisks,
             @NonNull List<InstanceVolumes.Archived> archivedHostVolumes,
-            BackupManifest.@Nullable ApplicationEntry application) throws IOException {
+            BackupManifest.@Nullable ApplicationEntry application,
+            @NonNull List<SharedFolders.ArchivedFolder> archivedFolders) throws IOException {
         int instanceId = owner.get(InstanceModel.ID);
         Set<String> subjects = HohenheimAccess.manageSubjectsOf(InstanceModel.MODEL_ID, instanceId);
         String ownership = subjects != null ? HohenheimAccess.packSubjects(subjects) : "";
@@ -2239,14 +2375,27 @@ public final class InstanceBackups {
                 new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
                     BackupArchive.sha256Of(volume.file()), volume.size())));
         }
-        return new BackupManifest(BackupManifest.FORMAT_VERSION, Now.instant().toString(),
+        return new BackupManifest(BackupManifest.VERSION_WITHOUT_FOLDERS, Now.instant().toString(),
             HostPreflight.controllerVersion(),
             String.valueOf((Object) owner.get(InstanceModel.NAME)),
             String.valueOf((Object) owner.get(InstanceModel.KIND)),
             payload, settings, image.reference(), image.id(), InstanceDevices.installMediaOf(instanceId),
             InstanceDevices.extraNicsOf(instanceId), ownership,
             containerPort,
-            "tcp", volumes, disks, hostVolumes, profileOf(owner, instanceId), application);
+            "tcp", volumes, disks, hostVolumes, profileOf(owner, instanceId), application)
+            .withFolders(folderEntries(archivedFolders));
+    }
+
+    /** @return each folder the app owns as its backup's manifest lists it, its tar checksummed */
+    private static @NonNull List<BackupManifest.FolderEntry> folderEntries(
+            @NonNull List<SharedFolders.ArchivedFolder> archived) throws IOException {
+        List<BackupManifest.FolderEntry> folders = new ArrayList<>();
+        for (SharedFolders.ArchivedFolder folder : archived) {
+            folders.add(new BackupManifest.FolderEntry(folder.name(), folder.quotaBytes(), folder.group(),
+                folder.uses(), new BackupManifest.PayloadEntry(folder.file().getFileName().toString(),
+                    BackupArchive.sha256Of(folder.file()), folder.size()), folder.usedBytes()));
+        }
+        return folders;
     }
 
     /**
@@ -2853,9 +3002,16 @@ public final class InstanceBackups {
      */
     private static void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
                                                   @Nullable Long dataBytes) {
-        Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
         Object restored = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get("volume_bytes");
-        if (archive == null || !(restored instanceof Number restoredBytes) || dataBytes == null) {
+        requireRestoreInPlaceRoom(instance, backup, restored instanceof Number bytes ? bytes.longValue() : null,
+            dataBytes);
+    }
+
+    /** {@link #requireRestoreInPlaceRoom(Row, Row, Long)} of a restore unpacking {@code restoredBytes}. */
+    private static void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
+                                                  @Nullable Long restoredBytes, @Nullable Long dataBytes) {
+        Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
+        if (archive == null || restoredBytes == null || dataBytes == null) {
             return;
         }
         Path root = stagingRoot();
@@ -2888,16 +3044,18 @@ public final class InstanceBackups {
 
     /**
      * What a capture of the instance will write, counted while it still runs: its volumes (a whole machine's export
-     * and its data disks, as its daemon measures them) and, for a plain backup, its host volumes.
+     * and its data disks, as its daemon measures them), for a plain backup its host volumes, and the folders it owns.
      *
      * @param machine the native lane of a whole machine, null for the volume lane ({@code support})
+     * @param folders the folders the app owns, each counted as its storage counts it
      * @return null when the daemon or the host could not count it (said in the log), so the capture's own bound
      *         judges it as it goes
      */
     private static @Nullable Long measuredData(int instanceId, @NonNull Resolved resolved,
                                                @Nullable VolumeSnapshotSupport support,
                                                @Nullable NativeSnapshotSupport machine,
-                                               @NonNull Map<String, String> volumes, boolean application) {
+                                               @NonNull Map<String, String> volumes, boolean application,
+                                               @NonNull List<Row> folders) {
         if (support == null && machine == null) {
             return null;
         }
@@ -2906,7 +3064,15 @@ public final class InstanceBackups {
                 : support.volumeBytes(resolved.spec(), volumes);
             Long host = application ? Long.valueOf(0L)
                 : InstanceVolumes.usedBytesAll(instanceId, HostModel.nameOf(resolved.serverId()));
-            return data == null || host == null ? null : data + host;
+            long owned = 0;
+            for (Row folder : folders) {
+                Long used = SharedFolders.usedBytes(folder);
+                if (used == null) {
+                    return null;
+                }
+                owned += used;
+            }
+            return data == null || host == null ? null : data + host + owned;
         } catch (IOException | RuntimeException uncounted) {
             Blast.log("BACKUP: could not count the data of instance", instanceId, "before its capture; the capture's"
                 + " own bound judges it:", HohenheimViolations.reasonOf(uncounted));
@@ -2956,11 +3122,13 @@ public final class InstanceBackups {
     private static void requireWithinCap(@NonNull Row owner, long cap,
                                          @NonNull List<VolumeSnapshotSupport.CapturedVolume> captured,
                                          @NonNull List<NativeSnapshotSupport.ExportedDisk> disks,
-                                         @NonNull List<InstanceVolumes.Archived> hostVolumes) {
+                                         @NonNull List<InstanceVolumes.Archived> hostVolumes,
+                                         @NonNull List<SharedFolders.ArchivedFolder> folders) {
         long bytes = 0;
         for (VolumeSnapshotSupport.CapturedVolume volume : captured) bytes += volume.size();
         for (NativeSnapshotSupport.ExportedDisk disk : disks) bytes += disk.size();
         for (InstanceVolumes.Archived volume : hostVolumes) bytes += volume.size();
+        for (SharedFolders.ArchivedFolder folder : folders) bytes += folder.size();
         if (bytes > cap) {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_backup_failed", owner, null)
                 .withArg("reason", pastRoom(owner)));

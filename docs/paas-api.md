@@ -1435,9 +1435,39 @@ folder its server keeps refuses the delete. The app's allowance going, its key
 withdrawn or its trash removes nothing, and no folder is removed for its age.
 Moving the app between servers or hosts is refused while it owns folders,
 naming them (422 `app_move_has_folders`, or `app_move_has_computers_and_folders`).
-An app's own folder is in no backup yet, as no shared folder is: its owner
-app's backup does not carry it, and a restore or copy of the app brings none
-back. Operators see owned folders among the shared folders (the list's "Folder
+An app's own folders are in its backups, as no other shared folder is (an
+operator's folder stays in none): every backup of the app, by hand, on its
+schedule or before a restore, carries each folder it owns with its name, size
+limit and uses, each read from a read-only snapshot of that folder taken while
+its computers run (no computer stops for it; on XFS storage the snapshot is a
+copy made file by file, not one instant), in the same encrypted archive as the
+app. A folder its server cannot read fails the backup, naming it. Restoring
+such a backup in place onto its app puts back the folders alone, every check
+made before anything changes: each that stands is replaced (refused while a
+computer using it may run, or when what its backup holds is more than its size
+limit now), each removed since is made again within the app's allowance, with
+the group it had (refused, nothing changed, when its machine holds that group
+for another folder), and its uses attached again to the computers that still
+exist; the app's release, volumes and settings, and its computers (each
+restored by its own machine backup), stay as they are. A folder that stands is
+replaced as a volume is, emptied first: when its server fails part way, the
+refusal names the folders already put back and the backup taken just before,
+which holds what they held; folders made again are filled before any standing
+one is emptied, so one that cannot be filled changes nothing. A folder restore
+refuses, before anything changes, a server whose privileged helper is older
+than version 29 and a folder whose earlier removal left its directory on the
+server, and its unpack refuses a folder that holds anything or a server
+without setpriv and fails on an archive member that is a device node, which it
+never makes. What it unpacks keeps no
+set-user or set-group bit on a file (a directory keeps its set-group bit), so
+what a guest wrote there cannot reach outside it or gain rights on restore,
+while a declared volume's content comes back as it was archived. A backup of
+an app that owns no folder is written in the format a build before folders
+reads. A restore of the app as a new app makes none of its folders and names
+them, as
+the new app holds no folder allowance. The app's key reaches no backup: backups
+are an operator's, through the same grants as every backup. Operators see
+owned folders among the shared folders (the list's "Folder
 of app" column, `get SF3` naming its owner), read and remove them, and cannot
 give one an owner, move it to another or let any other app use it.
 Refusals answer `{status, code, message}` with that status: 403

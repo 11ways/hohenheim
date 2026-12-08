@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
+import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
@@ -36,8 +37,11 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -424,6 +428,45 @@ public final class HostFixtures {
                 return new HostShell.Result(1, String.valueOf(failed.getMessage()));
             }
         };
+    }
+
+    /**
+     * An archive of a folder its tenant wrote to reach out of it, every entry root's: a file with its set-user bit, one
+     * with its set-group bit, a directory with its set-group bit, then a link to a directory outside the folder and
+     * one up out of it, each followed by a member written through it.
+     *
+     * @param work      an empty directory of the test's, where the archive and its sources are made
+     * @param absolute  the absolute path the first link names
+     * @param relative  the relative path the second link names, from the folder the archive is put back in
+     * @return the archive, a tar as a folder's backup holds one
+     */
+    public static @NonNull Path untrustedArchive(@NonNull Path work, @NonNull String absolute,
+                                                 @NonNull String relative) throws IOException {
+        Path source = Files.createDirectories(work.resolve("untrusted"));
+        Files.writeString(source.resolve("suid"), "su\n");
+        Files.writeString(source.resolve("sgid"), "sg\n");
+        Files.createDirectories(source.resolve("sgdir"));
+        for (List<String> mode : List.of(List.of("4755", "suid"), List.of("2755", "sgid"), List.of("2775", "sgdir"))) {
+            ProcessOutcome chmod = Subprocess.of(List.of("chmod", mode.get(0), source.resolve(mode.get(1)).toString()))
+                .timeout(Duration.ofSeconds(20)).runChecked();
+            if (!chmod.succeeded()) {
+                throw new IOException("chmod " + mode + " failed: " + chmod.failureText());
+            }
+        }
+        Path archive = work.resolve("untrusted.tar");
+        try (OutputStream out = Files.newOutputStream(archive)) {
+            Tar.Writer tar = new Tar.Writer(out, Tar.Ownerships.AS_ON_DISK, new Tar.Owner(0, 0));
+            for (String name : List.of("suid", "sgid", "sgdir")) {
+                tar.add(source.resolve(name), "./" + name);
+            }
+            byte[] through = "through\n".getBytes(StandardCharsets.UTF_8);
+            tar.addSymlink("./x", absolute, 0);
+            tar.addFile("./x/through", through.length, 0644, 0, new ByteArrayInputStream(through));
+            tar.addSymlink("./y", relative, 0);
+            tar.addFile("./y/through", through.length, 0644, 0, new ByteArrayInputStream(through));
+            tar.finish();
+        }
+        return archive;
     }
 
     /** @return a minute's output as the reading's script prints it on a 4-core machine with ZFS (HostReadings.parse) */

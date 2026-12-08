@@ -52,6 +52,9 @@ public final class BackupArchive {
     /** Archive entry prefix of each host volume's payload ({@link BackupManifest.HostVolumeEntry}). */
     public static final String HOST_VOLUME_PREFIX = "host-volumes/";
 
+    /** Archive entry prefix of each owned folder's payload ({@link BackupManifest.FolderEntry}). */
+    public static final String FOLDER_PREFIX = "folders/";
+
     /** Archive entry prefix of each file a move carries beside the app ({@link BackupManifest#movedPayloads}). */
     public static final String MOVED_PREFIX = "moved/";
 
@@ -271,7 +274,7 @@ public final class BackupArchive {
 
     /**
      * The payloads beside the volume inventory, by archive entry name: the application's source and image, then
-     * each data disk, then each host volume, then each file a move carries beside the app.
+     * each data disk, then each host volume, then each owned folder, then each file a move carries beside the app.
      */
     private static Map<String, BackupManifest.PayloadEntry> sidePayloads(BackupManifest manifest)
             throws IOException {
@@ -287,6 +290,9 @@ public final class BackupArchive {
         }
         for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
             payloads.put(HOST_VOLUME_PREFIX + volume.payload().file(), volume.payload());
+        }
+        for (BackupManifest.FolderEntry folder : manifest.folders()) {
+            payloads.put(FOLDER_PREFIX + folder.payload().file(), folder.payload());
         }
         for (BackupManifest.PayloadEntry moved : manifest.movedPayloads()) {
             payloads.put(MOVED_PREFIX + moved.file(), moved);
@@ -336,6 +342,21 @@ public final class BackupArchive {
         for (BackupManifest.HostVolumeEntry volume : opened.manifest().hostVolumes()) {
             files.put(volume.declaration().name(), extractEntry(opened,
                 HOST_VOLUME_PREFIX + volume.payload().file(), directory.resolve(volume.payload().file())));
+        }
+        return files;
+    }
+
+    /**
+     * Extract the already authenticated owned folder payloads, keyed by the folder's name.
+     *
+     * @return empty for a manifest without folders
+     */
+    public static @NonNull Map<String, Path> extractFolders(@NonNull Opened opened, @NonNull Path directory)
+            throws IOException {
+        Map<String, Path> files = new LinkedHashMap<>();
+        for (BackupManifest.FolderEntry folder : opened.manifest().folders()) {
+            files.put(folder.name(), extractEntry(opened, FOLDER_PREFIX + folder.payload().file(),
+                directory.resolve(folder.payload().file())));
         }
         return files;
     }

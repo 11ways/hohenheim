@@ -8,7 +8,10 @@ import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
@@ -18,18 +21,23 @@ import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,6 +49,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -48,8 +58,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * An app's computers on the REAL Incus daemon of the primary live host, through a running Hohenheim and the app's own
@@ -419,16 +431,137 @@ class ComputerLiveTest {
             .as("folders step 7: THE ASSERTION, mounted at its new path after the restart")
             .containsEntry("stdout", "a\nb\nmoved\n");
 
+        // 7a. The app's backup reads its folder from a read-only snapshot while all three computers run, the folder's
+        //     name, size limit, group and uses beside its content (InstanceBackups captures it so; the whole app
+        //     backup's own orchestration is ApplicationBackupRecoveryTest's, this app never being deployed).
+        Path staged = Files.createTempDirectory("cc4-folder-backup");
+        Row stored = Db.supply(datasource, () -> Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId))
+            .getFirst());
+        int folderGroup = stored.get(SharedFolderModel.GROUP_ID);
+        Now.Stopwatch reading = Now.stopwatch();
+        List<SharedFolders.ArchivedFolder> read = Db.supply(datasource, () -> SharedFolders.archiveOwned(
+            List.of(stored), staged, 64L << 20));
+        System.out.println("=== folders step 7a: read in " + reading.realNanos() / 1_000_000 + " ms: " + read
+            + "; snapshots left " + snapshotsLeft(hostPath));
+        SharedFolders.ArchivedFolder archived = read.getFirst();
+        assertThat(List.of(archived.name(), archived.quotaBytes(), archived.group(), archived.uses().size()))
+            .as("folders step 7a: its name, size limit, group and three uses")
+            .isEqualTo(List.of(FOLDER, 16L << 20, folderGroup, 3));
+        assertThat(archived.uses()).as("folders step 7a: A's use as it stands now")
+            .anyMatch(use -> use.path().equals("/mnt/shared") && use.writes());
+        assertThat(List.of(daemonState(handleOf(a)), daemonState(handleOf(b)), daemonState(handleOf(c)),
+                snapshotsLeft(hostPath))).as("folders step 7a: THE ASSERTION, no computer stopped and no snapshot left")
+            .isEqualTo(List.of("RUNNING", "RUNNING", "RUNNING", ""));
+        List<BackupManifest.FolderEntry> carried = List.of(new BackupManifest.FolderEntry(archived.name(),
+            archived.quotaBytes(), archived.group(), archived.uses(), new BackupManifest.PayloadEntry(
+                archived.file().getFileName().toString(), "0".repeat(64), archived.size()), archived.usedBytes()));
+        Map<String, Path> contents = Map.of(FOLDER, archived.file());
+        System.out.println("=== folders step 7a: held " + archived.usedBytes() + " bytes as the storage counts them");
+
+        // 7a2. (review of 2026-12-08) A folder's archive is its tenant's writing: put back through the product's own
+        //      unpack into an empty folder of the area, its links lead nowhere while its members unpack (those through
+        //      them fail it), nothing lands outside and no file keeps a set-user or set-group bit; into a folder that
+        //      holds anything it is refused before tar reads a byte. (second review) The confined unpack is the
+        //      helper's alone, a root controller's too; a declared volume's unpack keeps the set-id bits its archive
+        //      holds, as the volume it was read from held them.
+        String outside = "/tmp/" + FOLDER_PREFIX + "outside";
+        remote.hostCommand("sh", "-c", "'rm -rf " + outside + " && mkdir " + outside + "'");
+        Row incusRow = Db.supply(datasource, () -> Models.get(HostModel.class).findByName(INCUS_HOST));
+        StorageAreas.Area area = Db.supply(datasource, () -> SharedFolders.areaOf(stored, incusRow));
+        VolumeOperations operations = Db.supply(datasource, () -> StorageAreas.operations(incusRow, area));
+        String untrusted = SharedFolders.pathOn(area, FOLDER_PREFIX + "untrusted");
+        String declared = SharedFolders.pathOn(area, FOLDER_PREFIX + "declared");
+        Path tar = HostFixtures.untrustedArchive(staged, outside, "../../../../../.." + outside);
+        try {
+            operations.create(untrusted);
+            Throwable unpacked = catchThrowable(() -> operations.restore(untrusted, tar, null, true));
+            String landed = remote.hostCommand("sh", "-c", "'stat -c \"%n %a\" " + untrusted + "/suid " + untrusted
+                + "/sgid " + untrusted + "/sgdir; ls -A " + outside + "; echo end'");
+            System.out.println("=== folders step 7a2: " + unpacked + "\n" + landed);
+            assertThat(said(unpacked)).as("folders step 7a2: the members through the links fail it")
+                .contains("through");
+            assertThat(landed).as("folders step 7a2: THE ASSERTION, nothing outside, no file's bit, the directory's kept")
+                .isEqualTo(untrusted + "/suid 755\n" + untrusted + "/sgid 755\n" + untrusted + "/sgdir 2775\nend");
+            Throwable standing = catchThrowable(() -> operations.restore(untrusted, tar, null, true));
+            assertThat(said(standing)).as("folders step 7a2: THE ASSERTION, refused into a folder holding any")
+                .contains("is not empty");
+            operations.create(declared);
+            Throwable asArchived = catchThrowable(() -> operations.restore(declared, tar, null, false));
+            String kept = remote.hostCommand("sh", "-c", "'stat -c \"%n %a\" " + declared + "/suid " + declared
+                + "/sgid; echo end'");
+            System.out.println("=== folders step 7a2, a declared volume's: " + asArchived + "\n" + kept);
+            assertThat(kept).as("folders step 7a2: THE ASSERTION, a declared volume's set-id bits kept as archived")
+                .isEqualTo(declared + "/suid 4755\n" + declared + "/sgid 2755\nend");
+        } finally {
+            operations.destroy(untrusted);
+            operations.destroy(declared);
+            remote.hostCommand("sh", "-c", "'rm -rf " + outside + "'");
+        }
+
+        // 7b. Put back while computers using it run: refused, naming them, nothing changed.
+        Throwable running = Db.supply(datasource, () -> catchThrowable(() -> SandboxFolders.requireRestorable(
+            Models.get(InstanceModel.class).findById(appId), carried)));
+        System.out.println("=== folders step 7b: " + running);
+        assertThat(running instanceof Violations refused ? refused.all().getFirst().message().key() : running)
+            .as("folders step 7b: refused while they run").isEqualTo("backup_folder_in_use");
+
+        // 7c. Its computers stopped and the folder changed on the host, it is put back: what was written since is
+        //     gone, the content and its group are back, and A writes in it again at its next start.
+        for (int sandbox : List.of(a, b, c)) {
+            post(sandbox, "/stop");
+        }
+        remote.hostCommand("sh", "-c", "'echo changed > " + hostPath + "/from-a; touch " + hostPath + "/since'");
+        Now.Stopwatch putting = Now.stopwatch();
+        SandboxFolders.PutBackFolders replaced = Db.supply(datasource, () -> SandboxFolders.restore(appId, carried,
+            contents, Microcopy.literal("cc3-live")));
+        System.out.println("=== folders step 7c: put back in " + putting.realNanos() / 1_000_000 + " ms: " + replaced
+            + "; on the host " + remote.hostCommand("ls", "-lan", hostPath));
+        assertThat(remote.hostCommand("sh", "-c", "'cat " + hostPath + "/from-a; test -e " + hostPath
+                + "/since || echo none; stat -c %g " + hostPath + "'").strip())
+            .as("folders step 7c: THE ASSERTION, its content and group as backed up")
+            .isEqualTo("a\nb\nnone\n" + folderGroup);
+        post(a, "/start");
+        assertThat(shell(a, "echo again >> /mnt/shared/from-a && cat /mnt/shared/from-a", 60))
+            .as("folders step 7c: A writes in it again").containsEntry("stdout", "a\nb\nagain\n");
+
+        // 7d. Removed since (its other computers gone, A's use taken away while stopped), it is made again with its
+        //     group and content, and its use attached again to A, the computer that still exists.
+        post(a, "/stop");
+        assertThat(call("PUT", "/api/v1/sandboxes/" + a + "/folders", "{\"folders\": []}", LONG_CALL).statusCode())
+            .as("folders step 7d: A's use taken away").isEqualTo(200);
+        for (int sandbox : List.of(b, c)) {
+            assertThat(call("DELETE", "/api/v1/sandboxes/" + sandbox, null, LONG_CALL).body())
+                .as("folders step 7d: computer removed").contains("\"destroyed\"");
+        }
+        assertThat(call("DELETE", "/api/v1/sandbox-folders/" + folder, null, LONG_CALL).statusCode())
+            .as("folders step 7d: the folder removed").isEqualTo(200);
+        SandboxFolders.PutBackFolders remade = Db.supply(datasource, () -> SandboxFolders.restore(appId, carried,
+            contents, Microcopy.literal("cc3-live")));
+        System.out.println("=== folders step 7d: " + remade + "; on the host " + remote.hostCommand("ls", "-lan",
+            hostPath));
+        assertThat(List.of(remade.folders(), remade.usesLeft().size()))
+            .as("folders step 7d: made again, B's and C's uses left as their computers are gone")
+            .isEqualTo(List.of(List.of(FOLDER), 2));
+        assertThat(remote.hostCommand("sh", "-c", "'stat -c %g " + hostPath + "'").strip())
+            .as("folders step 7d: with its group").isEqualTo(String.valueOf(folderGroup));
+        post(a, "/start");
+        assertThat(shell(a, "cat /mnt/shared/from-a && echo remade >> /mnt/shared/from-a", 60))
+            .as("folders step 7d: THE ASSERTION, A mounts it again with its content and writes")
+            .containsEntry("exit_code", 0).containsEntry("stdout", "a\nb\n");
+        String folderAgain = String.valueOf(((Map<?, ?>) ((List<?>) json(call("GET", "/api/v1/sandbox-folders", null,
+            LONG_CALL)).get("folders")).getFirst()).get("id"));
+        FileTrees.deleteQuietly(staged);
+
         // 8. Not removed while a computer has it; once they are gone it goes, its directory with it.
-        HttpResponse<String> busy = call("DELETE", "/api/v1/sandbox-folders/" + folder, null, LONG_CALL);
+        HttpResponse<String> busy = call("DELETE", "/api/v1/sandbox-folders/" + folderAgain, null, LONG_CALL);
         assertThat(List.of(busy.statusCode(), String.valueOf(ApiSupport.codeOf(busy.body()))))
             .as("folders step 8: refused while attached (%s)", busy.body())
             .isEqualTo(List.of(409, "sandbox_folder_in_use"));
-        for (int sandbox : List.of(a, b, c)) {
+        for (int sandbox : List.of(a)) { // B and C went in step 7d
             assertThat(call("DELETE", "/api/v1/sandboxes/" + sandbox, null, LONG_CALL).body())
                 .as("folders step 8: computer removed").contains("\"destroyed\"");
         }
-        HttpResponse<String> gone = call("DELETE", "/api/v1/sandbox-folders/" + folder, null, LONG_CALL);
+        HttpResponse<String> gone = call("DELETE", "/api/v1/sandbox-folders/" + folderAgain, null, LONG_CALL);
         assertThat(gone.statusCode()).as("folders step 8: removed (%s)", gone.body()).isEqualTo(200);
         assertThat(remote.hostCommand("sh", "-c", "'test -e " + hostPath + " && echo kept || echo gone'").strip())
             .as("folders step 8: its directory with it").isEqualTo("gone");
@@ -437,6 +570,27 @@ class ComputerLiveTest {
         String left = leftOnHost();
         System.out.println("=== folders step 9: left -> [" + left + "]");
         assertThat(left).as("folders step 9: THE ASSERTION, nothing left").isEmpty();
+    }
+
+
+    /**
+     * @return the snapshots of the folder at that host path the live host still holds, one per line, empty for none:
+     *         where every copy of a folder lands, {@code <area>/.snapshots/<parent>/<name>@<label>}
+     *         (ShellVolumeOperations.snapshotPathFor)
+     */
+    private static String snapshotsLeft(String hostPath) throws IOException {
+        String parent = PosixPaths.parentOf(hostPath);
+        String tree = PosixPaths.parentOf(parent) + "/" + VolumeOperations.SNAPSHOT_DIRECTORY + "/"
+            + PosixPaths.nameOf(parent);
+        String listed = remote.hostCommand("sh", "-c", "'if [ -d " + tree + " ]; then ls -1A -- " + tree + "; fi'");
+        return listed.lines().filter(name -> name.startsWith(PosixPaths.nameOf(hostPath) + "@"))
+            .collect(Collectors.joining("\n"));
+    }
+
+    /** @return what a refusal says in English, or the throwable as it prints */
+    private static String said(Throwable thrown) {
+        return thrown instanceof Violations refused ? MicrocopyText.say(refused.all().getFirst().message())
+            : String.valueOf(thrown);
     }
 
     /** @return the instances and volumes of this class or this controller the live host's Incus still holds */

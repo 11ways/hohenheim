@@ -135,13 +135,35 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         }
     }
 
+    /**
+     * AIDEV-NOTE: only into an empty folder, a root shell's commands too: GNU tar 1.35 writes through a directory link
+     * standing in the target (measured on Daystrom 2026-12-08), every caller makes its target fresh, and a listing
+     * that fails is no empty folder. A confined unpack (a shared folder's, its tenant's writing) runs through the
+     * helper alone, as a folder's share does, so its one text is the helper's volume-write arm: tar without CAP_MKNOD
+     * and no file keeping a set-user or set-group bit. A declared volume's content keeps its device nodes and set-id
+     * bits, as the volume it was read from held them.
+     */
     @Override
-    public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid) {
-        String quoted = HostShell.quote(hostPath);
-        String legacy = this.sudo + "tar --numeric-owner -C " + quoted + " -xf -"
-            + (ownerUid != null ? " && " + this.sudo + "chown -R -h " + ownerUid + ":" + ownerUid + " " + quoted : "");
-        HostShell.Result result = this.shell.runFeeding(privileged(PrivilegedHelper.Verb.VOLUME_WRITE, legacy,
-            hostPath, ownerUid != null ? String.valueOf(ownerUid) : "keep"), source, HostShell.PAYLOAD_TIMEOUT_SECONDS);
+    public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
+                        boolean confined) {
+        String owner = ownerUid != null ? String.valueOf(ownerUid) : "keep";
+        String script;
+        if (confined) {
+            script = PrivilegedHelper.throughHelper(this.shell,
+                Math.max(this.helperMinimum, PrivilegedHelper.CONFINED_WRITE_SINCE), PrivilegedHelper.Verb.VOLUME_WRITE,
+                hostPath, owner, PrivilegedHelper.CONFINED);
+        } else {
+            String quoted = HostShell.quote(hostPath);
+            String chown = ownerUid != null
+                ? " && " + this.sudo + "chown -R -h " + ownerUid + ":" + ownerUid + " " + quoted : "";
+            script = privileged(PrivilegedHelper.Verb.VOLUME_WRITE, "{ listed=\"$(" + this.sudo + "ls -A " + quoted
+                + ")\" || { printf '%s\\n' " + HostShell.quote("hohenheim: refused: '" + hostPath + "' could not be"
+                + " listed; nothing was changed") + " >&2; false; }; } && if [ -n \"$listed\" ]; then printf '%s\\n' "
+                + HostShell.quote("hohenheim: refused: '" + hostPath + "' is not empty: content is put back only into"
+                + " an empty folder") + " >&2; false; else " + this.sudo + "tar --numeric-owner -C " + quoted
+                + " -xf -" + chown + "; fi", hostPath, owner);
+        }
+        HostShell.Result result = this.shell.runFeeding(script, source, HostShell.PAYLOAD_TIMEOUT_SECONDS);
         if (!result.ok()) {
             throw failure("volume_restore_failed", hostPath, result.text());
         }

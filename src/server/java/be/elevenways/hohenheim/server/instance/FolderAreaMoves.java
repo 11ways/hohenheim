@@ -224,7 +224,7 @@ public final class FolderAreaMoves {
                                 + " though nothing declared it there; remove it before the move");
                         }
                         madeTarget(journal, target);
-                        destination.restore(target, carried, null);
+                        destination.restore(target, carried, null, false);
                         Path landed = staging.resolve("to.tar");
                         archived(ownerId, name, destination, to, target, holdLabel(journal, TO_SIDE), landed, free);
                         long[] checked = ContainerVolumeMoves.requireSame(owner, name, source.listingOf(carried),

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -239,6 +240,10 @@ public final class InstanceBackupOperationHandlers {
             // Its own step: the copy is on another pool than its backup named (InstancePlacement.poolOnArrival).
             call.reportStepDone(outcome.poolMoved());
         }
+        if (outcome.foldersLeft() != null) {
+            // Its own step: the folders the backup carries that the new app does not get.
+            call.reportStepDone(outcome.foldersLeft());
+        }
         call.reportStepDone(told(restored, key));
         return restored;
     }
@@ -254,10 +259,21 @@ public final class InstanceBackupOperationHandlers {
                 .withArg("at", InstanceBackupModel.title(backup))));
         int before = restored.before();
         Row taken = Models.get(InstanceBackupModel.class).findById(before);
+        Microcopy beforeTitle = taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before);
+        SandboxFolders.PutBackFolders folders = restored.folders();
+        if (folders != null) {
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_folders")
+                .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle)
+                .withArg("folders", String.join(", ", folders.folders())));
+            if (!folders.usesLeft().isEmpty()) {
+                call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_folder_uses_left")
+                    .withArg("uses", String.join(", ", folders.usesLeft())));
+            }
+            return before;
+        }
         call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of(restored.proven() ? "restored_in_place"
                 : "restored_in_place_unproven")
-            .withArg("at", InstanceBackupModel.title(backup))
-            .withArg("before", taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before)));
+            .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle));
         return before;
     }
 
