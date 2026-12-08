@@ -256,6 +256,8 @@ public final class HohenheimPanel extends Panel {
         addCluster(peers, cluster("settings", HohenheimSlugs.Cluster.CONFIGURE, "gear", 80), SettingsPage.DEFAULT_SLUG,
             HohenheimSlugs.INSTANCE_TEMPLATES, HohenheimSlugs.RUNTIME_IMAGES, HohenheimSlugs.GIT_PROVIDERS,
             HohenheimSlugs.VPN, TaskAdmin.SCHEDULES_SLUG, TaskAdmin.RUNS_SLUG, buildInfo.slug());
+        // No row resource takes a deletion through itself as its own delete: it would ask itself without end.
+        PanelRecordWrites.requireNoOwnDeletion(peers);
         return peers;
     }
 

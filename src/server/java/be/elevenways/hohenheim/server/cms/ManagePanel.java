@@ -217,6 +217,7 @@ public final class ManagePanel extends Panel {
             HohenheimSlugs.PROJECT_MEMBERS);
         // The host is operator inventory: no twin here may filter, sort, search or read by it.
         HostFields.requireWithheld(peers);
+        PanelRecordWrites.requireNoOwnDeletion(peers);
         return peers;
     }
 

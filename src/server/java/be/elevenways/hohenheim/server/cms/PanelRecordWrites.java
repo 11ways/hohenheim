@@ -9,7 +9,9 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.panel.PanelEntry;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.common.resource.ResourceMutations;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
 import be.elevenways.zenit.cms.common.resource.ResourceVerb;
 import be.elevenways.zenit.cms.server.page.ResourceWrites;
@@ -62,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -103,6 +106,9 @@ public final class PanelRecordWrites {
 
     /** A create has no subject to key its command by: the request id alone answers the first result. */
     private static final OperationCommand CREATES = OperationCommand.perVerb().onDatasource("default");
+
+    /** The slug each {@link #deletion} deletes through, by the operation's id, which its own resource may not take. */
+    private static final Map<Identifier, String> DELETIONS = new ConcurrentHashMap<>();
 
     /**
      * A change's entries a writer of their own handles: it judges them before the record's own settings are written,
@@ -484,6 +490,7 @@ public final class PanelRecordWrites {
             .facts(OperationFact.DESTRUCTIVE)
             .command(CmsCommands.TRANSACTIONAL)
             .register();
+        DELETIONS.put(delete.id(), slug);
         // Who may delete the record is the resource's question, asked before the call and by describe's offer alike.
         OperationHandlers.attach(delete)
             .authorize((record, input, caller) -> {
@@ -492,6 +499,9 @@ public final class PanelRecordWrites {
                 DomainRefusal roleOff = resource == null ? HohenheimPanel.roleOff(slug) : null;
                 if (roleOff != null) {
                     return roleOff;
+                }
+                if (resource != null) {
+                    requireNotOwnDelete(resource);
                 }
                 return resource != null && ResourceVerbs.removableBy(panel, resource, record, caller) ? null
                     : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the caller's " + slug + " may not delete it");
@@ -503,6 +513,32 @@ public final class PanelRecordWrites {
                 return 1;
             });
         return delete;
+    }
+
+    /**
+     * Refuses a panel whose row resource takes a {@link #deletion} through its own slug as its own delete: that
+     * deletion asks the resource's delete who may and runs it, so it would ask itself until the stack ran out (found
+     * 2026-12-08 building the local network page; SharedFolderUseParts.DELETE has an authority of its own instead).
+     *
+     * @throws IllegalStateException naming the resource and the operation
+     */
+    static void requireNoOwnDeletion(@NonNull List<PanelEntry> entries) {
+        for (PanelEntry entry : entries) {
+            if (entry instanceof PanelResource<?> resource) {
+                requireNotOwnDelete(resource);
+            }
+        }
+    }
+
+    private static void requireNotOwnDelete(@NonNull PanelResource<?> resource) {
+        ResourceMutations<?> writes = resource.writes();
+        Operation<?, ?, ?> delete = writes == null ? null : writes.operation(ResourceVerb.DELETE);
+        if (delete != null && resource.slug().equals(DELETIONS.get(delete.id()))) {
+            throw new IllegalStateException("Panel resource " + resource.id() + " takes " + delete.id()
+                + " (PanelRecordWrites.deletion) as its own delete, and that deletion asks this resource's delete who"
+                + " may and runs it: it would ask itself without end. Give the resource a row delete, or an operation"
+                + " with an authority of its own.");
+        }
     }
 
     /**
