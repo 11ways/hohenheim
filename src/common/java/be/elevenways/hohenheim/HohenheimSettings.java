@@ -2269,5 +2269,108 @@ public class HohenheimSettings {
             })
             .says(DOOR_PORT_WORDS.copy().withArg("max", Instances.MAX_PORT))
             .addTo(Zenit.SETTINGS_VALUES);
+
+        /**
+         * The Incus images a computer may run, one per line as Incus names them (images:debian/13); an app asks one
+         * by the whole line or without its remote. Empty, the default, gives no app a computer.
+         */
+        public static final SettingDefinition<String> COMPUTER_IMAGES = GROUP
+            .buildSetting("computer_images", String.class)
+            .inputName("sandbox_computer_images")
+            .writePermission(HohenheimSources.ADMIN_SYSTEM)
+            .defaultValue("")
+            .description("The Incus images a computer may run, one per line (images:debian/13)")
+            .build();
+
+        /** The one remote a computer's image is fetched from: the system container kind reads no other. */
+        public static final String COMPUTER_IMAGE_REMOTE = "images";
+
+        /** The longest image line any sandbox image list takes. */
+        public static final int IMAGE_LINE_MAX = 255;
+
+        private static final MicrocopyKey COMPUTER_IMAGES_WORDS = HohenheimMicrocopy.VIOLATIONS.copy()
+            .declareKey(Sandboxes.class, "setting_computer_image_remote");
+
+        /** @return the non-blank lines (or comma-separated parts) of a stored image list, trimmed */
+        public static @NonNull List<String> imageLines(@Nullable Object raw) {
+            List<String> lines = new ArrayList<>();
+            if (raw == null) {
+                return lines;
+            }
+            for (String part : String.valueOf(raw).split("[\\r\\n,]+")) {
+                if (!part.isBlank()) {
+                    lines.add(part.trim());
+                }
+            }
+            return lines;
+        }
+
+        /**
+         * THE image line rule of every sandbox image list, its settings rule and its readers alike.
+         *
+         * AIDEV-NOTE: printable ASCII alone, so a no-break or other Unicode space (which trim() and isWhitespace pass)
+         * never makes a line that reads as one image and runs as another.
+         *
+         * @return whether the line is 1 to IMAGE_LINE_MAX printable ASCII characters without a space
+         */
+        public static boolean imageLineValid(@NonNull String line) {
+            if (line.isEmpty() || line.length() > IMAGE_LINE_MAX) {
+                return false;
+            }
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if (c < 0x21 || c > 0x7E) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Refuses a computer image line that names a remote other than {@link #COMPUTER_IMAGE_REMOTE} or breaks
+         * {@link #imageLineValid}: such a line would otherwise be read as another image or skipped, never as written.
+         */
+        public static final SettingsRule COMPUTER_IMAGES_FETCHABLE =
+            SettingsRule.named("hohenheim_sandboxes_computer_images")
+            .reads(COMPUTER_IMAGES)
+            .check(proposed -> {
+                for (String image : imageLines(proposed.get(COMPUTER_IMAGES))) {
+                    int colon = image.indexOf(':');
+                    boolean otherRemote = colon >= 0 && !COMPUTER_IMAGE_REMOTE.equals(image.substring(0, colon));
+                    if (otherRemote || !imageLineValid(image)) {
+                        return "sandboxes.computer_images lists a line of " + image.length()
+                            + " characters which is no image of the " + COMPUTER_IMAGE_REMOTE + ": remote";
+                    }
+                }
+                return null;
+            })
+            .says(COMPUTER_IMAGES_WORDS.copy().withArg("remote", COMPUTER_IMAGE_REMOTE + ":")
+                .withArg("max", IMAGE_LINE_MAX))
+            .addTo(Zenit.SETTINGS_VALUES);
+
+        /**
+         * The process limit every computer is made with: a fork bomb inside one stays inside it.
+         *
+         * AIDEV-NOTE: 1024 holds a debian/13 guest's own services and a shell's work with room to spare; the command
+         * lane lowers a command's own cap to three quarters of it, so a command that fills its cap leaves the guest
+         * room for the kill and the next command (measured on Daystrom, 2026-12-07).
+         */
+        public static final SettingDefinition<Integer> COMPUTER_PROCESS_LIMIT = GROUP
+            .buildSetting("computer_process_limit", Integer.class)
+            .inputName("sandbox_computer_process_limit")
+            .writePermission(HohenheimSources.ADMIN_SYSTEM)
+            .defaultValue(1024)
+            .description("The most processes one computer may hold at once")
+            .build();
+
+        /** How many days a computer may exist before the sweep removes it; 0, the default, keeps it until removed. */
+        public static final SettingDefinition<Integer> COMPUTER_MAX_AGE_DAYS = GROUP
+            .buildSetting("computer_max_age_days", Integer.class)
+            .inputName("sandbox_computer_max_age_days")
+            .writePermission(HohenheimSources.ADMIN_SYSTEM)
+            .defaultValue(0)
+            .suffix("d")
+            .description("How many days a computer may exist before it is removed; 0 keeps it until it is removed")
+            .build();
     }
 }

@@ -11,8 +11,10 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.server.runtime.ImagePublishSupport;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.history.Change;
@@ -67,6 +69,11 @@ public final class InstanceTemplateCapture {
 
     private int captureHeld(int instanceId) {
         Resolved resolved = this.instances.resolve(instanceId);
+        // A template of a computer would hand its disk to every guest made from it (Computers.copyRefusal).
+        Microcopy computer = Computers.copyRefusal(resolved.row());
+        if (computer != null) {
+            throw Violations.ofForm(computer);
+        }
         InstanceOperationGuard.requireOperable(resolved.row());
         if (!resolved.handler().supportsTemplateCapture()
                 || !(resolved.runtime() instanceof ImagePublishSupport publisher)) {

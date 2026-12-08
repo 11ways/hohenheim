@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.runtime.SpecFeature;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.source.GitRepository;
 import be.elevenways.hohenheim.server.source.SourceOwnership;
 import be.elevenways.hohenheim.source.GitRefNames;
@@ -102,6 +103,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requirePortsApart(row, stored));
         collect(refused, () -> requireConfinement(row.get(InstanceModel.ID),
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
+        collect(refused, () -> Computers.requireConfined(row, stored));
         if (stored != null) {
             // The form offers exactly InstanceKinds.kindChangesOf; this is the write's half of the same answer.
             collect(refused, () -> InstanceKinds.requireKindChange(stored,

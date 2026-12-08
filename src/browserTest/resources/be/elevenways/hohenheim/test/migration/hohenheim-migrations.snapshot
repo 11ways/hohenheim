@@ -495,7 +495,7 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
 table migration:be.elevenways.hohenheim@2026_12_07_000001
-  checksum 344a4183dccdfe2f18931a87c0ff1325dec1a1c147db4c3470e7e5d4060bc505
+  checksum 9fc607e832e4b9578dccd18900347e80efabba46f2d60cc90263054ebecedc6e
   class be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans
   name remote_folders_and_routed_lans
   op add_column:instance_template_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -503,6 +503,7 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:instance_variables:system_owned|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instance_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instances:owner_app_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:SET_NULL:null
   op add_column:managed_databases:extensions|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:managed_databases:left_networks|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:network_members:card_by_hand|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
@@ -511,6 +512,10 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:network_members:guest_file_changed|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:network_members:manages_card|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:network_members:reached_over_vpn|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:sandboxes:computer_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null
+  op add_column:sandboxes:disk_gb|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:sandboxes:network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:sandboxes:tier|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
   op add_column:servers:kerberos_domain|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
   op add_column:servers:kerberos_kdcs|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
   op add_column:servers:kerberos_keytab|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -558,6 +563,7 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:vpn_connections:lan_trouble_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_trouble_detail|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
   op add_column:vpn_connections:lan_trouble|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_index:instances:instances_owner_app_id_index(owner_app_id)
   op add_index:sandbox_accesses:sandbox_accesses_instance_id_unique(instance_id):unique
   op add_index:sandboxes:sandboxes_instance_id_index(instance_id)
   op add_index:shared_group_releases:shared_group_releases_path(server_id,host_path):unique

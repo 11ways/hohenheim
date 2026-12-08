@@ -119,7 +119,7 @@ public final class SandboxKeys {
      * grants one and costs no read; an access row left then is the sweep's.
      */
     private static boolean concerns(int appId, @NonNull Row row) {
-        if (row.has(InstanceModel.SETTINGS.getName()) && !SandboxBudget.installationImages().isEmpty()) {
+        if (row.has(InstanceModel.SETTINGS.getName()) && SandboxBudget.anyTierListed()) {
             return ApplicationKind.grantsOperatorSettings(RawValues.map(row.get(InstanceModel.SETTINGS)))
                 || accessOf(appId) != null;
         }
@@ -181,7 +181,7 @@ public final class SandboxKeys {
      * @return how many keys it minted, refreshed or withdrew
      */
     public static int reconcile() {
-        boolean imagesListed = !SandboxBudget.installationImages().isEmpty();
+        boolean imagesListed = SandboxBudget.anyTierListed();
         // The door publishes what this read saw only if no reconcile that read later published first.
         long ticket = SandboxDoor.ticket();
         List<Row> accesses = allAccesses();
@@ -398,10 +398,14 @@ public final class SandboxKeys {
     }
 
     /**
-     * Revokes the key, destroys the app's sandboxes and removes the rows Hohenheim wrote on it; the access row goes
-     * once no sandbox of it is left, so a sandbox row always has its app's access row and the sweep finds it again.
+     * Revokes the key, ends the app's sandboxes (a task is destroyed, a computer stopped: it keeps its disk) and
+     * removes the rows Hohenheim wrote on it; the access row goes once no sandbox row of it is left, so a sandbox row
+     * always has its app's access row and the sweep finds it again.
      *
-     * @return whether no sandbox of it is left
+     * AIDEV-NOTE: a computer outlives its app's allowance and its trash, stopped, its key refused: only the app's
+     * delete or purge removes it (Computers.removeAllOf), or an operator. Its access row stays while it does.
+     *
+     * @return whether nothing of the app's sandboxes runs any more (a task its server keeps stays being removed)
      */
     private static boolean withdraw(@NonNull Row access) {
         int appId = access.get(SandboxAccessModel.INSTANCE_ID);
@@ -409,7 +413,7 @@ public final class SandboxKeys {
         boolean gone = Sandboxes.destroyAllOf(appId);
         // Trashed or live, the app keeps no file of a revoked key nor the address that went with it.
         InstanceVariables.removeSystemOwned(appId);
-        if (gone) {
+        if (gone && Sandboxes.of(appId).isEmpty()) {
             Models.get(SandboxAccessModel.class).delete(access);
         }
         return gone;

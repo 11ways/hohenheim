@@ -16,31 +16,43 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * What one app may hold in task sandboxes: the lower of what its declaration asks and what an operator allowed, and
- * the images of the installation's list its declaration leaves it.
+ * What one app may hold in sandboxes of every tier: for tasks the lower of what its declaration asks and what an
+ * operator allowed, and the images of the installation's list its declaration leaves it; for computers what an
+ * operator allowed alone.
  *
  * AIDEV-NOTE: everything here fails closed. A missing or zero number on either side is no sandbox; an app of a kind
  * that declares none of these fields has none; an image line without a digest is never run, so the list an operator
- * writes is exactly what can run, never what a registry's tag says today.
+ * writes is exactly what can run, never what a registry's tag says today. Which tiers an app may hold is read from
+ * these allowances (SandboxTier.allowedBy), never stored beside them.
  *
- * @param count    the most sandboxes at once
- * @param memoryMb the most memory all of them together, each charged its memory plus its working folder, as its server
- *                 gives it and its server's ledger charges it (SandboxCapacity)
- * @param images   the digest-pinned references it may run
+ * @param count           the most task sandboxes at once
+ * @param memoryMb        the most memory all of them together, each charged its memory plus its working folder, as
+ *                        its server gives it and its server's ledger charges it (SandboxCapacity)
+ * @param images          the digest-pinned references its tasks may run
+ * @param computers       the most computers it may hold, running or stopped
+ * @param runningMemoryMb the most memory its running computers may hold together
+ * @param diskGb          the most root disk all its computers together may have
+ * @param largestDiskGb   the largest root disk one computer may have; 0 leaves {@link #diskGb} the only bound
+ * @param computerImages  the Incus images its computers may run
+ * @param networks        the tokens of the networks it may put a sandbox on beyond a task's none
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public record SandboxBudget(int count, int memoryMb, @NonNull List<String> images) {
+public record SandboxBudget(int count, int memoryMb, @NonNull List<String> images, int computers, int runningMemoryMb,
+                            int diskGb, int largestDiskGb, @NonNull List<String> computerImages,
+                            @NonNull List<String> networks) {
 
-    /** @return whether the app may hold any sandbox at all */
+    private static final SandboxBudget NONE = new SandboxBudget(0, 0, List.of(), 0, 0, 0, 0, List.of(), List.of());
+
+    /** @return whether the app may hold any sandbox at all, of any tier */
     public boolean any() {
-        return this.count > 0 && this.memoryMb > 0 && !this.images.isEmpty();
+        return !SandboxTiers.allowedBy(this).isEmpty();
     }
 
     /** @return the app's budget as its row stands; none for a trashed app */
     public static @NonNull SandboxBudget of(@NonNull Row app) {
         if (app.get(InstanceModel.DELETED_AT) != null) {
-            return new SandboxBudget(0, 0, List.of());
+            return NONE;
         }
         Map<String, Object> settings = InstanceModel.settingsOf(app);
         int count = Math.min(number(settings, ApplicationKind.SANDBOXES.getName()),
@@ -54,7 +66,64 @@ public record SandboxBudget(int count, int memoryMb, @NonNull List<String> image
                 images.add(pinned);
             }
         }
-        return new SandboxBudget(count, memory, List.copyOf(images));
+        Set<String> computerNarrowed = new LinkedHashSet<>(
+            lines(settings.get(ApplicationKind.COMPUTER_IMAGES_ALLOWED.getName())));
+        List<String> computerImages = new ArrayList<>();
+        for (String image : installationComputerImages()) {
+            if (computerNarrowed.isEmpty() || computerNarrowed.contains(image)
+                    || computerNarrowed.contains(remoteless(image))) {
+                computerImages.add(image);
+            }
+        }
+        return new SandboxBudget(count, memory, List.copyOf(images),
+            number(settings, ApplicationKind.COMPUTERS_ALLOWED.getName()),
+            number(settings, ApplicationKind.COMPUTER_MEMORY_ALLOWED_MB.getName()),
+            number(settings, ApplicationKind.COMPUTER_DISK_ALLOWED_GB.getName()),
+            number(settings, ApplicationKind.COMPUTER_DISK_LARGEST_GB.getName()),
+            List.copyOf(computerImages),
+            List.copyOf(lines(settings.get(ApplicationKind.SANDBOX_NETWORKS_ALLOWED.getName()))));
+    }
+
+    /**
+     * @param asked an Incus image as the app names it: the whole line of the list, or the line without its remote
+     * @return the line it names among this budget's computer images, null when it names none
+     */
+    public @Nullable String resolveComputerImage(@Nullable String asked) {
+        String wanted = asked == null ? "" : asked.trim();
+        if (wanted.isEmpty()) {
+            return null;
+        }
+        for (String image : this.computerImages) {
+            if (image.equals(wanted) || remoteless(image).equals(wanted)) {
+                return image;
+            }
+        }
+        return null;
+    }
+
+    /** @return the installation's computer images, in the order the setting lists them */
+    public static @NonNull List<String> installationComputerImages() {
+        List<String> images = new ArrayList<>();
+        for (String line : lines(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.COMPUTER_IMAGES))) {
+            if (HohenheimSettings.Sandboxes.imageLineValid(line)) {
+                images.add(line);
+            }
+        }
+        return images;
+    }
+
+    /** @return whether the installation lists an image of any tier, without which no app is granted anything */
+    public static boolean anyTierListed() {
+        return !installationImages().isEmpty() || !installationComputerImages().isEmpty();
+    }
+
+    /**
+     * @return an Incus image without its remote ({@code images:debian/13} is {@code debian/13}): the alias a system
+     *         container resolves on the images server, the only remote its kind reads
+     */
+    public static @NonNull String remoteless(@NonNull String image) {
+        int colon = image.indexOf(':');
+        return colon < 0 ? image : image.substring(colon + 1);
     }
 
     /**
@@ -79,7 +148,8 @@ public record SandboxBudget(int count, int memoryMb, @NonNull List<String> image
         List<String> pinned = new ArrayList<>();
         for (String line : lines(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES))) {
             int at = line.indexOf("@sha256:");
-            if (at > 0 && line.length() == at + "@sha256:".length() + 64 && !line.contains(" ")) {
+            if (at > 0 && line.length() == at + "@sha256:".length() + 64
+                    && HohenheimSettings.Sandboxes.imageLineValid(line)) {
                 pinned.add(line);
             }
         }
@@ -99,15 +169,6 @@ public record SandboxBudget(int count, int memoryMb, @NonNull List<String> image
 
     /** @return the non-blank lines (or comma-separated parts) of a stored text, trimmed */
     private static @NonNull List<String> lines(@Nullable Object raw) {
-        List<String> lines = new ArrayList<>();
-        if (raw == null) {
-            return lines;
-        }
-        for (String part : String.valueOf(raw).split("[\\r\\n,]+")) {
-            if (!part.isBlank()) {
-                lines.add(part.trim());
-            }
-        }
-        return lines;
+        return HohenheimSettings.Sandboxes.imageLines(raw);
     }
 }

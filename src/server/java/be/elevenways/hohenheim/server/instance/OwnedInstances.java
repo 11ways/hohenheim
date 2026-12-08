@@ -54,6 +54,11 @@ import java.util.function.BooleanSupplier;
  * is the four-copies-of-the-discipline outcome a narrower abstraction was rejected
  * to avoid. The tier-SPECIFIC parts (what a release is, what converge means) stay in
  * SiteInstances and DatabaseInstances; only the attribution mechanics live here.
+ *
+ * AIDEV-NOTE: {@code instances.owner_app_id} is no such attribution and no tenant ownership: it links an app's
+ * computer (a sandbox of the computer tier) to the app it was made for, so the app's key reaches it, its moves and
+ * backups follow the app and it goes with the app's removal. It grants no person anything, is written by Computers
+ * alone (Computers.requireConfined), and a computer is no generated row: an operator works it as any Incus guest.
  */
 public final class OwnedInstances {
 

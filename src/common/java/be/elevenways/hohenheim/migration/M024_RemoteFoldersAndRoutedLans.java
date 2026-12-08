@@ -73,6 +73,11 @@ import java.util.List;
  * stored row, which keeps the list every database had then (vector); down() drops it.
  * The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07): vpn_connections.lan_peer_name, null on
  * every stored row until a round reads it beside the device's id; down() drops it.
+ * Computers of an app (lane hh-cc1, 2026-12-08): sandboxes.tier, computer_id, network and disk_gb (null on every
+ * stored row: a task sandbox on no network, as every one made before), computer_id RESTRICTing its system container's
+ * delete, and instances.owner_app_id, the app a computer belongs to (null on every stored row, cleared when that app's
+ * row goes), indexed (instances_owner_app_id_index) so an app's computers are read without a scan; down() drops the
+ * index, then all five.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -225,10 +230,33 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
         // The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07).
         builder.alterTable("vpn_connections", table -> table.addColumn("lan_peer_name", ColumnType.STRING,
             column -> column.nullable(true).maxLength(255)));
+        // Computers of an app (lane hh-cc1, 2026-12-08).
+        builder.alterTable("sandboxes", table -> {
+            table.addColumn("tier", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
+            table.addColumn("computer_id", ColumnType.INTEGER,
+                column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
+            table.addColumn("network", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
+            table.addColumn("disk_gb", ColumnType.INTEGER, column -> column.nullable(true));
+        });
+        builder.alterTable("instances", table -> {
+            table.addColumn("owner_app_id", ColumnType.INTEGER,
+                column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.SET_NULL));
+            table.addIndex("instances_owner_app_id_index", List.of("owner_app_id"));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Computers of an app (lane hh-cc1, 2026-12-08).
+        builder.alterTable("instances", table -> {
+            table.dropIndex("instances_owner_app_id_index");
+            table.dropColumn("owner_app_id");
+        });
+        builder.alterTable("sandboxes", table -> {
+            for (String added : List.of("tier", "computer_id", "network", "disk_gb")) {
+                table.dropColumn(added);
+            }
+        });
         // The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07).
         builder.alterTable("vpn_connections", table -> table.dropColumn("lan_peer_name"));
         // The extensions a database was made with (lane hh-pg19d, 2026-12-07).

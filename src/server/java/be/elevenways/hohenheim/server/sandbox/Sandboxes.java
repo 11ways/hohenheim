@@ -150,12 +150,12 @@ public final class Sandboxes {
     /** How long an exec's own housekeeping (the kill, the memory count) may take. */
     private static final long HOUSEKEEPING_MS = 10_000;
 
-    /** How long a sandbox may stay starting before the sweep takes it for a failed start. */
-    private static final Duration START_GRACE = Duration.ofMinutes(10);
+    /** How long a sandbox may stay starting before the sweep takes it for a start that never ended, every tier's. */
+    static final Duration START_GRACE = Duration.ofMinutes(10);
 
-    /** How long a make waits for another make of the same app, and a destroyer for a make. */
-    private static final int MAKE_WAIT_SECONDS = 10;
-    private static final int DESTROY_WAIT_SECONDS = 60;
+    /** How long a make waits for another make of the same app, and a destroyer for a make, every tier's. */
+    static final int MAKE_WAIT_SECONDS = 10;
+    static final int DESTROY_WAIT_SECONDS = 60;
 
     private static final LeaseKeys APP_LEASES = LeaseKeys.declare(HohenheimIds.id("sandbox_app"),
         "hohenheim_sandbox_app_");
@@ -193,11 +193,40 @@ public final class Sandboxes {
         return sandbox != null && Integer.valueOf(appId).equals(sandbox.get(SandboxModel.INSTANCE_ID)) ? sandbox : null;
     }
 
-    /** @return what a sandbox is charged against its app's budget and its server: its memory plus its folder */
+    /** @return what a sandbox is charged against its app's task budget and its server: a task its memory and folder */
     public static int chargedMb(@NonNull Row sandbox) {
-        Integer memory = sandbox.get(SandboxModel.MEMORY_MB);
-        Integer work = sandbox.get(SandboxModel.WORK_MB);
-        return (memory == null ? 0 : memory) + (work == null ? 0 : work);
+        SandboxTier tier = SandboxTiers.of(sandbox);
+        // A tier this build does not know is charged as a task: it never hands back memory it may hold.
+        return (tier == null ? SandboxTiers.TASK : tier).chargedMb(sandbox);
+    }
+
+    /** @return the sandbox as its app reads it now: a computer corrected from its guest when nothing uses it */
+    public static @NonNull Row observed(@NonNull Row sandbox) {
+        SandboxTier tier = SandboxTiers.of(sandbox);
+        return tier == null ? sandbox : tier.observed(sandbox);
+    }
+
+    /**
+     * Makes a task sandbox from what a make sent: its image and memory; a disk is a computer's alone.
+     *
+     * @throws DomainRefusal SANDBOX_INPUT_REFUSED for a memory out of range or a disk asked, and as {@link #create}
+     */
+    static @NonNull Row makeTask(@NonNull Row app, @NonNull Map<?, ?> sent) {
+        if (sent.get("disk_gb") != null) {
+            throw refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_disk_on_task", null);
+        }
+        Object memory = sent.get("memory_mb");
+        Integer memoryMb = null;
+        if (memory != null) {
+            SandboxLimits limits = SandboxLimits.fromSettings();
+            Long whole = wholeIn(memory, SandboxLimits.MIN_MEMORY_MB, limits.memoryMb());
+            if (whole == null) {
+                throw refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED,
+                    "sandbox_memory_range", Map.of("min", SandboxLimits.MIN_MEMORY_MB, "max", limits.memoryMb()));
+            }
+            memoryMb = whole.intValue();
+        }
+        return create(app, sent.get("image") instanceof String image ? image : null, memoryMb);
     }
 
     // -- making ----------------------------------------------------------------
@@ -225,7 +254,7 @@ public final class Sandboxes {
             }
             Row live = liveApp(appId);
             SandboxBudget budget = live == null ? null : SandboxBudget.of(live);
-            if (budget == null || !budget.any()) {
+            if (budget == null || !SandboxTiers.TASK.allowedBy(budget)) {
                 throw refused(HohenheimRefusalReason.SANDBOXES_NOT_ALLOWED, "sandboxes_not_allowed", null);
             }
             Microcopy moving = MoveWork.refusal(live);
@@ -269,7 +298,7 @@ public final class Sandboxes {
     /** Writes the sandbox's row within the app's budget; its caller holds the app's lease. */
     private static @NonNull Row book(int appId, int serverId, @NonNull SandboxBudget budget, @NonNull String pinned,
                                      @Nullable Integer memoryMb, @NonNull SandboxLimits limits) {
-        List<Row> held = of(appId);
+        List<Row> held = tasksOf(appId);
         int used = 0;
         for (Row other : held) {
             used += chargedMb(other);
@@ -295,6 +324,8 @@ public final class Sandboxes {
         row.set(SandboxModel.STATE, SandboxModel.STATE_STARTING);
         row.set(SandboxModel.MEMORY_KILLS, 0);
         row.set(SandboxModel.LAST_USED_AT, Now.instant());
+        row.set(SandboxModel.TIER, SandboxTiers.TASK.token());
+        row.set(SandboxModel.NETWORK, SandboxNetworks.NONE.token());
         try {
             return Models.get(SandboxModel.class).save(row);
         } catch (Violations refused) {
@@ -355,16 +386,16 @@ public final class Sandboxes {
     // -- one use at a time -----------------------------------------------------
 
     /**
-     * A command as the app may run it: its words, a non-empty list of strings within the size limits, and its
-     * deadline, at most the installation's longest.
+     * A command as the app may run it: its words, a non-empty list of strings within the size limits, its deadline, at
+     * most the installation's longest, and the user and directory it runs as and in, null for the tier's own.
      */
-    public record Command(@NonNull List<String> words, long deadlineMs) {}
+    public record Command(@NonNull List<String> words, long deadlineMs, @Nullable Integer user, @Nullable String cwd) {}
 
     /**
      * One command holding the sandbox's use lease until it is closed: a sandbox runs one command or moves one file at
      * a time.
      */
-    public static final class Run implements AutoCloseable {
+    public static final class Run implements SandboxRun {
 
         private final Row sandbox;
         private final List<String> command;
@@ -409,6 +440,11 @@ public final class Sandboxes {
             return new ExecOutcome(ran.exitCode(), ran.timedOut(), memoryKilled, destroyed);
         }
 
+        @Override
+        public boolean started() {
+            return false;
+        }
+
         /** @return what the run was, for the server log: never the command's words, which are the app's */
         private @NonNull String described() {
             return "a command of " + this.command.size() + " words";
@@ -425,9 +461,12 @@ public final class Sandboxes {
      *
      * @param command        the words: a list of strings, never one shell line
      * @param timeoutSeconds the time asked, a whole number of seconds; null for the installation's longest
-     * @throws DomainRefusal SANDBOX_INPUT_REFUSED for a command or time of the wrong shape
+     * @param user           the numeric uid to run as, null for the tier's own
+     * @param cwd            the absolute directory to start in, null for the tier's own
+     * @throws DomainRefusal SANDBOX_INPUT_REFUSED for a command, time, user or directory of the wrong shape
      */
-    public static @NonNull Command command(@Nullable Object command, @Nullable Object timeoutSeconds) {
+    public static @NonNull Command command(@Nullable Object command, @Nullable Object timeoutSeconds,
+                                           @Nullable Object user, @Nullable Object cwd) {
         List<String> words = commandOf(command);
         SandboxLimits limits = SandboxLimits.fromSettings();
         long longest = limits.longestCommand().toMillis();
@@ -440,15 +479,36 @@ public final class Sandboxes {
             }
             deadline = asked * 1000L;
         }
-        return new Command(words, deadline);
+        Integer uid = null;
+        if (user != null) {
+            Long whole = wholeIn(user, 0, Integer.MAX_VALUE);
+            if (whole == null) {
+                throw refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_user_shape", null);
+            }
+            uid = whole.intValue();
+        }
+        String directory = null;
+        if (cwd != null) {
+            if (!(cwd instanceof String text) || !text.startsWith("/") || text.length() > 4096
+                    || text.indexOf('\0') >= 0) {
+                throw refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_cwd_shape", null);
+            }
+            directory = text;
+        }
+        return new Command(words, deadline, uid, directory);
     }
 
     /**
      * Takes the sandbox's use lease for a checked command.
      *
-     * @throws DomainRefusal SANDBOX_BUSY while another command or file runs, SANDBOX_GONE once it is being removed
+     * @throws DomainRefusal SANDBOX_INPUT_REFUSED for a user or directory, which a task's command never takes (it runs
+     *                       as the sandbox's one user in its working folder), SANDBOX_BUSY while another command or
+     *                       file runs, SANDBOX_GONE once it is being removed
      */
     public static @NonNull Run begin(@NonNull Row sandbox, @NonNull Command command) {
+        if (command.user() != null || command.cwd() != null) {
+            throw refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_task_user_cwd", null);
+        }
         return new Run(sandbox, command, use(sandbox));
     }
 
@@ -475,8 +535,18 @@ public final class Sandboxes {
         return List.copyOf(words);
     }
 
+    /** @return the key of the sandbox's use lease, which one command or file move at a time holds */
+    static @NonNull String useKey(@NonNull Row sandbox) {
+        return USE_LEASES.key(sandbox.get(SandboxModel.ID));
+    }
+
+    /** @return the key of the app's lease, which every make and every destroyer of its sandboxes holds */
+    static @NonNull String appKey(int appId) {
+        return APP_LEASES.key(appId);
+    }
+
     /** @return the sandbox's use lease; refused while another command or file holds it, or once it is being removed */
-    private static @NonNull Lease use(@NonNull Row sandbox) {
+    static @NonNull Lease use(@NonNull Row sandbox) {
         Lease lease = leases().tryAcquire(USE_LEASES.key(sandbox.get(SandboxModel.ID)));
         if (lease == null) {
             throw refused(HohenheimRefusalReason.SANDBOX_BUSY, "sandbox_busy", null);
@@ -723,13 +793,22 @@ public final class Sandboxes {
     // -- destroying ------------------------------------------------------------
 
     /**
-     * Destroys a sandbox: it is marked as being removed, its container and working folder go where its server
+     * Destroys a sandbox the way its tier removes one: what the app's DELETE and an operator's destroy do.
+     *
+     * @return whether it is gone
+     */
+    public static boolean destroy(@NonNull Row sandbox) {
+        return SandboxTiers.require(sandbox).destroy(sandbox);
+    }
+
+    /**
+     * Destroys a task sandbox: it is marked as being removed, its container and working folder go where its server
      * answers, and only then its row, which hands its memory back. One its server could not remove now stays marked,
      * still charged, for the sweep to remove again.
      *
      * @return whether it is gone
      */
-    public static boolean destroy(@NonNull Row sandbox) {
+    static boolean destroyTask(@NonNull Row sandbox) {
         int sandboxId = sandbox.get(SandboxModel.ID);
         if (!SandboxModel.STATE_REMOVING.equals(sandbox.get(SandboxModel.STATE))) {
             sandbox.set(SandboxModel.STATE, SandboxModel.STATE_REMOVING);
@@ -749,11 +828,11 @@ public final class Sandboxes {
     }
 
     /**
-     * Destroys every sandbox of an app, a command running in one included, under the app's lease: what its trash,
-     * delete or move does first, as a sandbox is no data. An app without an access row has none, so it takes no lease
-     * and waits for nothing.
+     * Ends every sandbox of an app as its tier ends one for a withdrawal or a move: a task is destroyed, a command
+     * running in it included, a computer stopped (its disk stays; only a delete or purge of the app removes it). All
+     * under the app's lease. An app without an access row has none, so it takes no lease and waits for nothing.
      *
-     * @return whether none is left
+     * @return whether nothing of them runs any more; a sandbox of a tier this build does not know counts as running
      * @throws DomainRefusal SANDBOX_UNAVAILABLE when a make of the app held its lease past the wait
      */
     public static boolean destroyAllOf(int appId) {
@@ -762,26 +841,37 @@ public final class Sandboxes {
             () -> !SandboxKeys.holdsAccess(appId) || holdingApp(appId, DESTROY_WAIT_SECONDS, () -> {
                 boolean gone = true;
                 for (Row sandbox : of(appId)) {
-                    gone &= destroy(sandbox);
+                    SandboxTier tier = SandboxTiers.of(sandbox);
+                    gone &= tier != null && tier.withdrawn(sandbox);
                 }
                 return gone;
             }));
     }
 
     /**
-     * Destroys every sandbox on a server: what its delete does first.
+     * Ends every sandbox on a server as {@link #destroyAllOf} does: what its delete does first.
      *
-     * @return whether none is left
+     * @return whether no sandbox row names the server any more
      */
     public static boolean destroyAllOn(int serverId) {
         return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> {
-            boolean gone = true;
-            for (Row sandbox : Models.get(SandboxModel.class).find().noCache()
-                    .where(SandboxModel.SERVER_ID.eq(serverId)).all()) {
-                gone &= destroy(sandbox);
+            for (Row sandbox : onServer(serverId)) {
+                SandboxTier tier = SandboxTiers.of(sandbox);
+                if (tier != null) {
+                    tier.withdrawn(sandbox);
+                }
             }
-            return gone;
+            return onServer(serverId).isEmpty();
         });
+    }
+
+    private static @NonNull List<Row> onServer(int serverId) {
+        return Models.get(SandboxModel.class).find().noCache().where(SandboxModel.SERVER_ID.eq(serverId)).all();
+    }
+
+    /** @return an app's task sandboxes, oldest first, those being removed included */
+    static @NonNull List<Row> tasksOf(int appId) {
+        return of(appId).stream().filter(row -> SandboxTiers.of(row) == SandboxTiers.TASK).toList();
     }
 
     /**
@@ -790,7 +880,7 @@ public final class Sandboxes {
      * @throws DomainRefusal SANDBOX_UNAVAILABLE when another holder kept it past {@code waitSeconds}
      */
     static <T> T holdingApp(int appId, int waitSeconds, @NonNull Supplier<T> work) {
-        Lease lease = leases().acquireReentrant(APP_LEASES.key(appId), waitSeconds);
+        Lease lease = leases().acquireReentrant(appKey(appId), waitSeconds);
         if (lease == null) {
             throw refused(HohenheimRefusalReason.SANDBOX_UNAVAILABLE, "sandbox_app_busy", null);
         }
@@ -824,21 +914,53 @@ public final class Sandboxes {
     // -- the sweep -------------------------------------------------------------
 
     /**
-     * Destroys every sandbox unused longer than the installation's idle time, every row whose container stopped or
-     * never came, removes again every one being removed, and removes every sandbox container or working folder of
-     * this controller no row names any more.
+     * Sweeps every sandbox by its tier's own rule (SandboxTier.sweep): each tier is handed its own rows, an empty list
+     * when it has none (a tier also sweeps what no row names, such as a computer a make cut short). A row of a tier
+     * this build does not know is left alone: never served, never removed.
      *
-     * AIDEV-NOTE: the servers are walked only while the installation lists sandbox images or a sandbox row exists: an
-     * installation that never used sandboxes pays the one read of the rows, never a call to a daemon.
-     *
-     * @return how many sandboxes, containers and folders it removed
+     * @return how many sandboxes, containers and folders the tiers removed or stopped
      */
     public static int sweep() {
+        Map<SandboxTier, List<Row>> byTier = new LinkedHashMap<>();
+        SandboxTiers.all().forEach(tier -> byTier.put(tier, new ArrayList<>()));
+        for (Row sandbox : Models.get(SandboxModel.class).find().noCache().all()) {
+            SandboxTier tier = SandboxTiers.of(sandbox);
+            if (tier == null) {
+                Blast.log("SANDBOX: sandbox", sandbox.get(SandboxModel.ID), "names the tier",
+                    sandbox.get(SandboxModel.TIER), "which this build does not know; it is left alone");
+                continue;
+            }
+            byTier.computeIfAbsent(tier, ignored -> new ArrayList<>()).add(sandbox);
+        }
+        int removed = 0;
+        for (Map.Entry<SandboxTier, List<Row>> rows : byTier.entrySet()) {
+            // One tier's failure is said in the log and never keeps the next tier from its sweep.
+            try {
+                removed += rows.getKey().sweep(rows.getValue());
+            } catch (RuntimeException failed) {
+                Blast.log("SANDBOX: the sweep of tier", rows.getKey().token(), "failed:",
+                    HohenheimViolations.reasonOf(failed));
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * Destroys every task sandbox unused longer than the installation's idle time, every row whose container stopped
+     * or never came, removes again every one being removed, and removes every sandbox container or working folder of
+     * this controller no row names any more.
+     *
+     * AIDEV-NOTE: the servers are walked only while the installation lists sandbox images or a task row exists: an
+     * installation that never used sandboxes pays the one read of the rows, never a call to a daemon.
+     *
+     * @param stored every task row
+     * @return how many sandboxes, containers and folders it removed
+     */
+    static int sweepTasks(@NonNull List<Row> stored) {
         int removed = 0;
         Instant idleBefore = Now.instant().minus(SandboxLimits.fromSettings().idle());
         Instant startedBefore = Now.instant().minus(START_GRACE);
         Map<Integer, Row> rows = new HashMap<>();
-        List<Row> stored = Models.get(SandboxModel.class).find().noCache().all();
         for (Row sandbox : stored) {
             int sandboxId = sandbox.get(SandboxModel.ID);
             Instant used = sandbox.get(SandboxModel.LAST_USED_AT);
@@ -869,7 +991,7 @@ public final class Sandboxes {
             return false;
         }
         try (lease) {
-            return destroy(sandbox);
+            return destroyTask(sandbox);
         }
     }
 
@@ -950,7 +1072,7 @@ public final class Sandboxes {
      * Stamps the sandbox's last use: its own column alone, and only while it stands, so a destroy that set it removing
      * (a DELETE beside a running command) is never written over, nor its row put back once deleted.
      */
-    private static void touch(@NonNull Row sandbox) {
+    static void touch(@NonNull Row sandbox) {
         Instant now = Now.instant();
         Models.get(SandboxModel.class).find().where(SandboxModel.ID.eq(sandbox.get(SandboxModel.ID)))
             .where(SandboxModel.STATE.eq(SandboxModel.STATE_READY))
@@ -976,7 +1098,7 @@ public final class Sandboxes {
         return runtime;
     }
 
-    private static @NonNull Leases leases() {
+    static @NonNull Leases leases() {
         return Leases.of(Models.get(SandboxModel.class).getResolvedDatasource());
     }
 

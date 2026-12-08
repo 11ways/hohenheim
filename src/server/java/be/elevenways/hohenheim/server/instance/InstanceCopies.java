@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -87,6 +88,10 @@ public final class InstanceCopies {
     private InstanceBackups.@NonNull Restored copyLocked(int sourceId, @Nullable String newName) {
         Resolved source = this.instances.resolve(sourceId);
         Row row = source.row();
+        Microcopy computer = Computers.copyRefusal(row);
+        if (computer != null) {
+            throw Violations.ofForm(computer);
+        }
         InstanceOperationGuard.requireOperable(row);
         String sourceName = String.valueOf((Object) row.get(InstanceModel.NAME));
         if (!(source.runtime() instanceof NativeSnapshotSupport machine)) {

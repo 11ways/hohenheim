@@ -1020,6 +1020,11 @@ public final class TenantWrites {
         // Trashed included, for the reason checkSiteWrite gives.
         Row stored = StoredRows.byId(model, idValue);
         if (stored == null) {
+            // A computer's owner link is Hohenheim's to write (Computers), never a tenant's on a create.
+            if (row.has(InstanceModel.OWNER_APP_ID.getName()) && row.get(InstanceModel.OWNER_APP_ID) != null) {
+                throw Violations.ofField(InstanceModel.OWNER_APP_ID.getName(), row.get(InstanceModel.OWNER_APP_ID),
+                    HohenheimMicrocopy.VIOLATIONS.of("tenant_field_frozen"));
+            }
             refuseOperatorGuestSettings(row, null);
             return;
         }
@@ -1046,7 +1051,7 @@ public final class TenantWrites {
      * @param stored the stored record of an update, null for a create
      * @throws Violations {@code vm_network_mode_operator} on {@code settings.network_mode},
      *         {@code mac_address_operator} on {@code settings.mac_address},
-     *         {@code sandbox_allowance_operator} on {@code settings.sandboxes_allowed} and
+     *         {@code sandbox_allowance_operator} on each sandbox allowance field it names and
      *         {@code image_origin_imported_operator} on {@code settings.image_origin}, together
      */
     private static void refuseOperatorGuestSettings(@NonNull Row row, @Nullable Row stored) {
@@ -1069,10 +1074,9 @@ public final class TenantWrites {
                 refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestStoragePool.SETTING,
                     GuestStoragePool.declaredIn(settings), HohenheimMicrocopy.VIOLATIONS.of("storage_pool_operator")));
             }
-            if (ApplicationKind.grantsOperatorSettings(settings)) {
-                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "."
-                    + ApplicationKind.SANDBOXES_ALLOWED.getName(), settings.get(ApplicationKind.SANDBOXES_ALLOWED
-                    .getName()), HohenheimMicrocopy.VIOLATIONS.of("sandbox_allowance_operator")));
+            for (Field<?, ?> granted : ApplicationKind.grantedOperatorSettings(settings)) {
+                refused.addAll(Violations.ofField(InstanceModel.SETTINGS.getName() + "." + granted.getName(),
+                    settings.get(granted.getName()), HohenheimMicrocopy.VIOLATIONS.of("sandbox_allowance_operator")));
             }
         }
         if (namesFile(settings)) {

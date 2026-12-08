@@ -38,6 +38,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ImageIds;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
@@ -105,7 +106,10 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -113,6 +117,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Portable, encrypted instance exports to a configured backup target, and their
@@ -197,23 +202,82 @@ public final class InstanceBackups {
     /**
      * AIDEV-NOTE: the default is read at each backup, never copied onto the record: an app made before the default
      * was set follows it, and a changed default moves every app that chose none (R6: a new app was refused while the
-     * installation had a default).
+     * installation had a default). A computer that chose none follows its owner app's own choice the same way, read
+     * at each backup, before the default.
      *
      * @return where the instance's backups go now, null when it chose none and no default storage exists
      */
     public static @Nullable Target targetOf(@NonNull Row row) {
-        Integer own = row.get(InstanceModel.BACKUP_TARGET_ID);
+        Integer own = chosenTargetOf(row);
         Row target = DatabaseBackups.targetRowFor(own);
         return target == null ? null : new Target(target.get(BackupTargetModel.ID),
             String.valueOf((Object) target.get(BackupTargetModel.NAME)), own == null);
     }
 
     /**
-     * Whether the instance has a storage to back up to, its own or the installation's default, judged without a read
-     * so a list's offers stay one query; the default's existence is asked when a backup resolves it.
+     * Whether the instance has a storage to back up to, its own, its owner app's or the installation's default,
+     * judged without a read but for a computer's owner, so a list's offers stay one query; the default's existence is
+     * asked when a backup resolves it.
      */
     public static boolean hasTarget(@NonNull Row row) {
-        return row.get(InstanceModel.BACKUP_TARGET_ID) != null || DatabaseBackups.configuredTargetName() != null;
+        return row.get(InstanceModel.BACKUP_TARGET_ID) != null || DatabaseBackups.configuredTargetName() != null
+            || row.get(InstanceModel.OWNER_APP_ID) != null && chosenTargetOf(row) != null;
+    }
+
+    /** @return the storage the instance chose, else the one its owner app chose; null when neither chose one */
+    private static @Nullable Integer chosenTargetOf(@NonNull Row row) {
+        return chosenTargetOf(row, ownerId -> Models.get(InstanceModel.class).find().withTrashed()
+            .where(InstanceModel.ID.eq(ownerId)).first());
+    }
+
+    /**
+     * THE rule of where an instance's backups go before the installation's default: its own storage, else its owner
+     * app's (a computer that chose none), the owner read withTrashed.
+     */
+    private static @Nullable Integer chosenTargetOf(@NonNull Row row,
+                                                    @NonNull Function<Integer, @Nullable Row> ownerOf) {
+        Integer own = row.get(InstanceModel.BACKUP_TARGET_ID);
+        Integer ownerId = row.get(InstanceModel.OWNER_APP_ID);
+        if (own != null || ownerId == null) {
+            return own;
+        }
+        Row owner = ownerOf.apply(ownerId);
+        return owner == null ? null : owner.get(InstanceModel.BACKUP_TARGET_ID);
+    }
+
+    /**
+     * The live instances whose backups go to each of these storages by {@link #chosenTargetOf}: what a storage's
+     * usage counts and names, in three reads whatever the count.
+     *
+     * @return the instances by the storage they back up to, in id order; a storage none chose is absent
+     */
+    public static @NonNull Map<Integer, List<Row>> choosing(@NonNull Collection<Integer> targetIds) {
+        Map<Integer, List<Row>> chosen = new LinkedHashMap<>();
+        if (targetIds.isEmpty()) {
+            return chosen;
+        }
+        List<Row> candidates = new ArrayList<>(Models.get(InstanceModel.class).find()
+            .where(InstanceModel.BACKUP_TARGET_ID.in(List.copyOf(targetIds))).all());
+        List<Row> following = Models.get(InstanceModel.class).find().where(InstanceModel.OWNER_APP_ID.isNotNull())
+            .and(InstanceModel.BACKUP_TARGET_ID.isNull()).all();
+        Map<Integer, Row> owners = new HashMap<>();
+        if (!following.isEmpty()) {
+            Set<Integer> ownerIds = new HashSet<>();
+            following.forEach(computer -> ownerIds.add(computer.get(InstanceModel.OWNER_APP_ID)));
+            for (Row owner : Models.get(InstanceModel.class).find().withTrashed()
+                    .where(InstanceModel.ID.in(List.copyOf(ownerIds))).all()) {
+                owners.put(owner.get(InstanceModel.ID), owner);
+            }
+            candidates.addAll(following);
+        }
+        candidates.sort(Comparator.comparing(row -> (Integer) row.get(InstanceModel.ID)));
+        for (Row candidate : candidates) {
+            Integer target = chosenTargetOf(candidate, owners::get);
+            if (target != null && targetIds.contains(target)) {
+                chosen.computeIfAbsent(target, ignored -> new ArrayList<>()).add(candidate);
+            }
+        }
+        return chosen;
     }
 
     /** @return the refusal of an instance with no storage of its own and no installation default */
@@ -990,8 +1054,24 @@ public final class InstanceBackups {
         // BEFORE the target resolves: a broken target answering backup_target_missing to a tenant would be a probe
         // into control-plane state.
         tenantRestore(backup);
+        refuseComputerCopy(backup);
         StorageAdapter target = BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
         return restoreToNew(backup, target, newName, serverSpelling);
+    }
+
+    /**
+     * Refuses a restore as a new guest of a computer's backup: a restore in place keeps it the same computer, a new
+     * record from it would be a second, unowned one (Computers.copyRefusal).
+     *
+     * AIDEV-NOTE: a backup whose computer was purged names a record that is gone, so it is not recognised here.
+     */
+    private static void refuseComputerCopy(@NonNull Row backup) {
+        Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        Microcopy computer = sourceId == null ? null : Computers.copyRefusal(Models.get(InstanceModel.class).find()
+            .withTrashed().where(InstanceModel.ID.eq(sourceId)).first());
+        if (computer != null) {
+            throw Violations.ofForm(computer);
+        }
     }
 
     /** Explicit-target variant (tests, future re-target flows). */
@@ -1003,6 +1083,7 @@ public final class InstanceBackups {
                 .withArg("id", backup.get(InstanceBackupModel.ID)));
         }
         TenantRestore tenant = tenantRestore(backup);
+        refuseComputerCopy(backup);
         if (tenant == null) {
             return restoreToNewOwned(backup, target, newName, serverSpelling, null);
         }

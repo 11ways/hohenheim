@@ -5,12 +5,15 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.instance.VariableKind;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.SandboxAccessModel;
 import be.elevenways.hohenheim.model.SandboxModel;
@@ -24,20 +27,33 @@ import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceCopies;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceTemplateCapture;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxApi;
 import be.elevenways.hohenheim.server.sandbox.SandboxBudget;
 import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
+import be.elevenways.hohenheim.server.sandbox.SandboxTiers;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.security.WorkloadNetwork;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.SweepSandboxes;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.DestinationKernel;
 import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -49,6 +65,7 @@ import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.traffic.ActivityAsk;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -69,7 +86,7 @@ import be.elevenways.zenit.common.channel.SessionClock;
 import be.elevenways.zenit.common.channel.SyncedRefs;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
-import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -83,6 +100,7 @@ import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduleKind;
+import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.http.Doors;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -90,6 +108,8 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.FakeChannelLink;
+import org.assertj.core.api.SoftAssertions;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -105,25 +125,31 @@ import java.net.URLEncoder;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * An app's task sandboxes through its own sandbox key, on a fake daemon: made within its budget and its server's room,
- * a command, its time and its output limit, a file in and out, one use at a time, its request slots, the idle sweep, a
- * kill that cannot start, a removal its server refuses, the key's reach, the app's delete and trash, a restart's
- * orphan, the allowance as the operator's word, Hohenheim's own variable names as nobody else's, and the sandbox door
- * an app of this server calls them through.
- *
+ * An app's sandboxes through its own sandbox key, on a fake daemon: tasks made within their budget and their server's
+ * room, a command, its time and its output limit, a file in and out, one use at a time, its request slots, the idle
+ * sweep, a kill that cannot start, a removal its server refuses, the key's reach, the app's delete and trash, a
+ * restart's orphan, the allowance as the operator's word, Hohenheim's own variable names as nobody else's, the sandbox
+ * door an app of this server calls them through, and the computer tier's budget, record and every refusal before its
+ * server is asked.
  * AIDEV-NOTE: hermetic, so what a real kernel does (no network, the memory kill, the pid limit, the folder size) is
  * proven live on a real daemon (Daystrom, 2026-12-07), never here; here the daemon answers what
  * the test scripts, and the create body is what is asserted of the confinement.
@@ -200,9 +226,14 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             // 2. A's budget, the installation's pinned images narrowed by nothing: the unpinned line is not offered.
             HttpResponse<String> listed = call(keyA, "GET", "/api/v1/sandboxes", null);
             assertThat(listed.statusCode()).as("step 2: listed (%s)", listed.body()).isEqualTo(200);
-            assertThat(json(listed).get("budget")).as("step 2: its budget, a sandbox charged its memory and folder")
-                .isEqualTo(Map.of("sandboxes", 2, "memory_mb", 224, "charged_mb", 0, "work_mb", 64,
-                    "images", List.of(PINNED)));
+            assertThat(json(listed).get("budget")).as("step 2: its budget, a sandbox charged its memory and folder; "
+                    + "tasks alone, so no computer, running memory or disk")
+                .isEqualTo(Map.ofEntries(Map.entry("sandboxes", 2), Map.entry("memory_mb", 224),
+                    Map.entry("charged_mb", 0), Map.entry("work_mb", 64), Map.entry("images", List.of(PINNED)),
+                    Map.entry("tiers", List.of("task")), Map.entry("networks", List.of("none")),
+                    Map.entry("computers", 0), Map.entry("computer_images", List.of()),
+                    Map.entry("running_memory_mb", 0), Map.entry("disk_gb", 0),
+                    Map.entry("folder_mb", 0)));
 
             // 3. Made within the budget, by name and tag, confined as the hardening stamps it.
             HttpResponse<String> first = create(keyA, "fake/sandbox:1", 48);
@@ -653,7 +684,7 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             // 2. The app's CONFIG holder, signed in or through its own API key, is refused either field on an update,
             //    and the app still has no budget.
             for (Principal writer : List.of(tenant, Objects.requireNonNull(ApiKeyService.presented(tenantKey)))) {
-                for (IntegerField field : ApplicationKind.OPERATOR_SETTINGS) {
+                for (var field : ApplicationKind.OPERATOR_SETTINGS) {
                     Throwable raised = catchThrowable(() -> TenantConduits.as(writer, () -> {
                         Row row = instances.findById(asking);
                         row.set(InstanceModel.SETTINGS, settingsWith(row, field.getName(), 4096));
@@ -665,25 +696,49 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             }
             assertThat(SandboxBudget.of(instances.findById(asking)).any()).as("step 2: still no budget").isFalse();
 
-            // 3. A tenant's create carrying an allowance is refused by name, and nothing is written.
-            Throwable selfGranted = catchThrowable(() -> TenantConduits.as(tenant, () -> {
-                Row row = instances.createEmptyRow();
-                row.set(InstanceModel.NAME, PREFIX + "self-granted");
-                row.set(InstanceModel.KIND, ApplicationKind.ID.toString());
-                row.set(InstanceModel.HOST_ID, HostModel.localHostId());
-                row.set(InstanceModel.SETTINGS, Map.of("image", "fake/app", "tag", "v1", "container_port", 8080,
-                    ApplicationKind.SANDBOXES_ALLOWED.getName(), 2,
-                    ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 4096));
-                instances.save(row);
-            }));
-            assertThat(selfGranted).as("step 3: refused").isInstanceOf(Violations.class);
-            assertThat(((Violations) selfGranted).all()).as("step 3: by name").anySatisfy(violation -> {
-                assertThat(violation.fieldName())
-                    .isEqualTo("settings." + ApplicationKind.SANDBOXES_ALLOWED.getName());
-                assertThat(violation.message().key()).isEqualTo("sandbox_allowance_operator");
-            });
-            assertThat(instances.find().where(InstanceModel.NAME.eq(PREFIX + "self-granted")).count())
-                .as("step 3: nothing written").isZero();
+            // 3. A tenant's create carrying one allowance is refused naming that field and no other, and so is one
+            //    naming an owner app (a computer's link, Hohenheim's alone); nothing is written (one row each).
+            SoftAssertions creates = new SoftAssertions();
+            List<Map.Entry<String, Object>> carried = new ArrayList<>();
+            for (var field : ApplicationKind.OPERATOR_SETTINGS) {
+                carried.add(Map.entry("settings." + field.getName(), field instanceof StringField ? "internet" : 2));
+            }
+            carried.add(Map.entry(InstanceModel.OWNER_APP_ID.getName(), asking));
+            for (Map.Entry<String, Object> carries : carried) {
+                String name = PREFIX + "self-granted";
+                try {
+                    Throwable selfGranted = catchThrowable(() -> TenantConduits.as(tenant, () -> {
+                        Row row = instances.createEmptyRow();
+                        row.set(InstanceModel.NAME, name);
+                        row.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+                        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                        Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1",
+                            "container_port", 8080));
+                        if (carries.getKey().startsWith("settings.")) {
+                            settings.put(carries.getKey().substring("settings.".length()), carries.getValue());
+                        } else {
+                            row.set(InstanceModel.OWNER_APP_ID, (Integer) carries.getValue());
+                        }
+                        row.set(InstanceModel.SETTINGS, settings);
+                        instances.save(row);
+                    }));
+                    creates.assertThat(selfGranted).as("step 3, %s: refused", carries.getKey())
+                        .isInstanceOf(Violations.class);
+                    if (selfGranted instanceof Violations refused) {
+                        String code = carries.getKey().startsWith("settings.") ? "sandbox_allowance_operator"
+                            : "tenant_field_frozen";
+                        creates.assertThat(refused.all().stream().filter(violation -> code.equals(String.valueOf(
+                                violation.message().key()))).map(Violation::fieldName).toList())
+                            .as("step 3, %s: naming it and no other", carries.getKey())
+                            .containsExactly(carries.getKey());
+                    }
+                    creates.assertThat(instances.find().where(InstanceModel.NAME.eq(name)).count())
+                        .as("step 3, %s: nothing written", carries.getKey()).isZero();
+                } catch (RuntimeException failed) {
+                    creates.fail("step 3, " + carries.getKey() + ": could not be asked: " + failed);
+                }
+            }
+            creates.assertAll();
 
             // 4. The operator's grant: the key and the address are the app's the moment it is written, and work.
             Row granted = instances.findById(asking);
@@ -1094,6 +1149,687 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             });
             lane.close();
         }
+    }
+
+    /**
+     * Journey: an app the operator allowed computers reads its budget and its computers, a computer's record is no
+     * tenant's, keeps its confinement and its owner link, neither it nor its owner moves, every refusal of the computer
+     * contract is said before any server is asked (rows of one table, each reported on its own), a computer is made,
+     * stopped and started against a fake Incus whose start fails after its guest runs, and the sweep settles,
+     * removes and keeps computers by their app.
+     *
+     * AIDEV-NOTE: hermetic: the system container kind runs on a fake runtime (FakeGuests) and the machine's kernel is
+     * a fake (DestinationKernel); a command, a file and the network inside a real guest are proven live
+     * (ComputerLiveTest, Daystrom). Its world is made and removed inside the journey, because the door journey asserts
+     * no app of the class holds sandboxes.
+     */
+    @Test
+    void anAppReadsItsComputersBudgetAndEveryComputerRefusalBeforeItsServerIsAsked() throws Exception {
+        InstanceModel instances = Models.get(InstanceModel.class);
+        String savedComputerImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.COMPUTER_IMAGES);
+        Integer savedMaxAge = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.COMPUTER_MAX_AGE_DAYS);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.COMPUTER_IMAGES, "images:debian/13");
+        List<Integer> servers = new ArrayList<>();
+        List<Integer> apps = new ArrayList<>();
+        List<Integer> computers = new ArrayList<>();
+        UUID tenantId = ApiSupport.user(PREFIX + "computer-tenant@hohenheim.local", "Computer Tenant");
+        FakeGuests guests = new FakeGuests();
+        try {
+            // The app's machine runs Docker and Incus (one ssh target), the other app's runs Docker alone.
+            int docker = remoteServer("cc-docker", HostModel.RUNTIME_DOCKER, "cc-machine");
+            int incus = remoteServer("cc-incus", HostModel.RUNTIME_INCUS, "cc-machine");
+            int dockerOnly = remoteServer("cc-lonely", HostModel.RUNTIME_DOCKER, "cc-lonely-machine");
+            servers.addAll(List.of(docker, incus, dockerOnly));
+            int appC = computerApp("c", docker);
+            int appD = computerApp("d", dockerOnly);
+            apps.addAll(List.of(appC, appD));
+            String keyC = keyOf(appC);
+            String keyD = keyOf(appD);
+
+            // 1. The operator's grant alone hands the key; the budget names both tiers, the internet, the computer
+            //    allowances (exist, run and disk) and the images a computer may run.
+            assertThat(List.of(String.valueOf(keyC), String.valueOf(keyD))).as("step 1: both apps hold a key")
+                .doesNotContain("null");
+            HttpResponse<String> listed = call(keyC, "GET", "/api/v1/sandboxes", null);
+            assertThat(listed.statusCode()).as("step 1: listed (%s)", listed.body()).isEqualTo(200);
+            assertThat(json(listed).get("budget")).as("step 1: the budget")
+                .isEqualTo(Map.ofEntries(Map.entry("sandboxes", 1), Map.entry("memory_mb", 128),
+                    Map.entry("charged_mb", 0), Map.entry("work_mb", 64), Map.entry("images", List.of(PINNED)),
+                    Map.entry("tiers", List.of("task", "computer")), Map.entry("networks", List.of("none", "internet")),
+                    Map.entry("computers", 3), Map.entry("computer_images", List.of("images:debian/13")),
+                    Map.entry("running_memory_mb", 512), Map.entry("disk_gb", 6), Map.entry("folder_mb", 0)));
+
+            // 1a. One image line rule for every list: the setting refuses a computer image line holding a no-break or
+            //     other Unicode space, past 255 characters or of another remote, and keeps the list it had; the task
+            //     list, which has no setting rule, is read by the same rule and skips such a line (one row each).
+            Map<String, String> refusedLines = new LinkedHashMap<>();
+            refusedLines.put("a no-break space", "images:debian/13 x");
+            refusedLines.put("a thin space", "images:debian/13 x");
+            refusedLines.put("past 255 characters", "images:" + "d".repeat(249));
+            refusedLines.put("another remote", "ubuntu:24.04");
+            SoftAssertions lines = new SoftAssertions();
+            for (Map.Entry<String, String> line : refusedLines.entrySet()) {
+                Throwable refused = catchThrowable(() -> Zenit.SETTINGS_VALUES.setValue(
+                    HohenheimSettings.Sandboxes.COMPUTER_IMAGES, "images:debian/13\n" + line.getValue()));
+                lines.assertThat(refused).as("step 1a, %s: refused", line.getKey())
+                    .isInstanceOf(IllegalArgumentException.class);
+                lines.assertThat(SandboxBudget.installationComputerImages())
+                    .as("step 1a, %s: the list it had", line.getKey()).isEqualTo(List.of("images:debian/13"));
+            }
+            String savedTaskImages = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES);
+            List<String> taskImages = SandboxBudget.installationImages();
+            try {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES,
+                    savedTaskImages + "\n" + PINNED.replace("@", " @"));
+                lines.assertThat(SandboxBudget.installationImages())
+                    .as("step 1a, a pinned task image holding a no-break space: skipped").isEqualTo(taskImages);
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.ALLOWED_IMAGES, savedTaskImages);
+            }
+            lines.assertAll();
+
+            // From here the system container kind runs on the fake Incus, the machine's kernel on a fake one: a
+            //    computer's state is read from its guest.
+            InstanceKinds.replace(new FakeComputerKind(guests));
+            WorkloadNetworkPolicy.overrideForTest(new DestinationKernel().policy());
+
+            // 2. A stopped computer reads as the contract says: its tier, network, disk and no folders, charged nothing
+            //    of the server's sandbox ledger, its commands in root's home.
+            int computer = ownedRecord(appC, incus, "c-computer", 2);
+            computers.add(computer);
+            Row stopped = seedComputer(appC, incus, computer, SandboxModel.STATE_STOPPED, 256, 2);
+            int stoppedId = stopped.get(SandboxModel.ID);
+            HttpResponse<String> read = call(keyC, "GET", "/api/v1/sandboxes/" + stoppedId, null);
+            assertThat(json(read)).as("step 2: what the app reads (%s)", read.body())
+                .containsEntry("tier", "computer").containsEntry("network", "internet").containsEntry("disk_gb", 2)
+                .containsEntry("folders", List.of()).containsEntry("state", "stopped").containsEntry("charged_mb", 0)
+                .containsEntry("work_path", "/root").containsEntry("memory_mb", 256);
+            assertThat(Sandboxes.chargedMb(stopped)).as("step 2: the server's sandbox ledger charges it nothing")
+                .isZero();
+
+            // 3. Its system container is no tenant's, the owner app's CONFIG holder included: the uniform 404.
+            RecordGrants.grant(GrantSubjectType.USER, tenantId, InstanceModel.MODEL_ID, appC,
+                HohenheimCapabilities.CONFIG, true);
+            String tenantKey = ApiKeyService.create(tenantId, PREFIX + "computer-tenant",
+                List.of(CapabilityScopes.format(InstanceModel.MODEL_ID, HohenheimCapabilities.CONFIG)), null)
+                .plaintext();
+            assertThat(call(tenantKey, "GET", "/api/v1/instances/" + computer, null).statusCode())
+                .as("step 3: the owner's tenant cannot read it").isEqualTo(404);
+            assertThat(call(tenantKey, "GET", "/api/v1/instances/" + appC, null).statusCode())
+                .as("step 3: while it reads the app it holds").isEqualTo(200);
+
+            // 4. Its record keeps its confinement and its owner link, whoever saves it, the operator too: dropping its
+            //    own user numbers (an unowned system container may), taking it off the isolation rules, giving it to
+            //    another app, clearing its owner and creating a record that names an owner are each refused in their
+            //    words, and nothing is written (one row each).
+            List<OwnerWrite> writes = List.of(
+                new OwnerWrite("its own user numbers dropped", "computer_confinement_kept",
+                    row -> row.set(InstanceModel.SETTINGS, settingsWith(row, "isolated_ids", false))),
+                new OwnerWrite("its network off the isolation rules", "computer_confinement_kept",
+                    row -> row.set(InstanceModel.SETTINGS, settingsWith(row, "network_mode", "local_network"))),
+                new OwnerWrite("given to another app", "computer_owner_kept",
+                    row -> row.set(InstanceModel.OWNER_APP_ID, appD)),
+                new OwnerWrite("its owner cleared", "computer_owner_kept",
+                    row -> row.set(InstanceModel.OWNER_APP_ID, null)));
+            SoftAssertions kept = new SoftAssertions();
+            for (OwnerWrite write : writes) {
+                try {
+                    Row loosened = instances.findById(computer);
+                    write.change().accept(loosened);
+                    Throwable refused = catchThrowable(() -> instances.save(loosened));
+                    kept.assertThat(refused).as("step 4, %s: refused", write.name()).isInstanceOf(Violations.class);
+                    if (refused instanceof Violations violations) {
+                        kept.assertThat(violations.all().stream().map(violation -> String.valueOf(
+                                violation.message().key())).toList()).as("step 4, %s: in its words", write.name())
+                            .contains(write.code());
+                    }
+                    Row stored = instances.findById(computer);
+                    kept.assertThat(List.of(stored.get(InstanceModel.OWNER_APP_ID), InstanceModel.settingsOf(stored)
+                            .get("isolated_ids"), String.valueOf(InstanceModel.settingsOf(stored).get("network_mode"))))
+                        .as("step 4, %s: nothing written", write.name()).isEqualTo(List.of(appC, true, "hidden"));
+                } catch (RuntimeException failed) {
+                    kept.fail("step 4, " + write.name() + ": could not be asked: " + failed);
+                }
+            }
+            try {
+                Throwable claimed = catchThrowable(() -> {
+                    Row row = instances.createEmptyRow();
+                    row.set(InstanceModel.NAME, PREFIX + "c-claimed");
+                    row.set(InstanceModel.KIND, SystemContainerKind.ID.toString());
+                    row.set(InstanceModel.HOST_ID, incus);
+                    row.set(InstanceModel.OWNER_APP_ID, appC);
+                    row.set(InstanceModel.SETTINGS, confinedSettings(1));
+                    instances.save(row);
+                });
+                kept.assertThat(claimed instanceof Violations violations ? violations.all().stream()
+                        .map(violation -> violation.fieldName() + " " + violation.message().key()).toList() : claimed)
+                    .as("step 4, a record created naming an owner: refused on its owner")
+                    .isEqualTo(List.of("owner_app_id computer_owner_kept"));
+                kept.assertThat(instances.find().withTrashed().where(InstanceModel.NAME.eq(PREFIX + "c-claimed"))
+                    .count()).as("step 4, a record created naming an owner: nothing written").isZero();
+            } catch (RuntimeException failed) {
+                kept.fail("step 4, a record created naming an owner: could not be asked: " + failed);
+            }
+            kept.assertAll();
+
+            // 5. A computer never moves and its owner does not while it owns one: the one rule, asked by a move
+            //    between servers and between hosts alike, names it in the same words.
+            Throwable unmoved = catchThrowable(() -> Computers.refuseMove(appC));
+            assertThat(unmoved).as("step 5: the owner's move is refused").isInstanceOf(Violations.class);
+            assertThat(MicrocopyText.say(((Violations) unmoved).all().getFirst().message()))
+                .as("step 5: naming it").contains(PREFIX + "c-computer");
+            assertThat(String.valueOf(Objects.requireNonNull(InstanceMigrations.machineBoundRefusal(
+                    instances.findById(appC))).key()))
+                .as("step 5: the host migration of the owner, in the same words").isEqualTo("app_move_has_computers");
+            Throwable carried = catchThrowable(() -> Computers.refuseMove(computer));
+            assertThat(carried).as("step 5: the computer's own move is refused").isInstanceOf(Violations.class);
+            assertThat(MicrocopyText.say(((Violations) carried).all().getFirst().message()))
+                .as("step 5: naming it and its app").contains(PREFIX + "c-computer").contains(PREFIX + "c");
+            assertThat(String.valueOf(Objects.requireNonNull(InstanceMigrations.machineBoundRefusal(
+                    instances.findById(computer))).key()))
+                .as("step 5: the host migration of the computer, in the same words")
+                .isEqualTo("computer_stays_with_app");
+            assertThat(Computers.namesOwnedBy(List.of(appC, appD))).as("step 5: what the delete names, in one read")
+                .isEqualTo(Map.of(appC, List.of(PREFIX + "c-computer")));
+
+            // 5a. Nor does it leave its app as a new record: a copy, a restore of its backup as a new guest and a
+            //     template taken from it are each refused by the one rule, naming it and its app, and nothing is
+            //     made (one row each). A restore in place and a snapshot restore keep the same record, its owner
+            //     link and confinement with it (ComputerLiveTest proves the snapshot restore on a real guest).
+            Row backup = Models.get(InstanceBackupModel.class).createEmptyRow();
+            backup.set(InstanceBackupModel.INSTANCE_ID, computer);
+            backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+            backup.set(InstanceBackupModel.REMOTE_KEY, "computers/" + computer + ".tar.age");
+            Models.get(InstanceBackupModel.class).save(backup);
+            int backupId = backup.get(InstanceBackupModel.ID);
+            Supplier<Long> systemContainers = () -> instances.find().withTrashed()
+                .where(InstanceModel.KIND.eq(SystemContainerKind.ID.toString())).count();
+            long recordsBefore = systemContainers.get();
+            Map<String, ThrowingCallable> copies = new LinkedHashMap<>();
+            copies.put("a copy", () -> new InstanceCopies().copy(computer, null));
+            copies.put("a restore of its backup as a new guest",
+                () -> new InstanceBackups().restoreToNew(backupId, null, null));
+            copies.put("a template taken from it", () -> new InstanceTemplateCapture().capture(computer));
+            SoftAssertions uncopied = new SoftAssertions();
+            try {
+                for (Map.Entry<String, ThrowingCallable> copy : copies.entrySet()) {
+                    Throwable refused = catchThrowable(copy.getValue());
+                    uncopied.assertThat(refused instanceof Violations violations ? violations.all().stream()
+                            .map(violation -> violation.message().key() + ": " + MicrocopyText.say(violation.message()))
+                            .toList() : refused)
+                        .as("step 5a, %s: refused naming it and its app", copy.getKey())
+                        .isEqualTo(List.of("computer_not_copied: " + MicrocopyText.say(
+                            Objects.requireNonNull(Computers.copyRefusal(instances.findById(computer))))));
+                    uncopied.assertThat(refused instanceof Violations violations
+                            ? MicrocopyText.say(violations.all().getFirst().message()) : "")
+                        .as("step 5a, %s: its words name it and its app", copy.getKey())
+                        .contains(PREFIX + "c-computer").contains(PREFIX + "c:");
+                    uncopied.assertThat(systemContainers.get())
+                        .as("step 5a, %s: nothing made", copy.getKey()).isEqualTo(recordsBefore);
+                }
+            } finally {
+                HardDeletes.byId(Models.get(InstanceBackupModel.class), backupId);
+            }
+            uncopied.assertAll();
+
+            // 6. Every refusal of the contract, each row on its own, seeded and asked inside its own assertion, before
+            //    any server is asked: the stopped computer stays stopped and no start reaches the fake Incus.
+            Row task = seedTask(appC);
+            int taskId = task.get(SandboxModel.ID);
+            String make = "\"tier\": \"computer\", \"image\": \"debian/13\"";
+            List<Extra> none = List.of();
+            Extra running = new Extra(SandboxModel.STATE_READY, 512, 1);
+            List<ComputerRefusal> rows = List.of(
+                new ComputerRefusal("vm is declared and allowed to no app", "C", none, "POST", "",
+                    "{\"tier\": \"vm\", \"image\": \"debian/13\", \"memory_mb\": 512, \"disk_gb\": 2}", 403,
+                    "sandbox_tier_not_allowed"),
+                new ComputerRefusal("a tier no build knows", "C", none, "POST", "",
+                    "{\"tier\": \"mainframe\"}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("a tier that is no text", "C", none, "POST", "", "{\"tier\": 7}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("a network no app may name", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1, \"network\": \"lan\"}", 403,
+                    "sandbox_network_not_allowed"),
+                new ComputerRefusal("no network: a system container has no egress-none", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1, \"network\": \"none\"}", 403,
+                    "sandbox_network_not_allowed"),
+                new ComputerRefusal("folders before folders exist", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1, \"folders\": [{\"folder\": 1, "
+                        + "\"path\": \"/data\"}]}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("a disk on a task", "C", none, "POST", "",
+                    "{\"image\": \"fake/sandbox:1\", \"memory_mb\": 48, \"disk_gb\": 1}", 422,
+                    "sandbox_input_refused"),
+                new ComputerRefusal("a computer without its disk", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 256}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("a computer below its least memory", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 64, \"disk_gb\": 1}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("an image off the computer list", "C", none, "POST", "",
+                    "{\"tier\": \"computer\", \"image\": \"debian/12\", \"memory_mb\": 256, \"disk_gb\": 1}", 422,
+                    "sandbox_image_not_allowed"),
+                new ComputerRefusal("an app whose machine runs no Incus", "D", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1}", 422, "sandbox_no_incus_here"),
+                new ComputerRefusal("exist: past its count, stopped ones counted", "C",
+                    List.of(new Extra(SandboxModel.STATE_STOPPED, 128, 1), new Extra(SandboxModel.STATE_STOPPED, 128,
+                        1)), "POST", "", "{" + make + ", \"memory_mb\": 128, \"disk_gb\": 1}", 409,
+                    "sandbox_budget_reached"),
+                new ComputerRefusal("exist: a record no row names counts", "C",
+                    List.of(new Extra(null, 0, 1), new Extra(null, 0, 1)), "POST", "",
+                    "{" + make + ", \"memory_mb\": 128, \"disk_gb\": 1}", 409, "sandbox_budget_reached"),
+                new ComputerRefusal("disk: past its total, within the largest", "C",
+                    List.of(new Extra(SandboxModel.STATE_STOPPED, 128, 3)), "POST", "",
+                    "{" + make + ", \"memory_mb\": 128, \"disk_gb\": 3}", 409, "sandbox_disk_budget_reached"),
+                new ComputerRefusal("disk: past the largest, within its total", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 128, \"disk_gb\": 4}", 409, "sandbox_disk_budget_reached"),
+                new ComputerRefusal("run: a make past its running memory", "C", none, "POST", "",
+                    "{" + make + ", \"memory_mb\": 1024, \"disk_gb\": 1}", 503, "sandbox_unavailable"),
+                new ComputerRefusal("run: a start past its running memory", "C", List.of(running), "POST",
+                    "/" + stoppedId + "/start", null, 503, "sandbox_unavailable"),
+                new ComputerRefusal("run: a guest an operator started holds its memory", "C",
+                    List.of(new Extra(SandboxModel.STATE_STOPPED, 512, 1, true)), "POST", "/" + stoppedId + "/start",
+                    null, 503, "sandbox_unavailable"),
+                new ComputerRefusal("run: a command that would start it past its running memory", "C",
+                    List.of(running), "POST", "/" + stoppedId + "/exec", "{\"command\": [\"true\"]}", 503,
+                    "sandbox_unavailable"),
+                new ComputerRefusal("a command told not to start a stopped computer", "C", none, "POST",
+                    "/" + stoppedId + "/exec", "{\"command\": [\"true\"], \"start\": false}", 409, "sandbox_stopped"),
+                new ComputerRefusal("a file told not to start a stopped computer", "C", none, "GET",
+                    "/" + stoppedId + "/files?path=notes.txt&start=false", null, 409, "sandbox_stopped"),
+                new ComputerRefusal("a user that is no user number", "C", none, "POST", "/" + stoppedId + "/exec",
+                    "{\"command\": [\"true\"], \"user\": -1}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("a cwd that is no absolute path", "C", none, "POST", "/" + stoppedId + "/exec",
+                    "{\"command\": [\"true\"], \"cwd\": \"srv\"}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("a task is never started", "C", none, "POST", "/" + taskId + "/start", null,
+                    422, "sandbox_tier_keeps_nothing"),
+                new ComputerRefusal("a task is never stopped", "C", none, "POST", "/" + taskId + "/stop", null,
+                    422, "sandbox_tier_keeps_nothing"),
+                new ComputerRefusal("a task takes no user", "C", none, "POST", "/" + taskId + "/exec",
+                    "{\"command\": [\"true\"], \"user\": 0}", 422, "sandbox_input_refused"));
+            SoftAssertions table = new SoftAssertions();
+            for (int index = 0; index < rows.size(); index++) {
+                ComputerRefusal row = rows.get(index);
+                List<Integer> extras = new ArrayList<>();
+                try {
+                    for (int extra = 0; extra < row.extras().size(); extra++) {
+                        Extra seeded = row.extras().get(extra);
+                        int record = ownedRecord(appC, incus, "c-extra-" + index + "-" + extra, seeded.diskGb());
+                        extras.add(record);
+                        if (seeded.guestRunning()) {
+                            instances.find().where(InstanceModel.ID.eq(record))
+                                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+                        }
+                        if (seeded.state() != null) {
+                            seedComputer(appC, incus, record, seeded.state(), seeded.memoryMb(), seeded.diskGb());
+                        }
+                    }
+                    HttpResponse<String> answer = call("C".equals(row.app()) ? keyC : keyD, row.method(),
+                        "/api/v1/sandboxes" + row.path(), row.body() == null ? "{}" : row.body());
+                    table.assertThat(answer.statusCode()).as("step 6, %s: status (%s)", row.name(), answer.body())
+                        .isEqualTo(row.status());
+                    table.assertThat(ApiSupport.codeOf(answer.body())).as("step 6, %s: code", row.name())
+                        .isEqualTo(row.code());
+                    table.assertThat(Models.get(SandboxModel.class).findById(stoppedId).get(SandboxModel.STATE))
+                        .as("step 6, %s: the stopped computer stayed stopped", row.name())
+                        .isEqualTo(SandboxModel.STATE_STOPPED);
+                    table.assertThat(guests.starts.get()).as("step 6, %s: no start reached its server", row.name())
+                        .isZero();
+                } catch (Exception failed) {
+                    table.fail("step 6, " + row.name() + ": could not be seeded or asked: " + failed);
+                } finally {
+                    Models.get(SandboxModel.class).find().where(SandboxModel.COMPUTER_ID.in(extras.isEmpty()
+                        ? List.of(-1) : extras)).all().forEach(extra -> Models.get(SandboxModel.class).delete(extra));
+                    extras.forEach(extra -> HardDeletes.byId(instances, extra));
+                }
+            }
+            table.assertThat(Computers.namesOwnedBy(List.of(appC, appD)))
+                .as("step 6: no refusal made a computer").isEqualTo(Map.of(appC, List.of(PREFIX + "c-computer")));
+            table.assertThat(Models.get(SandboxModel.class).find().noCache()
+                    .where(SandboxModel.INSTANCE_ID.in(List.of(appC, appD))).count())
+                .as("step 6: nor booked a row").isEqualTo(2L);
+            table.assertAll();
+
+            // 6a. A file past the file limit is read and refused before a stopped computer is started for it.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.FILE_KB, 1);
+            HttpResponse<String> tooLarge;
+            try {
+                tooLarge = put(keyC, stoppedId, "big.txt", "y".repeat(2048));
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.FILE_KB, savedFileKb);
+            }
+            assertCode(tooLarge, 413, "sandbox_file_too_large", "step 6a");
+            assertThat(List.of(Models.get(SandboxModel.class).findById(stoppedId).get(SandboxModel.STATE),
+                    guests.starts.get()))
+                .as("step 6a: it stayed stopped, no start asked").isEqualTo(List.of(SandboxModel.STATE_STOPPED, 0));
+
+            // 7. A make: its record and row are written, owned, on the isolation rules, and its guest runs.
+            HttpResponse<String> made = call(keyC, "POST", "/api/v1/sandboxes",
+                "{" + make + ", \"memory_mb\": 256, \"disk_gb\": 1}");
+            assertThat(made.statusCode()).as("step 7: made (%s)", made.body()).isEqualTo(201);
+            int madeId = ((Number) json(made).get("id")).intValue();
+            Row madeRow = Models.get(SandboxModel.class).findById(madeId);
+            int madeComputer = madeRow.get(SandboxModel.COMPUTER_ID);
+            computers.add(madeComputer);
+            Row madeRecord = instances.findById(madeComputer);
+            assertThat(List.of(madeRow.get(SandboxModel.STATE), madeRecord.get(InstanceModel.OWNER_APP_ID),
+                    InstanceModel.settingsOf(madeRecord).get("network_mode"), guests.states()))
+                .as("step 7: ready, its app's, hidden behind the isolation rules, its one guest running")
+                .isEqualTo(List.of(SandboxModel.STATE_READY, appC, "hidden", List.of(ContainerState.RUNNING)));
+
+            // 7a. Stopped, its guest stops; then a start its server answers with a failure after the guest ran: the
+            //     row says what runs (ready, read from the guest), never a guess.
+            assertThat(call(keyC, "POST", "/api/v1/sandboxes/" + madeId + "/stop", "{}").statusCode())
+                .as("step 7a: stopped").isEqualTo(200);
+            assertThat(guests.states()).as("step 7a: its guest stopped").isEqualTo(List.of(ContainerState.STOPPED));
+            guests.failAfterRunning = true;
+            HttpResponse<String> failed = call(keyC, "POST", "/api/v1/sandboxes/" + madeId + "/start", "{}");
+            assertCode(failed, 503, "sandbox_unavailable", "step 7a");
+            assertThat(List.of(Models.get(SandboxModel.class).findById(madeId).get(SandboxModel.STATE),
+                    guests.states()))
+                .as("step 7a: ready, as its running guest is").isEqualTo(List.of(SandboxModel.STATE_READY,
+                    List.of(ContainerState.RUNNING)));
+
+            // 7b. So it holds its memory: a second computer past the running memory is refused for room, nothing made.
+            int startsBefore = guests.starts.get();
+            HttpResponse<String> crowded = call(keyC, "POST", "/api/v1/sandboxes",
+                "{" + make + ", \"memory_mb\": 512, \"disk_gb\": 1}");
+            assertCode(crowded, 503, "sandbox_unavailable", "step 7b");
+            assertThat(List.of(Computers.namesOwnedBy(List.of(appC)).get(appC).size(), guests.starts.get()))
+                .as("step 7b: no record made, no start asked").isEqualTo(List.of(2, startsBefore));
+            guests.failAfterRunning = false;
+
+            // 7c. Its guest is the one truth, read under its use lease, whoever started or stopped it: a read after
+            //     the operator stopped it through its record says stopped; started by the operator while its row
+            //     says stopped, the app's stop stops its guest; a read after the operator's start says ready; stopped
+            //     by the operator while its row says ready, a file told not to start it is refused as stopped.
+            InstanceService operator = new InstanceService();
+            operator.stop(madeComputer);
+            HttpResponse<String> afterStop = call(keyC, "GET", "/api/v1/sandboxes/" + madeId, null);
+            assertThat(List.of(json(afterStop).get("state"), guests.states()))
+                .as("step 7c: a read after the operator's stop (%s)", afterStop.body())
+                .isEqualTo(List.of(SandboxModel.STATE_STOPPED, List.of(ContainerState.STOPPED)));
+            operator.start(madeComputer, DeployTrigger.MANUAL);
+            assertThat(call(keyC, "POST", "/api/v1/sandboxes/" + madeId + "/stop", "{}").statusCode())
+                .as("step 7c: the app stops what the operator started").isEqualTo(200);
+            assertThat(List.of(Models.get(SandboxModel.class).findById(madeId).get(SandboxModel.STATE),
+                    guests.states()))
+                .as("step 7c: its guest stopped")
+                .isEqualTo(List.of(SandboxModel.STATE_STOPPED, List.of(ContainerState.STOPPED)));
+            operator.start(madeComputer, DeployTrigger.MANUAL);
+            HttpResponse<String> afterStart = call(keyC, "GET", "/api/v1/sandboxes/" + madeId, null);
+            assertThat(json(afterStart).get("state")).as("step 7c: a read after the operator's start (%s)",
+                afterStart.body()).isEqualTo(SandboxModel.STATE_READY);
+            operator.stop(madeComputer);
+            assertCode(call(keyC, "GET", "/api/v1/sandboxes/" + madeId + "/files?path=notes.txt&start=false", null),
+                409, "sandbox_stopped", "step 7c, a file after the operator's stop");
+
+            // 7d. The idle sweep stops a guest that runs and is idle whatever its row says: started by the operator
+            //     while its row says stopped, both its last use and its start past the idle time.
+            operator.start(madeComputer, DeployTrigger.MANUAL);
+            Instant idleAgo = Now.instant().minus(Duration.ofDays(2));
+            Models.get(SandboxModel.class).find().where(SandboxModel.ID.eq(madeId))
+                .assign(SandboxModel.LAST_USED_AT, idleAgo).updateAll();
+            instances.find().where(InstanceModel.ID.eq(madeComputer)).assign(InstanceModel.STARTED_AT, idleAgo)
+                .updateAll();
+            List<Row> idleRows = Models.get(SandboxModel.class).find().noCache()
+                .where(SandboxModel.TIER.eq(SandboxTiers.COMPUTER.token())).all();
+            ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
+                () -> SandboxTiers.COMPUTER.sweep(idleRows));
+            assertThat(List.of(Models.get(SandboxModel.class).findById(madeId).get(SandboxModel.STATE),
+                    guests.states()))
+                .as("step 7d: its idle guest stopped by the sweep")
+                .isEqualTo(List.of(SandboxModel.STATE_STOPPED, List.of(ContainerState.STOPPED)));
+            operator.start(madeComputer, DeployTrigger.MANUAL);
+
+            // 8. The sweep, by each computer's app: a start that never ended is settled from its guest (the
+            //    operator's start of 7d left it running); a record no row names is removed once past the start grace,
+            //    never before; past the installation's age a computer of a live app holding a computer budget is
+            //    removed, one of a trashed app or of an app without a computer budget is kept.
+            int appT = computerApp("t", docker);
+            int appW = app("w", 1, 128, 1, 128);
+            apps.addAll(List.of(appT, appW));
+            Instant longAgo = Now.instant().minus(Duration.ofDays(2));
+            Map<String, Integer> aged = new LinkedHashMap<>();
+            for (Map.Entry<String, Integer> owner : Map.of("c-aged", appC, "t-aged", appT, "w-aged", appW)
+                    .entrySet()) {
+                int record = ownedRecord(owner.getValue(), incus, owner.getKey(), 1);
+                computers.add(record);
+                Row row = seedComputer(owner.getValue(), incus, record, SandboxModel.STATE_STOPPED, 128, 1);
+                Models.get(SandboxModel.class).find().where(SandboxModel.ID.eq(row.get(SandboxModel.ID)))
+                    .assign(SandboxModel.CREATED_AT, longAgo).updateAll();
+                aged.put(owner.getKey(), row.get(SandboxModel.ID));
+            }
+            instances.find().where(InstanceModel.ID.eq(appT)).assign(InstanceModel.DELETED_AT, Now.instant())
+                .updateAll();
+            int orphan = ownedRecord(appC, incus, "c-orphan", 1);
+            int fresh = ownedRecord(appC, incus, "c-fresh", 1);
+            computers.addAll(List.of(orphan, fresh));
+            Instant pastGrace = Now.instant().minus(Duration.ofMinutes(11));
+            instances.find().where(InstanceModel.ID.eq(orphan)).assign(InstanceModel.CREATED_AT, pastGrace)
+                .updateAll();
+            Models.get(SandboxModel.class).find().where(SandboxModel.ID.eq(madeId))
+                .assign(SandboxModel.STATE, SandboxModel.STATE_STARTING).assign(SandboxModel.LAST_USED_AT, pastGrace)
+                .updateAll();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.COMPUTER_MAX_AGE_DAYS, 1);
+            List<Row> computerRows = Models.get(SandboxModel.class).find().noCache()
+                .where(SandboxModel.TIER.eq(SandboxTiers.COMPUTER.token())).all();
+            ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
+                () -> SandboxTiers.COMPUTER.sweep(computerRows));
+            SoftAssertions swept = new SoftAssertions();
+            swept.assertThat(Models.get(SandboxModel.class).findById(madeId).get(SandboxModel.STATE))
+                .as("step 8: the start that never ended, settled from its running guest")
+                .isEqualTo(SandboxModel.STATE_READY);
+            swept.assertThat(instances.find().where(InstanceModel.ID.in(List.of(orphan, fresh))).all().stream()
+                    .map(record -> String.valueOf((Object) record.get(InstanceModel.NAME))).toList())
+                .as("step 8: the record no row names past the grace removed, the fresh one kept")
+                .isEqualTo(List.of(PREFIX + "c-fresh"));
+            for (Map.Entry<String, Integer> row : aged.entrySet()) {
+                swept.assertThat(Models.get(SandboxModel.class).findById(row.getValue()) != null)
+                    .as("step 8: %s kept", row.getKey()).isEqualTo(!"c-aged".equals(row.getKey()));
+            }
+            swept.assertThat(Models.get(SandboxModel.class).findById(stoppedId).get(SandboxModel.STATE))
+                .as("step 8: a young stopped computer stays as it was").isEqualTo(SandboxModel.STATE_STOPPED);
+            swept.assertAll();
+        } finally {
+            InstanceKinds.replace(new SystemContainerKind());
+            WorkloadNetworkPolicy.overrideForTest(null);
+            for (int app : apps) {
+                Models.get(SandboxModel.class).find().where(SandboxModel.INSTANCE_ID.eq(app)).all()
+                    .forEach(row -> Models.get(SandboxModel.class).delete(row));
+                ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.withdrawFrom(app));
+            }
+            for (int computer : computers) {
+                HardDeletes.byId(instances, computer);
+            }
+            for (int app : apps) {
+                HardDeletes.byId(instances, app);
+            }
+            for (int server : servers) {
+                HostFixtures.remove(server);
+            }
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.COMPUTER_IMAGES, savedComputerImages);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sandboxes.COMPUTER_MAX_AGE_DAYS, savedMaxAge);
+        }
+    }
+
+    /** One refusal of the computer contract: what is sent, by which app, beside which other computers of it. */
+    private record ComputerRefusal(String name, String app, List<Extra> extras, String method, String path, String body,
+                                   int status, String code) {
+    }
+
+    /**
+     * Another computer of the app a refusal row is read beside, its record and (unless its state is null) its row,
+     * booked for that row alone; {@code guestRunning} marks its record running, as an operator's start leaves it.
+     */
+    private record Extra(String state, int memoryMb, int diskGb, boolean guestRunning) {
+        Extra(String state, int memoryMb, int diskGb) {
+            this(state, memoryMb, diskGb, false);
+        }
+    }
+
+    /** One write of a computer's record that its confinement or owner link refuses. */
+    private record OwnerWrite(String name, String code, Consumer<Row> change) {
+    }
+
+    /** The Incus of the journey: each guest's state by handle, the starts asked, and a start that fails once run. */
+    private static final class FakeGuests implements InstanceRuntime {
+        private final Map<String, ContainerState> guests = new ConcurrentHashMap<>();
+        final AtomicInteger starts = new AtomicInteger();
+        volatile boolean failAfterRunning;
+
+        @Override public String create(InstanceSpec spec) {
+            this.guests.putIfAbsent(spec.handle(), ContainerState.STOPPED);
+            return spec.handle();
+        }
+
+        @Override public void start(String handle) throws IOException {
+            this.starts.incrementAndGet();
+            this.guests.put(handle, ContainerState.RUNNING);
+            if (this.failAfterRunning) {
+                throw new IOException("scripted: the start answered a failure after its guest ran");
+            }
+        }
+
+        @Override public void stop(String handle, int graceSeconds) {
+            this.guests.put(handle, ContainerState.STOPPED);
+        }
+
+        @Override public void destroy(String handle) {
+            this.guests.remove(handle);
+        }
+
+        @Override public InstanceStatus status(String handle) {
+            return new InstanceStatus(this.guests.getOrDefault(handle, ContainerState.ABSENT), (Integer) null);
+        }
+
+        /** @return every guest's state, in no order but for one guest */
+        List<ContainerState> states() {
+            return List.copyOf(this.guests.values());
+        }
+    }
+
+    /** The system container kind on {@link FakeGuests}: nothing prepared on its host, placed as an operator's. */
+    private static final class FakeComputerKind extends ForwardingKindHandler {
+        private final FakeGuests guests;
+
+        FakeComputerKind(FakeGuests guests) {
+            super(new SystemContainerKind());
+            this.guests = guests;
+        }
+
+        @Override public InstanceRuntime runtimeFor(String serverName) {
+            return this.guests;
+        }
+
+        @Override public boolean tenantAuthored() {
+            return false;
+        }
+
+        @Override public Map<String, String> prepareForDeploy(int instanceId, String serverName,
+                                                             Map<String, Object> settings) {
+            return Map.of();
+        }
+    }
+
+    /** @return a server row on the named machine (its ssh target), never asked anything by this journey */
+    private static int remoteServer(String name, String runtime, String machine) {
+        Row row = Models.get(HostModel.class).createEmptyRow();
+        row.set(HostModel.NAME, PREFIX + name);
+        row.set(HostModel.MODE, HostModel.MODE_SSH);
+        row.set(HostModel.RUNTIME, runtime);
+        row.set(HostModel.SSH_TARGET, "root@" + PREFIX + machine + ".test");
+        Models.get(HostModel.class).save(row);
+        return row.get(HostModel.ID);
+    }
+
+    /** @return an app on the server, allowed a task and three computers: 512 MB running, 6 GB of disk, 3 at most */
+    private static int computerApp(String name, int serverId) {
+        int appId = app(name, 1, 128, 1, 128);
+        Row row = Models.get(InstanceModel.class).findById(appId);
+        Map<String, Object> settings = new LinkedHashMap<>(InstanceModel.settingsOf(row));
+        settings.put(ApplicationKind.COMPUTERS_ALLOWED.getName(), 3);
+        settings.put(ApplicationKind.COMPUTER_MEMORY_ALLOWED_MB.getName(), 512);
+        settings.put(ApplicationKind.COMPUTER_DISK_ALLOWED_GB.getName(), 6);
+        settings.put(ApplicationKind.COMPUTER_DISK_LARGEST_GB.getName(), 3);
+        settings.put(ApplicationKind.SANDBOX_NETWORKS_ALLOWED.getName(), "internet");
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.HOST_ID, serverId);
+        Models.get(InstanceModel.class).save(row);
+        return appId;
+    }
+
+    /**
+     * @return a confined system container record the app owns, as a make leaves it
+     *
+     * AIDEV-NOTE: the owner link is Computers' alone to write, so the world sets it with a hook-free update after the
+     * record's own (judged) save; a make writes both in one save (step 7 proves that one).
+     */
+    private static int ownedRecord(int appId, int incusId, String name, int diskGb) {
+        InstanceModel instances = Models.get(InstanceModel.class);
+        Row row = instances.createEmptyRow();
+        row.set(InstanceModel.NAME, PREFIX + name);
+        row.set(InstanceModel.KIND, SystemContainerKind.ID.toString());
+        row.set(InstanceModel.HOST_ID, incusId);
+        row.set(InstanceModel.SETTINGS, confinedSettings(diskGb));
+        row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
+        instances.save(row);
+        int id = row.get(InstanceModel.ID);
+        instances.find().where(InstanceModel.ID.eq(id)).assign(InstanceModel.OWNER_APP_ID, appId).updateAll();
+        Row owned = instances.findById(id);
+        assertThat(catchThrowable(() -> Computers.requireConfined(owned, owned)))
+            .as("the world's computer record is confined as a make leaves it").isNull();
+        return id;
+    }
+
+    /** @return the settings of a confined computer of the given root disk */
+    private static Map<String, Object> confinedSettings(int diskGb) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "debian/13");
+        settings.put("privileged", false);
+        settings.put("nesting", false);
+        settings.put("isolated_ids", true);
+        settings.put("network_mode", "hidden");
+        settings.put(SystemContainerKind.ROOT_DISK_GB.getName(), diskGb);
+        settings.put(InstanceKindFields.PROCESS_LIMIT, 1024);
+        return settings;
+    }
+
+    /** @return a computer's sandbox row as a make books it, in the state given */
+    private static Row seedComputer(int appId, int incusId, Integer computerId, String state, int memoryMb, int diskGb) {
+        Row row = new Row();
+        row.set(SandboxModel.INSTANCE_ID, appId);
+        row.set(SandboxModel.SERVER_ID, incusId);
+        row.set(SandboxModel.TIER, "computer");
+        row.set(SandboxModel.RUNTIME, Computers.RUNTIME);
+        row.set(SandboxModel.IMAGE, "images:debian/13");
+        row.set(SandboxModel.MEMORY_MB, memoryMb);
+        row.set(SandboxModel.CPU_PERCENT, 100);
+        row.set(SandboxModel.PIDS, 1024);
+        row.set(SandboxModel.WORK_MB, 0);
+        row.set(SandboxModel.DISK_GB, diskGb);
+        row.set(SandboxModel.NETWORK, "internet");
+        row.set(SandboxModel.COMPUTER_ID, computerId);
+        row.set(SandboxModel.STATE, state);
+        row.set(SandboxModel.MEMORY_KILLS, 0);
+        row.set(SandboxModel.LAST_USED_AT, Now.instant());
+        return Models.get(SandboxModel.class).save(row);
+    }
+
+    /** @return a ready task's sandbox row, never run: what start, stop and a user are refused on */
+    private static Row seedTask(int appId) {
+        Row row = new Row();
+        row.set(SandboxModel.INSTANCE_ID, appId);
+        row.set(SandboxModel.SERVER_ID, HostModel.localHostId());
+        row.set(SandboxModel.TIER, "task");
+        row.set(SandboxModel.RUNTIME, "container");
+        row.set(SandboxModel.IMAGE, PINNED);
+        row.set(SandboxModel.MEMORY_MB, 48);
+        row.set(SandboxModel.CPU_PERCENT, 100);
+        row.set(SandboxModel.PIDS, 64);
+        row.set(SandboxModel.WORK_MB, 64);
+        row.set(SandboxModel.NETWORK, "none");
+        row.set(SandboxModel.STATE, SandboxModel.STATE_READY);
+        row.set(SandboxModel.MEMORY_KILLS, 0);
+        row.set(SandboxModel.LAST_USED_AT, Now.instant());
+        return Models.get(SandboxModel.class).save(row);
     }
 
     /** Sets the app's operator allowance, in the operator's own write. */

@@ -55,6 +55,8 @@ public class SandboxModel extends Model {
     public static final String STATE_READY = "ready";
     /** Being removed: its container or working folder is still to go; it takes no command. */
     public static final String STATE_REMOVING = "removing";
+    /** A computer that is not running: its disk stays, it holds no memory, and a command or file starts it first. */
+    public static final String STATE_STOPPED = "stopped";
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
 
@@ -107,6 +109,24 @@ public class SandboxModel extends Model {
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
+
+    /** Its tier, a member of SandboxTiers by its token; null is a task, as every row made before tiers is. */
+    public static final StringField TIER = SCHEMA.addField(StringField.builder().name("tier")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_tier")).build());
+
+    /** The system container a computer is (instances.id), owned by the sandbox's app; null for a task. */
+    public static final IntegerField COMPUTER_ID = SCHEMA.addField(IntegerField.builder().name("computer_id")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_computer"))
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(InstanceModel.MODEL_ID)))
+        .build());
+
+    /** The network it is on, a member of SandboxNetworks by its token; null is none, as a task's always is. */
+    public static final StringField NETWORK = SCHEMA.addField(StringField.builder().name("network")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_network")).build());
+
+    /** A computer's root disk; null for a task, which has no disk of its own. */
+    public static final IntegerField DISK_GB = SCHEMA.addField(IntegerField.builder().name("disk_gb")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_disk_gb")).suffix("GB").build());
 
     /** A sandbox's history is its making, filed on its app; its use and the ledger's stamp are no change of it. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()

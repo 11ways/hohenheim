@@ -27,6 +27,7 @@ import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution.WorkloadClaim;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
@@ -235,10 +236,15 @@ public final class InstanceMigrations {
     }
 
     /**
-     * @return why an app is bound to its machine by what it reaches over a network of that machine alone: an app link,
-     *         or a network of one's own, named; null when nothing binds it
+     * @return why an app is bound to its machine: it is a computer or owns one (Computers.moveRefusal), or it reaches
+     *         an app link or a network of one's own over a network of that machine alone, named; null when nothing
+     *         binds it
      */
     public static @Nullable Microcopy machineBoundRefusal(@NonNull Row app) {
+        Microcopy computers = Computers.moveRefusal(app);
+        if (computers != null) {
+            return computers;
+        }
         int appId = app.get(InstanceModel.ID);
         if (AppLinks.isLinked(appId)) {
             return HohenheimViolations.instanceRefusalText("migrate_app_linked", app, null);
@@ -381,8 +387,10 @@ public final class InstanceMigrations {
         if (GameDomains.isPaired(instanceId)) {
             throw HohenheimViolations.instanceRefusal("migrate_game_paired", resolved.row(), null);
         }
-        // An app link and a network of one's own ride a network of one machine: refused by name until both apps can
-        // move together.
+        // A computer and an app that owns one stay on their machine, decided under the app's lease so a make in
+        // flight ends first (Computers.refuseMove); an app link and a network of one's own ride a network of one
+        // machine: refused by name until both apps can move together.
+        Computers.refuseMove(instanceId);
         Microcopy machineBound = machineBoundRefusal(resolved.row());
         if (machineBound != null) {
             throw Violations.ofForm(machineBound);

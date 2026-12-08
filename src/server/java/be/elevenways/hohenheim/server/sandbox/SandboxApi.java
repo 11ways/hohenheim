@@ -41,11 +41,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 
 /**
- * The task sandbox routes of an app ({@code /api/v1/sandboxes}), called with the app's sandbox key: make, list, read,
- * run a command in, put a file into, get a file out of and destroy its own sandboxes.
+ * The sandbox routes of an app ({@code /api/v1/sandboxes}), called with the app's sandbox key: make, list, read, start,
+ * stop, run a command in, put a file into, get a file out of and destroy its own sandboxes of every tier.
  *
  * AIDEV-NOTE: each route admits an app's sandbox key alone (SandboxKeys.appOf) and answers every refusal itself, as
  * {@code {status, code, message}} with the refusal's own status: a new wire, so no pre-existing shape is kept. A
@@ -69,6 +70,9 @@ public final class SandboxApi {
     /** How many requests one app's key may have running at once. */
     public static final int IN_FLIGHT_PER_APP = 4;
 
+    /** The header a file download carries when its computer was stopped and started for it. */
+    public static final String STARTED_HEADER = "Hohenheim-Sandbox-Started";
+
     private static final LeaseKeys FLIGHT_LEASES = LeaseKeys.declare(HohenheimIds.id("sandbox_flight"),
         "hohenheim_sandbox_flight_");
 
@@ -81,7 +85,7 @@ public final class SandboxApi {
             List<Map<String, Object>> listed = new ArrayList<>();
             int charged = 0;
             for (Row sandbox : Sandboxes.of(appId)) {
-                listed.add(described(sandbox));
+                listed.add(described(Sandboxes.observed(sandbox)));
                 charged += Sandboxes.chargedMb(sandbox);
             }
             SandboxBudget budget = SandboxBudget.of(app);
@@ -95,64 +99,116 @@ public final class SandboxApi {
             answered.put("charged_mb", charged);
             answered.put("work_mb", limits.workMb());
             answered.put("images", budget.images());
+            answered.put("tiers", SandboxTiers.allowedBy(budget));
+            answered.put("networks", networksOf(budget));
+            answered.put("computers", budget.computers());
+            answered.put("computer_images", budget.computerImages());
+            answered.put("running_memory_mb", budget.runningMemoryMb());
+            answered.put("disk_gb", budget.diskGb());
+            // Folders come with the folders wave: none yet.
+            answered.put("folder_mb", 0);
             body.put("budget", answered);
             return HandlerSupport.json(body);
         }));
         HohenheimEndpoints.API_V1_SANDBOX_CREATE.setHandler(conduit -> admitted(conduit, app -> {
             Map<?, ?> sent = jsonOf(conduit);
-            Object memory = sent.get("memory_mb");
-            Integer memoryMb = null;
-            if (memory != null) {
-                SandboxLimits limits = SandboxLimits.fromSettings();
-                Long whole = Sandboxes.wholeIn(memory, SandboxLimits.MIN_MEMORY_MB, limits.memoryMb());
-                if (whole == null) {
-                    throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED,
-                        "sandbox_memory_range", Map.of("min", SandboxLimits.MIN_MEMORY_MB, "max", limits.memoryMb()));
-                }
-                memoryMb = whole.intValue();
+            SandboxTier tier = tierOf(sent.get("tier"));
+            SandboxBudget budget = SandboxBudget.of(app);
+            if (!tier.allowedBy(budget)) {
+                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_TIER_NOT_ALLOWED, "sandbox_tier_not_allowed",
+                    Map.of("tier", tier.token()));
             }
-            Row made = Sandboxes.create(app, sent.get("image") instanceof String image ? image : null, memoryMb);
+            SandboxNetwork network = SandboxNetworks.resolve(tier, sent.get("network"), budget);
+            Object folders = sent.get("folders");
+            if (folders != null && !(folders instanceof List<?> listed && listed.isEmpty())) {
+                throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_folders_not_yet", null);
+            }
+            Row made = tier.make(app, sent, network);
             conduit.setResponseStatus(201);
             return HandlerSupport.json(described(made));
         }));
         HohenheimEndpoints.API_V1_SANDBOX_READ.setHandler(conduit -> owned(conduit,
-            sandbox -> HandlerSupport.json(described(sandbox))));
+            sandbox -> HandlerSupport.json(described(Sandboxes.observed(sandbox)))));
         HohenheimEndpoints.API_V1_SANDBOX_DESTROY.setHandler(conduit -> owned(conduit, sandbox -> {
             boolean gone = Sandboxes.destroy(sandbox);
             return HandlerSupport.json(Map.of("id", sandbox.get(SandboxModel.ID),
                 "status", gone ? "destroyed" : SandboxModel.STATE_REMOVING));
         }));
+        HohenheimEndpoints.API_V1_SANDBOX_START.setHandler(conduit -> owned(conduit,
+            sandbox -> HandlerSupport.json(described(SandboxTiers.require(sandbox).start(sandbox)))));
+        HohenheimEndpoints.API_V1_SANDBOX_STOP.setHandler(conduit -> owned(conduit,
+            sandbox -> HandlerSupport.json(described(SandboxTiers.require(sandbox).stop(sandbox)))));
         HohenheimEndpoints.API_V1_SANDBOX_EXEC.setHandler(SandboxApi::exec);
         HohenheimEndpoints.API_V1_SANDBOX_PUT.setHandler(conduit -> owned(conduit, sandbox -> put(conduit, sandbox)));
         HohenheimEndpoints.API_V1_SANDBOX_GET.setHandler(conduit -> owned(conduit, sandbox -> get(conduit, sandbox)));
+    }
+
+    /**
+     * @return the tier a make names; absent, a task
+     * @throws DomainRefusal SANDBOX_INPUT_REFUSED for a tier that is no text or that no build knows
+     */
+    private static @NonNull SandboxTier tierOf(@Nullable Object asked) {
+        if (asked == null) {
+            return SandboxTiers.TASK;
+        }
+        SandboxTier tier = asked instanceof String token ? SandboxTiers.get(token) : null;
+        if (tier == null) {
+            throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, "sandbox_tier_unknown",
+                Map.of("tier", String.valueOf(asked)));
+        }
+        return tier;
+    }
+
+    /** @return the tokens of the networks the budget lets any tier it allows put a sandbox on */
+    private static @NonNull List<String> networksOf(@NonNull SandboxBudget budget) {
+        List<String> networks = new ArrayList<>();
+        for (String token : SandboxTiers.allowedBy(budget)) {
+            SandboxTier tier = Objects.requireNonNull(SandboxTiers.get(token), "an allowed tier is registered");
+            for (SandboxNetwork network : tier.networks()) {
+                if (tier.grants(budget, network) && !networks.contains(network.token())) {
+                    networks.add(network.token());
+                }
+            }
+        }
+        return networks;
+    }
+
+    /** @return whether a call lets a stopped sandbox be started for it: unless it says {@code false} */
+    private static boolean mayStart(@Nullable Object start) {
+        return !Boolean.FALSE.equals(start) && !"false".equals(start);
     }
 
     // -- the routes ------------------------------------------------------------
 
     /**
      * Runs one command: answered at its end as JSON, or with {@code "stream": true} as server-sent events while it
-     * runs ({@code stdout} and {@code stderr} pieces, then {@code exit}).
+     * runs ({@code stdout} and {@code stderr} pieces, then {@code exit}). A stopped computer is started first unless the
+     * call says {@code "start": false}, and the end says {@code started}.
      */
     private static @Nullable ActionResult<Object> exec(@NonNull Conduit conduit) {
         return owned(conduit, sandbox -> {
             Map<?, ?> sent = jsonOf(conduit);
-            Sandboxes.Command command = Sandboxes.command(sent.get("command"), sent.get("timeout_seconds"));
+            Sandboxes.Command command = Sandboxes.command(sent.get("command"), sent.get("timeout_seconds"),
+                sent.get("user"), sent.get("cwd"));
+            boolean mayStart = mayStart(sent.get("start"));
             long limit = SandboxLimits.fromSettings().outputBytes();
             if (!Boolean.TRUE.equals(sent.get("stream"))) {
                 CommandOutput output = new CommandOutput(limit, null);
                 Sandboxes.ExecOutcome outcome;
-                try (Sandboxes.Run run = Sandboxes.begin(sandbox, command)) {
+                boolean started;
+                try (SandboxRun run = SandboxTiers.require(sandbox).begin(sandbox, command, mayStart)) {
+                    started = run.started();
                     outcome = run.run(output);
                 }
                 finish(output);
-                Map<String, Object> body = ended(outcome, output);
+                Map<String, Object> body = ended(outcome, output, started);
                 body.put("stdout", output.stdout());
                 body.put("stderr", output.stderr());
                 return HandlerSupport.json(body);
             }
             // The use lease and the app's request slot are taken inside the stream, which runs once the handler
             // returned: a stream that never starts holds neither.
-            return streamed(conduit, sandbox, command, limit);
+            return streamed(conduit, sandbox, command, mayStart, limit);
         });
     }
 
@@ -170,7 +226,8 @@ public final class SandboxApi {
      */
     @SuppressWarnings("unchecked")
     private static @NonNull ActionResult<Object> streamed(@NonNull Conduit conduit, @NonNull Row sandbox,
-                                                          Sandboxes.@NonNull Command command, long limit) {
+                                                          Sandboxes.@NonNull Command command, boolean mayStart,
+                                                          long limit) {
         int appId = sandbox.get(SandboxModel.INSTANCE_ID);
         return (ActionResult<Object>) (ActionResult<?>) EventStreamResult.of(stream ->
             ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> {
@@ -186,10 +243,10 @@ public final class SandboxApi {
                             throw new IOException("the reader of the stream went away or stopped reading");
                         }
                     });
-                    try (Sandboxes.Run run = Sandboxes.begin(sandbox, command)) {
+                    try (SandboxRun run = SandboxTiers.require(sandbox).begin(sandbox, command, mayStart)) {
                         Sandboxes.ExecOutcome outcome = run.run(output);
                         finish(output);
-                        stream.send(StreamEvent.of("exit", Json.stringify(ended(outcome, output))));
+                        stream.send(StreamEvent.of("exit", Json.stringify(ended(outcome, output, run.started()))));
                     } catch (DomainRefusal refused) {
                         stream.send(StreamEvent.of("error", Json.stringify(Map.of("status", refused.reason().status(),
                             "code", refused.reason().code(), "message", refused.shown().asString(conduit)))));
@@ -199,8 +256,9 @@ public final class SandboxApi {
     }
 
     /**
-     * Puts the request's body into the working folder at {@code ?path=}, refused past the file limit: a declared length
-     * past it before a byte is read, an undeclared one as the read passes it.
+     * Puts the request's body into the sandbox at {@code ?path=}, refused past the file limit: a declared length past
+     * it before a byte is read, an undeclared one as the read passes it. A stopped computer is started first unless
+     * {@code ?start=false}, and the answer says {@code started}.
      */
     private static @NonNull ActionResult<Object> put(@NonNull Conduit conduit, @NonNull Row sandbox) {
         if (!(conduit instanceof HttpConduit http)) {
@@ -208,9 +266,10 @@ public final class SandboxApi {
                 "sandbox_command_shape", Map.of("max", Sandboxes.MAX_COMMAND_WORDS));
         }
         String path = conduit.getQueryParam("path");
-        Sandboxes.pathOf(path);
+        SandboxTier tier = SandboxTiers.require(sandbox);
+        tier.fileNameOf(path);
         long limit = SandboxLimits.fromSettings().fileBytes();
-        long bytes = Sandboxes.put(sandbox, path, () -> {
+        SandboxTier.Moved moved = tier.put(sandbox, path, () -> {
             try {
                 byte[] body = http.getBodyAsBytes(limit);
                 return body == null ? new byte[0] : body;
@@ -218,14 +277,23 @@ public final class SandboxApi {
                 throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FILE_TOO_LARGE,
                     "sandbox_file_too_large", Map.of("bytes", limit));
             }
-        });
-        return HandlerSupport.json(Map.of("id", sandbox.get(SandboxModel.ID), "path", path, "bytes", bytes));
+        }, mayStart(conduit.getQueryParam("start")));
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("id", sandbox.get(SandboxModel.ID));
+        answer.put("path", path);
+        answer.put("bytes", moved.bytes());
+        answer.put("started", moved.started());
+        return HandlerSupport.json(answer);
     }
 
-    /** Answers one file of the working folder at {@code ?path=} as a download, spooled to disk, never the heap. */
+    /**
+     * Answers one file of the sandbox at {@code ?path=} as a download, spooled to disk, never the heap; a computer
+     * started for it says so in the {@link #STARTED_HEADER} header.
+     */
     private static @NonNull ActionResult<Object> get(@NonNull Conduit conduit, @NonNull Row sandbox) {
         String path = conduit.getQueryParam("path");
-        String[] placed = Sandboxes.pathOf(path);
+        SandboxTier tier = SandboxTiers.require(sandbox);
+        String name = tier.fileNameOf(path);
         Path spool;
         try {
             spool = Files.createTempFile("hohenheim-sandbox-get", ".part");
@@ -233,7 +301,7 @@ public final class SandboxApi {
             throw serverFailed(noSpool);
         }
         try {
-            long size = Sandboxes.get(sandbox, path, spool);
+            SandboxTier.Moved moved = tier.get(sandbox, path, spool, mayStart(conduit.getQueryParam("start")));
             InputStream body = new FilterInputStream(Files.newInputStream(spool)) {
                 @Override
                 public void close() throws IOException {
@@ -244,7 +312,10 @@ public final class SandboxApi {
                     }
                 }
             };
-            return HandlerSupport.downloadStream("application/octet-stream", placed[1], body, size);
+            if (moved.started()) {
+                conduit.setResponseHeader(STARTED_HEADER, "true");
+            }
+            return HandlerSupport.downloadStream("application/octet-stream", name, body, moved.bytes());
         } catch (IOException unreadable) {
             FileTrees.deleteQuietly(spool);
             throw serverFailed(unreadable);
@@ -335,26 +406,33 @@ public final class SandboxApi {
         return HandlerSupport.json(body);
     }
 
-    /** @return a sandbox as the app reads it */
+    /** @return a sandbox as the app reads it: a task's members as before, then its tier's */
     private static @NonNull Map<String, Object> described(@NonNull Row sandbox) {
+        SandboxTier tier = SandboxTiers.require(sandbox);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", sandbox.get(SandboxModel.ID));
         body.put("image", sandbox.get(SandboxModel.IMAGE));
         body.put("state", sandbox.get(SandboxModel.STATE));
         body.put("memory_mb", sandbox.get(SandboxModel.MEMORY_MB));
-        body.put("charged_mb", Sandboxes.chargedMb(sandbox));
+        body.put("charged_mb", tier.chargedMb(sandbox));
         body.put("cpu_percent", sandbox.get(SandboxModel.CPU_PERCENT));
         body.put("pids", sandbox.get(SandboxModel.PIDS));
         body.put("work_mb", sandbox.get(SandboxModel.WORK_MB));
-        body.put("work_path", Sandboxes.WORK_PATH);
+        body.put("work_path", tier.workPath());
         Instant used = sandbox.get(SandboxModel.LAST_USED_AT);
         body.put("last_used_at", used == null ? null : used.toString());
+        body.put("tier", tier.token());
+        SandboxNetwork network = SandboxNetworks.of(sandbox.get(SandboxModel.NETWORK));
+        body.put("network", network == null ? sandbox.get(SandboxModel.NETWORK) : network.token());
+        tier.describe(sandbox, body);
+        // Folders come with the folders wave: none yet.
+        body.put("folders", List.of());
         return body;
     }
 
-    /** @return the end of a command as the app reads it */
+    /** @return the end of a command as the app reads it, and whether its sandbox was started for it */
     private static @NonNull Map<String, Object> ended(Sandboxes.@NonNull ExecOutcome outcome,
-                                                      @NonNull CommandOutput output) {
+                                                      @NonNull CommandOutput output, boolean started) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("exit_code", outcome.exitCode());
         body.put("timed_out", outcome.timedOut());
@@ -363,6 +441,7 @@ public final class SandboxApi {
         body.put("truncated", output.truncated());
         body.put("stdout_bytes", output.stdoutBytes());
         body.put("stderr_bytes", output.stderrBytes());
+        body.put("started", started);
         return body;
     }
 

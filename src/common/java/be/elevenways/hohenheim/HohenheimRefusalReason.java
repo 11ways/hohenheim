@@ -194,7 +194,31 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
      * request waited for the app's lease.
      */
     SANDBOX_KEY_REFUSED("sandbox_key_refused", 401, DomainRefusal.Recovery.NEVER,
-        "Only an app's sandbox key reaches its sandboxes.");
+        "Only an app's sandbox key reaches its sandboxes."),
+
+    /** The app's allowance holds no sandbox of the tier asked; a vm is allowed to none yet. */
+    SANDBOX_TIER_NOT_ALLOWED("sandbox_tier_not_allowed", 403, DomainRefusal.Recovery.NEVER,
+        "This app may not hold a sandbox of this tier"),
+
+    /** The app's allowance holds no network of the one asked, or the tier cannot be put on it. */
+    SANDBOX_NETWORK_NOT_ALLOWED("sandbox_network_not_allowed", 403, DomainRefusal.Recovery.NEVER,
+        "This app may not put a sandbox on this network"),
+
+    /** The app's computers would hold more disk than its allowance, in all or in one. */
+    SANDBOX_DISK_BUDGET_REACHED("sandbox_disk_budget_reached", 409, DomainRefusal.Recovery.NEVER,
+        "This app's computers have no more disk to give"),
+
+    /** The app's machine runs no Incus, so it can hold no computer. */
+    SANDBOX_NO_INCUS_HERE("sandbox_no_incus_here", 422, DomainRefusal.Recovery.NEVER,
+        "This app's server runs no Incus, so it holds no computer"),
+
+    /** A task sandbox keeps nothing between commands, so it is never started or stopped. */
+    SANDBOX_TIER_KEEPS_NOTHING("sandbox_tier_keeps_nothing", 422, DomainRefusal.Recovery.NEVER,
+        "A task sandbox is never started or stopped"),
+
+    /** The computer is stopped and the call asked not to start it. */
+    SANDBOX_STOPPED("sandbox_stopped", 409, DomainRefusal.Recovery.NEVER,
+        "The computer is stopped");
 
     static {
         DomainRefusals.declare(values());

@@ -1122,10 +1122,15 @@ everything the new system cannot express is fail-closed and named in a manifest.
 Procedure, mapping table and manifest shape: `docs/legacy-import.md`. Tests:
 `node --test "tools/*.test.js"`.
 
-## Task sandboxes
+## Sandboxes: tasks and computers
 
-An app runs short commands in throwaway containers of its own: a sandbox. It
-calls these routes with its sandbox key, never an account's key.
+An app runs commands in sandboxes of its own, of two tiers. A **task** is a
+throwaway container that keeps nothing once it is destroyed; a **computer** is
+a whole Linux system of its own that keeps its disk until the app or an
+operator removes it. It calls these routes with its sandbox key, never an
+account's key. `tier` (absent: `task`) picks one on a make; `vm` is declared
+and allowed to no app yet (403 `sandbox_tier_not_allowed`), and any other
+tier is refused (422 `sandbox_input_refused`).
 
 **Off until two people say yes.** An app gets sandboxes only when its settings
 ask for some (`sandboxes`, `sandbox_memory_mb`, `sandbox_images`) AND an
@@ -1135,6 +1140,26 @@ least one image (setting `hohenheim.sandboxes.allowed_images`, one per line,
 each pinned by `@sha256:` digest; a line without a digest is never run). The
 budget is the smaller of each pair; `sandbox_images` narrows the installation
 list by `name:tag` (empty takes the whole list).
+
+**Computers, the operator's alone.** An app gets computers only when an
+operator allows them on the app, all 0 or empty by default and written exactly
+like `sandboxes_allowed` (a tenant can neither set nor change them):
+`computers_allowed` (how many may exist, running or stopped),
+`computer_memory_allowed_mb` (the memory its running computers may hold
+together; a stopped one holds none), `computer_disk_allowed_gb` (root disk in
+all), `computer_disk_largest_gb` (the largest one; 0 leaves the total the only
+bound), `computer_images_allowed` (narrows the installation's list, one per
+line; empty takes it whole) and `sandbox_networks_allowed` (one per line:
+`internet`; empty allows none). The installation lists its computer images in
+the admin setting `hohenheim.sandboxes.computer_images` (Incus names of the
+`images:` remote, such as `images:debian/13`, one per line; a line naming
+another remote, holding a space of any kind or anything but printable ASCII,
+or longer than 255 characters is refused at save, and a task image line of
+that kind is skipped, since a computer is
+fetched from that remote alone); an app asks by the whole line or without its
+remote, `debian/13`, and reads the images it may ask in its budget
+(`computer_images`). The tiers an app may hold are read from these allowances,
+never set apart. The key exists while the app may hold either tier.
 
 **Who writes what.** The two allowance fields are the operator's alone (a
 holder of the operator panel): an app's CONFIG holder, signed in or through an
@@ -1217,8 +1242,7 @@ an operator cannot allow that app sandboxes until it is renamed (422
 names starting `HOHENHEIM_` are ordinary names. An app that has no key due and
 still holds a value Hohenheim wrote has it removed by the next reconcile, which
 its activity records.
-
-**What a sandbox is.** A container of an allowed image on the app's own server:
+**What a task is.** A container of an allowed image on the app's own server:
 no network, read-only root, its own `/work` (a size-limited folder in memory,
 kept between commands, mounted `nosuid,nodev` but not `noexec`, because
 running what the app put there is what a sandbox is for) and `/tmp`, every
@@ -1226,61 +1250,158 @@ process as uid 1000, no capabilities, no new privileges, the installation's CPU
 and process limits, and a memory cap of its memory plus its `/work` size (the
 kernel charges `/work`'s pages to it; swap off), so a full `/work` still leaves
 the memory asked.
-None of the app's volumes, database, environment or secrets reach it. A sandbox
+None of the app's volumes, database, environment or secrets reach it. A task
 unused for `hohenheim.sandboxes.idle_minutes` is destroyed; so are all of an
-app's sandboxes before it is deleted or moved, and before its server is
-removed. A sandbox whose server will not remove it stays, as `removing`,
+app's tasks before it is deleted or moved, and before its server is
+removed. A task whose server will not remove it stays, as `removing`,
 refused to every use and still counted, until a sweep removes it; the delete,
 move or server removal is refused meanwhile (`sandboxes_not_removed`).
 
+**What a computer is.** An Incus system container of its own on the Incus of
+the app's own machine (none there: 422 `sandbox_no_incus_here`), written,
+started, stopped and removed by Hohenheim itself through the instance service
+an operator's guest goes through, and marked as the app's (its record's
+"Computer of app", which Hohenheim alone writes: any other write of it, an
+operator's included, is refused with 422 `computer_owner_kept`, and a tenant's
+create naming it with 422 `tenant_field_frozen`). The record and the
+computer's row are written in one transaction; a record no row names (a make
+cut short) is removed by the sweep once it is ten minutes old, and is counted
+against the app's computers and disk until then. Its confinement is
+Hohenheim's, never the app's: unprivileged, no nesting, a range of user
+numbers of its own (root in one computer is nobody in another), the
+installation's process limit (`hohenheim.sandboxes.computer_process_limit`,
+1024 by default; a command may hold three quarters of it, so a fork bomb stays
+inside and the next command still runs), the memory asked as its limit, the
+installation's sandbox CPU share, the root disk asked as its size and a
+network behind the isolation rules. A save of its record that loosens any of
+that is refused, an operator's included (422 `computer_confinement_kept`). A
+host whose range of user numbers is spent refuses the make (503
+`sandbox_unavailable`) in words naming the command that makes room (`usermod
+--add-subuids ... --add-subgids ... root`, then a restart of Incus).
+
+Its network is `internet`: the internet through its server, its name lookups
+through the Incus bridge; the server on its private addresses (every port, the
+panel's and the sandbox door's included), its local network, every private
+range and other apps' networks are rejected by the guest's isolation rules,
+written on its card before it first runs. Those rules name the private,
+link-local and unique-local ranges only, so a server with a public address is
+reached on that address on every port it listens on (ssh, the Incus API, the
+panel; observed on Daystrom with a stand-in address on 2026-12-08), as every
+Incus guest's is today. `internet` is the default only when the app's
+allowed networks hold it: with none allowed, a make without `network` is
+refused (403 `sandbox_network_not_allowed`), and so is any other network.
+`none` is refused the same way for a computer: a system container's egress is
+set per server, open for every guest of that server, so no computer can be cut
+off from the internet alone until that is built.
+
+A computer whose guest runs unused for the idle time is STOPPED, never
+destroyed; its disk stays. Its state is its guest's, asked of its server at
+each read, start, stop, command and file while nothing else uses it, so an
+operator's start or stop through its record is what the app reads and acts on;
+a start that failed is settled the same way, a server that does not answer
+keeps the state last read, and a running guest holds its memory of the app's
+`running_memory_mb`, also when an operator started it. The
+app's allowance going to zero or its trash stops its computers and refuses its
+key; it never removes one. Deleting the app names its computers in the
+confirmation and removes them, their disks for good, as does its purge (a
+command running in one ends, as a task's does when the task is destroyed).
+A computer never moves: moving the app between servers or hosts is refused
+while it owns computers, naming them (422 `app_move_has_computers`), and
+moving a computer itself, by an operator too, is refused naming it and its app
+(422 `computer_stays_with_app`). Nor does it leave its app as a new record: a
+copy, a restore of its backup as a new guest and a template taken from it are
+refused naming it and its app (422 `computer_not_copied`); a restore in place
+and a snapshot restore keep it the same computer. An operator removes one with
+`destroy_sandbox` or by deleting its system container; the admin setting
+`hohenheim.sandboxes.computer_max_age_days` (0, never, by default) removes
+computers past that age that are not in use, only while their app is live and
+allowed computers: a trashed app's or one whose key was withdrawn keeps them.
+Its backups go where its app's go, read at each backup (its own choice first,
+then the app's, then the installation's default). No tenant, the owner app's
+own people included, reads or changes a computer's record: it has no project
+and no grant; the app reaches it through these routes alone.
+
+**What each tier takes.** A field a tier does not take is refused, never
+ignored:
+
+| Field | task | computer |
+| --- | --- | --- |
+| `image` (make) | a pinned image of the list (422 `sandbox_image_not_allowed` otherwise) | an image of `computer_images` (422 `sandbox_image_not_allowed` otherwise) |
+| `memory_mb` (make) | optional, within `memory_mb` (409 `sandbox_budget_reached`) | required, 128 to 262144 (422 `sandbox_input_refused`), within `running_memory_mb` (503 `sandbox_unavailable`) |
+| `disk_gb` (make) | refused (422 `sandbox_input_refused`) | required, within `disk_gb` and the largest (409 `sandbox_disk_budget_reached`) |
+| `network` (make) | `none` only (403 `sandbox_network_not_allowed` for any other) | `internet` when allowed (403 `sandbox_network_not_allowed` for `none` or any other) |
+| `folders` (make) | empty only (422 `sandbox_input_refused`) | empty only (422 `sandbox_input_refused`) |
+| `user`, `cwd` (exec) | refused (422 `sandbox_input_refused`) | a user number; an absolute path |
+| `start` (exec, files) | ignored: a task never stops | `false` answers 409 `sandbox_stopped` for a stopped one |
+| start, stop routes | 422 `sandbox_tier_keeps_nothing` | the computer, started or stopped |
+
 | Route | Body / query | Answer |
 | --- | --- | --- |
-| `GET /api/v1/sandboxes` | | `{sandboxes: [...], budget: {sandboxes, memory_mb, charged_mb, work_mb, images}}` |
-| `POST /api/v1/sandboxes` | `{"image": "python:3.13-alpine", "memory_mb": 128}` (memory optional) | 201, the sandbox |
+| `GET /api/v1/sandboxes` | | `{sandboxes: [...], budget: {sandboxes, memory_mb, charged_mb, work_mb, images, tiers, networks, computers, computer_images, running_memory_mb, disk_gb, folder_mb}}` |
+| `POST /api/v1/sandboxes` | a task: `{"image": "python:3.13-alpine", "memory_mb": 128}` (memory optional); a computer: `{"tier": "computer", "image": "debian/13", "memory_mb": 512, "disk_gb": 2, "network": "internet"}` (network optional) | 201, the sandbox |
 | `GET /api/v1/sandboxes/{id}` | | the sandbox |
+| `POST /api/v1/sandboxes/{id}/start` | | the sandbox, started (a task: 422 `sandbox_tier_keeps_nothing`) |
+| `POST /api/v1/sandboxes/{id}/stop` | | the sandbox, stopped (a task: 422 `sandbox_tier_keeps_nothing`) |
 | `DELETE /api/v1/sandboxes/{id}` | | `{id, status: "destroyed"}`, or `"removing"` when its server kept it |
-| `POST /api/v1/sandboxes/{id}/exec` | `{"command": ["python3", "run.py"], "timeout_seconds": 30, "stream": false}` | `{exit_code, timed_out, memory_killed, destroyed, truncated, stdout_bytes, stderr_bytes, stdout, stderr}` |
-| `POST /api/v1/sandboxes/{id}/files?path=data/in.csv` | the file's bytes | `{id, path, bytes}` |
-| `GET /api/v1/sandboxes/{id}/files?path=out.json` | | the file's bytes |
+| `POST /api/v1/sandboxes/{id}/exec` | `{"command": ["python3", "run.py"], "timeout_seconds": 30, "stream": false}`; a computer also `"user": 1000`, `"cwd": "/srv"`, `"start": false` | `{exit_code, timed_out, memory_killed, destroyed, truncated, stdout_bytes, stderr_bytes, started, stdout, stderr}` |
+| `POST /api/v1/sandboxes/{id}/files?path=data/in.csv` | the file's bytes; `&start=false` | `{id, path, bytes, started}` |
+| `GET /api/v1/sandboxes/{id}/files?path=out.json` | `&start=false` | the file's bytes; header `Hohenheim-Sandbox-Started: true` when it was started for it |
 
 A sandbox reads as `{id, image, state, memory_mb, charged_mb, cpu_percent, pids,
-work_mb, work_path, last_used_at}`. `command` is a list of words, never a shell line
+work_mb, work_path, last_used_at, tier, network, disk_gb, folders}`: `state` is
+`starting`, `ready`, `stopped` (a computer) or `removing`; a task's `network` is
+`none` and its `disk_gb` null; a computer's `charged_mb` and `work_mb` are 0 (it
+holds its memory of `running_memory_mb` while it runs), its `pids` its process
+limit and its `work_path` `/root`. `folders` is empty, and a make sending a
+non-empty `folders` is refused (422 `sandbox_input_refused`) until folders come.
+`command` is a list of words, never a shell line
 (`["sh", "-c", "..."]` when the app wants a shell). `exit_code` is -1 when the
 time ran out (`timed_out: true`; every process of the command was killed, the
 sandbox and `/work` stay). `memory_killed` says the memory limit killed a
-process. Every process a command started ends with it, background ones
-included; a command that filled the process limit (a fork bomb) leaves the
+process (a task only; a computer's is always false). Every process a command started ends with it, background ones
+included; a command that filled a task's process limit (a fork bomb) leaves the
 kill no room to start, so it is tried three times a quarter second apart, and
-when it never starts the sandbox is destroyed and `destroyed` is true. Output
+when it never starts the task is destroyed and `destroyed` is true. Output
 past `hohenheim.sandboxes.output_kb` is dropped and counted
 (`truncated`). With `"stream": true` the answer is `text/event-stream`; a
 reader that takes no write for 20 seconds is cut and the command's processes
 end with it:
 `stdout` and `stderr` events (`{"text": "..."}`) as the command writes, then one
 `exit` event with the fields above, or one `error` event `{status, code,
-message}`.
+message}`. A computer's command runs as root in root's home unless `user` (a
+user number inside it) and `cwd` (an absolute path) say otherwise; a task takes
+neither (422 `sandbox_input_refused`). A stopped computer is started for a
+command or a file first (`started: true`), within the running-memory
+allowance, unless the call says `"start": false` (or `?start=false`), which
+answers 409 `sandbox_stopped`.
 
-Paths are relative to `/work`, without `..`, `.` or empty parts; a file's folder
+A task's paths are relative to `/work`, without `..`, `.` or empty parts; a file's folder
 must exist. Only a regular file is read or written: a link, a folder or any
 other kind of file at the path is refused (422 `sandbox_path_refused`), never
-followed or replaced. Files past `hohenheim.sandboxes.file_kb` are refused
+followed or replaced. A computer's paths are absolute or relative to `/root`.
+Files past `hohenheim.sandboxes.file_kb` are refused
 either way. One command or file at a time per sandbox, and at most 4 requests
 of one app at once (429 `sandbox_in_flight`). Images that declare a `VOLUME`
 are refused (422 `sandbox_image_not_allowed`).
-
 Refusals answer `{status, code, message}` with that status: 403
-`sandboxes_not_allowed`, 409 `sandbox_budget_reached`, 422
-`sandbox_image_not_allowed`, 409 `sandbox_busy`, 422 `sandbox_input_refused`,
+`sandboxes_not_allowed`, 403 `sandbox_tier_not_allowed`, 403
+`sandbox_network_not_allowed`, 409 `sandbox_budget_reached` (also a computer
+past `computers_allowed`), 409 `sandbox_disk_budget_reached`, 422
+`sandbox_image_not_allowed`, 422 `sandbox_no_incus_here`, 422
+`sandbox_tier_keeps_nothing`, 409 `sandbox_stopped`, 409 `sandbox_busy` (also
+a computer still starting), 422 `sandbox_input_refused`,
 422 `sandbox_path_refused`, 404 `sandbox_file_missing`, 413
 `sandbox_file_too_large`, 410 `sandbox_gone` (its container stopped; it was
 destroyed), 503 `sandbox_unavailable` (also when the app's server has no room
 for the sandbox's memory right now: "There is no room for a sandbox of N MB
-right now"), 429 `sandbox_in_flight`, 404
+right now", and when a computer's start would pass the app's running memory),
+429 `sandbox_in_flight`, 404
 `sandbox_not_found` (also for another app's sandbox). The message is in the
 key's locale and never carries what the server or its daemon said, nor the
 server's name or figures; that goes to Hohenheim's log, which never holds the
 app's command words or paths.
 
 Operators read sandboxes with the assistant's record tools (`list
-kind=sandbox`, `get SB12`) and destroy one with `destroy_sandbox`; there is no
-panel page.
+kind=sandbox`, `get SB12`) and destroy one with `destroy_sandbox` (a computer
+is removed, its disk with it); a computer's system container is an Incus guest
+among the others, read and worked through its record. There is no panel page.

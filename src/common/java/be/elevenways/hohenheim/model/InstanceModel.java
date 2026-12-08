@@ -888,6 +888,14 @@ public class InstanceModel extends Model {
         .filterable(false).build());
 
     /**
+     * The app this record is a computer of (a sandbox of the computer tier its key made); null for every record an
+     * operator or tenant made. Cleared when the app's row is removed for good, by which time its computers are gone.
+     */
+    public static final IntegerField OWNER_APP_ID = SCHEMA.addField(IntegerField.builder().name("owner_app_id")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("owner_app"))
+        .filterable(false).build());
+
+    /**
      * The columns only an operation holding the record's claim writes, through InstanceOperationGuard's fenced
      * statements: a configuration save of an existing record never carries them.
      *

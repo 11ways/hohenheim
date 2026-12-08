@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.files.SiteFiles;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
@@ -155,8 +156,9 @@ final class StorageUsage {
         }
         Map<Integer, Long> databases = new HashMap<>();
         databaseSets.forEach((target, held) -> databases.put(target, (long) held.size()));
-        Map<Integer, Long> apps = Models.get(InstanceModel.class).find()
-            .countBy(InstanceModel.BACKUP_TARGET_ID, names.keySet());
+        // The one resolver a backup reads (InstanceBackups.choosing): a computer that chose none counts at its app's.
+        Map<Integer, Long> apps = new HashMap<>();
+        InstanceBackups.choosing(names.keySet()).forEach((target, held) -> apps.put(target, (long) held.size()));
         String archive = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
         String dumps = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.BACKUP_TARGET);
         names.forEach((id, name) -> counts.put(id, new Counts(name.equals(archive), name.equals(dumps),
@@ -252,7 +254,7 @@ final class StorageUsage {
                         CmsRoutes.detail(panelSlug, HohenheimSlugs.DATABASES, databaseId).toUrl()));
                 }
             }
-            for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.BACKUP_TARGET_ID.eq(id)).all()) {
+            for (Row app : InstanceBackups.choosing(List.of(id)).getOrDefault(id, List.of())) {
                 facts.add(WidgetFact.link(String.valueOf((Object) app.get(InstanceModel.NAME)),
                     access.text(HohenheimMicrocopy.BACKUP_TARGET.of("keeps_app_backups")),
                     InstanceParts.recordRoute(panelSlug, app, null).toUrl()));

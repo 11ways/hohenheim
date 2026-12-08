@@ -19,6 +19,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.PathField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -32,6 +33,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.validation.validator.Range;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -245,6 +247,42 @@ public final class ApplicationKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_memory_allowed_mb"))
             .help(HohenheimMicrocopy.HELP.of("sandbox_memory_allowed_mb")).build());
 
+    /** The most computers an operator allows the app to hold, running or stopped; empty or 0 allows none. */
+    public static final IntegerField COMPUTERS_ALLOWED = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("computers_allowed").validator(Range.of(0, 50))
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computers_allowed"))
+            .help(HohenheimMicrocopy.HELP.of("computers_allowed")).build());
+
+    /** The memory an operator allows the app's running computers together; a stopped computer holds none. */
+    public static final IntegerField COMPUTER_MEMORY_ALLOWED_MB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("computer_memory_allowed_mb").validator(Range.of(0, 262144)).suffix("MB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_memory_allowed_mb"))
+            .help(HohenheimMicrocopy.HELP.of("computer_memory_allowed_mb")).build());
+
+    /** The root disk an operator allows all the app's computers together. */
+    public static final IntegerField COMPUTER_DISK_ALLOWED_GB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("computer_disk_allowed_gb").validator(Range.of(0, 100000)).suffix("GB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_disk_allowed_gb"))
+            .help(HohenheimMicrocopy.HELP.of("computer_disk_allowed_gb")).build());
+
+    /** The largest root disk one computer of the app may have; empty or 0 leaves the total as the only bound. */
+    public static final IntegerField COMPUTER_DISK_LARGEST_GB = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name("computer_disk_largest_gb").validator(Range.of(0, 100000)).suffix("GB")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_disk_largest_gb"))
+            .help(HohenheimMicrocopy.HELP.of("computer_disk_largest_gb")).build());
+
+    /** The images of the installation's computer list the app's computers may run, one per line; empty: all. */
+    public static final StringField COMPUTER_IMAGES_ALLOWED = SETTINGS_SCHEMA.addField(
+        StringField.builder().name("computer_images_allowed")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("computer_images_allowed"))
+            .help(HohenheimMicrocopy.HELP.of("computer_images_allowed")).build());
+
+    /** The networks an operator allows the app's sandboxes on, one per line (internet); empty allows none. */
+    public static final StringField SANDBOX_NETWORKS_ALLOWED = SETTINGS_SCHEMA.addField(
+        StringField.builder().name("sandbox_networks_allowed")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("sandbox_networks_allowed"))
+            .help(HohenheimMicrocopy.HELP.of("sandbox_networks_allowed")).build());
+
     /**
      * The settings an operator alone writes: the app's sandbox allowance.
      *
@@ -254,24 +292,32 @@ public final class ApplicationKind implements InstanceKindHandler {
      * them, as it is the same app. "Operator" is a holder of the operator panel (HohenheimAccess.isAdmin); the
      * installation's sandbox limits and image list are settings of the admin access (HohenheimSettings.Sandboxes).
      */
-    public static final List<IntegerField> OPERATOR_SETTINGS = List.of(SANDBOXES_ALLOWED, SANDBOX_MEMORY_ALLOWED_MB);
+    public static final List<Field<?, ?>> OPERATOR_SETTINGS = List.of(SANDBOXES_ALLOWED, SANDBOX_MEMORY_ALLOWED_MB,
+        COMPUTERS_ALLOWED, COMPUTER_MEMORY_ALLOWED_MB, COMPUTER_DISK_ALLOWED_GB, COMPUTER_DISK_LARGEST_GB,
+        COMPUTER_IMAGES_ALLOWED, SANDBOX_NETWORKS_ALLOWED);
 
     /** @return whether the settings grant anything only an operator may grant: an operator setting not empty or 0 */
     public static boolean grantsOperatorSettings(@NonNull Map<String, ?> settings) {
-        for (IntegerField field : OPERATOR_SETTINGS) {
+        return !grantedOperatorSettings(settings).isEmpty();
+    }
+
+    /** @return the operator settings the settings grant (not empty or 0), in declaration order */
+    public static @NonNull List<Field<?, ?>> grantedOperatorSettings(@NonNull Map<String, ?> settings) {
+        List<Field<?, ?>> granted = new ArrayList<>();
+        for (Field<?, ?> field : OPERATOR_SETTINGS) {
             Object value = settings.get(field.getName());
             String text = value == null ? "" : String.valueOf(value).trim();
             if (!text.isEmpty() && !"0".equals(text)) {
-                return true;
+                granted.add(field);
             }
         }
-        return false;
+        return granted;
     }
 
     /** @return the settings without the operator's own, a copy when it held any */
     public static @NonNull Map<String, Object> withoutOperatorSettings(@NonNull Map<String, Object> settings) {
         Map<String, Object> kept = new LinkedHashMap<>(settings);
-        for (IntegerField field : OPERATOR_SETTINGS) {
+        for (Field<?, ?> field : OPERATOR_SETTINGS) {
             kept.remove(field.getName());
         }
         return kept.size() == settings.size() ? settings : kept;
@@ -309,7 +355,9 @@ public final class ApplicationKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.SANDBOXES, List.of(
             SANDBOXES.getName(), SANDBOX_MEMORY_MB.getName(), SANDBOX_IMAGES.getName(), SANDBOXES_ALLOWED.getName(),
-            SANDBOX_MEMORY_ALLOWED_MB.getName())));
+            SANDBOX_MEMORY_ALLOWED_MB.getName(), COMPUTERS_ALLOWED.getName(), COMPUTER_MEMORY_ALLOWED_MB.getName(),
+            COMPUTER_DISK_ALLOWED_GB.getName(), COMPUTER_DISK_LARGEST_GB.getName(), COMPUTER_IMAGES_ALLOWED.getName(),
+            SANDBOX_NETWORKS_ALLOWED.getName())));
     }
 
     /** @return the pre-deploy command's time limit in seconds: the stored value clamped to its bounds, else 300 */

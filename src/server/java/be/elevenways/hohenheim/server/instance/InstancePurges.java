@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.WebhookDeliveryModel;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.Operation;
@@ -219,7 +220,11 @@ public final class InstancePurges {
 
     private static void purgeRow(@NonNull Row app, @NonNull OperationCall<Row, Void> call) {
         int id = app.get(InstanceModel.ID);
-        // Its trash withdrew its sandboxes; one its server kept then still names it (RESTRICT) and goes first.
+        // Its computers, stopped since its trash, go for good now, their disks too; one its server keeps still names
+        // it. Its trash withdrew its sandboxes; one its server kept then still names it (RESTRICT) and goes first.
+        if (!Computers.removeAllOf(id)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computers_not_removed"));
+        }
         if (!SandboxKeys.withdrawFrom(id)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));
         }

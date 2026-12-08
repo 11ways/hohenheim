@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationDeploys;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -1116,8 +1117,13 @@ public final class InstanceService {
             if (followed != null) {
                 throw Violations.ofForm(followed);
             }
-            // Its task sandboxes are no data: they and the key that reaches them go before anything else of the app,
-            // and a sandbox its server cannot remove now refuses the delete, as its row names the app (RESTRICT).
+            // Its computers go with it, their disks too, as its confirmation named them; one its server keeps
+            // refuses the delete, as its row names the app (RESTRICT). Then its task sandboxes, which are no data:
+            // they and the key that reaches them go before anything else of the app, and a sandbox its server cannot
+            // remove now refuses the delete too.
+            if (!Computers.removeAllOf(instanceId)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("computers_not_removed"));
+            }
             if (!SandboxKeys.withdrawFrom(instanceId)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("sandboxes_not_removed"));
             }

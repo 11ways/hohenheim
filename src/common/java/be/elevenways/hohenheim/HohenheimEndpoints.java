@@ -1807,6 +1807,10 @@ public class HohenheimEndpoints {
         true, "files");
     public static final Endpoint<Object> API_V1_SANDBOX_GET = sandboxRoute("api_v1_sandbox_get", HttpMethod.GET,
         true, "files");
+    public static final Endpoint<Object> API_V1_SANDBOX_START = sandboxRoute("api_v1_sandbox_start",
+        HttpMethod.POST, true, "start");
+    public static final Endpoint<Object> API_V1_SANDBOX_STOP = sandboxRoute("api_v1_sandbox_stop", HttpMethod.POST,
+        true, "stop");
 
     /**
      * THE declaration of a sandbox route: {@code /api/v1/sandboxes}, then the sandbox's id and a verb.

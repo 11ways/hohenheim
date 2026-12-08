@@ -45,6 +45,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -426,18 +427,24 @@ public final class InstanceParts {
             });
     }
 
-    /** The delete dialog both twins show, naming the sites one record's destroy disables. */
+    /** The delete dialog both twins show, naming the sites one record's destroy disables and the computers it removes. */
     private static @NonNull DeleteConfirmation<Row> deleteConfirmation() {
-        return DeleteConfirmation.<Row>of(deleteBody(null, List.of()))
+        return DeleteConfirmation.<Row>of(deleteBody(null, Doomed.NONE))
             .forRow(STRANDED, (instance, stranded, request) -> deleteBody(instance,
-                stranded.getOrDefault((Integer) instance.get(InstanceModel.ID), List.of())));
+                stranded.getOrDefault((Integer) instance.get(InstanceModel.ID), Doomed.NONE)));
+    }
+
+    /** What one app's delete takes with it beyond itself: the live sites it disables and the computers it removes. */
+    private record Doomed(@NonNull List<String> sites, @NonNull List<String> computers) {
+        static final Doomed NONE = new Doomed(List.of(), List.of());
     }
 
     /**
-     * The live sites each of a page's apps is the upstream of, by app id, read once for the page: a row's delete
-     * dialog names them (found by AppTrashJourneyTest step 5: one read of the sites per listed app, in either lane).
+     * The live sites each of a page's apps is the upstream of, and the computers each owns, by app id, each read once
+     * for the page: a row's delete dialog names them (found by AppTrashJourneyTest step 5: one read of the sites per
+     * listed app, in either lane).
      */
-    private static final PageRowsFact<Row, Map<Integer, List<String>>> STRANDED = PageRowsFact.of((rows, access) -> {
+    private static final PageRowsFact<Row, Map<Integer, Doomed>> STRANDED = PageRowsFact.of((rows, access) -> {
         List<Integer> ids = new ArrayList<>();
         for (Row row : rows) {
             // A linked server's app is named from what that server keeps of it, never from this server's sites.
@@ -445,7 +452,17 @@ public final class InstanceParts {
                 ids.add(id);
             }
         }
-        return InstanceExposure.liveSiteNamesExposing(ids);
+        Map<Integer, List<String>> sites = InstanceExposure.liveSiteNamesExposing(ids);
+        Map<Integer, List<String>> computers = Computers.namesOwnedBy(ids);
+        Map<Integer, Doomed> doomed = new LinkedHashMap<>();
+        for (int id : ids) {
+            List<String> exposing = sites.getOrDefault(id, List.of());
+            List<String> owned = computers.getOrDefault(id, List.of());
+            if (!exposing.isEmpty() || !owned.isEmpty()) {
+                doomed.put(id, new Doomed(exposing, owned));
+            }
+        }
+        return doomed;
     });
 
     /**
@@ -1089,16 +1106,24 @@ public final class InstanceParts {
      * never sees this text and still gets the disable.
      *
      * @param instance the instance, null for the record-less fallback
-     * @param sites    the live sites its destroy disables, by name
+     * @param doomed   the live sites its destroy disables and the computers it removes, by name
      */
-    private static @NonNull ConfirmationSpec deleteBody(@Nullable Row instance, @NonNull List<String> sites) {
+    private static @NonNull ConfirmationSpec deleteBody(@Nullable Row instance, @NonNull Doomed doomed) {
         Microcopy held = instance == null ? null : heldConfirmation(instance, "delete_confirm_held");
         if (held != null) {
             return DeleteConfirmation.body(held);
         }
-        return DeleteConfirmation.body(instance == null || sites.isEmpty()
+        if (instance != null && !doomed.computers().isEmpty()) {
+            String computers = String.join(", ", doomed.computers());
+            return DeleteConfirmation.body(doomed.sites().isEmpty()
+                ? HohenheimMicrocopy.INSTANCE.of("delete_confirm_computers").withArg("computers", computers)
+                : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding_computers")
+                    .withArg("sites", String.join(", ", doomed.sites())).withArg("computers", computers));
+        }
+        return DeleteConfirmation.body(instance == null || doomed.sites().isEmpty()
             ? HohenheimMicrocopy.INSTANCE.of("delete_confirm")
-            : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding").withArg("sites", String.join(", ", sites)));
+            : HohenheimMicrocopy.INSTANCE.of("delete_confirm_stranding")
+                .withArg("sites", String.join(", ", doomed.sites())));
     }
 
     /**
