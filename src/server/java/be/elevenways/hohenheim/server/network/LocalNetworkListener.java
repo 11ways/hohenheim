@@ -311,6 +311,16 @@ public final class LocalNetworkListener {
         FORWARDERS.clear();
     }
 
+    /** @return the port every name server of a local network is asked on (53 in production) */
+    static int resolverPort() {
+        return resolverPort;
+    }
+
+    /** @return how long one name server of a local network may take to answer */
+    static @NonNull Duration timeoutPerServer() {
+        return timeoutPerServer;
+    }
+
     /** @return the forwarder of the network's name servers, the one already made for that list when there is one */
     private static @NonNull DnsForwarder forwarderFor(@NonNull Row network) {
         List<InetSocketAddress> servers = new ArrayList<>();

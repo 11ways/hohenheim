@@ -92,6 +92,35 @@ final class IncusGuestCards {
     private static final long AGENT_PROBE_MS = 5_000;
     /** What the live rename prints, and exits 3 with, when it refuses before taking any card down. */
     private static final String RENAME_REFUSED = "REFUSED:";
+    /** systemd-resolved's own list of the servers it asks, which a resolv.conf may link to instead of its stub. */
+    private static final String RESOLVED_LIST = "/run/systemd/resolve/resolv.conf";
+    /** systemd-resolved's own settings, and the folder of their drop-ins. */
+    private static final String RESOLVED_CONF = "/etc/systemd/resolved.conf";
+    private static final String RESOLVED_DROP_INS = "/etc/systemd/resolved.conf.d";
+    /** The drop-in naming the guest's name server Hohenheim sets for every domain. */
+    private static final String RESOLVED_OWN = RESOLVED_DROP_INS + "/" + OWN_PREFIX + "names.conf";
+    /** How long a running guest's systemd-resolved may take to take its new name server. */
+    private static final long RESOLVER_RESTART_MS = 30_000;
+
+    /**
+     * What the guest's {@code /etc/resolv.conf} is: THE one reading of it, which both the cards' names
+     * ({@link #perCard}) and the guest's name server ({@link #nameServer}) decide from.
+     */
+    private enum ResolvConf {
+        /** A link to systemd-resolved's stub. */
+        STUB_LINK,
+        /** A link to systemd-resolved's own list of servers. */
+        RESOLVED_LINK,
+        /** A link anywhere else (resolvconf, NetworkManager). */
+        OTHER_LINK,
+        /** A plain file. */
+        FILE,
+        /** None at all. */
+        ABSENT,
+        /** Anything else: a folder, a device. */
+        ODD
+    }
+
 
     /** One way a guest configures its network cards, read off its files. */
     private interface Manager {
@@ -593,12 +622,16 @@ final class IncusGuestCards {
      *         guest's hosts file names them
      */
     private static boolean perCard(@NonNull GuestFiles guest, @NonNull Manager manager) throws IOException {
-        FilesystemNodeKind kind = guest.kindOf(RESOLV_CONF);
-        if (kind == FilesystemNodeKind.SYMLINK) {
-            return manager.namesPerCard() && guest.sftp().readLink(RESOLV_CONF).endsWith(RESOLVED_STUB);
-        }
-        if (kind != null && kind != FilesystemNodeKind.FILE) {
-            throw refused("guest_card_resolver_odd", RESOLV_CONF, "file", RESOLV_CONF);
+        ResolvConf conf = resolvConfOf(guest);
+        switch (conf) {
+            case STUB_LINK:
+                return manager.namesPerCard();
+            case RESOLVED_LINK, OTHER_LINK:
+                return false;
+            case ODD:
+                throw refused("guest_card_resolver_odd", RESOLV_CONF, "file", RESOLV_CONF);
+            case FILE, ABSENT:
+                break;
         }
         // A plain resolv.conf, or none: names come from the hosts file, which must be one the guest reads.
         if (guest.isFile(NSSWITCH)) {
@@ -610,6 +643,185 @@ final class IncusGuestCards {
             }
         }
         return false;
+    }
+
+    /** @return what the guest's {@code /etc/resolv.conf} is, read off its own files */
+    private static @NonNull ResolvConf resolvConfOf(@NonNull GuestFiles guest) throws IOException {
+        FilesystemNodeKind kind = guest.kindOf(RESOLV_CONF);
+        if (kind == null) {
+            return ResolvConf.ABSENT;
+        }
+        if (kind == FilesystemNodeKind.FILE) {
+            return ResolvConf.FILE;
+        }
+        if (kind != FilesystemNodeKind.SYMLINK) {
+            return ResolvConf.ODD;
+        }
+        String target = guest.sftp().readLink(RESOLV_CONF);
+        return target.endsWith(RESOLVED_STUB) ? ResolvConf.STUB_LINK
+            : target.endsWith(RESOLVED_LIST) ? ResolvConf.RESOLVED_LINK : ResolvConf.OTHER_LINK;
+    }
+
+    /**
+     * @return what sets the guest's name server: systemd-resolved where resolv.conf links to it, a plain file unless a
+     *         DHCP client rewrites it, anything else (NetworkManager, a link elsewhere) its operator's
+     */
+    private static @NonNull GuestResolver resolverOf(@NonNull GuestFiles guest) throws IOException {
+        if (guest.exists(WANTS + "NetworkManager.service")) {
+            return GuestResolver.OTHER;
+        }
+        return switch (resolvConfOf(guest)) {
+            case STUB_LINK, RESOLVED_LINK -> GuestResolver.RESOLVED;
+            case OTHER_LINK, ODD -> GuestResolver.OTHER;
+            case FILE, ABSENT -> guest.isFile(INTERFACES) && dhcpInInterfaces(guest.read(INTERFACES))
+                ? GuestResolver.DHCP_CLIENT : GuestResolver.FILE;
+        };
+    }
+
+    /** @return whether an interfaces file takes an address by DHCP, whose client rewrites resolv.conf */
+    private static boolean dhcpInInterfaces(@NonNull String interfaces) {
+        for (String line : interfaces.split("\n")) {
+            String[] words = line.trim().split("\\s+");
+            if (words.length >= 4 && words[0].equals("iface") && words[3].equals("dhcp")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Reads where the guest asks for names, through the same files {@link #judge} reads.
+     *
+     * @param running whether it runs, so systemd-resolved's live list of servers can be read
+     */
+    GuestNameServerSupport.@NonNull NameServer nameServer(@NonNull String handle, boolean running)
+            throws IOException {
+        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle))) {
+            return readNameServer(new GuestFiles(sftp), running);
+        }
+    }
+
+    /**
+     * Writes {@code address} as the guest's one name server: for systemd-resolved a drop-in of Hohenheim's naming it
+     * for every domain ({@code Domains=~.}, ahead of what DHCP hands out; a running guest's resolved is restarted,
+     * the guest never), for a plain resolv.conf its nameserver lines, every other line kept. A resolver Hohenheim does
+     * not write is left as it is.
+     *
+     * AIDEV-NOTE: Hohenheim's own cards keep their names: a card's {@code Domains=~<its network>} is a longer route
+     * than {@code ~.}, so systemd-resolved still asks the network's own server for them.
+     *
+     * @return the read after it
+     * @throws GuestCardRefused naming what printed, when the running resolver did not restart; the file is then put
+     *                          back as it was
+     */
+    GuestNameServerSupport.@NonNull NameServer setNameServer(@NonNull String handle, @NonNull String address,
+                                                             boolean running) throws IOException {
+        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle))) {
+            GuestFiles guest = new GuestFiles(sftp);
+            GuestResolver resolver = resolverOf(guest);
+            switch (resolver) {
+                case RESOLVED -> {
+                    String held = guest.isFile(RESOLVED_OWN) ? guest.read(RESOLVED_OWN) : null;
+                    if (held != null && !held.startsWith(MARKER)) {
+                        throw refused("guest_card_file_not_ours", RESOLVED_OWN, "file", RESOLVED_OWN);
+                    }
+                    guest.folder(RESOLVED_DROP_INS);
+                    guest.replace(RESOLVED_OWN, MARKER + ": the name server set from its local network's page.\n"
+                        + "[Resolve]\nDNS=" + address + "\nDomains=~.\n");
+                    if (running) {
+                        IncusClient.ExecResult result = GuestUnreachable.asking(handle, () -> this.incus.exec(handle,
+                            List.of("systemctl", "try-restart", "systemd-resolved.service"), Map.of(),
+                            RESOLVER_RESTART_MS));
+                        if (result.exitCode() != 0) {
+                            if (held == null) {
+                                sftp.remove(RESOLVED_OWN);
+                            } else {
+                                guest.replace(RESOLVED_OWN, held);
+                            }
+                            throw new GuestCardRefused(GuestCardRefused.key("guest_name_server_not_taken")
+                                .withArg("output", result.output().trim()), "The name server inside '" + handle
+                                + "' was not taken: " + result.output().trim(), null);
+                        }
+                    }
+                }
+                case FILE -> guest.replace(RESOLV_CONF, withNameServer(guest.isFile(RESOLV_CONF)
+                    ? guest.read(RESOLV_CONF) : "", address));
+                case DHCP_CLIENT, OTHER, UNREAD -> {
+                    // Its operator's to change: nothing is written.
+                }
+            }
+            return readNameServer(guest, running);
+        }
+    }
+
+    /** @return where the guest asks for names, read off its files */
+    private static GuestNameServerSupport.@NonNull NameServer readNameServer(@NonNull GuestFiles guest,
+                                                                             boolean running) throws IOException {
+        GuestResolver resolver = resolverOf(guest);
+        List<String> asks = switch (resolver) {
+            case RESOLVED -> {
+                if (guest.isFile(RESOLVED_OWN)) {
+                    yield settingOf(guest.read(RESOLVED_OWN), "DNS");
+                }
+                if (running && guest.isFile(RESOLVED_LIST)) {
+                    yield nameServersOf(guest.read(RESOLVED_LIST));
+                }
+                yield guest.isFile(RESOLVED_CONF) ? settingOf(guest.read(RESOLVED_CONF), "DNS") : List.of();
+            }
+            case FILE, DHCP_CLIENT -> guest.isFile(RESOLV_CONF) ? nameServersOf(guest.read(RESOLV_CONF)) : List.of();
+            case OTHER -> {
+                try {
+                    yield nameServersOf(guest.read(RESOLV_CONF));
+                } catch (IOException unread) {
+                    yield List.of();
+                }
+            }
+            case UNREAD -> List.of();
+        };
+        return new GuestNameServerSupport.NameServer(resolver, asks);
+    }
+
+    /** @return the addresses of a resolv.conf's nameserver lines, in order */
+    static @NonNull List<String> nameServersOf(@NonNull String resolvConf) {
+        List<String> servers = new ArrayList<>();
+        for (String line : resolvConf.split("\n")) {
+            String[] words = line.trim().split("\\s+");
+            if (words.length >= 2 && words[0].equals("nameserver")) {
+                servers.add(words[1]);
+            }
+        }
+        return servers;
+    }
+
+    /** @return the addresses an ini file's {@code key=} lines name, in order, a port or interface after them dropped */
+    private static @NonNull List<String> settingOf(@NonNull String ini, @NonNull String key) {
+        List<String> values = new ArrayList<>();
+        for (String line : ini.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith(key + "=")) {
+                for (String value : trimmed.substring(key.length() + 1).trim().split("\\s+")) {
+                    String bare = value.replaceFirst("[#%].*$", "");
+                    if (!bare.isEmpty()) {
+                        values.add(bare);
+                    }
+                }
+            }
+        }
+        return values;
+    }
+
+    /** @return a resolv.conf naming {@code address} as its one name server, every other line kept */
+    static @NonNull String withNameServer(@NonNull String resolvConf, @NonNull String address) {
+        List<String> kept = new ArrayList<>();
+        for (String line : resolvConf.split("\n", -1)) {
+            String[] words = line.trim().split("\\s+");
+            if (!(words.length >= 1 && words[0].equals("nameserver")) && !line.startsWith(MARKER)) {
+                kept.add(line);
+            }
+        }
+        String rest = String.join("\n", kept).strip();
+        return MARKER + ": the name server set from its local network's page.\nnameserver " + address + "\n"
+            + (rest.isEmpty() ? "" : rest + "\n");
     }
 
     /** @return the hosts lines naming every network the cards are on, each name once */

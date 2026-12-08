@@ -3,11 +3,15 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimVerbs;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.network.GuestNameServers;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.network.PrivateNames;
@@ -39,12 +43,14 @@ import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
+import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -79,6 +85,7 @@ public final class LocalNetworkParts {
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("local_network", LocalNetworkModel.MODEL_ID,
             LOCAL_NETWORK, LocalNetworkModel.ID, HohenheimSlugs.LOCAL_NETWORKS)
         .settings(List.of(LocalNetworkModel.NAMES_ON, LocalNetworkModel.RESOLVERS))
+        .neverCreated()
         .build();
 
     /** A name added to a local network, named by its network and the name as typed: added, changed or removed. */
@@ -87,6 +94,8 @@ public final class LocalNetworkParts {
         .keyedUnder(LOCAL_NETWORK, NetworkNameModel.LOCAL_NETWORK_ID, List.of(NetworkNameModel.NAME))
         .settings(List.of(NetworkNameModel.ADDRESS))
         .removable(HohenheimMicrocopy.HELP.of("local_network_name_remove"))
+        .lostRaces((lost, network, input) -> LocalNetworks.lostRace(lost, input.get(NetworkNameModel.NAME
+            .getInputName())))
         .build();
 
     private static final String TOOLS = "local_network_set and local_network_name_set write the same rows by typed"
@@ -107,7 +116,7 @@ public final class LocalNetworkParts {
     }
 
     /** Switches names on there (or keeps them on) asking every other name at the name servers given. */
-    public static final Operation<Row, Answering, Integer> ANSWER = Operation.declare(
+    public static final Operation<Row, Answering, Integer> ANSWER = WRITES.dialog(Operation.declare(
             HohenheimIds.id("local_network_answer"))
         .happened(OperationSentences.of("local_network_answer"))
         .label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_answer"))
@@ -119,7 +128,7 @@ public final class LocalNetworkParts {
         .result(Integer.class)
         .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
         .facts(OperationFact.REACHES_OUTSIDE)
-        .register();
+        .register());
 
     /** The name typed in the Add a name dialog. */
     static final StringField NEW_NAME = StringField.builder("name")
@@ -141,7 +150,7 @@ public final class LocalNetworkParts {
     }
 
     /** Adds a name to the local network it is asked on, answered with the new row's id. */
-    public static final Operation<Row, NewName, Integer> ADD_NAME = Operation.declare(
+    public static final Operation<Row, NewName, Integer> ADD_NAME = NAME_WRITES.dialog(Operation.declare(
             HohenheimIds.id("local_network_name_add"))
         .happened(OperationSentences.of("local_network_name_add"))
         .label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_add_name"))
@@ -153,6 +162,32 @@ public final class LocalNetworkParts {
             values -> new NewName(values.get(NEW_NAME), values.get(NEW_ADDRESS))))
         .result(Integer.class)
         .command(OperationCommand.perSubject())
+        .register());
+
+    /** The app whose name server is set, by its id: the row the Set it to is drawn on. */
+    static final StringField APP = StringField.builder("app")
+        .label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_app"))
+        .help(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_app_help")).required().build();
+
+    /** What the Set it to answered: the app it is drawn on. */
+    public record ForApp(@Nullable String app) {
+    }
+
+    /** Writes this network's server into one app's guest as its name server (board FO162 screen 1, "Set it to"). */
+    public static final Operation<Row, ForApp, Integer> SET_NAME_SERVER = Operation.declare(
+            HohenheimIds.id("local_network_name_server_set"))
+        .happened(OperationSentences.of("local_network_name_server_set"))
+        .label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set_title"))
+        .verb(HohenheimVerbs.SET_NAME_SERVER)
+        .description(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set_description"))
+        .icon(Icon.of("network-wired"))
+        .one(LOCAL_NETWORK)
+        .gate(OperationGate.open())
+        .input(OperationInput.of(FormSpec.builder().add(APP).build(), ForApp.class,
+            values -> new ForApp(values.get(APP))))
+        .result(Integer.class)
+        .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .facts(OperationFact.REACHES_OUTSIDE)
         .register();
 
 
@@ -180,8 +215,27 @@ public final class LocalNetworkParts {
                 name.set(NetworkNameModel.ADDRESS, input.address());
                 UUID account = call.access() == null ? null : call.access().accountId();
                 name.set(NetworkNameModel.CREATED_BY, account == null ? null : account.toString());
-                names.save(name);
+                try {
+                    names.save(name);
+                } catch (DuplicateKeyException lost) {
+                    Violations taken = LocalNetworks.lostRace(lost, input.name());
+                    throw taken != null ? taken : lost;
+                }
                 return name.get(NetworkNameModel.ID);
+            });
+        OperationHandlers.attach(SET_NAME_SERVER)
+            .authorize((network, input, access) -> HohenheimAccess.isAdmin(access) ? null
+                : refused("local network " + network.get(LocalNetworkModel.ID) + " sets no guest for this caller"))
+            .handle(call -> {
+                String typed = Objects.requireNonNull(call.input(), "the row's input").app();
+                Integer appId = typed == null ? null : RawValues.positiveInt(typed.strip());
+                Row app = appId == null ? null : Models.get(InstanceModel.class).findById(appId);
+                if (app == null) {
+                    throw Violations.ofField(APP.getName(), typed, HohenheimMicrocopy.VIOLATIONS
+                        .of("guest_name_server_no_app").withArg("app", String.valueOf(typed)));
+                }
+                GuestNameServers.set(call.subject(), app);
+                return appId;
             });
     }
 
@@ -248,6 +302,23 @@ public final class LocalNetworkParts {
             HohenheimMicrocopy.LOCAL_NETWORK.of("ln_add_name_body"), ActionStyle.DEFAULT);
     }
 
+    /** @return each app's Set it to on the page, drawn per row with the app's id as the item */
+    static @NonNull PanelAction<Row> setNameServerAction() {
+        return PanelAction.<Row, Integer>places(SET_NAME_SERVER, ActionPlacement.ROW, (request, id) ->
+                CmsActionResult.refreshWithToast(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set_done")))
+            .perItem(APP.getName())
+            .confirmation(setDialog(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_answer_dialog_body_unread")))
+            .dynamicConfirmation(network -> setDialog(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set_body")
+                .withArg("server", serverNameOf(network))
+                .withArg("address", Objects.requireNonNullElse(network.get(LocalNetworkModel.ADDRESS), ""))))
+            .build();
+    }
+
+    private static @NonNull ConfirmationSpec setDialog(@NonNull Microcopy body) {
+        return ConfirmationSpec.of(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set_title"),
+            HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set_confirm"), body, ActionStyle.DEFAULT);
+    }
+
     /** @return the servers' local networks, each page its one page (LocalNetworkPage) and its history */
     public static @NonNull PanelResource<Row> admin() {
         RelationPick server = RelationPick.of(LocalNetworkModel.SERVER_ID, HostModel.MODEL_ID).build();
@@ -308,6 +379,8 @@ public final class LocalNetworkParts {
             // A name is added on its network's page, through its own dialog.
             .form(ResourceForm.<Row>of(form).withoutQuickCreate().build())
             .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(NetworkNameModel.NAME).build())
+            // The model's picker in the panel: a network of one's own lists the same model (OwnNetworkNameParts).
+            .pickerSource()
             .writes(ResourceMutations.rows().create().update().delete().build())
             .tabs(ResourceTabs.<Row>none().withHistory())
             .build();

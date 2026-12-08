@@ -7,6 +7,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.operation.AssistantNoun;
+import be.elevenways.zenit.common.orm.RecordRef;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -26,11 +27,11 @@ import java.util.Map;
 
 /**
  * A name added by hand to a network, answered there with the address it names: kept as typed, a bare label growing
- * into {@code <label>.local.<ending>} when it is read, so a changed ending renames it.
+ * into {@code <label>.local.<ending>} on a local network and {@code <label>.<network label>.<ending>} on a network of
+ * one's own when it is read, so a changed ending renames it.
  *
- * AIDEV-NOTE: two owners, exactly one of them set: the local network it answers on, or (not built yet) a network of
- * one's own. Only the local network's side is written today (LocalNetworks judges every write).
- *
+ * AIDEV-NOTE: two owners, exactly one of them set: the local network it answers on (LocalNetworks judges its write),
+ * or a network of one's own (OwnNetworkNames judges it, a bare label and IPv4 only).
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -53,9 +54,9 @@ public class NetworkNameModel extends Model {
     public static final IntegerField LOCAL_NETWORK_ID = SCHEMA.addField(IntegerField.builder()
         .name("local_network_id").nullable(true).label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_singular")).build());
 
-    /** The network of one's own it answers on; no write sets it yet. */
+    /** The network of one's own it answers on. */
     public static final IntegerField NETWORK_ID = SCHEMA.addField(IntegerField.builder().name("network_id")
-        .nullable(true).build());
+        .nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_singular")).build());
 
     /** The name as typed: a bare label, or a whole name taken as it is. */
     public static final StringField NAME = SCHEMA.addField(StringField.builder().name("name").required()
@@ -64,7 +65,8 @@ public class NetworkNameModel extends Model {
 
     /** The IPv4 or IPv6 address it answers with. */
     public static final StringField ADDRESS = SCHEMA.addField(StringField.builder().name("address").required()
-        .label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_address")).placeholder("10.47.0.5").build());
+        .label(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_address"))
+        .help(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_address_help")).placeholder("10.47.0.5").build());
 
     /** The account that added it, by its id; null when no account did. */
     public static final StringField CREATED_BY = SCHEMA.addField(StringField.builder().name("created_by")
@@ -73,9 +75,12 @@ public class NetworkNameModel extends Model {
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
-    /** An added name's change is filed on its local network. */
+    /** An added name's change is filed on the network it answers on. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
-        .filedOn(LocalNetworkModel.class, row -> row.get(LOCAL_NETWORK_ID)));
+        .filedOn(row -> row.get(LOCAL_NETWORK_ID) instanceof Integer local
+            ? new RecordRef(LocalNetworkModel.MODEL_ID, String.valueOf(local))
+            : row.get(NETWORK_ID) instanceof Integer own ? new RecordRef(NetworkModel.MODEL_ID, String.valueOf(own))
+            : null));
 
     static {
         AssistantNoun.declare(MODEL_ID, NetworkNameModel.class, "local_network_name");
@@ -88,6 +93,14 @@ public class NetworkNameModel extends Model {
             return List.of();
         }
         return find().noCache().where(LOCAL_NETWORK_ID.in(localNetworkIds)).orderBy(ID, SortOrder.ASC).all();
+    }
+
+    /** @return the names added to these networks of one's own, oldest first */
+    public @NonNull List<Row> findOfNetworks(@NonNull Collection<Integer> networkIds) {
+        if (networkIds.isEmpty()) {
+            return List.of();
+        }
+        return find().noCache().where(NETWORK_ID.in(networkIds)).orderBy(ID, SortOrder.ASC).all();
     }
 
     private static final Noun NOUN = new Noun(Map.of(

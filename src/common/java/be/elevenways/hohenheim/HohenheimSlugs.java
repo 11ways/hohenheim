@@ -120,6 +120,9 @@ public final class HohenheimSlugs {
     /** The names added by hand to a local network: on its page (NetworkNameModel). */
     public static final String NETWORK_NAMES = "network-names";
 
+    /** The names added by hand to a network of one's own: on its page (NetworkNameModel). */
+    public static final String OWN_NETWORK_NAMES = "own-network-names";
+
     private HohenheimSlugs() {
     }
 

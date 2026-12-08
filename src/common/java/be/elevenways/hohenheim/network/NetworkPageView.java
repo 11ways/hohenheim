@@ -27,6 +27,9 @@ import java.util.List;
  * @param vpnNote     why a tick writes nothing to the VPN, null while it does
  * @param unanswered  the alert's title while the VPN does not answer, null while it answers
  * @param unansweredText the alert's words under that title
+ * @param names       the names added to it by hand ("More names", board FO162 screen 2), oldest first
+ * @param addName     the Add a name dialog, null for a reader offered none
+ * @param otherNames  where any other name is asked from it, as its way out decides
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -36,7 +39,9 @@ public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addr
                               @Nullable InvokeActionState add, @Nullable SwitchState vpn, @NonNull Microcopy vpnWords,
                               @NonNull String vpnHref, @Nullable Microcopy reach, @Nullable Microcopy reachNames,
                               @Nullable Microcopy reachMore, @Nullable Microcopy vpnNote,
-                              @Nullable Microcopy unanswered, @Nullable Microcopy unansweredText) {
+                              @Nullable Microcopy unanswered, @Nullable Microcopy unansweredText,
+                              @NonNull List<Name> names, @Nullable InvokeActionState addName,
+                              @NonNull Microcopy otherNames) {
 
     /**
      * One app on the network.
@@ -58,5 +63,16 @@ public record NetworkPageView(@NonNull Microcopy wayOut, @NonNull Microcopy addr
      */
     @HawkeyeClass
     public record WayIn(@NonNull Microcopy label, @NonNull String name, @NonNull String address) {
+    }
+
+    /**
+     * One name added to the network by hand.
+     *
+     * @param name   its whole name, {@code licence.lab.internal}
+     * @param remove its Remove, null for a reader offered none
+     */
+    @HawkeyeClass
+    public record Name(@NonNull String key, @NonNull String name, @NonNull String address,
+                       @Nullable InvokeActionState remove) {
     }
 }

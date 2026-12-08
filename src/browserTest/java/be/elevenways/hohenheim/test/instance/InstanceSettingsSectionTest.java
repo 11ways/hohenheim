@@ -168,9 +168,12 @@ class InstanceSettingsSectionTest {
             .containsExactly("webhook_secret", "poll_interval", "health_path", "pre_deploy_command",
                 "pre_deploy_timeout", "drain_seconds", "keep_releases");
         assertThat(sectionMembers(ApplicationKind.SETTINGS_SCHEMA, HohenheimFormSections.SANDBOXES))
-            .as("step 3: the sandbox fold holds what the app asks, then what an operator allows it")
+            .as("step 3: the sandbox fold holds what the app asks, then what an operator allows it, its computers'"
+                + " and shared folders' allowances included")
             .containsExactly("sandboxes", "sandbox_memory_mb", "sandbox_images", "sandboxes_allowed",
-                "sandbox_memory_allowed_mb");
+                "sandbox_memory_allowed_mb", "computers_allowed", "computer_memory_allowed_mb",
+                "computer_disk_allowed_gb", "computer_disk_largest_gb", "computer_images_allowed",
+                "sandbox_networks_allowed", "folder_allowed_mb", "folder_largest_mb");
 
         // 4. FALSIFICATION: a schema-declared section that does not survive derivation
         //    folds nothing, because the rendered form is built from the DERIVED spec.
@@ -210,10 +213,10 @@ class InstanceSettingsSectionTest {
         // 2. A system container adds the privilege declaration, whether containers run inside it, the storage pool
         //    its disk is made on and whether it has user numbers of its own to that visible run -- a security or
         //    placement decision is never folded away. How it is attached to the network and who on that network may
-        //    reach it fold, as the VM's.
+        //    reach it fold, as the VM's. An imported one's name server is a choice made once, before its first start.
         assertThat(visibleRun(SystemContainerKind.SETTINGS_SCHEMA))
             .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting", "storage_pool",
-                "isolated_ids");
+                "isolated_ids", "name_server");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address", "only_listed", "listed_ports");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
+import be.elevenways.hohenheim.model.GuestNameServerModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
+import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
 import be.elevenways.hohenheim.server.dns.DnsAudience;
 import be.elevenways.hohenheim.server.dns.DnsForwarder;
 import be.elevenways.hohenheim.server.dns.DnsResponder;
@@ -25,6 +27,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.network.GuestNameServers;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworkNames;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
@@ -35,6 +38,7 @@ import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
+import be.elevenways.hohenheim.server.runtime.GuestResolver;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -59,10 +63,12 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
 import org.xbill.DNS.ARecord;
@@ -84,6 +90,7 @@ import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -313,15 +320,17 @@ class LocalNetworkNamesJourneyTest extends HohenheimTestBase {
                 for (int minute = 0; minute < 3; minute++) {
                     LocalNetworks.keep();
                 }
-                assertThat(said.subList(saidAt5, said.size())).as("step 5: one line for the refused bind")
-                    .containsExactly("LOCAL NETWORK: nothing could listen on");
+                // The page read the guest of web once, which the fake daemon serves no files of: said once.
+                assertThat(said.subList(saidAt5, said.size())).as("step 5: one line for the refused bind, one for"
+                    + " the guest the page could not read").containsExactly("LOCAL NETWORK: nothing could listen on",
+                    "LOCAL NETWORK: where");
             }
             Now.setOffset(Duration.ofMinutes(2));
             LocalNetworks.keep();
             Now.setOffset(Duration.ZERO);
             assertThat(LocalNetworkListener.boundPort(id)).as("step 5: past the backoff it binds").isEqualTo(free);
             assertThat(said.subList(saidAt5, said.size())).as("step 5: and says so once")
-                .containsExactly("LOCAL NETWORK: nothing could listen on",
+                .containsExactly("LOCAL NETWORK: nothing could listen on", "LOCAL NETWORK: where",
                     "LOCAL NETWORK: names are answered again on");
             assertThat(appRows(id)).as("step 5: the app is named in the private zone")
                 .extracting(row -> (String) row.get(DnsRecordModel.VALUE)).containsExactly("127.0.0.2");
@@ -384,6 +393,35 @@ class LocalNetworkNamesJourneyTest extends HohenheimTestBase {
                 "address", "127.0.0.2")).error()).as("step 6: nor add a name").isTrue();
             assertThat(Boolean.TRUE.equals(network(id).get(LocalNetworkModel.NAMES_ON))).as("step 6: still on")
                 .isTrue();
+
+            // 6b. One taken-check across the inside zone: a local network's whole name and a name added to a network
+            //     of one's own land in it alike, so each is refused where the other was added first, in words naming
+            //     where; the network of one's own is a row alone here (InertMachine).
+            int office = network(serverId, PREFIX + "office");
+            cleanUp.push(() -> HardDeletes.byId(Models.get(NetworkModel.class), office));
+            Row officeRow = Objects.requireNonNull(Models.get(NetworkModel.class).findById(office));
+            String officeZone = officeRow.get(NetworkModel.LABEL) + "." + ending;
+            addOwnName(officeRow, "printer", "10.10.10.5");
+            assertThat(violation(() -> addName(network(id), "printer." + officeZone, "127.0.0.3")))
+                .as("step 6b: THE ASSERTION, the local network's whole name after the network's added one")
+                .isEqualTo("printer." + officeZone + " is already a name added to network " + PREFIX + "office");
+            addName(network(id), "scanner." + officeZone, "127.0.0.3");
+            assertThat(violation(() -> addOwnName(officeRow, "scanner", "10.10.10.6")))
+                .as("step 6b: THE ASSERTION, the network's added name after the local network's whole one")
+                .isEqualTo("scanner." + officeZone + " is already a name added to the local network of " + PREFIX
+                    + "kumulus");
+            // 6c. A local network's added name is that network's to remove: the Remove of a network of one's own
+            //     refuses it, and it stays.
+            Row scanner = Objects.requireNonNull(Models.get(NetworkNameModel.class).find().noCache()
+                .where(NetworkNameModel.NAME.eq("scanner." + officeZone)).first());
+            assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest.of(
+                    OwnNetworkNameParts.REMOVE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjects(List.of(scanner))), "step 6c: refused");
+            assertThat(Models.get(NetworkNameModel.class).findById(scanner.get(NetworkNameModel.ID)))
+                .as("step 6c: the local network's name stays").isNotNull();
+            Models.get(NetworkNameModel.class).delete(scanner);
+            Models.get(NetworkModel.class).delete(Objects.requireNonNull(Models.get(NetworkModel.class)
+                .findById(office)));
 
             // 7. It answers the site with the server's address, the app and the added name, over UDP and TCP.
             assertThat(addressOf(DnsFixtures.udpQuery(free, "shop." + ZONE, Type.A, false, true)))
@@ -524,11 +562,114 @@ class LocalNetworkNamesJourneyTest extends HohenheimTestBase {
             }
             reads.get(0).requireFlat(reads.get(1), "step 13: the page's read flat as apps and names grow");
 
+            // 13b. Where each app asks for names (screen 1's "Asks for names at", sticky sAsks): read from inside the
+            //      guest when the page opens and held in memory, never written. The fake daemon serves no guest files,
+            //      so the page says so of each guest and offers nothing to set, each new guest said in the log once;
+            //      opening it twice writes no row, and the second opening reads and logs nothing again.
+            int saidAt13b = said.size();
+            String[] opened = new String[2];
+            DatasourceProbe.Statements twice = probe.statementsOf(() -> {
+                try {
+                    opened[0] = adminGet(pageUrl).body();
+                    opened[1] = adminGet(pageUrl).body();
+                } catch (Exception failed) {
+                    throw new IllegalStateException(failed);
+                }
+            });
+            assertThat(opened[0]).as("step 13b: the column").contains("Asks for names at")
+                .contains("Not read: its files cannot be read now.").doesNotContain("Set it to ");
+            assertThat(writesIn(twice)).as("step 13b: THE ASSERTION, opening the page twice writes no row").isEmpty();
+            assertThat(guestRead(app)).as("step 13b: no read is stored").isNull();
+            assertThat(said.subList(saidAt13b, said.size())).as("step 13b: the two new guests said once each")
+                .containsExactly("LOCAL NETWORK: where", "LOCAL NETWORK: where");
+
+            // 13c. "Which does not answer" is one bounded question at the read: the fake upstream at 127.0.0.3
+            //      answers names, nothing listens at 127.0.0.4 on that port, said within the timeout.
+            LocalNetworkListener.setForwarding(Duration.ofMillis(400), upstream.getUdpPort(),
+                LocalNetworkListener.FORWARDS_IN_FLIGHT);
+            assertThat(GuestNameServers.answers("127.0.0.3")).as("step 13c: a name server answers there").isTrue();
+            long askingSilent = System.nanoTime();
+            assertThat(GuestNameServers.answers("127.0.0.4")).as("step 13c: nothing answers there").isFalse();
+            assertThat(Duration.ofNanos(System.nanoTime() - askingSilent)).as("step 13c: within the timeout")
+                .isLessThan(Duration.ofSeconds(2));
+
+            // 13c'. The question goes only to this server or a network it manages (its local network, 127.0.0.0/30
+            //       here): 127.0.0.3 is asked and answers; 127.0.0.4 is outside, so it is not checked from here and no
+            //       question reaches it.
+            Row asker = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            try (DatagramSocket outside = new DatagramSocket(new InetSocketAddress("127.0.0.4",
+                    upstream.getUdpPort()))) {
+                outside.setSoTimeout(300);
+                int askedBefore = asked.get();
+                assertThat(GuestNameServers.noneAnswers(asker, List.of("127.0.0.4"))).as("step 13c': not checked")
+                    .isFalse();
+                assertThrows(SocketTimeoutException.class, () -> outside.receive(new DatagramPacket(new byte[512],
+                    512)), "step 13c': THE ASSERTION, no question reached the address outside");
+                assertThat(GuestNameServers.noneAnswers(asker, List.of("127.0.0.3"))).as("step 13c': it answers")
+                    .isFalse();
+                assertThat(asked.get()).as("step 13c': the address inside was asked").isGreaterThan(askedBefore);
+            }
+
+            // 13d. The cell, from the held reads: the server's name where a guest asks it, an address and that it
+            //      does not answer with "Set it to" the server as a link in the cell, a guest whose DHCP client sets an
+            //      address that answers told in sentences to change it there, offered nothing, and an address outside
+            //      what this server manages not checked from here.
+            int more0 = appNamed("more0");
+            int more1 = appNamed("more1");
+            GuestNameServers.hold(more0, new GuestNameServers.Reading(GuestResolver.FILE, List.of("127.0.0.1"), null));
+            GuestNameServers.hold(more1, new GuestNameServers.Reading(GuestResolver.FILE, List.of("10.47.0.9"), true));
+            GuestNameServers.hold(app, new GuestNameServers.Reading(GuestResolver.DHCP_CLIENT, List.of("10.47.0.1"),
+                false));
+            String cells = adminGet(pageUrl).body();
+            assertThat(cells).as("step 13d: the guest asking the server says its name")
+                .contains("<span><pb-microcopy>" + PREFIX + "kumulus</pb-microcopy></span>");
+            assertThat(cells).as("step 13d: the address that does not answer, and the offer")
+                .contains("10.47.0.9, which does not answer.").contains("Set it to " + PREFIX + "kumulus");
+            assertThat(cells.split("Set it to " + PREFIX + "kumulus", -1)).as("step 13d: offered once, for more1")
+                .hasSize(2);
+            assertThat(cells).as("step 13d: Set it to is a link in its cell, submitted through the apps' carrier form")
+                .contains("form=\"hh-local-network-actions-form\"").contains("variant=\"link\"");
+            assertThat(cells).as("step 13d: the DHCP client's guest is told where to change it, in sentences")
+                .contains("10.47.0.1, which answers. Its DHCP client sets it, so change it in the guest's own"
+                    + " network settings.");
+            GuestNameServers.hold(more0, new GuestNameServers.Reading(GuestResolver.FILE, List.of("1.1.1.1"), null));
+            assertThat(adminGet(pageUrl).body()).as("step 13d: an address of the world, not checked from here")
+                .contains("1.1.1.1, not checked from here.");
+
+            // 13e. Set it to, on a guest whose files cannot be read: refused in words, nothing written.
+            assertThat(violation(() -> setNameServer(network(id), more1))).as("step 13e: refused in words")
+                .isEqualTo("The files of " + PREFIX + "more1 cannot be read now, so its name server was not set");
+            assertThat(guestRead(more1)).as("step 13e: nothing written").isNull();
+
+            // 13f. The column's read stays flat as apps grow, while their reads are held, and writes nothing.
+            List<Row> two = List.of(appRow(app), appRow(more0));
+            List<Row> three = List.of(appRow(app), appRow(more0), appRow(more1));
+            List<DatasourceProbe.Statements> asks = new ArrayList<>();
+            for (List<Row> apps : List.of(two, three)) {
+                Row read = network(id);
+                try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                    asks.add(probe.statementsOf(() -> GuestNameServers.readAll(read, apps)));
+                }
+            }
+            asks.get(0).requireFlat(asks.get(1), "step 13f: the column's read flat as apps grow");
+            assertThat(writesIn(asks.get(1))).as("step 13f: standing reads write nothing").isEmpty();
+
             // 14. Switched off: the listener stops, the apps' private rows go, the added names stay, and the task
-            //     reads the server no more.
+            //     reads the server no more. The guest an operator set to ask this server and that still does (more1,
+            //     its row as Set it to writes it) is said to the caller with what it asked before; more0, set too but
+            //     asking elsewhere now, is not; nothing is refused.
+            setBefore(more1, "127.0.0.1", "10.47.0.9");
+            setBefore(more0, "127.0.0.1", "10.47.0.8");
+            GuestNameServers.hold(more1, new GuestNameServers.Reading(GuestResolver.FILE, List.of("127.0.0.1"),
+                false));
             Row switchedOff = network(id);
             switchedOff.set(LocalNetworkModel.NAMES_ON, false);
-            Models.get(LocalNetworkModel.class).save(switchedOff);
+            List<String> offTold = told(() -> Models.get(LocalNetworkModel.class).save(switchedOff));
+            assertThat(offTold).as("step 14: THE ASSERTION, the guest still asking this server, said with its before")
+                .containsExactly(PREFIX + "more1 still asks " + PREFIX + "kumulus for names at 127.0.0.1, which no"
+                    + " longer answers them there; before Set it to it asked 10.47.0.9.");
+            assertThat((Boolean) network(id).get(LocalNetworkModel.NAMES_ON)).as("step 14: switched off all the same")
+                .isFalse();
             assertThat(LocalNetworkListener.boundPort(id)).as("step 14: unbound").isEqualTo(-1);
             assertThat(appRows(id)).as("step 14: the apps' rows are gone").isEmpty();
             assertThat(Models.get(NetworkNameModel.class).findOfLocalNetworks(List.of(id))).as("step 14: kept")
@@ -537,10 +678,37 @@ class LocalNetworkNamesJourneyTest extends HohenheimTestBase {
                 assertThat(taken.isBound()).as("step 14: the socket is free again").isTrue();
             }
             int readsAt14 = hostReads.get();
-            for (int minute = 0; minute < 3; minute++) {
-                LocalNetworks.keep();
+            int saidAt14 = said.size();
+            Instant offAt = Now.instant();
+            DatasourceProbe.Statements idle;
+            try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                idle = probe.statementsOf(() -> {
+                    for (int minute = 0; minute < 5; minute++) {
+                        LocalNetworks.keep();
+                    }
+                });
             }
             assertThat(hostReads.get()).as("step 14: off, the task reads nothing").isEqualTo(readsAt14);
+
+            // 14b. THE PRINCIPLE, with apps on the network and their reads held: five minutes of the task read no host
+            //      and no guest, write nothing and say nothing; the rows Set it to wrote are as they were.
+            assertThat(writesIn(idle)).as("step 14b: no write").isEmpty();
+            assertThat(said.size()).as("step 14b: no log line").isEqualTo(saidAt14);
+            assertThat((Instant) Objects.requireNonNull(guestRead(more1)).get(GuestNameServerModel.SET_AT))
+                .as("step 14b: nothing set again").isBeforeOrEqualTo(offAt);
+
+            // 14c. The network goes with its server's lan_parent: the guest still asking is said again, here one that
+            //      named no name server before.
+            Models.get(GuestNameServerModel.class).find().where(GuestNameServerModel.INSTANCE_ID.eq(more1))
+                .assign(GuestNameServerModel.ASKED_BEFORE, null).updateAll();
+            Row unparented = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            unparented.set(HostModel.LAN_PARENT, null);
+            List<String> goneTold = told(() -> Models.get(HostModel.class).save(unparented));
+            assertThat(Models.get(LocalNetworkModel.class).findOfServer(serverId)).as("step 14c: the network is gone")
+                .isNull();
+            assertThat(goneTold).as("step 14c: THE ASSERTION, the guest still asking this server, said")
+                .contains(PREFIX + "more1 still asks " + PREFIX + "kumulus for names at 127.0.0.1, which no longer"
+                    + " answers them there; before Set it to it named no name server.");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();
@@ -664,6 +832,58 @@ class LocalNetworkNamesJourneyTest extends HohenheimTestBase {
         OperationPipeline.invoke(OperationRequest.of(LocalNetworkParts.ADD_NAME, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TenantConduits.operator()).subjects(List.of(network))
             .form(Map.of("name", name, "address", address)));
+    }
+
+    /** Runs an app's Set it to on its network's page as the operator. */
+    private static void setNameServer(Row network, int appId) {
+        OperationPipeline.invoke(OperationRequest.of(LocalNetworkParts.SET_NAME_SERVER,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjects(List.of(network))
+            .form(Map.of("app", String.valueOf(appId))));
+    }
+
+    /** @return the row an operator's Set it to wrote for an app, null for none */
+    private static Row guestRead(int appId) {
+        return Models.get(GuestNameServerModel.class).find().noCache()
+            .where(GuestNameServerModel.INSTANCE_ID.eq(appId)).first();
+    }
+
+    /** Keeps an app's row as Set it to writes it: the address it set and where the guest asked before. */
+    private static void setBefore(int appId, String setTo, String before) {
+        GuestNameServerModel rows = Models.get(GuestNameServerModel.class);
+        Row row = rows.createEmptyRow();
+        row.set(GuestNameServerModel.INSTANCE_ID, appId);
+        row.set(GuestNameServerModel.SET_TO, setTo);
+        row.set(GuestNameServerModel.ASKED_BEFORE, before);
+        row.set(GuestNameServerModel.RESOLVER_BEFORE, GuestResolver.FILE.key());
+        row.set(GuestNameServerModel.SET_AT, Now.instant());
+        rows.save(row);
+    }
+
+    /** @return what a write told its caller, in the operator's English */
+    private static List<String> told(Runnable write) {
+        OperationTold.Told<Boolean> told = OperationTold.around(() -> {
+            write.run();
+            return true;
+        });
+        return told.told().stream().map(line -> TenantConduits.operator().text(line)).toList();
+    }
+
+    /** Runs a network of one's own's Add a name dialog as the operator. */
+    private static void addOwnName(Row network, String name, String address) {
+        OperationPipeline.invoke(OperationRequest.of(OwnNetworkNameParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
+            .caller(TenantConduits.operator()).subjects(List.of(network))
+            .form(Map.of("name", name, "address", address)));
+    }
+
+    /** @return the id of the app of that name made by this journey */
+    private static int appNamed(String name) {
+        return Objects.requireNonNull(Models.get(InstanceModel.class).find()
+            .where(InstanceModel.NAME.eq(PREFIX + name)).first(), name).get(InstanceModel.ID);
+    }
+
+    /** @return the app as stored now */
+    private static Row appRow(int appId) {
+        return Objects.requireNonNull(Models.get(InstanceModel.class).findById(appId));
     }
 
     /** Writes the resolvers past the loop rule, which refuses the loopback address every fake upstream lives on. */

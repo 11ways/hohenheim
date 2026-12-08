@@ -33,6 +33,7 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.EnumField;
@@ -57,6 +58,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -67,6 +69,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A panel resource's create and change as two operations, writing through the resource's own form lane
@@ -109,6 +112,24 @@ public final class PanelRecordWrites {
 
     /** The slug each {@link #deletion} deletes through, by the operation's id, which its own resource may not take. */
     private static final Map<Identifier, String> DELETIONS = new ConcurrentHashMap<>();
+
+    /** The panel dialogs writing a record's rows through the same hooks as its declared operations, by operation. */
+    private static final Map<Operation<?, ?, ?>, PanelRecordWrites> DIALOGS = new ConcurrentHashMap<>();
+
+    /**
+     * Says in words what a keyed set's write that lost a race to a unique index refused, as the record's own check
+     * says it.
+     */
+    @FunctionalInterface
+    public interface LostRace {
+
+        /**
+         * @param parent the record the set is keyed under
+         * @return the refusal, null for a duplicate this writer does not word
+         */
+        @Nullable Violations of(@NonNull DuplicateKeyException lost, @NonNull Row parent,
+                                OperationInput.@NonNull Values input);
+    }
 
     /**
      * A change's entries a writer of their own handles: it judges them before the record's own settings are written,
@@ -354,6 +375,7 @@ public final class PanelRecordWrites {
     private final @NonNull List<BooleanField> removeOptions;
     private final @Nullable Removal removal;
     private final @Nullable Changing changing;
+    private final @Nullable LostRace lostRace;
 
     private PanelRecordWrites(@NonNull Builder builder) {
         this.model = builder.model;
@@ -374,6 +396,7 @@ public final class PanelRecordWrites {
         this.removeOptions = List.copyOf(builder.removeOptions);
         this.removal = builder.removal;
         this.changing = builder.changing;
+        this.lostRace = builder.lostRace;
         if (this.keyedUnder != null) {
             this.create = null;
             this.change = null;
@@ -398,8 +421,9 @@ public final class PanelRecordWrites {
             return;
         }
         this.set = null;
-        Operation<Void, OperationInput.Values, Integer> create = Operation.declare(
-                HohenheimIds.id("create_" + builder.word))
+        // A record its owner keeps (a server's local network) is never made by a create: none is declared.
+        @Nullable Operation<Void, OperationInput.Values, Integer> create = builder.neverCreated ? null
+            : Operation.declare(HohenheimIds.id("create_" + builder.word))
             .label(HohenheimMicrocopy.HOHENHEIM.of("create_" + builder.word))
             .description(HohenheimMicrocopy.HOHENHEIM.of("create_" + builder.word + "_description"))
             .happened(ChangeOp.CREATE.happened())
@@ -427,8 +451,10 @@ public final class PanelRecordWrites {
             .register();
         this.create = create;
         this.change = change;
-        OperationHandlers.attach(create).handle(call -> this.created(Objects.requireNonNull(call.input()),
-            Objects.requireNonNull(call.access(), "a create has its caller"), null));
+        if (create != null) {
+            OperationHandlers.attach(create).handle(call -> this.created(Objects.requireNonNull(call.input()),
+                Objects.requireNonNull(call.access(), "a create has its caller"), null));
+        }
         Attachment<Row, OperationInput.Values, String> changes = OperationHandlers.attach(change)
             .patchBase(PatchBase.ofValues(change, (record, access) -> this.stored(Objects.requireNonNull(record))));
         if (builder.applies != null) {
@@ -455,8 +481,39 @@ public final class PanelRecordWrites {
      * @throws IllegalStateException for a record set by its keys
      */
     public @NonNull Operation<Void, OperationInput.Values, Integer> create() {
-        if (this.create == null) throw new IllegalStateException(this.word + " is set by its keys");
+        if (this.create == null) throw new IllegalStateException(this.word + " is set by its keys or never made");
         return this.create;
+    }
+
+    /**
+     * Declares a panel dialog's operation as one more way to write this record's rows, through the same model hooks
+     * its declared operations run, so an assistant writes them through the record's own tool instead.
+     *
+     * @param operation a dialog's operation kept from assistants (notForAssistants)
+     * @return the operation
+     * @throws IllegalArgumentException for an operation assistants may run
+     */
+    public <O extends Operation<?, ?, ?>> @NonNull O dialog(@NonNull O operation) {
+        if (operation.notForAssistants() == null) {
+            throw new IllegalArgumentException(operation.id() + " is a dialog of " + this.word
+                + " only when it is kept from assistants");
+        }
+        DIALOGS.put(operation, this);
+        return operation;
+    }
+
+    /** @return the record writes a dialog's operation was declared under ({@link #dialog}), null for none */
+    public static @Nullable PanelRecordWrites dialogOf(@NonNull Operation<?, ?, ?> operation) {
+        return DIALOGS.get(operation);
+    }
+
+    /** @return the operations these writes declare: the keyed set, or the create where there is one and the change */
+    public @NonNull List<Operation<?, ?, ?>> operations() {
+        List<Operation<?, ?, ?>> declared = new ArrayList<>();
+        for (Operation<?, ?, ?> each : Arrays.asList(this.set, this.create, this.change)) {
+            if (each != null) declared.add(each);
+        }
+        return declared;
     }
 
     /**
@@ -613,7 +670,7 @@ public final class PanelRecordWrites {
                         "keyed_change_only").withArg("name", part.argument()));
                 }
             }
-            Object created = this.created(input, caller, parentKey);
+            Object created = this.lostRaceSaid(parent, input, () -> this.created(input, caller, parentKey));
             return this.label(created) + " created" + this.saidOnCreate(created, caller);
         }
         Set<String> sent = new LinkedHashSet<>(patched != null ? patched : input.coerced().keySet());
@@ -621,7 +678,34 @@ public final class PanelRecordWrites {
         for (BooleanField option : this.removeOptions) sent.remove(option.getName());
         // The keys named the record; only a part renaming one writes it.
         for (Field<?, ?> key : this.keys) sent.remove(key.getInputName());
-        return this.changed(found, input, sent, caller);
+        return this.lostRaceSaid(parent, input, () -> this.changed(found, input, sent, caller));
+    }
+
+    /**
+     * Runs a keyed set's create or change, a duplicate its unique index refused said in its writer's words
+     * ({@link Builder#lostRaces}).
+     */
+    private <T> T lostRaceSaid(@NonNull Row parent, OperationInput.@NonNull Values input,
+                               @NonNull Supplier<T> write) {
+        try {
+            return write.get();
+        } catch (RuntimeException failed) {
+            DuplicateKeyException lost = this.lostRace == null ? null : duplicateIn(failed);
+            Violations said = lost == null ? null : this.lostRace.of(lost, parent, input);
+            if (said != null) {
+                said.initCause(failed);
+                throw said;
+            }
+            throw failed;
+        }
+    }
+
+    /** @return the first {@link DuplicateKeyException} among a failure's causes, null for none */
+    private static @Nullable DuplicateKeyException duplicateIn(@NonNull Throwable failure) {
+        for (Throwable each = failure; each != null; each = each.getCause() == each ? null : each.getCause()) {
+            if (each instanceof DuplicateKeyException duplicate) return duplicate;
+        }
+        return null;
     }
 
     /**
@@ -1153,6 +1237,8 @@ public final class PanelRecordWrites {
         private @Nullable Changing changing;
         private @Nullable Applicability<Row> applies;
         private @Nullable Function<Row, DomainRefusal> notApplicable;
+        private boolean neverCreated;
+        private @Nullable LostRace lostRace;
 
         private Builder(@NonNull String word, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
                         @NonNull Field<?, ?> idField, @NonNull String slug) {
@@ -1427,6 +1513,18 @@ public final class PanelRecordWrites {
                                               @NonNull Function<Row, DomainRefusal> notApplicable) {
             this.applies = applies;
             this.notApplicable = notApplicable;
+            return this;
+        }
+
+        /** Declares no create: the record is made and removed by what owns it, and only changed by an operation. */
+        public @NonNull Builder neverCreated() {
+            this.neverCreated = true;
+            return this;
+        }
+
+        /** Says a keyed set's duplicate its unique index refused (a race lost after the check) in these words. */
+        public @NonNull Builder lostRaces(@NonNull LostRace words) {
+            this.lostRace = words;
             return this;
         }
 

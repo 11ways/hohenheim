@@ -62,6 +62,9 @@ public final class GeneratedDnsRecords {
     /** {@code generated_by} token for the names of the apps on a server's local network, attributed to it. */
     public static final String SOURCE_LOCAL_NETWORK = "local_network";
 
+    /** {@code generated_by} token for the names added by hand to a network of one's own, attributed to it. */
+    public static final String SOURCE_NETWORK_NAME = "network_name";
+
     private static volatile boolean installed;
 
     private GeneratedDnsRecords() {

@@ -208,8 +208,11 @@ public final class PrivateNames {
         return names;
     }
 
+    /** @return whether a network of one's own made the row: for one of its apps, or for a name added to it */
     private static boolean madeByNetwork(@NonNull Row record) {
-        return GeneratedDnsRecords.SOURCE_OWN_NETWORK.equals(record.get(DnsRecordModel.GENERATED_BY))
+        Object source = record.get(DnsRecordModel.GENERATED_BY);
+        return (GeneratedDnsRecords.SOURCE_OWN_NETWORK.equals(source)
+                || GeneratedDnsRecords.SOURCE_NETWORK_NAME.equals(source))
             && NetworkModel.MODEL_ID.toString().equals(record.get(DnsRecordModel.GENERATED_FOR_MODEL))
             && record.get(DnsRecordModel.GENERATED_FOR_ID) != null;
     }

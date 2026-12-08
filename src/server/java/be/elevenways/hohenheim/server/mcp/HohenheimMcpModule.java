@@ -192,7 +192,9 @@ public final class HohenheimMcpModule implements ZenitModule {
         // each is reached by exactly one tool and argument value (HohenheimMcpTest pins it).
         // A create from a template is hand-declared (HohenheimTools): its server and project go by the argument names
         // every creating tool uses.
-        List<Operation<?, ?, ?>> placed = new ArrayList<>(List.of(SiteOperations.CLONE));
+        // A guest's name server set to its server's address on its local network (board FO162): its network by code.
+        List<Operation<?, ?, ?>> placed = new ArrayList<>(List.of(SiteOperations.CLONE,
+            LocalNetworkParts.SET_NAME_SERVER));
         // Every tool of the server names its record by code, as the hand-declared ones do (SPEC-RULES "Parameters").
         McpToolSet.Builder set = McpToolSet.builder().namesRecordsByCode()
             .lists(sources.toArray(new RecordSource<?>[0]))
@@ -295,7 +297,8 @@ public final class HohenheimMcpModule implements ZenitModule {
             LocalNetworkModel.SERVER_ID, LocalNetworkModel.NAMES_ON, LocalNetworkModel.RESOLVERS,
             LocalNetworkModel.RANGE, LocalNetworkModel.ADDRESS, LocalNetworkModel.GATEWAY));
         made.put(NetworkNameModel.MODEL_ID, RecordSource.of(NetworkNameModel.REF).project(NetworkNameModel.NAME,
-            NetworkNameModel.ADDRESS, NetworkNameModel.LOCAL_NETWORK_ID).search(NetworkNameModel.NAME));
+            NetworkNameModel.ADDRESS, NetworkNameModel.LOCAL_NETWORK_ID, NetworkNameModel.NETWORK_ID)
+            .search(NetworkNameModel.NAME));
         // The shared folders, and the apps using each (list kind=shared_folder_app).
         made.put(SharedFolderModel.MODEL_ID, RecordSource.of(SharedFolderModel.REF).project(SharedFolderModel.NAME,
             SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID, SharedFolderModel.QUOTA_BYTES,

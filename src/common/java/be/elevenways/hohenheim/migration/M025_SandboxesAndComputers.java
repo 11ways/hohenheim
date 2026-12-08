@@ -18,8 +18,9 @@ import java.util.Map;
 /**
  * The schema changes after M024_RemoteFoldersAndRoutedLans, which a deploy publishes.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
- * first block of down(), kept separable. Its first blocks were added to M024 after origin 7ac7f702f shipped M024 to
+ * AIDEV-NOTE: PUBLISHED and pinned since 2026-12-08 (applied on all live servers), never edited again: a later schema
+ * change is a new migration. Each lane added its own block at the end of up() and its undo as the first block of down(),
+ * kept separable. Its first blocks were added to M024 after origin 7ac7f702f shipped M024 to
  * the live servers (2026-12-07); they moved here unchanged, in the same order (2026-12-08), because the last of them
  * changes an index, which M024's reconcile could not judge. Every block runs after M024 as the live servers hold it.
  * A card its running guest could not bring up (lane hh-w1, 2026-12-07): network_members.card_waits_since, since when

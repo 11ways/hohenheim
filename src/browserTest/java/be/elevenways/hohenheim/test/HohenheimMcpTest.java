@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.server.cms.PanelRecordWrites;
 import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
@@ -34,6 +35,7 @@ import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpDescribeTool;
@@ -43,6 +45,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpListTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolCollection;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -50,6 +53,7 @@ import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.server.page.CmsRecordSources;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
@@ -74,6 +78,7 @@ import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.RecordSourceOperations;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.TestAccessContexts;
@@ -85,7 +90,9 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -123,96 +130,40 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
     private static final String[] KEPT = {
         "hohenheim:access_rule_add", "hohenheim:access_rule_add_inside", "hohenheim:access_rule_toggle",
         "hohenheim:acknowledge_posture", "hohenheim:allow_listed_reach", "hohenheim:allow_reach",
-        "hohenheim:arrange_cards_instance", "hohenheim:backup_instance",
-        "hohenheim:build_hook_create", "hohenheim:build_hook_regenerate", "hohenheim:change_database_password",
-        "hohenheim:confirm_host_key", "hohenheim:confirm_incus_cert", "hohenheim:create_game_domain",
-        "hohenheim:create_site", "hohenheim:declare_volume", "hohenheim:delete_dns_record",
-        "hohenheim:delete_network_app", "hohenheim:delete_schedule_step", "hohenheim:dyndns_revoke",
-        "hohenheim:dyndns_token", "hohenheim:edit_remote_dns_record",
-        "hohenheim:instance_device_add", "hohenheim:lift_ban",
+        "hohenheim:arrange_cards_instance", "hohenheim:backup_instance", "hohenheim:build_hook_create",
+        "hohenheim:build_hook_regenerate", "hohenheim:change_database_password", "hohenheim:confirm_host_key",
+        "hohenheim:confirm_incus_cert", "hohenheim:create_game_domain", "hohenheim:create_site",
+        "hohenheim:declare_volume", "hohenheim:delete_dns_record", "hohenheim:delete_network_app",
+        "hohenheim:delete_schedule_step", "hohenheim:dyndns_revoke", "hohenheim:dyndns_token",
+        "hohenheim:edit_remote_dns_record", "hohenheim:instance_device_add", "hohenheim:lift_ban",
         "hohenheim:linked_server_add", "hohenheim:linked_server_check", "hohenheim:linked_server_offer_join",
         "hohenheim:linked_server_remove", "hohenheim:manage_update_site", "hohenheim:network_app_add",
         "hohenheim:only_listed_reach", "hohenheim:open_framebuffer", "hohenheim:open_shell",
         "hohenheim:project_address_remove", "hohenheim:project_invitation_accept",
-        "hohenheim:project_invitation_decline",
-        "hohenheim:project_person_remove", "hohenheim:project_person_role",
+        "hohenheim:project_invitation_decline", "hohenheim:project_person_remove", "hohenheim:project_person_role",
         "hohenheim:protect_path", "hohenheim:put_address_online", "hohenheim:put_machine_online",
         "hohenheim:put_online", "hohenheim:put_service_online", "hohenheim:put_stream_online",
         "hohenheim:put_volume_file", "hohenheim:put_workload_online", "hohenheim:put_workload_service_online",
         "hohenheim:redeclare_volume", "hohenheim:remove_reach", "hohenheim:repin_host_key",
-        "hohenheim:repin_incus_cert",
-        "hohenheim:route_notification_events", "hohenheim:save_instance_startup",
-        "hohenheim:scan_host_key", "hohenheim:scan_incus_cert",
-        "hohenheim:set_server_screen", "hohenheim:site_deploy_from_repository",
-        "hohenheim:spamservice_key_create", "hohenheim:spamservice_key_enable", "hohenheim:spamservice_key_revoke",
-        "hohenheim:stop_forcing_https", "hohenheim:try_backup_target", "hohenheim:try_managed_backup_target",
-        "hohenheim:update_game_domain", "hohenheim:update_site", "source hohenheim:access_list@admin",
-        "source hohenheim:access_list@admin_picker", "source hohenheim:access_rule@admin",
-        "source hohenheim:access_rule@admin_picker", "source hohenheim:auth_provider@admin",
-        "source hohenheim:backup_target@admin", "source hohenheim:backup_target@admin_picker",
-        "source hohenheim:ban", "source hohenheim:ban@admin", "source hohenheim:ban@admin_picker",
-        "source hohenheim:build_hook@admin", "source hohenheim:build_operation",
+        "hohenheim:repin_incus_cert", "hohenheim:route_notification_events", "hohenheim:save_instance_startup",
+        "hohenheim:scan_host_key", "hohenheim:scan_incus_cert", "hohenheim:set_server_screen",
+        "hohenheim:site_deploy_from_repository", "hohenheim:spamservice_key_create",
+        "hohenheim:spamservice_key_enable", "hohenheim:spamservice_key_revoke", "hohenheim:stop_forcing_https",
+        "hohenheim:try_backup_target", "hohenheim:try_managed_backup_target", "hohenheim:update_game_domain",
+        "hohenheim:update_site", "source hohenheim:ban", "source hohenheim:ban@admin",
+        "source hohenheim:ban@admin_picker", "source hohenheim:build_hook@admin", "source hohenheim:build_operation",
         "source hohenheim:build_operation@admin", "source hohenheim:build_operation@admin_picker",
-        "source hohenheim:certificate@admin", "source hohenheim:certificate@admin_picker",
-        "source hohenheim:database@admin", "source hohenheim:database@admin_picker",
-        "source hohenheim:database_dump@admin", "source hohenheim:database_engine@admin",
-        "source hohenheim:dns_peer@admin", "source hohenheim:dns_record", "source hohenheim:dns_record@admin",
-        "source hohenheim:dns_record@admin_picker", "source hohenheim:dns_zone@admin",
-        "source hohenheim:dns_zone_peer@admin", "source hohenheim:environment@admin",
-        "source hohenheim:environment_variable@admin", "source hohenheim:game_domain@admin",
-        "source hohenheim:game_proxy_backend@admin",
-        "source hohenheim:git_provider@admin", "source hohenheim:git_provider@admin_picker",
-        "source hohenheim:instance@admin", "source hohenheim:instance@admin_picker",
-        "source hohenheim:instance_backup@admin", "source hohenheim:instance_database@admin",
-        "source hohenheim:instance_database@admin_picker", "source hohenheim:instance_device@admin",
-        "source hohenheim:instance_device@admin_picker", "source hohenheim:instance_file@admin",
-        "source hohenheim:instance_quota@admin", "source hohenheim:instance_schedule@admin",
-        "source hohenheim:instance_schedule@admin_picker", "source hohenheim:instance_schedule_run@admin",
-        "source hohenheim:instance_schedule_step@admin", "source hohenheim:instance_snapshot@admin",
-        "source hohenheim:instance_template@admin", "source hohenheim:instance_template@admin_picker",
-        "source hohenheim:instance_template_database@admin", "source hohenheim:instance_template_file@admin",
-        "source hohenheim:instance_template_variable@admin", "source hohenheim:instance_template_volume@admin",
-        "source hohenheim:instance_variable@admin", "source hohenheim:instance_volume@admin",
-        "source hohenheim:instance_volume@admin_picker", "source hohenheim:manage_access_list@manage",
-        "source hohenheim:manage_access_list@manage_picker", "source hohenheim:manage_access_rule@manage",
-        "source hohenheim:manage_access_rule@manage_picker", "source hohenheim:manage_backup_target@manage",
-        "source hohenheim:manage_backup_target@manage_picker", "source hohenheim:manage_build_hook@manage",
-        "source hohenheim:manage_certificate@manage", "source hohenheim:manage_certificate@manage_picker",
-        "source hohenheim:manage_database@manage", "source hohenheim:manage_database@manage_picker",
+        "source hohenheim:dns_record", "source hohenheim:dns_record@admin",
+        "source hohenheim:dns_record@admin_picker", "source hohenheim:dns_zone_peer@admin",
+        "source hohenheim:instance_quota@admin", "source hohenheim:instance_schedule_step@admin",
+        "source hohenheim:instance_template_database@admin", "source hohenheim:instance_template_variable@admin",
+        "source hohenheim:instance_template_volume@admin", "source hohenheim:manage_build_hook@manage",
         "source hohenheim:manage_dns_record@manage", "source hohenheim:manage_dns_record@manage_picker",
-        "source hohenheim:manage_git_provider@manage", "source hohenheim:manage_git_provider@manage_picker",
-        "source hohenheim:manage_instance@manage", "source hohenheim:manage_instance@manage_picker",
-        "source hohenheim:manage_instance_backup@manage", "source hohenheim:manage_instance_database@manage",
-        "source hohenheim:manage_instance_database@manage_picker", "source hohenheim:manage_instance_device@manage",
-        "source hohenheim:manage_instance_device@manage_picker", "source hohenheim:manage_instance_schedule@manage",
-        "source hohenheim:manage_instance_schedule@manage_picker",
-        "source hohenheim:manage_instance_schedule_step@manage", "source hohenheim:manage_instance_snapshot@manage",
-        "source hohenheim:manage_instance_template@manage",
-        "source hohenheim:manage_instance_template@manage_picker",
-        "source hohenheim:manage_instance_variable@manage", "source hohenheim:manage_instance_volume@manage",
-        "source hohenheim:manage_instance_volume@manage_picker",
-        "source hohenheim:manage_preview_deployment@manage",
-        "source hohenheim:manage_preview_deployment@manage_picker", "source hohenheim:manage_project@manage",
-        "source hohenheim:manage_project@manage_picker", "source hohenheim:manage_protected_path@manage",
-        "source hohenheim:manage_protected_path@manage_picker", "source hohenheim:manage_site@manage",
-        "source hohenheim:manage_site@manage_picker", "source hohenheim:manage_site_domain@manage",
-        "source hohenheim:manage_site_domain@manage_picker", "source hohenheim:manage_site_redirect@manage",
-        "source hohenheim:manage_site_redirect@manage_picker", "source hohenheim:network@admin",
-        "source hohenheim:network_member@admin", "source hohenheim:network_member_candidate",
-        "source hohenheim:notification_channel@admin",
-        "source hohenheim:preview_deployment@admin", "source hohenheim:preview_deployment@admin_picker",
-        "source hohenheim:project@admin", "source hohenheim:project@admin_picker",
-        "source hohenheim:protected_path@admin", "source hohenheim:protected_path@admin_picker",
-        "source hohenheim:reconcile_finding@admin", "source hohenheim:release_operation",
-        "source hohenheim:release_operation@admin", "source hohenheim:release_operation@admin_picker",
-        "source hohenheim:released_claim@admin", "source hohenheim:runtime_image@admin",
-        "source hohenheim:runtime_image@admin_picker", "source hohenheim:server@admin",
-        "source hohenheim:server@admin_picker", "source hohenheim:shared_folder@admin",
-        "source hohenheim:shared_folder_use@admin", "source hohenheim:site@admin", "source hohenheim:site@admin_picker",
-        "source hohenheim:site_domain@admin", "source hohenheim:site_domain@admin_picker",
-        "source hohenheim:site_redirect@admin", "source hohenheim:site_redirect@admin_picker",
-        "source hohenheim:spamservice_system_users", "source hohenheim:stack@admin",
-        "source hohenheim:stack_file@admin", "source hohenheim:stack_service@admin"};
+        "source hohenheim:manage_instance_schedule_step@manage", "source hohenheim:network_member_candidate",
+        "source hohenheim:notification_channel@admin", "source hohenheim:reconcile_finding@admin",
+        "source hohenheim:release_operation", "source hohenheim:release_operation@admin",
+        "source hohenheim:release_operation@admin_picker", "source hohenheim:released_claim@admin",
+        "source hohenheim:spamservice_system_users"};
 
     @AfterAll
     static void cleanUp() {
@@ -486,23 +437,74 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 "deploy", "build");
     }
 
-    /** The operations and sources kept from assistants, by id: a new one fails here, a tool given to one shrinks it. */
+    /**
+     * The operations and sources kept from assistants, by id: a new one fails here, a tool given to one shrinks it. A
+     * panel dialog writing a record's rows through the hooks the record's own tool runs ({@code PanelRecordWrites
+     * .dialog}) passes by that fact, as does a panel's own view of a model whose own source an assistant lists
+     * (CmsRecordSources): neither is an excuse.
+     */
     @Test
     void theExcusesOnlyShrink() {
-        List<String> kept = new ArrayList<>();
-        for (Operation<?, ?, ?> operation : Operations.registry()) {
-            if ("hohenheim".equals(operation.id().getNamespace()) && operation.notForAssistants() != null) {
-                kept.add(operation.id().toString());
+        Set<Operation<?, ?, ?>> placed = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (McpToolCollection collection : List.<McpToolCollection>of(
+                Objects.requireNonNull(HohenheimMcpModule.tools()),
+                Objects.requireNonNull(HohenheimMcpModule.declared()),
+                Objects.requireNonNull(HohenheimMcpModule.spamLists()))) {
+            for (McpHostTool tool : collection.tools()) {
+                placed.addAll(tool.operations());
             }
         }
+        List<String> kept = new ArrayList<>();
+        List<String> dialogs = new ArrayList<>();
+        for (Operation<?, ?, ?> operation : Operations.registry()) {
+            if (!"hohenheim".equals(operation.id().getNamespace()) || operation.notForAssistants() == null) {
+                continue;
+            }
+            PanelRecordWrites writes = PanelRecordWrites.dialogOf(operation);
+            if (writes == null) {
+                kept.add(operation.id().toString());
+                continue;
+            }
+            assertThat(writes.operations()).as("a dialog's record is written by a tool: " + operation.id())
+                .anyMatch(placed::contains);
+            dialogs.add(operation.id().toString());
+        }
+        List<String> views = new ArrayList<>();
         for (RecordSourceRegistry.Entry entry : RecordSourceRegistry.INSTANCE.registryEntries()) {
             RecordSource<?> source = entry.source();
-            if ("hohenheim".equals(source.id().getNamespace()) && source.notForAssistants() != null) {
+            if (!"hohenheim".equals(source.id().getNamespace()) || source.notForAssistants() == null) {
+                continue;
+            }
+            if (CmsRecordSources.NOT_FOR_ASSISTANTS.equals(source.notForAssistants())
+                    && listedOver(source.modelId(), placed)) {
+                views.add(source.id().toString());
+            } else {
                 kept.add("source " + source.id());
             }
         }
-        System.out.println("MCP kept from assistants (" + kept.size() + "): " + kept);
+        System.out.println("MCP kept from assistants (" + kept.size() + "): " + kept.stream().sorted().toList());
+        System.out.println("MCP dialogs written by a tool: " + dialogs.stream().sorted().toList());
+        System.out.println("MCP panel views of a listed model: " + views.stream().sorted().toList());
+        assertThat(dialogs).as("the dialogs of this server's records pass by their record's tool")
+            .contains("hohenheim:local_network_answer", "hohenheim:local_network_name_add",
+                "hohenheim:network_name_add", "hohenheim:delete_network_name");
+        assertThat(views).as("a local network's and an added name's panel views: their models' own lists read them")
+            .contains("hohenheim:local_network@admin", "hohenheim:network_name@admin",
+                "hohenheim:own_network_name@admin");
         assertThat(kept.stream().sorted().toList()).as("what is kept from assistants").containsExactly(KEPT);
+    }
+
+    /** @return whether a source of the model, readable by assistants, is listed by a placed list operation */
+    private static boolean listedOver(Identifier model, Set<Operation<?, ?, ?>> placed) {
+        for (RecordSourceRegistry.Entry entry : RecordSourceRegistry.INSTANCE.registryEntries()) {
+            RecordSource<?> source = entry.source();
+            Operation<?, ?, ?> list = source.notForAssistants() != null || !model.equals(source.modelId()) ? null
+                : RecordSourceOperations.declaredList(source);
+            if (list != null && placed.contains(list)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Every tool that deploys (a start, a restart, a deploy, a rollback) asks under the API trigger, known at boot. */

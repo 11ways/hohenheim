@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
@@ -82,7 +83,8 @@ public final class IncusInstanceRuntime
         implements InstanceRuntime, ConsoleStreamSupport, NativeSnapshotSupport,
         InstallSupport, AppUpdateSupport, DeviceAttachSupport, RootDiskSizeSupport,
         RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
-        PtySupport, InstanceFileSupport, FileStagingSupport, GuestCommandSupport {
+        PtySupport, InstanceFileSupport, FileStagingSupport, GuestCommandSupport,
+        GuestNameServerSupport {
 
     /** The public image server system-container aliases resolve against. */
     public static final String IMAGE_SERVER = "https://images.linuxcontainers.org";
@@ -406,7 +408,35 @@ public final class IncusInstanceRuntime
             this.applyGuestCards(cards, this.unmanagedHeld(spec.handle(), spec.networkCards()),
                 OwnerLabels.instanceIdOf(owner));
         }
+        if (machine != null && spec.importedNameServer() != null) {
+            this.writeImportedNameServer(spec.handle(), spec.importedNameServer());
+        }
         return spec.handle();
+    }
+
+    /**
+     * Writes the name server an imported machine's operator chose (GuestNameServerChoice) into it, made and not yet
+     * started, through the one writer of a guest's name server, and says what came of it on the deploy's run.
+     *
+     * AIDEV-NOTE: a guest whose resolver Hohenheim does not write, or whose files refuse it, is said and still
+     * started: the import itself succeeded, and a made machine is never written by this again.
+     *
+     * AIDEV-NOTE: written ONLY by the create holding the import's own file ({@code machine}, judged above): a restore
+     * or a move makes the guest from its archive (importBackup, replaceFromBackup, copyFrom), and a deploy finding the
+     * guest made converges, so none of them writes its name server (ImportedMachineTest step 11c).
+     */
+    private void writeImportedNameServer(@NonNull String handle, @NonNull String address) {
+        NameServer read;
+        try {
+            read = this.guestCards.setNameServer(handle, address, false);
+        } catch (IOException failed) {
+            OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("imported_name_server_failed")
+                .withArg("address", address).withArg("output", GuestCardRefused.reasonOf(failed)));
+            return;
+        }
+        boolean taken = read.resolver().written() && !read.asks().isEmpty() && read.asks().getFirst().equals(address);
+        OperationTold.tell(HohenheimMicrocopy.INSTANCE.of(taken ? "imported_name_server_set"
+            : "imported_name_server_by_hand").withArg("address", address));
     }
 
     /**
@@ -905,6 +935,30 @@ public final class IncusInstanceRuntime
         IncusGuestCards.Plan plan = this.judgeGuestCards(handle, cards);
         return plan == null ? GuestCardOutcome.NONE
             : this.guestCards.apply(plan, status(handle).state() == ContainerState.RUNNING, Map.of());
+    }
+
+    /**
+     * Where the guest asks for names, read from its own files: a container running or stopped, a virtual machine only
+     * while it runs with its agent answering and Linux inside ({@link #reachedInside}), else
+     * {@link GuestResolver#UNREAD}.
+     */
+    @Override
+    public @NonNull NameServer nameServer(@NonNull String handle) throws IOException {
+        ContainerState state = status(handle).state();
+        if (state == ContainerState.ABSENT || !this.reachedInside(handle)) {
+            return new NameServer(GuestResolver.UNREAD, List.of());
+        }
+        return this.guestCards.nameServer(handle, state == ContainerState.RUNNING);
+    }
+
+    /** Writes the guest's name server through {@link IncusGuestCards#setNameServer}; never restarts the guest. */
+    @Override
+    public @NonNull NameServer setNameServer(@NonNull String handle, @NonNull String address) throws IOException {
+        ContainerState state = status(handle).state();
+        if (state == ContainerState.ABSENT || !this.reachedInside(handle)) {
+            return new NameServer(GuestResolver.UNREAD, List.of());
+        }
+        return this.guestCards.setNameServer(handle, address, state == ContainerState.RUNNING);
     }
 
     /**

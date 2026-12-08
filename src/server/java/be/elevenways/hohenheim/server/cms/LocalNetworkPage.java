@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.network.LocalNetworkPageView;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.network.GuestNameServers;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworkNames;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
@@ -59,6 +60,9 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
     /** The page's Add a name; one instance for the same reason. */
     private static final PanelAction<Row> ADD = LocalNetworkParts.addNameAction();
 
+    /** Each app's Set it to, drawn per row with the app as its item; one instance for the same reason. */
+    private static final PanelAction<Row> SET_NAME_SERVER = LocalNetworkParts.setNameServerAction();
+
     @Override public @NonNull Identifier id() { return HohenheimIds.id("local_network_page"); }
     @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.LOCAL_NETWORK.of("ln_singular"); }
     @Override public @NonNull String slug() { return HohenheimSlugs.Tab.SUMMARY; }
@@ -75,7 +79,7 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
 
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(ANSWER, ADD);
+        return List.of(ANSWER, ADD, SET_NAME_SERVER);
     }
 
     @Override
@@ -93,13 +97,24 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
         String gateway = network.get(LocalNetworkModel.GATEWAY);
         LocalNetworkNames.Read read = LocalNetworkNames.read(network, true);
 
+        // Opening the page reads where each guest asks for names when its stored read is old (an operator's own act).
+        List<Row> appRows = new ArrayList<>();
+        read.apps().forEach(app -> appRows.add(app.row()));
+        Map<Integer, GuestNameServers.Reading> asked = GuestNameServers.readAll(network, appRows);
         List<LocalNetworkPageView.App> apps = new ArrayList<>();
         for (LocalNetworkNames.App app : read.apps()) {
             String appId = String.valueOf((Object) app.row().get(InstanceModel.ID));
             String href = AdminRecordLinks.detailUrl(InstanceModel.MODEL_ID, appId);
+            GuestNameServers.Reading reading = asked.get((Integer) app.row().get(InstanceModel.ID));
+            InvokeActionState set = offered && GuestNameServers.offersSet(reading, network)
+                ? CmsSupport.tabAction(request, SET_NAME_SERVER, HohenheimSlugs.LOCAL_NETWORKS, network, this.slug(),
+                    appId, pageUrl) : null;
             apps.add(new LocalNetworkPageView.App(appId, app.name(), href == null ? "" : href, app.address(),
                 app.address() != null ? null : HohenheimMicrocopy.INSTANCE_OVERVIEW.of(
-                    Objects.requireNonNullElse(app.missing(), "network_no_address"))));
+                    Objects.requireNonNullElse(app.missing(), "network_no_address")),
+                GuestNameServers.wordsOf(reading, network, server),
+                set == null ? null : CmsSupport.relabelled(set, HohenheimMicrocopy.LOCAL_NETWORK.of("ln_guest_set")
+                    .withArg("server", server))));
         }
 
         List<Row> added = Models.get(NetworkNameModel.class).findOfLocalNetworks(List.of(id));
@@ -128,7 +143,8 @@ public final class LocalNetworkPage implements RecordTab.Rendered<Row> {
                     InvokeActionState remove = addedById.get(hand.rowId()) instanceof Row row ? removes.apply(row)
                         : null;
                     yield new LocalNetworkPageView.Name("added:" + hand.rowId(), hand.name(), hand.address(),
-                        HohenheimMicrocopy.LOCAL_NETWORK.of(hand.at() == null ? "because_added" : "because_added_on")
+                        HohenheimMicrocopy.LOCAL_NETWORK.of(hand.at() == null ? "ln_because_added"
+                                : "ln_because_added_on")
                             .withArg("at", Objects.requireNonNullElse(hand.at(), Instant.EPOCH)),
                         null, "", null, remove == null ? null : CmsSupport.relabelled(remove, removeLabel));
                 }

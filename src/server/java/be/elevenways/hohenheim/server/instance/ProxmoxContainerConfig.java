@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
@@ -91,7 +92,9 @@ public final class ProxmoxContainerConfig {
         ignored("console", "the console of a Proxmox container; Hohenheim's console of a guest is its own"),
         ignored("tty", "the consoles of a Proxmox container; Hohenheim's console of a guest is its own"),
         ignored("parent", "the name of a Proxmox snapshot; a backup holds no snapshot"),
-        said("cpuunits"), said("nameserver"), said("searchdomain"), said("timezone"), said("protection"),
+        // Proxmox writes its name servers into the guest's resolv.conf, where they stay after the import.
+        key("nameserver", (entry, reading) -> reading.nameServers(entry)),
+        said("cpuunits"), said("searchdomain"), said("timezone"), said("protection"),
         said("lock"), said("tags"), said("template"), said("hookscript"), said("entrypoint"), said("env"),
         numbered("dev", ProxmoxContainerConfig::sayLine), numbered("unused", ProxmoxContainerConfig::sayLine));
 
@@ -100,6 +103,7 @@ public final class ProxmoxContainerConfig {
     private final @NonNull List<Microcopy> said;
     private final @Nullable Long statedRoom;
     private final @Nullable OwnAddress ownAddress;
+    private final @NonNull List<String> nameServers;
 
     private ProxmoxContainerConfig(@NonNull String text, @NonNull Reading reading) {
         this.text = text;
@@ -107,6 +111,7 @@ public final class ProxmoxContainerConfig {
         this.said = List.copyOf(reading.said);
         this.statedRoom = reading.root == null ? null : reading.root + reading.mounts;
         this.ownAddress = reading.ownAddress == null ? null : new OwnAddress(reading.ownAddress, reading.ownGateway);
+        this.nameServers = List.copyOf(reading.nameServers);
     }
 
     /** @return the configuration a backup's first entry holds, read through the key table */
@@ -179,6 +184,11 @@ public final class ProxmoxContainerConfig {
      * @param gateway its gateway, null for none
      */
     public record OwnAddress(@NonNull String address, @Nullable String gateway) {
+    }
+
+    /** @return the name servers its {@code nameserver} line set inside the guest, in order; empty for none */
+    public @NonNull List<String> nameServers() {
+        return this.nameServers;
     }
 
     /**
@@ -346,10 +356,27 @@ public final class ProxmoxContainerConfig {
         private @Nullable String ownAddress;
         /** The first card's static IPv4 gateway, set inside the guest. */
         private @Nullable String ownGateway;
+        /** The name servers Proxmox wrote into the guest's resolv.conf, as its {@code nameserver} line names them. */
+        private final List<String> nameServers = new ArrayList<>();
 
         private void take(@NonNull Field<?, ?> field, @NonNull Object value, @NonNull Microcopy words,
                           boolean operatorOnly) {
             this.taken.add(new Taken(field, value, words, operatorOnly));
+        }
+
+        /** Its name servers, said as what the guest asks; a line naming no address is said verbatim. */
+        private void nameServers(@NonNull Entry entry) {
+            for (String address : entry.value().split("[\\s,;]+")) {
+                if (IpRanges.parseLiteral(address) != null) {
+                    this.nameServers.add(address);
+                }
+            }
+            if (this.nameServers.isEmpty()) {
+                sayLine(entry, this);
+                return;
+            }
+            this.said.add(HohenheimMicrocopy.INSTANCE.of("imported_said_name_server")
+                .withArg("servers", String.join(", ", this.nameServers)));
         }
 
         /** An amount in MB: memory, or swap beyond it (none at 0). */

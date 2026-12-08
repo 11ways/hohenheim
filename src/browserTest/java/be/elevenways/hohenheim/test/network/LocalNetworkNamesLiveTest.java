@@ -1,34 +1,57 @@
 package be.elevenways.hohenheim.test.network;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
+import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.network.GuestNameServers;
 import be.elevenways.hohenheim.server.network.LocalNetworkListener;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.GuestNameServerSupport;
+import be.elevenways.hohenheim.server.runtime.GuestResolver;
+import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -148,5 +171,219 @@ class LocalNetworkNamesLiveTest {
             }
             LocalNetworkListener.follow();
         }
+    }
+
+    /**
+     * Where a real guest asks for names (board FO162 screen 1, "Asks for names at"), read from inside it and written
+     * there, for each resolver Hohenheim knows: systemd-resolved (a catalog Debian 13), a plain resolv.conf (the same
+     * image with resolved switched off, as an imported Proxmox container holds it) and Alpine's DHCP client, which is
+     * its operator's to change. The guests never restart: their first process keeps its start time throughout.
+     *
+     * AIDEV-NOTE: every guest this makes on the host carries the prefix n2- (the shared test server's rule for this
+     * lane) and goes in the finally, as does the trust entry its enrolment made.
+     */
+    @Test
+    void whereAGuestAsksForNamesIsReadAndSetInsideIt() throws Exception {
+        LiveIncusHost remote = LiveIncusHost.requirePrimary();
+        String host = "live-n2-names";
+        String suffix = UUID.randomUUID().toString().substring(0, 6);
+        String resolved = "n2-res-" + suffix;
+        String file = "n2-file-" + suffix;
+        String dhcp = "n2-dhcp-" + suffix;
+        String[] trust = {null};
+        try {
+            Db.run(APP.database(), () -> trust[0] = remote.enrollThroughProduct(host, "hohenheim-live-n2"));
+            IncusClient incus = new HostService().incusClientFor(host);
+            IncusInstanceRuntime runtime = new IncusInstanceRuntime(incus, Egress.OPEN, IncusWorkloadType.CONTAINER);
+            String[][] guests = {{resolved, "debian/13"}, {file, "debian/13"}, {dhcp, "alpine/3.22"}};
+            for (String[] guest : guests) {
+                incus.createInstance(Map.of("name", guest[0], "type", "container",
+                    "source", Map.of("type", "image", "alias", guest[1], "protocol", "simplestreams",
+                        "server", IncusInstanceRuntime.IMAGE_SERVER),
+                    "config", Map.of("limits.memory", "256MiB")));
+                incus.changeState(guest[0], "start", -1, false);
+                Poll.until("the guest " + guest[0] + " has its address", Duration.ofSeconds(60),
+                    Duration.ofMillis(250), () -> !inside(remote, guest[0], "ip -4 route show default").isBlank());
+            }
+            // The plain resolv.conf of an imported container: resolved switched off, a dead name server left behind.
+            inside(remote, file, "systemctl disable --now systemd-resolved >/dev/null 2>&1; rm -f /etc/resolv.conf;"
+                + " printf 'nameserver 10.47.0.9\\nsearch lan\\n' > /etc/resolv.conf");
+            String bridge = inside(remote, resolved, "ip -4 route show default").split("\\s+")[2];
+            Map<String, String> started = new LinkedHashMap<>();
+            for (String guest : List.of(resolved, file, dhcp)) {
+                started.put(guest, firstProcessStart(remote, guest));
+            }
+
+            // 1. Read from inside each guest: what sets its name server, and where it asks.
+            GuestNameServerSupport.NameServer readResolved = runtime.nameServer(resolved);
+            GuestNameServerSupport.NameServer readFile = runtime.nameServer(file);
+            GuestNameServerSupport.NameServer readDhcp = runtime.nameServer(dhcp);
+            System.out.println("=== step 1: " + readResolved + " / " + readFile + " / " + readDhcp);
+            assertThat(readResolved.resolver()).as("step 1: Debian 13 asks through systemd-resolved")
+                .isEqualTo(GuestResolver.RESOLVED);
+            assertThat(readResolved.asks()).as("step 1: first the bridge its DHCP hands out (its IPv6 one after)")
+                .first().isEqualTo(bridge);
+            assertThat(readFile).as("step 1: the plain file and its dead name server")
+                .isEqualTo(new GuestNameServerSupport.NameServer(GuestResolver.FILE, List.of("10.47.0.9")));
+            assertThat(readDhcp.resolver()).as("step 1: Alpine's DHCP client sets its own")
+                .isEqualTo(GuestResolver.DHCP_CLIENT);
+
+            // 2. The one question at the read: nothing answers names at the dead address.
+            assertThat(GuestNameServers.answers("10.47.0.9")).as("step 2: 10.47.0.9 does not answer").isFalse();
+
+            // 3. Set: the plain file is given the bridge, its other lines kept; resolved is given 1.1.1.1 for every
+            //    domain; the DHCP client's guest is left as it is. Each read again from inside.
+            String dhcpBefore = inside(remote, dhcp, "cat /etc/resolv.conf");
+            assertThat(runtime.setNameServer(file, bridge)).as("step 3: the file names the bridge")
+                .isEqualTo(new GuestNameServerSupport.NameServer(GuestResolver.FILE, List.of(bridge)));
+            String plain = inside(remote, file, "cat /etc/resolv.conf");
+            System.out.println("=== step 3: " + file + " resolv.conf:\n" + plain);
+            assertThat(plain).as("step 3: one name server, the search line kept").contains("nameserver " + bridge)
+                .contains("search lan").doesNotContain("10.47.0.9");
+            assertThat(inside(remote, file, "getent hosts " + resolved + ".incus || echo none"))
+                .as("step 3: it now asks the bridge, which names the other guest").contains(resolved);
+            assertThat(runtime.setNameServer(resolved, "1.1.1.1").asks()).as("step 3: resolved names 1.1.1.1")
+                .containsExactly("1.1.1.1");
+            String global = inside(remote, resolved, "resolvectl dns | head -1");
+            System.out.println("=== step 3: " + resolved + " resolvectl: " + global);
+            assertThat(global).as("step 3: resolved took it as its global server").contains("1.1.1.1");
+            assertThat(inside(remote, resolved, "getent hosts example.com || echo none"))
+                .as("step 3: and resolves through it").doesNotContain("none");
+            assertThat(runtime.setNameServer(dhcp, bridge).resolver()).as("step 3: the DHCP client's guest")
+                .isEqualTo(GuestResolver.DHCP_CLIENT);
+            assertThat(inside(remote, dhcp, "cat /etc/resolv.conf")).as("step 3: is left as it was")
+                .isEqualTo(dhcpBefore);
+
+            // 4. A stopped container is read through the same file lane.
+            incus.changeState(file, "stop", 30, true);
+            assertThat(runtime.nameServer(file)).as("step 4: read while stopped")
+                .isEqualTo(new GuestNameServerSupport.NameServer(GuestResolver.FILE, List.of(bridge)));
+            incus.changeState(file, "start", -1, false);
+            started.put(file, firstProcessStart(remote, file));
+
+            // 5. No guest was restarted by any read or write.
+            for (String guest : List.of(resolved, dhcp)) {
+                assertThat(firstProcessStart(remote, guest)).as("step 5: %s kept its first process", guest)
+                    .isEqualTo(started.get(guest));
+            }
+        } finally {
+            for (String guest : List.of(resolved, file, dhcp)) {
+                remote.forceDelete(guest);
+            }
+            System.out.println("=== cleanup: shared objects -> " + remote.releaseControllerSharedObjects());
+            if (trust[0] != null) {
+                remote.removeTrustEntry(trust[0]);
+            }
+        }
+    }
+
+    /**
+     * An imported Proxmox container given a name server of its operator's choice (board FO162 screen 5): made from a
+     * real backup on the live host, the choice is written into its plain resolv.conf by the import while it is made
+     * and not yet started, its other lines kept, and it boots asking there.
+     *
+     * AIDEV-NOTE: the backup is packed on the host from a throwaway n2- Alpine container whose network file brings up
+     * no DHCP client (a DHCP client's guest is its operator's to change, step 3 above); the folder, the made guest
+     * and the trust entry go in the finally.
+     */
+    @Test
+    void anImportedGuestIsGivenItsNameServerBeforeItsFirstStart() throws Exception {
+        LiveIncusHost remote = LiveIncusHost.requirePrimary();
+        String host = "live-n2-import";
+        String suffix = UUID.randomUUID().toString().substring(0, 6);
+        String source = "n2-imp-src-" + suffix;
+        String handle = "n2-imp-" + suffix;
+        String folder = "/root/n2-import-" + suffix;
+        String[] trust = {null};
+        try {
+            Db.run(APP.database(), () -> trust[0] = remote.enrollThroughProduct(host, "hohenheim-live-n2-import"));
+            String script = "set -e\n"
+                + "mkdir -p " + folder + "\n"
+                + "before=$(incus image list -c f --format csv | sort)\n"
+                + "incus launch images:alpine/3.22 " + source + " -c limits.memory=256MiB >/dev/null\n"
+                + "for i in $(seq 60); do incus exec " + source + " -- true 2>/dev/null && break; sleep 1; done\n"
+                + "incus exec " + source + " -- sh -c 'mkdir -p /etc/vzdump"
+                + " && printf \"arch: amd64\\nhostname: n2imp\\nnameserver: 192.0.2.53\\n\" > /etc/vzdump/pct.conf"
+                + " && printf \"auto lo\\niface lo inet loopback\\n\" > /etc/network/interfaces"
+                + " && rm -f /etc/resolv.conf && printf \"nameserver 192.0.2.53\\nsearch lan\\n\" > /etc/resolv.conf'\n"
+                + "incus stop " + source + "\n"
+                + "root=$(ls -d /var/lib/incus/storage-pools/*/containers/" + source + "/rootfs)\n"
+                + "tar -C \"$root\" --numeric-owner -cf - ./etc/vzdump/pct.conf ./ | zstd -q -o " + folder
+                + "/guest.tar.zst\n"
+                + "incus delete -f " + source + "\n"
+                + "for f in $(incus image list -c f --format csv | sort | comm -13 <(echo \"$before\") -); do"
+                + " incus image delete $f || true; done\n"
+                + "ls -l " + folder + "\n";
+            System.out.println("=== input:\n" + remote.hostCommand(600, "bash", "-c", "'" + script.replace("'",
+                "'\\''") + "'"));
+            Db.run(APP.database(), () -> HostFixtures.plantArea(Objects.requireNonNull(Models.get(HostModel.class)
+                .findByName(host)).get(HostModel.ID), "n2-imports", folder, HostFixtures.btrfs()));
+            IncusClient incus = new HostService().incusClientFor(host);
+            IncusInstanceRuntime runtime = new IncusInstanceRuntime(incus, Egress.OPEN, IncusWorkloadType.CONTAINER,
+                host);
+            InstanceSpec spec = InstanceSpec.builder(handle, folder + "/guest.tar.zst",
+                    ResourceLimits.of(256, 1.0), SystemContainerKind.UNPRIVILEGED,
+                    OwnerLabels.of(InstanceModel.MODEL_ID, 9_900_001))
+                .imageOrigin(ImageOrigin.IMPORTED).importedNameServer("192.0.2.1").build();
+
+            // 1. The import makes the guest and writes the chosen name server into it before it ever started; the
+            //    deploy says so on its run.
+            List<String> told = new ArrayList<>();
+            Db.run(APP.database(), () -> {
+                OperationTold.Told<String> made = OperationTold.around(() -> {
+                    try {
+                        return runtime.create(spec);
+                    } catch (IOException failed) {
+                        throw new UncheckedIOException(failed);
+                    }
+                });
+                made.told().forEach(line -> told.add(TenantConduits.operator().text(line)));
+            });
+            System.out.println("=== step 1: told " + told);
+            assertThat(told).as("step 1: said on the run")
+                .contains("Name server: 192.0.2.1 was written into the guest before its first start.");
+            assertThat(runtime.status(handle).state()).as("step 1: not started").isEqualTo(ContainerState.STOPPED);
+
+            // 2. Read through the same file lane while still stopped: the plain file names the choice alone.
+            assertThat(runtime.nameServer(handle)).as("step 2: read while stopped")
+                .isEqualTo(new GuestNameServerSupport.NameServer(GuestResolver.FILE, List.of("192.0.2.1")));
+
+            // 3. Started, it asks there, the backup's other lines kept.
+            incus.changeState(handle, "start", -1, false);
+            String plain = Poll.value("step 3: the guest answers", Duration.ofSeconds(60), Duration.ofMillis(250),
+                () -> {
+                    String read = inside(remote, handle, "cat /etc/resolv.conf");
+                    return read.isEmpty() ? null : read;
+                });
+            System.out.println("=== step 3: resolv.conf:\n" + plain);
+            assertThat(plain).as("step 3: one name server, the search line kept").contains("nameserver 192.0.2.1")
+                .contains("search lan").doesNotContain("192.0.2.53");
+        } finally {
+            remote.forceDelete(source);
+            remote.forceDelete(handle);
+            try {
+                remote.hostCommand("rm", "-rf", "--", folder);
+            } catch (IOException failed) {
+                System.out.println("=== cleanup: " + folder + " NOT removed: " + failed.getMessage());
+            }
+            System.out.println("=== cleanup: shared objects -> " + remote.releaseControllerSharedObjects());
+            if (trust[0] != null) {
+                remote.removeTrustEntry(trust[0]);
+            }
+        }
+    }
+
+    /** @return what a command printed inside a guest, trimmed; empty while it does not answer */
+    private static String inside(LiveIncusHost remote, String handle, String command) {
+        try {
+            return remote.exec(handle, command).strip();
+        } catch (IOException notYet) {
+            return "";
+        }
+    }
+
+    /** @return when the guest's first process started, in clock ticks since the host booted */
+    private static String firstProcessStart(LiveIncusHost remote, String handle) {
+        return inside(remote, handle, "cut -d' ' -f22 /proc/1/stat");
     }
 }

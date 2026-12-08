@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.migration.M021_AppMoves;
 import be.elevenways.hohenheim.migration.M022_GuestRestoreJournal;
 import be.elevenways.hohenheim.migration.M023_KeptDatabases;
 import be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans;
+import be.elevenways.hohenheim.migration.M025_SandboxesAndComputers;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -85,8 +86,10 @@ class HohenheimBaselineSnapshotTest {
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
             M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
-            M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new);
+            M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new, M025_SandboxesAndComputers::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M025_SandboxesAndComputers())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M024_RemoteFoldersAndRoutedLans())).requireSuccess();
         new MigrationRunner(datasource, migrations)

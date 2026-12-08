@@ -232,3 +232,17 @@ with the server's address, the network's apps as `<app>.local.<ending>` (written
 (`network_names`). Every other name is forwarded to the name servers given (`DnsForwarder`: dnsjava's
 `ExtendedResolver`, a bounded `Cache`, a timeout per name server, SERVFAIL when none answers). A public record whose
 name answers differently on a local network says so in one line on its zone's Records tab.
+
+The page's list of apps says where each app's guest asks for names ("Asks for names at"), read from inside the
+guest through its driver (`GuestNameServerSupport`, Incus: `IncusGuestCards`, the same file lane and the same
+reading of `/etc/resolv.conf` the cards on a network of one's own use) when an operator opens the page and no read
+of that guest is held, never by the clock. A read is held in memory for five minutes, never written: a page view
+writes no row, reads at most a bounded number of guests in a bounded time, and logs a guest it cannot read once per
+cause. Whether anything answers names at an address is one bounded question from this machine, asked only of this
+server's own address or one on a network it manages (its local network, its networks of one's own); any other
+address reads "not checked from here". "Set it to" writes the server's address there: for systemd-resolved a
+drop-in `hohenheim-names.conf` with `DNS=` and `Domains=~.` (its resolver restarted, the guest never), for a plain
+resolv.conf its nameserver lines; a guest whose DHCP client rewrites resolv.conf, or that runs NetworkManager or
+resolvconf, is told to change it by hand. It is the one writer of `guest_name_servers`: the address it set and
+where the guest asked before, so switching names off or the network going tells the caller each guest that still
+asks the server, with what it asked before (nothing is refused or put back).

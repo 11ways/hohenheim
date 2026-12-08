@@ -3,8 +3,11 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
+import be.elevenways.hohenheim.instance.GuestNameServerChoice;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
+import be.elevenways.hohenheim.instance.ImageOrigin;
+import be.elevenways.hohenheim.server.network.GuestNameServers;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
@@ -224,6 +227,12 @@ public final class SystemContainerKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("isolated_ids"))
             .help(HohenheimMicrocopy.HELP.of("isolated_ids")).build());
 
+    /**
+     * The name server an imported container is given before its first start ({@link GuestNameServerChoice}), shown
+     * only for an import: a made container is never written by it again.
+     */
+    public static final EnumField NAME_SERVER = SETTINGS_SCHEMA.addField(GuestNameServerChoice.field());
+
     // A pet box is decided by its image, where that image comes from, what it carries and
     // whether it is privileged; the four ceilings all have "unset means unbounded" and
     // fold under one header. AIDEV-NOTE: after the fields -- membership is validated eagerly.
@@ -238,6 +247,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
             HohenheimFormSections.portsNote(ISOLATION),
             List.of(PUBLISHED_PORTS.getName(), SRV_SERVICE.getName(), GAME_PACKAGE.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
+        SETTINGS_SCHEMA.showWhen(NAME_SERVER.getName(), IMAGE_ORIGIN.getName(), ImageOrigin.IMPORTED.key());
     }
 
     @Override
@@ -340,6 +350,8 @@ public final class SystemContainerKind implements InstanceKindHandler {
             .binds(InstanceVolumes.workloadMounts(instanceId))
             .nesting(RawValues.isOn(settings, NESTING))
             .publications(VmKind.publicationsOf(settings, ISOLATION))
+            .importedNameServer(ImageOrigin.of(settings) == ImageOrigin.IMPORTED
+                ? GuestNameServers.chosenOrNone(instanceId, settings) : null)
             .build();
     }
 
@@ -382,6 +394,9 @@ public final class SystemContainerKind implements InstanceKindHandler {
         InstanceKindHandler.requireFolderStorageWhenDeclared(serverName, this.getLabel(), declaresVolumes);
         IncusSpecs.requireLanPlaceable(serverName, settings);
         IncusSpecs.requirePoolPlaceable(serverName, settings);
+        if (ImageOrigin.of(settings) == ImageOrigin.IMPORTED) {
+            GuestNameServers.chosenFor(Models.get(HostModel.class).findByName(serverName), settings);
+        }
     }
 
     /**

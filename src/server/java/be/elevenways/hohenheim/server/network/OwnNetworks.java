@@ -194,6 +194,7 @@ public final class OwnNetworks {
         NetworkMemberModel.SCHEMA.addAfterRemoveHook(OwnNetworks::afterMemberRemove);
         VpnWayIns.install();
         RecordReadLines.register(NetworkModel.MODEL_ID, OwnNetworks.class, OwnNetworks::readLines);
+        OwnNetworkNames.install();
     }
 
     /**
@@ -630,6 +631,20 @@ public final class OwnNetworks {
         };
     }
 
+    /**
+     * @param gatewayName the app everything leaves through, for {@link NetworkWayOut#APP}
+     * @return where a network's other names are asked, under its "More names": nowhere without a way out
+     */
+    public static @NonNull Microcopy otherNamesWords(@NonNull NetworkWayOut way, @NonNull String networkName,
+                                                     @NonNull String serverName, @Nullable String gatewayName) {
+        return switch (way) {
+            case NONE -> HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_none").withArg("network", networkName);
+            case SERVER -> HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_server").withArg("server", serverName);
+            case APP -> HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_app")
+                .withArg("app", gatewayName == null ? "" : gatewayName);
+        };
+    }
+
     /** @return the address the next app added to the network takes, null when it is full */
     public static @Nullable String nextAddress(@NonNull Row network) {
         IpRanges.Range block = OwnNetworkState.blockOf(network.get(NetworkModel.SUBNET));
@@ -649,7 +664,8 @@ public final class OwnNetworks {
      */
     public static @NonNull String nextLabel(@NonNull Row network, @NonNull Row app) {
         return memberLabelFor(null, OwnedInstances.knownAs(app).name(),
-            Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)));
+            Models.get(NetworkMemberModel.class).findOf(network.get(NetworkModel.ID)),
+            OwnNetworkNames.labelsOf(network.get(NetworkModel.ID)));
     }
 
     /** @return an app's name as a network's screens say it: a database's engine by its database or database server */
@@ -1193,7 +1209,7 @@ public final class OwnNetworks {
         }
         row.set(NetworkMemberModel.ADDRESS, addressFor(block, address, others));
         row.set(NetworkMemberModel.LABEL, memberLabelFor(row.afterWrite(NetworkMemberModel.LABEL, stored),
-            OwnedInstances.knownAs(app).name(), others));
+            OwnedInstances.knownAs(app).name(), others, OwnNetworkNames.labelsOf(networkId)));
         if (stored == null || row.changes(NetworkMemberModel.LABEL, stored)) {
             context.setAttribute(NAMES_CHANGED, true);
         }
@@ -1326,16 +1342,22 @@ public final class OwnNetworks {
 
     /** @return the member's name on the network: the one given, judged, or the app's own, numbered when taken */
     private static @NonNull String memberLabelFor(@Nullable String given, @Nullable String appName,
-                                                  @NonNull List<Row> others) {
+                                                  @NonNull List<Row> others, @NonNull Set<String> added) {
         Set<String> taken = new HashSet<>();
         for (Row other : others) {
             taken.add(other.get(NetworkMemberModel.LABEL));
         }
+        // A name added by hand to the network keeps its label from its apps (OwnNetworkNames).
+        taken.addAll(added);
         if (given != null && !given.isBlank()) {
             String label = given.trim();
             if (!LABEL.matcher(label).matches()) {
                 throw Violations.ofField(NetworkMemberModel.LABEL.getName(), given,
                     HohenheimMicrocopy.VIOLATIONS.of("network_member_label_invalid"));
+            }
+            if (added.contains(label)) {
+                throw Violations.ofField(NetworkMemberModel.LABEL.getName(), given,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_member_label_added").withArg("name", label));
             }
             if (taken.contains(label)) {
                 throw Violations.ofField(NetworkMemberModel.LABEL.getName(), given,
@@ -1786,17 +1808,22 @@ public final class OwnNetworks {
 
     // -- the names --------------------------------------------------------------
 
-    /** Writes the network's names into the inside zone: one address row per app and its way in, nothing else. */
+    /**
+     * Writes the network's names into the inside zone: one address row per app and its way in, and one per name added
+     * to it (OwnNetworkNames), nothing else.
+     */
     public static void publishNames(@NonNull Row network) {
         OwnNetworkState state = stateOf(network);
         int zoneId = insideZone(state.ending()).get(DnsZoneModel.ID);
         GeneratedDnsRecords.keepAddresses(attributionOf(state.networkId()), zoneId, state.zoneRecords(),
             ownedRows(state.networkId()), "the names of network " + state.name());
+        OwnNetworkNames.publish(state, zoneId);
     }
 
-    /** Takes a removed network's names out of the inside zone. */
+    /** Takes a removed network's names out of the inside zone, its added ones too. */
     private static void removeNames(int networkId) {
         GeneratedDnsRecords.removeAll(ownedRows(networkId));
+        OwnNetworkNames.remove(networkId);
     }
 
     private static @NonNull List<Row> ownedRows(int networkId) {

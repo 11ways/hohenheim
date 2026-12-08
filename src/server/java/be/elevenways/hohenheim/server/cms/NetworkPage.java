@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkPageView;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -57,6 +58,9 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
     /** The page's Add an app; one instance, so the invoke route binds the action this page drew. */
     private static final PanelAction<Row> ADD = AddNetworkApp.action();
 
+    /** The page's Add a name ("More names", board FO162 screen 2). */
+    private static final PanelAction<Row> ADD_NAME = OwnNetworkNameParts.addAction();
+
     @Override public @NonNull Identifier id() { return HohenheimIds.id("network_page"); }
     @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.OWN_NETWORK.of("net_singular"); }
     @Override public @NonNull String slug() { return HohenheimSlugs.Tab.SUMMARY; }
@@ -69,7 +73,7 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
 
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(ADD);
+        return List.of(ADD, ADD_NAME);
     }
 
     @Override
@@ -118,14 +122,27 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
                 place == null ? null : OwnNetworks.servedWords(place, served.getOrDefault(appId, List.of()))));
         }
 
+        List<Row> added = Models.get(NetworkNameModel.class).findOfNetworks(List.of(networkId));
+        Function<Row, @Nullable InvokeActionState> removesName = CmsSupport.deleteOffers(request,
+            HohenheimSlugs.OWN_NETWORK_NAMES, added, pageUrl);
+        List<NetworkPageView.Name> namesAdded = new ArrayList<>();
+        for (Row name : added) {
+            InvokeActionState remove = removesName.apply(name);
+            namesAdded.add(new NetworkPageView.Name(String.valueOf((Object) name.get(NetworkNameModel.ID)),
+                name.get(NetworkNameModel.NAME) + "." + state.domain(),
+                String.valueOf((Object) name.get(NetworkNameModel.ADDRESS)),
+                remove == null ? null : CmsSupport.relabelled(remove, removeLabel)));
+        }
+
         Integer gatewayId = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
         boolean vpn = Boolean.TRUE.equals(network.get(NetworkModel.VPN));
         VpnLines lines = vpn ? vpnLines(network) : VpnLines.NONE;
         NetworkPageView.WayIn wayIn = state.wayIn() == null ? null : new NetworkPageView.WayIn(
             HohenheimMicrocopy.OWN_NETWORK.of("net_way_in_app"), state.wayInName(), state.wayInAddress());
+        String gatewayName = gatewayId == null ? null : names.get(gatewayId);
         NetworkPageView view = new NetworkPageView(
             OwnNetworks.wayOutWords(NetworkModel.wayOutOf(network), serverName,
-                gatewayId == null ? null : names.get(gatewayId)),
+                gatewayName),
             Objects.requireNonNullElse(OwnNetworks.spanOf(network.get(NetworkModel.SUBNET)), Microcopy.literal("")),
             "." + state.domain(), apps, wayIn,
             CmsSupport.tabAction(request, ADD, HohenheimSlugs.NETWORKS, network, this.slug(), pageUrl),
@@ -133,7 +150,9 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
                 NetworkModel.VPN.getName(), HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_switch"), false, access),
             HohenheimMicrocopy.OWN_NETWORK.of(vpn ? "net_vpn_on" : "net_vpn_off"),
             CmsRoutes.list(request.panelSlug(), HohenheimSlugs.VPN).toUrl(), lines.reach(), lines.names(),
-            lines.more(), lines.note(), lines.unanswered(), lines.unansweredText());
+            lines.more(), lines.note(), lines.unanswered(), lines.unansweredText(), namesAdded,
+            CmsSupport.tabAction(request, ADD_NAME, HohenheimSlugs.NETWORKS, network, this.slug(), pageUrl),
+            OwnNetworks.otherNamesWords(NetworkModel.wayOutOf(network), state.name(), serverName, gatewayName));
 
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", String.valueOf((Object) network.get(NetworkModel.NAME)));

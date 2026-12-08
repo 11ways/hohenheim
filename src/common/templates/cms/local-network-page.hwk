@@ -1,6 +1,7 @@
 {#- A server's local network's one page (LocalNetworkPage, board FO162 screen 1): its facts (addresses, the server's
-    own address, the way out), the apps on it, then the names: the switch with where other names are asked and its
-    Change, and the names that answer differently here under the Add a name dialog, each added one with its Remove. -#}
+    own address, the way out), the apps on it with where each asks for names and its Set it to, then the names: the
+    switch with where other names are asked and its Change, and the names that answer differently here under the Add
+    a name dialog, each added one with its Remove. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: LocalNetworkPageView %}
@@ -25,18 +26,25 @@
             <h2>{{ t("ln_apps_on_it", scope: "local_network") }}</h2>
             <pl-section-header-lead>{{ t("ln_apps_on_it_lead", scope: "local_network") }}</pl-section-header-lead>
         </pl-section-header>
+        {#- The carrier form every app's Set it to and the names' Change submit through by form=, so each stands inline
+            in its sentence as a link with its confirmation and gate. -#}
+        <form id="hh-local-network-actions-form" method="post">
+            {% csrf() %}
+        </form>
         {% if view.apps %}
         <pl-scroll-area class="cms-table-scroll">
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
                 <pl-table-head columnWidth="lg">{{ t("ln_app", scope: "local_network") }}</pl-table-head>
-                <pl-table-head columnWidth="fill">{{ t("ln_address", scope: "local_network") }}</pl-table-head>
+                <pl-table-head columnWidth="xl">{{ t("ln_address", scope: "local_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("ln_asks_for_names", scope: "local_network") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each view.apps as app key app.key %}
                 <pl-table-row attr:data-hh-local-network-app={% app.key %}>
                     <pl-table-cell nowrap={% true %}>{% if app.href != "" %}<a href={% app.href %}>{{ app.name }}</a>{% else %}{{ app.name }}{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{% if app.address != null %}<span class="font-mono" data-hh-local-network-app-address>{{ app.address }}</span>{% elseif app.none != null %}<span class="text-muted">{{ app.none }}</span>{% /if %}</pl-table-cell>
+                    <pl-table-cell data-hh-local-network-app-asks><span>{{ app.asks }}</span>{% if app.setTo != null %} {% render "zenitcms:action/invoke-button" var:action=app.setTo var:variant=ButtonVariant.LINK var:glyph=false var:formId="hh-local-network-actions-form" %}{% /if %}</pl-table-cell>
                 </pl-table-row>
                 {% /each %}
             </pl-table-body>
@@ -54,7 +62,7 @@
         <div data-hh-local-network-switch attr:data-on={% view.on ? "" : null %}>
             <p>{% if view.turnOff != null %}<cms-record-switch control={% view.turnOff %}></cms-record-switch> {% /if %}<span data-hh-local-network-sentence>{{ view.sentence }}</span></p>
             {% if view.asks != null %}
-            <p class="text-muted" data-hh-local-network-asks>{{ view.asks }}{% if view.change != null %} {% render "zenitcms:action/invoke" var:action=view.change %}{% /if %}</p>
+            <p class="text-muted" data-hh-local-network-asks>{{ view.asks }}{% if view.change != null %} {% render "zenitcms:action/invoke-button" var:action=view.change var:variant=ButtonVariant.LINK var:glyph=false var:formId="hh-local-network-actions-form" %}{% /if %}</p>
             {% /if %}
             {% if view.turnOn != null %}
             <p data-hh-local-network-turn-on>{% render "zenitcms:action/invoke" var:action=view.turnOn %}</p>

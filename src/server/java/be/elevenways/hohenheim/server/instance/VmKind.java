@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.network.GuestNameServers;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
@@ -487,6 +488,14 @@ public final class VmKind implements InstanceKindHandler {
         }
         ImportedSettings imported = file.config() == null ? ImportedSettings.none(settings)
             : file.config().takeOver(settings, caller);
+        // What the backup set as the guest's name server is asked once, from here, when it is this server's or on a
+        // network it manages; any other address is not asked.
+        List<String> asked = file.config() == null ? List.of() : file.config().nameServers();
+        Row server = asked.isEmpty() ? null : Models.get(HostModel.class).findByName(serverName);
+        if (server != null && GuestNameServers.noneAnswers(server, asked)) {
+            imported = imported.telling(HohenheimMicrocopy.INSTANCE.of("imported_name_server_silent")
+                .withArg("servers", String.join(", ", asked)));
+        }
         for (Microcopy warning : file.warnings()) {
             imported = imported.telling(warning);
         }

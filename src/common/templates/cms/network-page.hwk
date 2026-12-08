@@ -1,6 +1,7 @@
 {#- A network of one's own's one page (NetworkPage, board FO154 screen 3): "Network on <server>" as its heading's lead,
     its facts (way out, addresses, what names on it end in), the apps on it with their whole names and addresses and
-    each one's Remove under the Add an app dialog, then what goes in and out: whether it is reachable over the VPN. -#}
+    each one's Remove under the Add an app dialog, the names added to it by hand under the Add a name dialog with where
+    any other name is asked (board FO162 screen 2), then what goes in and out: whether it is reachable over the VPN. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: NetworkPageView %}
@@ -64,6 +65,43 @@
             <pl-empty-state-description>{{ t("net_apps_lead", scope: "own_network") }}</pl-empty-state-description>
         </pl-empty-state>
         {% /if %}
+    </section>
+
+    <section id="names" data-hh-network-more-names>
+        <pl-section-header>
+            <h2>{{ t("net_more_names", scope: "own_network") }}</h2>
+            <pl-section-header-lead>{{ t("net_more_names_lead", scope: "own_network", network: title) }}</pl-section-header-lead>
+            {% if view.addName != null %}
+            <pl-section-header-actions data-hh-network-add-name>
+                {% render "zenitcms:action/invoke" var:action=view.addName %}
+            </pl-section-header-actions>
+            {% /if %}
+        </pl-section-header>
+        {% if view.names %}
+        {#- The carrier form every added name's Remove submits through by form=. -#}
+        <form id="hh-network-names-form" method="post">
+            {% csrf() %}
+        </form>
+        <pl-scroll-area class="cms-table-scroll">
+        <pl-table variant="card">
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fill">{{ t("net_member_label", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("net_address", scope: "own_network") }}</pl-table-head>
+                <pl-table-head columnWidth="fit"></pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each view.names as named key named.key %}
+                <pl-table-row attr:data-hh-network-name={% named.name %}>
+                    <pl-table-cell nowrap={% true %}><span class="font-mono">{{ named.name }}</span></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}><span class="font-mono" data-hh-network-name-address>{{ named.address }}</span></pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if named.remove != null %}{% render "zenitcms:action/invoke-button" var:action=named.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-network-names-form" %}{% /if %}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        </pl-scroll-area>
+        {% /if %}
+        <p class="text-muted" data-hh-network-other-names>{{ view.otherNames }}</p>
     </section>
 
     <section id="in-and-out" data-hh-network-in-out>

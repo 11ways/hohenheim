@@ -28,7 +28,11 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.hohenheim.instance.GuestNameServerChoice;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -432,7 +436,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     + "net0: name=eth0,bridge=vmbr0,firewall=1,gw=10.47.0.1,hwaddr=BC:24:11:5E:7A:03,"
                     + "ip=10.47.1.80/16,tag=20,type=veth\n"
                     + "net1: name=eth1,bridge=vmbr1,hwaddr=BC:24:11:5E:7A:04,ip=dhcp,type=veth\n"
-                    + "nameserver: 10.47.0.2\nunprivileged: 1\nfrobnicate: 7\n[vzdump]\nmemory: 99999\n",
+                    + "nameserver: 192.0.2.53\nunprivileged: 1\nfrobnicate: 7\n[vzdump]\nmemory: 99999\n",
                     Map.of(), Map.of("memory_limit_mb", "1024", "privileged", "false",
                         "mac_address", "bc:24:11:5e:7a:03"),
                     plain, "bc:24:11:5e:7a:03", List.of(
@@ -448,7 +452,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                         "Not carried over: the VLAN tag 20 of its network card; this app is on no VLAN.",
                         "Not carried over: the network card net1: name=eth1,bridge=vmbr1,hwaddr=BC:24:11:5E:7A:04,"
                             + "ip=dhcp,type=veth; only its first card is taken over.",
-                        "Not carried over: nameserver: 10.47.0.2; this app has no setting for it.",
+                        "Name server: the guest asks 192.0.2.53 for names, set in the guest itself.",
                         "Not carried over: frobnicate: 7; this app has no setting for it.")));
             for (Imported row : table) {
                 String step = "step 11 (" + row.name() + ")";
@@ -474,6 +478,8 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 InstanceSpec machine = InstanceKinds.getHandler(SystemContainerKind.ID.toString()).specFor(appId,
                     settings);
                 containers.create(machine);
+                // An import left at its name server writes nothing into the guest (board FO162 screen 5).
+                assertThat(machine.importedNameServer()).as(step + ": its name server left as it is").isNull();
                 Map<String, Object> defined = configOf(daemon, machine.handle());
                 row.definition().forEach((key, value) -> {
                     if (value == null) {
@@ -487,6 +493,74 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     .get(machine.handle()).get("devices")).get(IncusNetworkPolicy.NIC);
                 assertThat(nic.get("hwaddr")).as(step + ": eth0 keeps the backup's address").isEqualTo(row.mac());
             }
+            // 11b. A backup naming a name server nothing answers, as the web row's, on the server's local network
+            //      (192.0.2.0/24 here): its create says so, asked once from here. A choice to give it the router is
+            //      refused in words while the router of its server's local network is not known; known, the create
+            //      keeps the choice and the deploy writes the router into the guest it makes, before its first start,
+            //      and says so on the run.
+            Path named = vzdump(area.resolve("named.tar.gz"), "./etc/vzdump/pct.conf",
+                "arch: amd64\nmemory: 256\nnameserver: 192.0.2.53\n");
+            Map<String, Object> routed = new LinkedHashMap<>(Map.of("name", "imp-routed-" + McpCalls.letters(),
+                "host", hostCode, "image", named.toString(), "image_origin", ImageOrigin.IMPORTED.key(),
+                GuestNameServerChoice.SETTING, GuestNameServerChoice.ROUTER.token()));
+            McpHttpSession.Answer unknownRouter = admin.call("app_system_container_set", routed);
+            assertThat(unknownRouter.text()).as("step 11b: refused while the router is not known: "
+                + unknownRouter.text()).contains("The router of the local network of " + host + " is not known yet");
+            Row lan = Models.get(LocalNetworkModel.class).createEmptyRow();
+            lan.set(LocalNetworkModel.SERVER_ID, hostId);
+            lan.set(LocalNetworkModel.GATEWAY, "192.0.2.1");
+            lan.set(LocalNetworkModel.RANGE, "192.0.2.0/24");
+            Models.get(LocalNetworkModel.class).save(lan);
+            McpHttpSession.Answer routedMade = admin.call("app_system_container_set", routed);
+            assertThat(routedMade.error()).as("step 11b: made: " + routedMade.text()).isFalse();
+            assertThat(List.of(routedMade.text().split("\n"))).as("step 11b: what the guest asks, said at the create")
+                .contains("Name server: the guest asks 192.0.2.53 for names, set in the guest itself.",
+                    "Nothing answers names at 192.0.2.53 now.");
+            int routedId = McpCalls.keyOf(InstanceModel.MODEL_ID, McpCalls.codeIn(routedMade.text(), "AP"));
+            apps.add(routedId);
+            InstanceSpec routedMachine = InstanceKinds.getHandler(SystemContainerKind.ID.toString()).specFor(routedId,
+                InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(routedId)));
+            assertThat(routedMachine.importedNameServer()).as("step 11b: the router chosen").isEqualTo("192.0.2.1");
+            OperationTold.Told<Boolean> routedDeploy = OperationTold.around(() -> {
+                try {
+                    containers.create(routedMachine);
+                } catch (IOException failed) {
+                    throw new UncheckedIOException(failed);
+                }
+                return daemon.instances.containsKey(routedMachine.handle());
+            });
+            List<String> routedTold = routedDeploy.told().stream().map(operator::text).toList();
+            System.out.println("=== step 11b: the deploy told " + routedTold);
+            assertThat(routedDeploy.value()).as("step 11b: the guest is made").isTrue();
+            assertThat(routedTold).as("step 11b: the deploy says the name server it gave the made guest")
+                .anySatisfy(line -> assertThat(line).startsWith("Name server: ").contains("192.0.2.1"));
+
+            // 11c. Only the import itself writes that name server, its own file in hand: the guest made again from
+            //      its archive by a restore on its server and by a move to another server, and a deploy that finds the
+            //      guest made, each write nothing into it and say no name server.
+            Path namedExport = Files.createTempFile("imp-named-export", ".json");
+            Files.writeString(namedExport, Json.stringify(daemon.instances.get(routedMachine.handle())));
+            daemon.instances.remove(routedMachine.handle());
+            List<String> restored = toldBy(operator, () -> containers.importBackup(routedMachine, namedExport,
+                Map.of(), false, NativeSnapshotSupport.Made.UNNOTED));
+            assertThat(daemon.instances).as("step 11c: the restore made the guest again")
+                .containsKey(routedMachine.handle());
+            assertThat(restored).as("step 11c: THE ASSERTION, a restore writes no name server")
+                .noneMatch(line -> line.startsWith("Name server: "));
+            List<String> converged = toldBy(operator, () -> containers.create(routedMachine));
+            assertThat(converged).as("step 11c: a deploy finding the guest made writes none")
+                .noneMatch(line -> line.startsWith("Name server: "));
+            FakeIncusTransport landing = new FakeIncusTransport();
+            IncusInstanceRuntime moved = new IncusInstanceRuntime(new IncusClient(landing), Egress.OPEN,
+                IncusWorkloadType.CONTAINER, host);
+            List<String> landed = toldBy(operator, () -> moved.importBackup(routedMachine, namedExport, Map.of(),
+                false, NativeSnapshotSupport.Made.UNNOTED));
+            assertThat(landing.instances).as("step 11c: the move made it on the other server")
+                .containsKey(routedMachine.handle());
+            assertThat(landed).as("step 11c: THE ASSERTION, a move writes no name server")
+                .noneMatch(line -> line.startsWith("Name server: "));
+            Files.delete(namedExport);
+            HardDeletes.byId(Models.get(LocalNetworkModel.class), lan.get(LocalNetworkModel.ID));
 
             // 12. A principal who may not set a privileged container, nesting or a MAC address is refused each of
             //     them by name with the backup's value, before anything is uploaded or made.
@@ -1096,6 +1170,24 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             tar.finish();
         }
         return file;
+    }
+
+    /** Work against a daemon, which may fail as its calls do. */
+    @FunctionalInterface
+    private interface DaemonWork {
+        Object run() throws IOException;
+    }
+
+    /** @return what the work told its caller, in the reader's words */
+    private static @NonNull List<String> toldBy(@NonNull AccessContext reader, @NonNull DaemonWork work) {
+        OperationTold.Told<Object> told = OperationTold.around(() -> {
+            try {
+                return work.run();
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+        });
+        return told.told().stream().map(reader::text).toList();
     }
 
     /** @return a qcow2 header declaring a disk of {@code virtualBytes} */

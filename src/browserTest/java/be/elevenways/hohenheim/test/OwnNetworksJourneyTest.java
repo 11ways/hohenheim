@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
@@ -20,9 +21,11 @@ import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
@@ -52,9 +55,11 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.net.IpRanges;
+import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -62,6 +67,8 @@ import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import com.microsoft.playwright.Page;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -86,6 +93,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A network of one's own through the real MCP endpoint and the panel, its machine played by a recording applier: an
@@ -1253,6 +1261,88 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .as("step 7o: THE ASSERTION, a key that is no number reads nothing, the network beside it reads")
                 .containsExactly(String.valueOf(otherId));
 
+            times.step("7p");
+            // 7p. More names (board FO162 screen 2): a bare label the tool adds becomes <label>.<network>.<ending>, kept
+            //     in the inside zone beside the apps' names as a name added to the network, never under the other
+            //     network; a name with a dot, an app's name and an IPv6 address are refused in words, and an app
+            //     may not join under an added name. The page lists it with its Remove under Add a name and says where
+            //     any other name is asked; one removed goes from the zone, the one left goes with the network (8).
+            McpHttpSession.Answer named = admin.call("network_name_set", Map.of("network", networkCode, "name",
+                "Licence", "address", webAddress));
+            assertThat(named.error()).as("step 7p: " + named.text()).isFalse();
+            assertThat(records(zone, name)).as("step 7p: THE ASSERTION, beside its apps' names")
+                .containsEntry("licence." + name, webAddress).containsKey("web." + name);
+            assertThat(records(zone, otherName)).as("step 7p: not under the other network")
+                .doesNotContainKey("licence." + otherName);
+            assertThat((String) Objects.requireNonNull(Models.get(DnsRecordModel.class).find()
+                    .where(DnsRecordModel.NAME.eq("licence." + name)).first()).get(DnsRecordModel.GENERATED_BY))
+                .as("step 7p: kept as a name added to the network").isEqualTo(GeneratedDnsRecords.SOURCE_NETWORK_NAME);
+            assertRefused(admin.call("network_name_set", Map.of("network", networkCode, "name", "intranet.example.be",
+                "address", webAddress)), "step 7p: a whole name", "intranet.example.be has a dot: on a network of"
+                + " your own a name is added without dots, and becomes <name>." + name + "." + OwnNetworks.ending());
+            assertRefused(admin.call("network_name_set", Map.of("network", networkCode, "name", "web", "address",
+                webAddress)), "step 7p: an app's name", "web." + name + "." + OwnNetworks.ending()
+                + " is already the name of an app on this network");
+            assertRefused(admin.call("network_name_set", Map.of("network", networkCode, "name", "wiki", "address",
+                "fd00::1")), "step 7p: IPv6", "fd00::1 is no IPv4 address");
+            // An address no machine answers at is refused in words; any other is taken, outside the network too.
+            for (String nowhere : List.of("0.0.0.0", "255.255.255.255", "127.0.0.1", "224.0.0.251",
+                    "169.254.169.254")) {
+                assertRefused(admin.call("network_name_set", Map.of("network", networkCode, "name", "nowhere",
+                    "address", nowhere)), "step 7p: " + nowhere, nowhere + " is no address a machine answers at");
+            }
+            assertThat(admin.call("network_name_set", Map.of("network", networkCode, "name", "outside", "address",
+                "192.0.2.80")).error()).as("step 7p: an address outside the network").isFalse();
+            assertThat(records(zone, name)).as("step 7p: answered as it points").containsEntry("outside." + name,
+                "192.0.2.80");
+            assertThat(admin.call("network_name_set", Map.of("network", networkCode, "name", "outside", "remove",
+                true)).error()).as("step 7p: and taken away again").isFalse();
+            // A name whose insert loses a race to the network's unique index (another write committed it after the
+            // check) is refused in the check's words, through the dialog and through the tool's write alike.
+            Row ownNetwork = Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId));
+            List<Operation<Row, ?, ?>> racing = List.of(OwnNetworkNameParts.ADD, OwnNetworkNameParts.WRITES.set());
+            for (int at = 0; at < racing.size(); at++) {
+                Operation<Row, ?, ?> path = racing.get(at);
+                String raced = "raced" + at;
+                try (DatasourceProbe.Armed race = probe.beforeNextPrepare(sql -> sql.startsWith("INSERT")
+                        && sql.contains("network_names"), () -> networksSource.rawUpdate("INSERT INTO network_names"
+                        + " (network_id, name, address) VALUES (?, ?, ?)", networkId, raced, webAddress))) {
+                    Violations lost = assertThrows(Violations.class, () -> OperationPipeline.invoke(OperationRequest
+                        .of(path, CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjects(List.of(ownNetwork))
+                        .form(Map.of("name", raced, "address", webAddress))), "step 7p: " + path.id());
+                    assertThat(race.fired()).as("step 7p: the other write ran before the insert").isTrue();
+                    assertThat(operator.text(lost.all().getFirst().message()))
+                        .as("step 7p: THE ASSERTION, a lost race said as the check says it: " + path.id())
+                        .isEqualTo(raced + "." + name + "." + OwnNetworks.ending()
+                            + " is already added to this network");
+                }
+                networksSource.rawUpdate("DELETE FROM network_names WHERE network_id = ? AND name = ?", networkId,
+                    raced);
+            }
+            assertRefused(admin.call("network_app_set", Map.of("network", networkCode, "label", "licence", "app",
+                toolCode)), "step 7p: an app under the added name", "licence is a name added to this network");
+            assertThat(admin.call("network_name_set", Map.of("network", networkCode, "name", "wiki", "address",
+                gateAddress)).error()).as("step 7p: a second name").isFalse();
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.NETWORKS, networkId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertContainsText("[data-hh-network-more-names] h2", "More names", "step 7p: the part");
+            assertContainsText("[data-hh-network-more-names]", "Answered on " + name + " only, beside the names of its"
+                + " apps.", "step 7p: its lead");
+            assertContainsText("[data-hh-network-name='licence." + name + "." + OwnNetworks.ending() + "']",
+                webAddress, "step 7p: the row with its address");
+            assertThat(page.locator("[data-hh-network-name] pl-button").count()).as("step 7p: each with its Remove")
+                .isEqualTo(2);
+            assertThat(page.locator("[data-hh-network-add-name] pl-button").count()).as("step 7p: Add a name")
+                .isEqualTo(1);
+            assertContainsText("[data-hh-network-other-names]", "Any other name is asked at ", "step 7p: where other"
+                + " names are asked, from its way out");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("7p-more-names.png")));
+            assertThat(admin.call("network_name_set", Map.of("network", networkCode, "name", "wiki", "remove", true))
+                .error()).as("step 7p: removed").isFalse();
+            assertThat(records(zone, name)).as("step 7p: its name gone, the other kept")
+                .doesNotContainKey("wiki." + name).containsKey("licence." + name);
+
             times.step("8");
             // 8. A network holding apps is not deleted; once its way out is its own again and its apps are off, it
             //    goes, its names and its machine's parts with it.
@@ -1271,7 +1361,9 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             McpHttpSession.Answer deleted = admin.call("delete", Map.of("code", networkCode));
             assertThat(deleted.error()).as("step 8: " + deleted.text()).isFalse();
             assertThat(Models.get(NetworkModel.class).findById(networkId)).as("step 8: gone").isNull();
-            assertThat(records(zone, name)).as("step 8: its names").isEmpty();
+            assertThat(records(zone, name)).as("step 8: its names, the added one too").isEmpty();
+            assertThat(Models.get(NetworkNameModel.class).findOfNetworks(List.of(networkId)))
+                .as("step 8: its added names go with it").isEmpty();
             assertThat(machine.removed).as("step 8: its machine's parts").containsExactly(networkId);
         } finally {
             times.print();

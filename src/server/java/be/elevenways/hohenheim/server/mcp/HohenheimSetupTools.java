@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.cms.InstanceQuotaParts;
 import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
 import be.elevenways.hohenheim.server.cms.NetworkMemberParts;
 import be.elevenways.hohenheim.server.cms.NetworkParts;
+import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderUseParts;
 import be.elevenways.hohenheim.server.cms.TemplateChildParts;
@@ -122,6 +123,12 @@ final class HohenheimSetupTools {
             .subject(LOCAL_NETWORK, HohenheimTools.words("mcp_code_local_network_name_set"))
             .route(LocalNetworkParts.NAME_WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
+        // A name added to a network of one's own is named by the network's code and its label there.
+        McpHostTool networkNameSet = McpCodeTool.builder("network_name_set",
+                HohenheimTools.words("mcp_tool_network_name_set"), HohenheimTools.writes())
+            .subject(NETWORK, HohenheimTools.words("mcp_code_network_name_set"))
+            .route(OwnNetworkNameParts.WRITES.set(), HohenheimMcpAnswers::changed)
+            .build();
         // A shared folder: made on its server, changed by its code; deleted by the delete tool, refused while used.
         McpHostTool sharedFolderSet = McpCodeTool.builder("shared_folder_set",
                 HohenheimTools.words("mcp_tool_shared_folder_set"), HohenheimTools.writes())
@@ -196,7 +203,7 @@ final class HohenheimSetupTools {
             .build();
         return List.of(templateVariableSet, templateDatabaseSet, templateVolumeSet, gameAddressSet, proxyBackendSet,
             networkSet, networkAppSet, localNetworkSet, localNetworkNameSet, sharedFolderSet, sharedFolderAppSet,
-            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet, watchSet);
+            buildHookSet, quotaSet, certificateSet, certificateSign, zoneImport, peerSet, watchSet, networkNameSet);
     }
 
     /** A hook made or given a new URL, by its code: the URL waits for the caller's account on its app's tab. */

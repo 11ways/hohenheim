@@ -219,6 +219,10 @@ public final class HohenheimVerbs {
     public static final OperationVerb MOVE_PORTS = OperationVerb.declare(HohenheimVerbs.class, "move_ports",
         Effect.DESTROYS);
 
+    /** Writes a name server into the guest of one of the subject's apps (a local network's). */
+    public static final OperationVerb SET_NAME_SERVER = OperationVerb.declare(HohenheimVerbs.class,
+        "set_name_server", Effect.WRITES);
+
     private HohenheimVerbs() {
     }
 }

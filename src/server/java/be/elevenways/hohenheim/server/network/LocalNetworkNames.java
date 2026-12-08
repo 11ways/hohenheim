@@ -144,12 +144,7 @@ public final class LocalNetworkNames {
         String own = network.get(LocalNetworkModel.ADDRESS);
         IpRanges.Range range = NetworkSubnets.rangeOf(network.get(LocalNetworkModel.RANGE));
 
-        List<Row> guests = new ArrayList<>();
-        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).all()) {
-            if (GuestNetworkMode.of(InstanceModel.settingsOf(app)) == GuestNetworkMode.LOCAL_NETWORK) {
-                guests.add(app);
-            }
-        }
+        List<Row> guests = appsOf(serverId);
         Map<Integer, GuestAddresses.Reading> readings = addresses && server != null && !guests.isEmpty()
             ? GuestAddresses.ofAll(String.valueOf((Object) server.get(HostModel.NAME)), guests) : Map.of();
         List<App> apps = new ArrayList<>();
@@ -200,6 +195,17 @@ public final class LocalNetworkNames {
                 added.get(NetworkNameModel.CREATED_AT), String.valueOf((Object) added.get(NetworkNameModel.ADDRESS))));
         }
         return new Read(network, List.copyOf(apps), List.copyOf(names), patterns);
+    }
+
+    /** @return the apps of a server whose guests sit on its local network, as they are stored */
+    public static @NonNull List<Row> appsOf(int serverId) {
+        List<Row> guests = new ArrayList<>();
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).all()) {
+            if (GuestNetworkMode.of(InstanceModel.settingsOf(app)) == GuestNetworkMode.LOCAL_NETWORK) {
+                guests.add(app);
+            }
+        }
+        return guests;
     }
 
     /**

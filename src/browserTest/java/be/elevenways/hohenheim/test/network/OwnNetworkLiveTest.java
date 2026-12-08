@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
+import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.dns.DnsServer;
@@ -31,6 +32,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.xbill.DNS.DClass;
+import org.xbill.DNS.Message;
+import org.xbill.DNS.Name;
+import org.xbill.DNS.Rcode;
+import org.xbill.DNS.Record;
+import org.xbill.DNS.Section;
+import org.xbill.DNS.SimpleResolver;
+import org.xbill.DNS.Type;
 
 import java.io.IOException;
 import java.net.DatagramSocket;
@@ -267,10 +276,84 @@ class OwnNetworkLiveTest {
         });
     }
 
+    @Test
+    void aNameAddedToTheNetworkIsAnsweredOnItAlone() {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            int incus = Models.get(HostModel.class).findByName(INCUS).get(HostModel.ID);
+            int lab = network(incus, "n2-lab");
+            int dev = network(incus, "n2-dev");
+            int ct = app("n2-ct", SystemContainerKind.ID.toString(), incus, Map.of("image", "alpine/3.22"));
+            int other = app("n2-other", SystemContainerKind.ID.toString(), incus, Map.of("image", "alpine/3.22"));
+            int out = app("n2-out", SystemContainerKind.ID.toString(), incus, Map.of("image", "alpine/3.22"));
+            join(lab, ct, true);
+            join(dev, other, true);
+            for (int each : List.of(ct, other, out)) service.deploy(each);
+            OwnNetworkState labState = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(lab));
+            String ctAddress = addressOf(labState, ct);
+            String whole = "licence." + labState.domain();
+            Poll.until("the container resolves its own name", Duration.ofMinutes(1), STEP,
+                () -> resolved(incusExec(handle(ct)), name(labState, ct, "n2-ct")).contains(ctAddress));
+            String bridgeBefore = host("incus network get " + HostShell.quote(labState.bridge()) + " raw.dnsmasq");
+
+            // 1. A bare label added to the network is answered inside a guest on it, through the bridge's own name
+            //    service at its first address, at once: the bridge's name service is not changed for it.
+            Row added = Models.get(NetworkNameModel.class).createEmptyRow();
+            added.set(NetworkNameModel.NETWORK_ID, lab);
+            added.set(NetworkNameModel.NAME, "licence");
+            added.set(NetworkNameModel.ADDRESS, ctAddress);
+            Models.get(NetworkNameModel.class).save(added);
+            Poll.until("the added name is answered on its network", Duration.ofSeconds(30), STEP,
+                () -> resolved(incusExec(handle(ct)), whole).contains(ctAddress));
+            System.out.println("=== added name, on " + labState.name() + ": " + resolved(incusExec(handle(ct)), whole));
+            assertThat(host("incus network get " + HostShell.quote(labState.bridge()) + " raw.dnsmasq"))
+                .as("step 1: the bridge's name service is left as it was").isEqualTo(bridgeBefore);
+
+            // 2. Not answered from the host's other networks: a guest on another network of one's own, and a guest
+            //    on the server's default bridge.
+            String fromOther = resolved(incusExec(handle(other)), whole);
+            String fromOut = resolved(incusExec(handle(out)), whole);
+            System.out.println("=== added name, from " + "n2-dev: " + fromOther + "\n=== from incusbr0: " + fromOut);
+            assertThat(fromOther).as("step 2: another network of one's own").doesNotContain(ctAddress);
+            assertThat(fromOut).as("step 2: the server's default bridge").doesNotContain(ctAddress);
+
+            // 3. Removed, the network's answerer has it no more at once: the inside listener the bridge forwards to
+            //    says no such name. A guest may still get it from the bridge's own cache for the record's TTL.
+            assertThat(insideAnswers(whole)).as("step 3: answered by the inside listener before").isTrue();
+            Models.get(NetworkNameModel.class).delete(added);
+            assertThat(insideAnswers(whole)).as("step 3: THE ASSERTION, not answered by it once removed").isFalse();
+
+            for (int each : List.of(ct, other, out)) service.destroy(each);
+            made.clear();
+            for (int network : List.of(lab, dev)) {
+                Models.get(NetworkModel.class).delete(Models.get(NetworkModel.class).findById(network));
+            }
+        });
+    }
+
+    /** @return whether this controller's inside listener answers the name with an address */
+    private static boolean insideAnswers(String name) {
+        try {
+            SimpleResolver resolver = new SimpleResolver(Zenit.SETTINGS_VALUES.getValue(
+                HohenheimSettings.Networks.INSIDE_DNS_BIND));
+            resolver.setPort(INSIDE_PORT);
+            resolver.setTimeout(Duration.ofSeconds(3));
+            Message answer = resolver.send(Message.newQuery(Record.newRecord(Name.fromString(name + "."), Type.A,
+                DClass.IN)));
+            return answer.getRcode() == Rcode.NOERROR && !answer.getSection(Section.ANSWER).isEmpty();
+        } catch (IOException failed) {
+            throw new AssertionError("the inside listener for " + name, failed);
+        }
+    }
+
     private static int network(int server) {
+        return network(server, NETWORK);
+    }
+
+    private static int network(int server, String name) {
         Row row = Models.get(NetworkModel.class).createEmptyRow();
         row.set(NetworkModel.SERVER_ID, server);
-        row.set(NetworkModel.NAME, NETWORK);
+        row.set(NetworkModel.NAME, name);
         Models.get(NetworkModel.class).save(row);
         return row.get(NetworkModel.ID);
     }

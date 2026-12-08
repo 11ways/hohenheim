@@ -17,6 +17,7 @@ import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -58,9 +59,12 @@ import java.util.regex.Pattern;
 public final class LocalNetworks {
 
     /** One DNS label, as a name typed without a dot is. */
-    private static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$");
+    static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$");
 
     private static volatile boolean installed;
+
+    /** The attribute a save switching names off carries to its after-save, the network as it was. */
+    private static final String SWITCHED_OFF = "hohenheim.local-network.switched-off";
 
     private LocalNetworks() {
     }
@@ -78,9 +82,23 @@ public final class LocalNetworks {
             }
         });
         LocalNetworkModel.SCHEMA.addBeforeValidateHook(LocalNetworks::beforeNetworkWrite);
-        LocalNetworkModel.SCHEMA.addAfterSaveHook(context -> followAfterCommit());
+        LocalNetworkModel.SCHEMA.addAfterSaveHook(context -> {
+            // Names switched off: the guests an operator set to ask this server are said, nothing is refused.
+            if (context.getAttribute(SWITCHED_OFF) instanceof Row was) {
+                GuestNameServers.tellStillAsking(was);
+            }
+            followAfterCommit();
+        });
+        // The network going (its server's lan_parent cleared): the same guests are said.
+        LocalNetworkModel.SCHEMA.addBeforeRemoveHook(context -> context.eachDoomedRow(
+            GuestNameServers::tellStillAsking));
         NetworkNameModel.SCHEMA.addBeforeValidateHook(LocalNetworks::beforeNameWrite);
-        NetworkNameModel.SCHEMA.addAfterSaveHook(context -> followAfterCommit());
+        NetworkNameModel.SCHEMA.addAfterSaveHook(context -> {
+            // A name added to a network of one's own is OwnNetworkNames' to follow.
+            if (context.getRow() == null || context.getRow().get(NetworkNameModel.LOCAL_NETWORK_ID) != null) {
+                followAfterCommit();
+            }
+        });
         NetworkNameModel.SCHEMA.addAfterRemoveHook(context -> followAfterCommit());
     }
 
@@ -307,6 +325,10 @@ public final class LocalNetworks {
             throw Violations.ofField(LocalNetworkModel.SERVER_ID.getName(), null,
                 HohenheimMicrocopy.VIOLATIONS.of("local_network_fixed"));
         }
+        if (stored != null && Boolean.TRUE.equals(stored.get(LocalNetworkModel.NAMES_ON))
+                && !Boolean.TRUE.equals(row.afterWrite(LocalNetworkModel.NAMES_ON, stored))) {
+            context.setAttribute(SWITCHED_OFF, stored);
+        }
         Integer serverId = row.afterWrite(LocalNetworkModel.SERVER_ID, stored);
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
         if (server == null) {
@@ -392,6 +414,10 @@ public final class LocalNetworks {
         }
         Row stored = StoredRows.of(Models.get(NetworkNameModel.class), row);
         Integer networkId = row.afterWrite(NetworkNameModel.LOCAL_NETWORK_ID, stored);
+        if (networkId == null && row.afterWrite(NetworkNameModel.NETWORK_ID, stored) != null) {
+            // A name added to a network of one's own: OwnNetworkNames judges it.
+            return;
+        }
         Row network = networkId == null ? null : Models.get(LocalNetworkModel.class).findById(networkId);
         if (network == null || row.afterWrite(NetworkNameModel.NETWORK_ID, stored) != null
                 || stored != null && row.changes(NetworkNameModel.LOCAL_NETWORK_ID, stored)) {
@@ -413,17 +439,28 @@ public final class LocalNetworks {
         }
         row.set(NetworkNameModel.ADDRESS, IpRanges.format(Objects.requireNonNull(IpRanges.parseLiteral(address))));
         String fqdn = LocalNetworkNames.wholeOf(typed, PrivateNames.ending());
-        Object id = row.get(NetworkNameModel.ID);
+        AddedNames.requireFree(row, fqdn);
         for (LocalNetworkNames.Answered answered : LocalNetworkNames.read(network, false).names()) {
-            boolean self = answered instanceof LocalNetworkNames.AddedName added && Objects.equals(added.rowId(), id);
-            if (!self && answered.answers(fqdn)) {
+            String taken = !answered.answers(fqdn) ? null : switch (answered) {
+                case LocalNetworkNames.SiteName site -> "local_name_is_site";
+                case LocalNetworkNames.AppName app -> "local_name_is_app";
+                // Every network's added names, this one's included, are AddedNames' to judge.
+                case LocalNetworkNames.AddedName added -> null;
+            };
+            if (taken != null) {
                 throw Violations.ofField(NetworkNameModel.NAME.getName(), typed,
-                    HohenheimMicrocopy.VIOLATIONS.of(switch (answered) {
-                        case LocalNetworkNames.SiteName site -> "local_name_is_site";
-                        case LocalNetworkNames.AppName app -> "local_name_is_app";
-                        case LocalNetworkNames.AddedName added -> "local_name_taken";
-                    }).withArg("name", fqdn));
+                    HohenheimMicrocopy.VIOLATIONS.of(taken).withArg("name", fqdn));
             }
         }
+    }
+
+    /**
+     * The words of a name added to a local network that lost a race to the network's unique index.
+     *
+     * @return the check's refusal, null for a duplicate of another index
+     */
+    public static @Nullable Violations lostRace(@NonNull DuplicateKeyException lost, @Nullable Object typed) {
+        return AddedNames.lostRace(lost, true, LocalNetworkNames.wholeOf(typed == null ? null : String.valueOf(typed),
+            PrivateNames.ending()));
     }
 }

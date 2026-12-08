@@ -47,10 +47,12 @@ public record LocalNetworkPageView(@Nullable Microcopy addresses, @NonNull Strin
      * @param href    its page, empty for a reader who does not open it
      * @param address the address Hohenheim knows for it there, null when it knows none
      * @param none    why it has none, null while it has one
+     * @param asks    where its guest asks for names, as last read from inside it
+     * @param setTo   its "Set it to" the server, null where it asks the server, cannot be written or is not offered
      */
     @HawkeyeClass
     public record App(@NonNull String key, @NonNull String name, @NonNull String href, @Nullable String address,
-                      @Nullable Microcopy none) {
+                      @Nullable Microcopy none, @NonNull Microcopy asks, @Nullable InvokeActionState setTo) {
     }
 
     /**
