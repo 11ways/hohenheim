@@ -314,15 +314,18 @@ class IsolationVisibilityTest {
             return instance;
         }
 
-        /** The re-apply's conditional read (IncusClient.editInstance) sees the same definition, with no ETag. */
+        /**
+         * THE definition write every re-apply goes through (IncusClient.editInstance), answered in Java: the edit is
+         * applied to the definition as read and the reload counted.
+         */
         @Override
-        public Versioned instanceVersioned(String name) {
-            return new Versioned(instance(name), null);
-        }
-
-        /** The ETag-carrying write every definition edit ends in; the plain overload delegates here. */
-        @Override
-        public void updateInstance(String name, Map<String, Object> definition, String etag) {
+        public void editInstance(String name, DefinitionEdit edit, FailedWrite failedWrite) throws IOException {
+            Map<String, Object> instance = instance(name);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> devices = (Map<String, Object>) instance.get("devices");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> config = (Map<String, Object>) instance.get("config");
+            edit.apply(config, devices);
             this.reloads++;
             if (this.tapAfterReload != null) {
                 this.tap = this.tapAfterReload;
