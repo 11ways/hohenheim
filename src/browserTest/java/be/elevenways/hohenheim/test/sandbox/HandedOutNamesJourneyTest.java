@@ -17,11 +17,13 @@ import be.elevenways.hohenheim.server.instance.InstanceTemplates;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
+import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.task.SweepSandboxes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -36,6 +38,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -106,8 +109,10 @@ class HandedOutNamesJourneyTest {
                     .as("step 0: an installation that never used sandboxes").isZero();
                 assertHeld(rowApp, envApp, "step 0");
 
-                // 1. The sweep decides with one read of the access rows that there is nothing to reconcile, reads the
-                //    sandbox rows once, walks no daemon, and leaves both values.
+                // 1. A minute's sweep decides with one read of the access rows that there is nothing to reconcile, reads
+                //    the sandbox rows once, walks no daemon, and leaves both values. The sweep before it may be the
+                //    hourly look of step 1b (the first of this process is), so the measured one is a minute's.
+                new SweepSandboxes().executor(null);
                 DatasourceProbe probe = DatasourceProbe.on(datasource);
                 DatasourceProbe.Statements swept;
                 try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
@@ -120,6 +125,25 @@ class HandedOutNamesJourneyTest {
                         swept.executed())
                     .containsExactly(1, 1, 0, 0, 2);
                 assertHeld(rowApp, envApp, "step 1");
+
+                // 1b. An hour on, the sweep looks once for computer records no sandbox row names, though no computer
+                //     image is listed: a record a make left behind never lives for ever. One read more, nothing per app.
+                Duration offset = Now.offset();
+                DatasourceProbe.Statements looked;
+                try {
+                    Now.setOffset(offset.plus(Computers.ORPHAN_LOOK));
+                    try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                        looked = probe.statementsOf(() -> new SweepSandboxes().executor(null));
+                    }
+                } finally {
+                    Now.setOffset(offset);
+                }
+                assertThat(List.of(looked.executedNaming("sandbox_accesses"), looked.executedNaming("sandboxes"),
+                        looked.executedNaming("instance_variables"), looked.executedNaming("instances"),
+                        looked.executed().size()))
+                    .as("step 1b: the hourly look reads the owned records once (%s)", looked.executed())
+                    .containsExactly(1, 1, 0, 1, 3);
+                assertHeld(rowApp, envApp, "step 1b");
 
                 // 2. A save of anything else, its environment growing beside the name it held, is taken, and the
                 //    after-save reads no access row, so it takes no lease and waits for nothing.

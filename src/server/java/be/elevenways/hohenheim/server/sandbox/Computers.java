@@ -56,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -895,6 +896,21 @@ public final class Computers {
 
     // -- the sweep -------------------------------------------------------------
 
+    /** How often a sweep with no computer row to judge still looks for records no row names. */
+    public static final Duration ORPHAN_LOOK = Duration.ofHours(1);
+
+    /** Since the last look for records no row names, null before the first; a forward clock move counts. */
+    private static final AtomicReference<Now.Stopwatch> ORPHANS_LOOKED = new AtomicReference<>();
+
+    /** @return whether a look for records no row names is due, counting it as made when it is */
+    private static boolean orphanLookDue() {
+        Now.Stopwatch last = ORPHANS_LOOKED.get();
+        if (last != null && last.elapsedNanos() < ORPHAN_LOOK.toNanos()) {
+            return false;
+        }
+        return ORPHANS_LOOKED.compareAndSet(last, Now.stopwatch());
+    }
+
     /**
      * The computers' sweep: one whose guest runs, unused past the installation's idle time, is STOPPED, never
      * destroyed, whatever its row said; one whose row its record contradicts is corrected from its guest; one past the
@@ -926,7 +942,12 @@ public final class Computers {
         }
         Map<Integer, Row> records = new HashMap<>();
         int swept = 0;
-        for (Row computer : Models.get(InstanceModel.class).find().noCache()
+        // AIDEV-NOTE: the records no row names are read at every sweep that judges a computer row, and otherwise once
+        // an hour (ORPHAN_LOOK), whatever the image list says: a make cut short leaves a record no row names, which
+        // must not live for ever, while a minute's sweep of an installation without computers reads nothing for them
+        // (HandedOutNamesJourneyTest step 1 measures such a minute; step 1b the hourly look).
+        boolean lookForOrphans = !sandboxes.isEmpty() || orphanLookDue();
+        for (Row computer : !lookForOrphans ? List.<Row>of() : Models.get(InstanceModel.class).find().noCache()
                 .where(InstanceModel.OWNER_APP_ID.isNotNull()).all()) {
             int computerId = computer.get(InstanceModel.ID);
             records.put(computerId, computer);
