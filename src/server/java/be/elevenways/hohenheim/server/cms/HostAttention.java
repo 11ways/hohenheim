@@ -32,6 +32,7 @@ import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
@@ -150,13 +151,15 @@ public final class HostAttention {
     /**
      * The host checks that raise a warning item of their own, each with its attention title: a privileged helper that
      * does not do what this controller asks of it ({@link PrivilegedHelperCheck}: missing, older, ungranted, or
-     * installed without an area it keeps folders on), and a btrfs volume root that counts nothing
-     * ({@link VolumeBackends#ACCOUNTING_CHECK}). Each finding names the command
-     * that clears it; a server that stores no such check (a root controller, another filesystem) raises nothing.
+     * installed without an area it keeps folders on), a btrfs volume root that counts nothing or does not keep its
+     * count ({@link VolumeBackends#ACCOUNTING_CHECK}), and a btrfs storage pool whose count is not kept or not known
+     * ({@link IncusRootDiskCount#POOL_ACCOUNTING_CHECK}). Each finding names the command that clears it; a server that
+     * stores no such check (a root controller, another filesystem) raises nothing.
      */
     private static final Map<String, String> WARNING_CHECKS = Map.of(
         PrivilegedHelperCheck.NAME, "helper_behind",
-        VolumeBackends.ACCOUNTING_CHECK, "volume_accounting_off");
+        VolumeBackends.ACCOUNTING_CHECK, "volume_accounting_off",
+        IncusRootDiskCount.POOL_ACCOUNTING_CHECK, "pool_accounting");
 
     /** Every server whose {@link #WARNING_CHECKS} check stored a warning, with that check's finding. */
     static void helpersBehind(@NonNull List<AttentionItem> items) {

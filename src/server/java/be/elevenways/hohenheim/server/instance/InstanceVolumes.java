@@ -432,7 +432,7 @@ public final class InstanceVolumes {
         VolumeOperations operations = StorageAreas.operations(server, area);
         boolean written = overwrittenInPlace(marked, prefers, area.kind());
         if (stored == null && reviewedVersion == null) {
-            materialize(operations, hostPath, quotaBytes, ownerUid, written, name, server);
+            materialize(operations, hostPath, quotaBytes, true, ownerUid, written, name, server);
             return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null, area);
         }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
@@ -440,7 +440,8 @@ public final class InstanceVolumes {
             requireLimitAboveUsed(operations, hostPath, name, quotaBytes, held);
         }
         Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion);
-        materialize(operations, hostPath, quotaBytes, ownerUid, written, name, server);
+        materialize(operations, hostPath, quotaBytes, !Objects.equals(limitOf(quotaBytes), limitOf(held)), ownerUid,
+            written, name, server);
         if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
             operations.setQuota(hostPath, null);
         }
@@ -788,7 +789,7 @@ public final class InstanceVolumes {
                 String hostPath = mounted.getKey();
                 Located located = mounted.getValue();
                 Row volume = located.volume();
-                if (materialize(operations.of(located), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES),
+                if (materialize(operations.of(located), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), false,
                         ownerUid, overwrittenInPlace(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
                             prefers, located.area().kind()), located.name(), server)) {
                     made.put(located.name(), mounts.get(hostPath));
@@ -1668,8 +1669,8 @@ public final class InstanceVolumes {
      * @throws Violations {@code volume_in_place_lost} for a folder found holding files without its mark
      */
     private static boolean materialize(@NonNull VolumeOperations operations, @NonNull String hostPath,
-                                       @Nullable Long quotaBytes, @Nullable Integer ownerUid, boolean inPlace,
-                                       @NonNull String name, @NonNull Row server) {
+                                       @Nullable Long quotaBytes, boolean limitNew, @Nullable Integer ownerUid,
+                                       boolean inPlace, @NonNull String name, @NonNull Row server) {
         boolean made = operations.create(hostPath);
         if (inPlace) {
             try {
@@ -1691,7 +1692,9 @@ public final class InstanceVolumes {
                 throw refused;
             }
         }
-        if (quotaBytes != null && quotaBytes > 0) {
+        // A limit is written to a folder just made or one whose limit is new, never again on every deploy: giving one
+        // first verifies its filesystem's count (VolumeOperations.setQuota).
+        if (quotaBytes != null && quotaBytes > 0 && (made || limitNew)) {
             operations.setQuota(hostPath, quotaBytes);
         }
         if (ownerUid != null) {
@@ -1719,7 +1722,8 @@ public final class InstanceVolumes {
         Integer ownerUid = handler == null ? null
             : handler.volumeOwnerUid(ownerId, String.valueOf((Object) server.get(HostModel.NAME)));
         return materialize(StorageAreas.operations(server, area), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES),
-            ownerUid, overwrittenInPlace(marked, prefers, area.kind()), volume.get(InstanceVolumeModel.NAME), server);
+            true, ownerUid, overwrittenInPlace(marked, prefers, area.kind()), volume.get(InstanceVolumeModel.NAME),
+            server);
     }
 
     /** Records that a declared volume's folder lives on another area now, at that path: a move's switch. */
@@ -1807,5 +1811,10 @@ public final class InstanceVolumes {
                 HohenheimMicrocopy.VIOLATIONS.of("volume_name_invalid")
                     .withArg("name", name));
         }
+    }
+
+    /** @return a size limit in bytes, null for none */
+    private static @Nullable Long limitOf(@Nullable Long quotaBytes) {
+        return quotaBytes == null || quotaBytes <= 0 ? null : quotaBytes;
     }
 }

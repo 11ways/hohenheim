@@ -26,10 +26,13 @@ public interface GuestCommandSupport {
      * One command as the app asked it.
      *
      * @param words      its words, never one shell line; the first is the program
-     * @param user       the numeric uid inside the guest it runs as, in that same group number; null for root
-     * @param cwd        the directory it starts in; null for the user's own start, a directory it cannot enter ends
-     *                   it with exit 126 and the shell's words on its standard error before it runs
-     * @param env        variables set for this command only
+     * @param user       the numeric uid inside the guest it runs as, in that same group number, with the groups the
+     *                   guest's own database gives the user its passwd names that uid (none for a uid it does not
+     *                   name); null for root, with root's groups
+     * @param cwd        the directory it starts in; null for the user's home (HOME from the guest's passwd, else /),
+     *                   a directory it cannot enter ends it with exit 126 and the shell's words on its standard error
+     *                   before it runs
+     * @param env        variables set for this command only; HOME and USER come from the guest's passwd unless set
      * @param deadlineMs how long it may run in all; past it every process it started is killed
      * @param processes  the most processes it may hold at once, its own children included (the caller's cap, as the
      *                   installation's sandbox process setting is the Docker task's); lowered to three quarters of the
@@ -56,7 +59,8 @@ public interface GuestCommandSupport {
      * @return its exit code, or that its deadline ended it ({@link FramedExec#timedOut}, exit code -1)
      * @throws GuestUnreachable when the guest is stopped
      * @throws GuestCannotHold  when the guest cannot hold the command's process cap and the kill of what it starts
-     *                          (no writable cgroup v2 with the pids controller, no /bin/sh): nothing was run
+     *                          (no writable cgroup v2 with the pids controller, no /bin/sh), or cannot switch to its user
+     *                          with that user's groups (no setpriv or getent): nothing was run
      * @throws IOException      when the daemon cannot run it, {@code frames} failed or did not return within
      *                          {@link ExecWriteBound} (the command's processes are ended first), or a process it
      *                          started could not be ended; an unchecked failure of {@code frames} is thrown as it is

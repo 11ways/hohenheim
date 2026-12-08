@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusReaper;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
@@ -904,6 +905,95 @@ public final class IncusInstanceRuntime
     }
 
     /**
+     * The root script giving a guest its folders' groups, each argument {@code <name>:<number>}: exit 3 for a guest
+     * without getent, groupadd, groupdel, groupmod or gpasswd, 5 for a number one of its own groups holds (that group's
+     * {@code <name>:<number>} the last line of its output), both before anything changed; 4 for a tool that failed. Our
+     * group is found by its number and renamed when the folder's code was, and root is made a member; one of ours no
+     * longer asked is removed. Ours means named {@code hohenheim-*}: a group of that name the guest's own user made is
+     * removed too (accepted, review of 2026-12-08). Measured on daystrom 2026-12-08 (debian/13): every step again
+     * changes nothing.
+     */
+    static final String GUEST_GROUPS = "for t in getent groupadd groupdel groupmod gpasswd; do"
+        + " command -v \"$t\" >/dev/null 2>&1 || exit 3; done\n"
+        + "for w in \"$@\"; do\n"
+        + "  h=$(getent group \"${w#*:}\") || continue\n"
+        + "  case \"${h%%:*}\" in \"${w%%:*}\"|" + GuestGroup.PREFIX + "*) ;; *) echo \"${h%%:*}:${w#*:}\"; exit 5 ;;"
+        + " esac\n"
+        + "done\n"
+        + "for w in \"$@\"; do\n"
+        + "  n=${w%%:*}; g=${w#*:}\n"
+        + "  if h=$(getent group \"$g\"); then\n"
+        + "    [ \"${h%%:*}\" = \"$n\" ] || groupmod -n \"$n\" \"${h%%:*}\" || exit 4\n"
+        + "  elif getent group \"$n\" >/dev/null; then\n"
+        + "    groupmod -g \"$g\" \"$n\" || exit 4\n"
+        + "  else\n"
+        + "    groupadd -g \"$g\" \"$n\" || exit 4\n"
+        + "  fi\n"
+        + "  h=$(getent group \"$n\")\n"
+        + "  case \",${h##*:},\" in *,root,*) ;; *) gpasswd -a root \"$n\" >/dev/null || exit 4 ;; esac\n"
+        + "done\n"
+        + "getent group | while IFS=: read -r n x g m; do\n"
+        + "  case \"$n\" in " + GuestGroup.PREFIX + "*) ;; *) continue ;; esac\n"
+        + "  case \" $* \" in *\" $n:$g \"*) ;; *) groupdel \"$n\" || exit 4 ;; esac\n"
+        + "done || exit 4\n";
+
+    /** The longest the guest's group script may take. */
+    private static final long GUEST_GROUPS_MS = 30_000;
+
+    /** The most of the guest group script's output and error kept: what it says is a line or two, judged, never kept. */
+    private static final int GUEST_GROUPS_OUTPUT_BYTES = 4096;
+
+    /**
+     * A virtual machine's groups are its own operator's: only a system container's are written, and only when there is
+     * something to do: a group it writes in now, or one the script wrote before
+     * ({@link IncusDefinitions#GUEST_GROUPS_KEY}), which then goes. The record is written after the script succeeded,
+     * so a failed run is run again at the next start.
+     */
+    @Override
+    public void settleGuestGroups(@NonNull String handle, @NonNull List<GuestGroup> groups) throws IOException {
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            return;
+        }
+        String written = this.incus.instance(handle).get("config") instanceof Map<?, ?> config
+            && config.get(IncusDefinitions.GUEST_GROUPS_KEY) instanceof String recorded ? recorded.strip() : "";
+        String wanted = String.join(" ", groups.stream().map(GuestGroup::name).toList());
+        if (groups.isEmpty() && written.isEmpty()) {
+            return;
+        }
+        List<String> words = new ArrayList<>(List.of("/bin/sh", "-c", GUEST_GROUPS, "hohenheim-groups"));
+        groups.forEach(group -> words.add(group.name() + ":" + group.number()));
+        IncusClient.ExecResult result = GuestUnreachable.asking(handle,
+            () -> this.incus.execTail(handle, words, Map.of(), GUEST_GROUPS_MS, GUEST_GROUPS_OUTPUT_BYTES));
+        String said = result.output().trim();
+        switch (result.exitCode()) {
+            case 0 -> {
+                if (!wanted.equals(written)) {
+                    this.incus.editInstance(handle, (config, devices) -> {
+                        if (wanted.isEmpty()) {
+                            config.remove(IncusDefinitions.GUEST_GROUPS_KEY);
+                        } else {
+                            config.put(IncusDefinitions.GUEST_GROUPS_KEY, wanted);
+                        }
+                    });
+                }
+            }
+            case 3 -> throw new DeployFailure.Named(DeployFailure.GUEST_GROUP_TOOLS, "'" + handle + "' has no getent,"
+                + " groupadd, groupdel, groupmod or gpasswd to hold its folders' groups", Map.of());
+            case 5 -> {
+                String held = said.lines().reduce((first, last) -> last).orElse("");
+                String number = held.substring(held.lastIndexOf(':') + 1);
+                String group = groups.stream().filter(asked -> String.valueOf(asked.number()).equals(number))
+                    .map(GuestGroup::name).findFirst().orElse("");
+                throw new DeployFailure.Named(DeployFailure.GUEST_GROUP_TAKEN, "'" + handle + "' holds group number "
+                    + number + " under its own group: " + held, Map.of("holder", held.substring(0,
+                    Math.max(0, held.lastIndexOf(':'))), "number", number, "group", group));
+            }
+            default -> throw new DeployFailure.Named(DeployFailure.GUEST_GROUP_FAILED, "the folders' groups of '"
+                + handle + "' could not be written (exit " + result.exitCode() + "): " + said, Map.of());
+        }
+    }
+
+    /**
      * Put the driver-owned network devices of {@code spec} into {@code devices}: the isolating eth0, pinned to a
      * static guest address when the spec publishes ports, and one NAT proxy per publication; for a guest on the
      * local network, eth0 joins the host's admitted {@code lan_parent} instead, and nothing is published.
@@ -1198,6 +1288,7 @@ public final class IncusInstanceRuntime
 
     @Override
     public void destroy(@NonNull String handle) throws IOException {
+        String sizedPool = sizedRootPool(handle);
         try {
             this.incus.changeState(handle, "stop", 10, true);
         } catch (IOException ignored) {
@@ -1213,6 +1304,27 @@ public final class IncusInstanceRuntime
             Blast.log("INCUS IMPORT: could not look for images left for", handle, "-", unlisted.getMessage());
         }
         releaseSharedObjects();
+        if (sizedPool != null) {
+            new IncusRootDiskCount(this.incus, this.serverName, ProgressSink.SILENT, IncusRootDiskCount.BUDGET)
+                .afterDelete(sizedPool);
+        }
+    }
+
+    /** @return the pool of a container's root that has a size, whose delete can leave the pool uncounted; else null */
+    private @Nullable String sizedRootPool(@NonNull String handle) {
+        if (this.type != IncusWorkloadType.CONTAINER) {
+            return null;
+        }
+        try {
+            if (this.incus.instance(handle).get("expanded_devices") instanceof Map<?, ?> devices
+                    && devices.get(IncusDefinitions.ROOT_DEVICE) instanceof Map<?, ?> root
+                    && root.get("size") != null && root.get("pool") instanceof String pool) {
+                return pool;
+            }
+        } catch (IOException unread) {
+            // Absent already, or unreadable: nothing of its root is known, so nothing is counted after it.
+        }
+        return null;
     }
 
     /**

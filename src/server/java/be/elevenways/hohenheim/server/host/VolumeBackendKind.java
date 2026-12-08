@@ -68,7 +68,9 @@ public interface VolumeBackendKind extends VolumeBackend {
 
     /**
      * Shell lines the probe runs for a root of this kind, with {@code $p} the probed path; each prints
-     * {@code accounting=on} or {@code accounting=off} when the kind counts what its folders hold only once switched on.
+     * {@code accounting=on} or {@code accounting=off} when the kind counts what its folders hold only once switched on,
+     * {@code accounting=uncounted} while it is on and its count is not kept, so no size limit holds, and
+     * {@code accounting=unknown} while it is on and whether its count is kept could not be read.
      *
      * @return the lines, empty for none
      */
@@ -81,6 +83,14 @@ public interface VolumeBackendKind extends VolumeBackend {
      *         to switch
      */
     default @Nullable String accountingCommand(@NonNull String root) {
+        return null;
+    }
+
+    /**
+     * @return the command an operator runs to make the kind's count of a root kept again, null when the kind has no
+     *         count of its own to lose
+     */
+    default @Nullable String recountCommand(@NonNull String root) {
         return null;
     }
 

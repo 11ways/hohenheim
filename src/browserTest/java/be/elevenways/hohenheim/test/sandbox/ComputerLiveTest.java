@@ -301,8 +301,10 @@ class ComputerLiveTest {
 
     /**
      * Journey: one folder of the app, with a size limit, mounted by its computers at once on the real Incus: two write
-     * it and see each other's writes, the size limit holds, a third mounts it read only, a change of a running one's
-     * folders takes at its restart, the folder cannot be removed while a computer has it and goes once they are gone.
+     * it and see each other's writes, a user its owner adds to the folder's group in one writes too and the other's
+     * root changes it, the size limit holds, a third mounts it read only and holds no group, a change of a running
+     * one's folders takes at its restart, the folder cannot be removed while a computer has it and goes once they are
+     * gone.
      */
     @Test
     void anAppsOwnFolderIsSharedByItsComputers() throws Exception {
@@ -333,8 +335,12 @@ class ComputerLiveTest {
         System.out.println("=== folders step 1: " + made.statusCode() + " " + made.body());
         assertThat(made.statusCode()).as("folders step 1: made (%s)", made.body()).isEqualTo(201);
         String folder = String.valueOf(json(made).get("id"));
+        // The app's own name is stored with its owner's part (SharedFolders.ownedName), which the host directory follows.
         String hostPath = Db.supply(datasource, () -> SharedFolders.hostPathOf(Models.get(SharedFolderModel.class)
-            .findNamed(Models.get(HostModel.class).findByName(INCUS_HOST).get(HostModel.ID), FOLDER)));
+            .findNamed(Models.get(HostModel.class).findByName(INCUS_HOST).get(HostModel.ID),
+                SharedFolders.ownedName(appId, FOLDER))));
+        assertThat(hostPath).as("folders step 1: the host directory carries the owner's part")
+            .endsWith("/shared/" + SharedFolders.ownedName(appId, FOLDER));
         System.out.println("=== folders step 1: on the host " + remote.hostCommand("ls", "-ldn", hostPath));
 
         // 2. Two computers that read and write it, made with it.
@@ -344,16 +350,36 @@ class ComputerLiveTest {
         System.out.println("=== folders step 2: A's config\n" + remote.hostCommand("incus", "config", "show",
             handleOf(a)));
 
-        // 3. A writes, B reads and appends, A sees the append.
-        // AIDEV-NOTE: red on daystrom 2026-12-08: the exec lane runs root without the folder's group (Incus gives an
-        // exec no supplementary groups) and the folder lets only its group write, so A's write is denied here. The
-        // mechanism that puts a computer's commands in its writable folders' groups is an open decision.
+        // 3. A writes, B reads and appends, A sees the append: their commands run in the folder's group.
         assertThat(shell(a, "echo a > /srv/shared/from-a", 60)).as("folders step 3: A writes")
             .containsEntry("exit_code", 0);
         assertThat(shell(b, "cat /srv/shared/from-a && echo b >> /srv/shared/from-a", 60))
             .as("folders step 3: B reads it and appends").containsEntry("exit_code", 0).containsEntry("stdout", "a\n");
         assertThat(shell(a, "cat /srv/shared/from-a", 60)).as("folders step 3: THE ASSERTION, A sees the append")
             .containsEntry("stdout", "a\nb\n");
+
+        // 3a. A user A's owner makes there and adds to the folder's group (named from the folder's code, root its
+        //     member) writes in it from a command run as that user, in its own home, and B's root changes what it
+        //     wrote.
+        String group = SharedFolders.guestGroupName(folder);
+        Map<String, Object> added = shell(a, "getent group " + group + " && useradd -m cc3-writer && usermod -aG "
+            + group + " cc3-writer && id -u cc3-writer", 60);
+        System.out.println("=== folders step 3a: " + added);
+        assertThat(List.of(added.get("exit_code"), added.get("stdout").toString().startsWith(group + ":x:")
+                && added.get("stdout").toString().contains(":root")))
+            .as("folders step 3a: the folder's group is there, root in it, and the user is added")
+            .isEqualTo(List.of(0, true));
+        String[] lines = added.get("stdout").toString().strip().split("\n");
+        int writer = Integer.parseInt(lines[lines.length - 1].strip());
+        Map<String, Object> wrote = shellAs(a, writer, "id -Gn; echo user > /srv/shared/from-user && pwd && echo $HOME",
+            60);
+        System.out.println("=== folders step 3a: as the user " + wrote);
+        assertThat(wrote).as("folders step 3a: THE ASSERTION, the user writes through the folder's group")
+            .containsEntry("exit_code", 0)
+            .containsEntry("stdout", "cc3-writer " + group + "\n/home/cc3-writer\n/home/cc3-writer\n");
+        assertThat(shell(b, "echo root-b >> /srv/shared/from-user && cat /srv/shared/from-user", 60))
+            .as("folders step 3a: THE ASSERTION, B's root changes what that user wrote")
+            .containsEntry("exit_code", 0).containsEntry("stdout", "user\nroot-b\n");
 
         // 4. What B made is nobody's in A, as their numbers are apart, and still A's group's to write.
         shell(b, "echo b > /srv/shared/from-b", 60);
@@ -373,14 +399,14 @@ class ComputerLiveTest {
         assertThat(past.get("stdout").toString()).as("folders step 5: THE ASSERTION, refused past 16 MB")
             .containsIgnoringCase("quota").doesNotContain("end 0");
 
-        // 6. A third computer mounts it read only: it reads and cannot write.
+        // 6. A third computer mounts it read only: it reads, cannot write and holds no group of the folder.
         int c = ((Number) make(256, 1, "[{\"folder\": \"" + folder + "\", \"path\": \"/srv/shared\"}]").get("id"))
             .intValue();
-        Map<String, Object> reader = shell(c, "cat /srv/shared/from-a; touch /srv/shared/from-c 2>&1; echo end $?",
-            60);
+        Map<String, Object> reader = shell(c, "cat /srv/shared/from-a; touch /srv/shared/from-c 2>&1; echo end $?; "
+            + "getent group " + group + " || echo no group; ls -ln /srv/shared", 60);
         System.out.println("=== folders step 6: " + reader);
         assertThat(reader.get("stdout").toString()).as("folders step 6: THE ASSERTION, read, never written")
-            .startsWith("a\nb\n").containsIgnoringCase("read-only").doesNotContain("end 0");
+            .startsWith("a\nb\n").containsIgnoringCase("read-only").doesNotContain("end 0").contains("no group\n");
 
         // 7. A running computer's folders change at its next start, and the answer says so.
         HttpResponse<String> changed = call("PUT", "/api/v1/sandboxes/" + a + "/folders", "{\"folders\": [{\"folder\": \""
@@ -550,8 +576,15 @@ class ComputerLiveTest {
     }
 
     private static Map<String, Object> shell(int sandboxId, String line, int timeoutSeconds) throws Exception {
+        return shellAs(sandboxId, null, line, timeoutSeconds);
+    }
+
+    /** @return a shell line run in the computer as that user number, root for null */
+    private static Map<String, Object> shellAs(int sandboxId, Integer user, String line, int timeoutSeconds)
+            throws Exception {
         HttpResponse<String> ran = call("POST", "/api/v1/sandboxes/" + sandboxId + "/exec", "{\"command\": [\"sh\", "
-            + "\"-c\", " + Json.stringify(line) + "], \"timeout_seconds\": " + timeoutSeconds + "}", LONG_CALL);
+            + "\"-c\", " + Json.stringify(line) + "], \"timeout_seconds\": " + timeoutSeconds
+            + (user == null ? "" : ", \"user\": " + user) + "}", LONG_CALL);
         assertThat(ran.statusCode()).as("ran %s (%s)", line, ran.body()).isEqualTo(200);
         return json(ran);
     }

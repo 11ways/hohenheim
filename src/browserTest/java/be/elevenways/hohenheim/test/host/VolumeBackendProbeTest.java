@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -95,8 +96,28 @@ class VolumeBackendProbeTest {
         assertThat(VolumeBackends.accountingCheck(classify("/data\nbtrfs\nrw"))).as("step 5: unread says nothing")
             .isNull();
         assertThat(VolumeBackends.accountingCheck(classify("/data\nzfs\nrw"))).as("step 5: nor does zfs").isNull();
+        // 5b. (daystrom 2026-12-08) A btrfs root that counts but whose count the kernel calls inconsistent keeps no
+        //     size limit: its finding says so and the check warns with the command that counts it again; one whose
+        //     kernel flag could not be read is no kept count either, its own answer ("not known"), warned the same way.
+        record Counted(String line, VolumeBackends.Counted counted, String said, String finding) {}
+        for (Counted row : List.of(
+                new Counted("uncounted", VolumeBackends.Counted.NOT_KEPT, "size limits not kept",
+                    "the filesystem calls that count inconsistent"),
+                new Counted("unknown", VolumeBackends.Counted.NOT_KNOWN, "not known whether size limits are kept",
+                    "whether that count is kept could not be read"))) {
+            VolumeBackends.Detection read = classify("/data\nbtrfs\nrw\naccounting=" + row.line());
+            HostPreflight.Check recount = VolumeBackends.accountingCheck(read);
+            assertThat(List.of(read.backend(), read.counted(), read.detail().contains(row.said()), recount.status()))
+                .as("step 5b: %s: still btrfs, said so, and warned", row.line())
+                .containsExactly(HostFixtures.btrfs(), row.counted(), true, HostPreflight.STATUS_WARN);
+            assertThat(recount.detail()).as("step 5b: THE ASSERTION, %s in words with the command that counts it again",
+                    row.line())
+                .contains(row.finding()).contains("sudo btrfs quota rescan -w '/data'");
+        }
         assertThat(HostPreflight.declaredCheck(VolumeBackends.ACCOUNTING_CHECK))
             .as("step 5: a check the batteries keep, worded and with its fix").isTrue();
+        assertThat(HostPreflight.declaredCheck(IncusRootDiskCount.POOL_ACCOUNTING_CHECK))
+            .as("step 5: so is the storage pools' own").isTrue();
     }
 
     @Test

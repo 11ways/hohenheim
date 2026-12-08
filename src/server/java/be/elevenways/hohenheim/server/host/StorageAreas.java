@@ -369,6 +369,27 @@ public final class StorageAreas {
     }
 
     /**
+     * @param machine a machine as {@link HostShell#machine} names it, "" for the controller's own
+     * @return the roots of every area of every record of that machine, each once: what a root controller judges an
+     *         area's root by where the machine's helper judges it by its own ({@link QuotaCount#script})
+     */
+    public static @NonNull List<String> rootsOnMachine(@NonNull String machine) {
+        List<String> roots = new ArrayList<>();
+        for (Row server : Models.get(HostModel.class).find().noCache().all()) {
+            String reached = HostShell.machineOf(server);
+            if (!machine.equals(reached == null ? "" : reached)) {
+                continue;
+            }
+            for (Area area : of(server)) {
+                if (!roots.contains(area.root())) {
+                    roots.add(area.root());
+                }
+            }
+        }
+        return roots;
+    }
+
+    /**
      * @return the lowest privileged helper version that does every verb this controller calls of the server: the
      *         one-area need, the areas' helper where folders may live beside the first area, each area kind's own,
      *         and every disk pool arm where the server holds a pool or a drive root allowed one

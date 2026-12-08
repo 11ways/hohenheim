@@ -149,4 +149,16 @@ public interface InstanceRuntime {
             throws IOException {
         return GuestCardOutcome.NONE;
     }
+
+    /**
+     * Makes the groups of the shared folders a RUNNING guest writes in exactly {@code groups} in its own database, root
+     * a member of each, and removes the ones Hohenheim gave it before ({@link GuestGroup#PREFIX}) that it no longer
+     * writes in; a driver whose guests keep no group database of Hohenheim's (Docker: its groups ride the create) has
+     * nothing to do.
+     *
+     * @throws IOException a {@code DeployFailure.Named} when the guest lacks the tools or holds a number under a group
+     *                     of its own: nothing was changed then
+     */
+    default void settleGuestGroups(@NonNull String handle, @NonNull List<GuestGroup> groups) throws IOException {
+    }
 }

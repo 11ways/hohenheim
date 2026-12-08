@@ -94,10 +94,15 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
             "shared_folder_group_failed", hostPath);
     }
 
+    /**
+     * AIDEV-NOTE: asked of helper {@link PrivilegedHelper#GROUP_RELEASE_SINCE} or later only; an older one is refused
+     * in its too-old words before it runs anything, so its ledger line stays for the settling to give back once the
+     * helper is level (SharedFolders.settleLedgers).
+     */
     @Override
     public void releaseGroup(@NonNull String hostPath) {
-        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "release"),
-            "shared_folder_group_failed", hostPath);
+        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.GROUP_RELEASE_SINCE,
+            PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "release"), "shared_folder_group_failed", hostPath);
     }
 
     /** Through the helper alone, as {@link #share}; a line the helper prints in any other shape is no line. */

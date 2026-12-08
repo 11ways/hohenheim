@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The app command lane of {@link IncusInstanceRuntime} ({@link GuestCommandSupport}) for a system container: each
  * command runs in a control group of its own inside the guest, capped in processes and killed whole at its end or
- * deadline; a guest that cannot give it such a group does not run it ({@link GuestCannotHold}).
+ * deadline, as its user with that user's groups from the guest's own database; a guest that cannot give it such a
+ * group or switch to its user does not run it ({@link GuestCannotHold}).
  *
  * AIDEV-NOTE: measured on daystrom 2026-12-07 (Incus 7.3, debian/13): neither exec mode of the daemon ends what a
  * command leaves behind. A record-output exec leaves every background child running; a websocket exec kills the
@@ -48,6 +49,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * with {@link GuestCannotHold} and the command never runs: the wrapper is told to go only after its group holds it.
  * Root inside the guest can leave the group; the guest is the app's own, so this ends what a command starts, it walls
  * nothing off.
+ *
+ * AIDEV-NOTE: the exec runs as root, and the wrapper becomes the command's user only after its go, through setpriv
+ * with --init-groups (the groups /etc/group gives that user, root's own included) where the guest's passwd names the
+ * uid, else --clear-groups; the daemon's own user switch sets no supplementary group at all (measured on daystrom
+ * 2026-12-08, Incus 7.3, debian/13: "incus exec --user 1000" ran with groups=1000 alone, HOME unset, in /). So a member
+ * of a shared folder's group (SharedFolders.guestGroupName) writes in it from a command. HOME and USER come from that
+ * passwd entry unless the caller sets them, and are unset for a uid it does not name; a command given no directory
+ * starts in that HOME (root's: /root, as the daemon's own start), else in /.
  *
  * AIDEV-NOTE: output is read from two sockets by two blocking threads into one small queue, which the CALLING thread
  * drains into the sink: the sink sees one thread (the sandbox's streamed answer writes on its request's own thread)
@@ -71,20 +80,47 @@ final class IncusCommandLane {
     private static final byte[] GO = "go\n".getBytes(StandardCharsets.US_ASCII);
 
     /**
-     * Waits for its go, enters the asked directory and becomes the command: {@code $0} is the marker, {@code $1} the
-     * directory (empty for none), the rest the command's words.
+     * Waits for its go, then becomes its user and enters the asked directory and becomes the command: {@code $0} is
+     * the marker, {@code $1} the directory (empty for the user's home), {@code $2} the uid, {@code $3} the names of HOME
+     * and USER where the caller sets them, the rest the command's words.
+     *
+     * AIDEV-NOTE: root (uid 0) needs neither setpriv nor getent: on a guest without them it runs as it did before the
+     * wrapper switched users (the daemon's own root, HOME and USER as the daemon set them, no extra groups); CONTAIN
+     * refuses only another user there.
      */
     static final String WRAPPER = "read -r go && [ \"$go\" = go ] || exit 125\n"
-        + "[ -z \"$1\" ] || cd -- \"$1\" || exit 126\n"
-        + "shift\n"
-        + "exec \"$@\"\n";
+        + "d=$1; u=$2; k=\" $3 \"; shift 3\n"
+        + "s='if [ -n \"$1\" ]; then cd -- \"$1\" || exit 126; else cd -- \"${HOME:-/}\" 2>/dev/null || cd /; fi;"
+        + " shift; exec \"$@\"'\n"
+        + "if e=$(getent passwd \"$u\" 2>/dev/null); then\n"
+        + "  h=${e#*:*:*:*:*:}\n"
+        + "  case \"$k\" in *\" HOME \"*) ;; *) HOME=${h%%:*}; export HOME ;; esac\n"
+        + "  case \"$k\" in *\" USER \"*) ;; *) USER=${e%%:*}; export USER ;; esac\n"
+        + "  g=--init-groups\n"
+        + "elif [ \"$u\" = 0 ]; then\n"
+        + "  g=--keep-groups\n"
+        + "else\n"
+        + "  case \"$k\" in *\" HOME \"*) ;; *) unset HOME ;; esac\n"
+        + "  case \"$k\" in *\" USER \"*) ;; *) unset USER ;; esac\n"
+        + "  g=--clear-groups\n"
+        + "fi\n"
+        + "if [ \"$u\" = 0 ] && ! command -v setpriv >/dev/null 2>&1; then\n"
+        + "  exec /bin/sh -c \"$s\" \"$0\" \"$d\" \"$@\"\n"
+        + "fi\n"
+        + "exec setpriv --reuid=\"$u\" --regid=\"$u\" \"$g\" -- /bin/sh -c \"$s\" \"$0\" \"$d\" \"$@\"\n";
+
+    /** The variables the wrapper sets from the guest's passwd unless the caller's own environment sets them. */
+    private static final List<String> FROM_PASSWD = List.of("HOME", "USER");
 
     /**
      * Makes the command's group ({@code $1} the token) capped at {@code $2} processes, or three quarters of the guest's
      * own limit when lower, removes the empty groups of commands no longer running, and moves the process carrying the
-     * marker into it. Exit 3: the guest cannot hold a command's limits; 4: no such process yet.
+     * marker into it. Exit 3: the guest cannot hold a command's limits; 4: no such process yet; 6: the guest has no
+     * setpriv or getent to run the command as its user {@code $3}, never for root (WRAPPER).
      */
-    static final String CONTAIN = "r=" + GROUPS + "\n"
+    static final String CONTAIN = "[ \"$3\" = 0 ] || { command -v setpriv >/dev/null 2>&1"
+        + " && command -v getent >/dev/null 2>&1; } || exit 6\n"
+        + "r=" + GROUPS + "\n"
         + "c=$r/$1\n"
         + "[ -f /sys/fs/cgroup/cgroup.controllers ] || exit 3\n"
         + "[ -d \"$r\" ] || mkdir \"$r\" 2>/dev/null || exit 3\n"
@@ -120,6 +156,7 @@ final class IncusCommandLane {
         + "exit 5\n";
 
     private static final int CANNOT_HOLD = 3;
+    private static final int CANNOT_SWITCH_USER = 6;
     private static final int NOT_FOUND_YET = 4;
     private static final int STILL_HELD = 5;
 
@@ -166,11 +203,13 @@ final class IncusCommandLane {
         this.guest.requireReachable(spec, "a command");
         String token = SecureTokens.randomToken(12);
         List<String> argv = new ArrayList<>(List.of("/bin/sh", "-c", WRAPPER, MARKER + token,
-            command.cwd() == null ? "" : command.cwd()));
+            command.cwd() == null ? "" : command.cwd(), String.valueOf(command.user() == null ? 0 : command.user()),
+            String.join(" ", FROM_PASSWD.stream().filter(command.env()::containsKey).toList())));
         argv.addAll(command.words());
         String what = "the command lane of '" + handle + "'";
+        // As root: the wrapper switches to the command's user itself, with that user's groups (see the class note).
         Map<String, Object> started = GuestUnreachable.asking(handle,
-            () -> this.incus.startStreamedExec(handle, argv, command.env(), command.user()));
+            () -> this.incus.startStreamedExec(handle, argv, command.env(), null));
         IncusConsoleOperation operation = IncusConsoleOperation.link(this.incus, started, what);
         Call call = new Call(handle, token);
         try {
@@ -179,7 +218,7 @@ final class IncusCommandLane {
                 IncusClient.OperationSocket.of(started, IncusClient.OperationSocket.STDOUT, what));
             call.stderr = this.incus.operationWebSocket(
                 IncusClient.OperationSocket.of(started, IncusClient.OperationSocket.STDERR, what));
-            this.contain(handle, token, command.processes());
+            this.contain(handle, token, command.processes(), command.user() == null ? 0 : command.user());
             call.stdin.send(GO);
             call.stdin.close();
             FramedExec ran = this.pump(call, operation.data().operationPath(), command.deadlineMs(), frames);
@@ -204,17 +243,22 @@ final class IncusCommandLane {
      * @throws GuestCannotHold when the guest cannot give it such a group: it is never told to go
      * @throws IOException     when the wrapper never appeared, or the daemon failed
      */
-    private void contain(@NonNull String handle, @NonNull String token, int processes) throws IOException {
+    private void contain(@NonNull String handle, @NonNull String token, int processes, int uid) throws IOException {
         int code = Retry.of(FIND_AGAIN, FIND_TRIES)
             .judgedBy(failed -> failed instanceof TryAgain || failed instanceof IncusClient.ApiException
                 ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
             .<Integer, IOException>run(() -> {
-                int ran = this.housekeeping(handle, CONTAIN, "hohenheim-contain", token, String.valueOf(processes));
+                int ran = this.housekeeping(handle, CONTAIN, "hohenheim-contain", token, String.valueOf(processes),
+                    String.valueOf(uid));
                 if (ran == NOT_FOUND_YET) {
                     throw new TryAgain(ran);
                 }
                 return ran;
             });
+        if (code == CANNOT_SWITCH_USER) {
+            throw GuestCannotHold.cannotSwitchUser("'" + handle + "' has no setpriv or getent to run a command as its"
+                + " user with that user's groups (exit " + code + "); the command was not run");
+        }
         if (code == CANNOT_HOLD || NO_SHELL.contains(code)) {
             throw new GuestCannotHold("'" + handle + "' cannot hold a command's limits (no writable cgroup v2 with"
                 + " the pids controller below its root at " + GROUPS + ", or no /bin/sh; exit " + code + "); the"

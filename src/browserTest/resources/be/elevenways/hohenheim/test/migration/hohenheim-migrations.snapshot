@@ -495,39 +495,28 @@ table migration:be.elevenways.hohenheim@2026_12_04_000004
   op data:pin the MongoDB databases and engines that ran the default to mongo:7@1
   op drop_index:site_outages:site_outages_site_id_unique
 table migration:be.elevenways.hohenheim@2026_12_07_000001
-  checksum a377056533b344b5e70ac9ab305e70f57644d5a19f133d6d8df99c583c104e62
+  checksum f35a3588ef8b206a574fc4bccc1e43339c8ffb71534ebc6cbafd2e3a449a7d29
   class be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans
   name remote_folders_and_routed_lans
   op add_column:instance_template_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_variables:delivery|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
-  op add_column:instance_variables:system_owned|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:instance_volumes:managed|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instances:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
-  op add_column:instances:owner_app_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:SET_NULL:null
-  op add_column:managed_databases:extensions|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:managed_databases:left_networks|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
-  op add_column:network_members:card_by_hand|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
-  op add_column:network_members:card_waits_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:network_members:confirmed_shared|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:network_members:guest_file_changed|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:network_members:manages_card|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:network_members:reached_over_vpn|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
-  op add_column:sandboxes:computer_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null
-  op add_column:sandboxes:disk_gb|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
-  op add_column:sandboxes:network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
-  op add_column:sandboxes:tier|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
   op add_column:servers:kerberos_domain|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
   op add_column:servers:kerberos_kdcs|string|null=true|uniq=false|pk=false|auto=false|def=none|len=1024|prec=null,null
   op add_column:servers:kerberos_keytab|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:servers:kerberos_realm|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
-  op add_column:servers:kerberos_rpcbind|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:servers:kerberos_taken_over|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:servers:old_volumes|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folder_uses:taken_away_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:away_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:host_user_tickets|boolean|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:shared_folders:ledger_refusal|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
-  op add_column:shared_folders:owner_app_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null
   op add_column:shared_folders:remote_account|string|null=true|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null
   op add_column:shared_folders:remote_address|string|null=true|uniq=false|pk=false|auto=false|def=none|len=253|prec=null,null
   op add_column:shared_folders:remote_ip|string|null=true|uniq=false|pk=false|auto=false|def=none|len=45|prec=null,null
@@ -552,7 +541,6 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:vpn_connections:lan_left_trouble|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
   op add_column:vpn_connections:lan_left|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
-  op add_column:vpn_connections:lan_peer_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_column:vpn_connections:lan_peer|string|null=true|uniq=false|pk=false|auto=false|def=none|len=100|prec=null,null
   op add_column:vpn_connections:lan_policies|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_ranges|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
@@ -564,14 +552,30 @@ table migration:be.elevenways.hohenheim@2026_12_07_000001
   op add_column:vpn_connections:lan_trouble_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:vpn_connections:lan_trouble_detail|string|null=true|uniq=false|pk=false|auto=false|def=none|len=500|prec=null,null
   op add_column:vpn_connections:lan_trouble|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_index:shared_group_releases:shared_group_releases_path(server_id,host_path):unique
+  op change_column:shared_folders:group_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op create_table:shared_group_releases[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:CASCADE:null,host_path|string|null=false|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null,group_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
+table migration:be.elevenways.hohenheim@2026_12_08_000001
+  checksum c3e75d95b8aa25c01bdc7b4c884b8f79d305e84b11feb51188f8106afcc00851
+  class be.elevenways.hohenheim.migration.M025_SandboxesAndComputers
+  name sandboxes_and_computers
+  op add_column:instance_variables:system_owned|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:instances:owner_app_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:SET_NULL:null
+  op add_column:managed_databases:extensions|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:network_members:card_by_hand|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
+  op add_column:network_members:card_waits_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:sandboxes:computer_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null
+  op add_column:sandboxes:disk_gb|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:sandboxes:network|string|null=true|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null
+  op add_column:sandboxes:tier|string|null=true|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null
+  op add_column:servers:kerberos_rpcbind|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
+  op add_column:shared_folders:owner_app_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null
+  op add_column:vpn_connections:lan_peer_name|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null
   op add_index:instances:instances_owner_app_id_index(owner_app_id)
   op add_index:sandbox_accesses:sandbox_accesses_instance_id_unique(instance_id):unique
   op add_index:sandboxes:sandboxes_instance_id_index(instance_id)
   op add_index:shared_folders:shared_folders_owner_app_id_index(owner_app_id)
   op add_index:shared_folders:shared_folders_server_group(server_id,group_id):unique
-  op add_index:shared_group_releases:shared_group_releases_path(server_id,host_path):unique
-  op change_column:shared_folders:group_id|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op create_table:sandbox_accesses[id|uuid|null=false|uniq=true|pk=true|auto=false|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op create_table:sandboxes[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:RESTRICT:null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:RESTRICT:null,runtime|string|null=false|uniq=false|pk=false|auto=false|def=none|len=32|prec=null,null,image|string|null=false|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null,memory_mb|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,cpu_percent|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,pids|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,work_mb|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,capacity_mb|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,state|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,memory_kills|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,last_used_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
-  op create_table:shared_group_releases[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,server_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=servers.id:CASCADE:null,host_path|string|null=false|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null,group_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
   op drop_index:shared_folders:shared_folders_group

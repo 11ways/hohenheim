@@ -226,7 +226,7 @@ public final class ServerPrograms {
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
         for (String command : List.of("base64", "basename", "cat", "chmod", "chown", "cp", "cut", "dd", "df",
                 "dirname", "head", "ls", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep", "sort", "stat",
-                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date")) {
+                "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date", "ln", "chcon")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
         for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",
@@ -236,7 +236,7 @@ public final class ServerPrograms {
         server("sh", "dash", InstallerStep.DEBIAN);
         server("bash", "bash", InstallerStep.DEBIAN);
         // The account of a server's own screen (the screen-show arm): made, given its groups, read. usermod also gives
-        // root a shared folder's group in /etc/subgid and takes it back (the volume-group arm), shadow's lock taken.
+        // root a shared folder's group in /etc/subgid (the volume-group arm's map), shadow's lock taken.
         server("useradd", "passwd", InstallerStep.DEBIAN);
         server("usermod", "passwd", InstallerStep.DEBIAN);
         server("getent", "libc-bin", InstallerStep.DEBIAN);

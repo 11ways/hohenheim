@@ -133,6 +133,11 @@ public interface HostShell {
         return this.elevated() ? "" : "sudo -n ";
     }
 
+    /** @return the machine this shell reaches, the key of work held once per machine: its ssh target, "" for ours */
+    default @NonNull String machine() {
+        return "";
+    }
+
     /** The shell for an inventoried host record. */
     static @NonNull HostShell forHost(@NonNull Row server) {
         return SHELLS.require().of(server);
@@ -206,6 +211,12 @@ public interface HostShell {
                 return target.startsWith("root@");
             }
             return SystemUsers.daemonRunsAsRoot();
+        }
+
+        @Override
+        public @NonNull String machine() {
+            String target = this.server == null ? null : machineOf(this.server);
+            return target == null ? "" : target;
         }
 
         @Override

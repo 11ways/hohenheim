@@ -156,6 +156,15 @@ public enum DeployFailure {
     /** A rollback found no successful deployment to go back to. */
     NOTHING_TO_ROLL_BACK("deploy_failed_no_rollback", failure -> false),
 
+    /** A computer's system lacks the tools that give it its folders' groups; it was stopped again. */
+    GUEST_GROUP_TOOLS("deploy_failed_guest_group_tools", failure -> false),
+
+    /** A computer holds a folder's group number under a group of its own; it was stopped again. */
+    GUEST_GROUP_TAKEN("deploy_failed_guest_group_taken", failure -> false),
+
+    /** A computer's folders' groups could not be written inside it; it was stopped again. */
+    GUEST_GROUP_FAILED("deploy_failed_guest_group_failed", failure -> false),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 

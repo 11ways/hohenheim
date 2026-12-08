@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.security;
 
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.time.Now;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,6 +14,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -140,7 +143,7 @@ class VolumeShareConfinementTest {
     }
 
     @Test
-    void theLedgerHandsEachFolderOneNumberOfItsMachine() throws IOException {
+    void theLedgerHandsEachFolderOneNumberOfItsMachine() throws IOException, InterruptedException {
         int first = PrivilegedHelper.SHARED_GROUP_FIRST;
         Files.createDirectories(root.resolve("shared/old"));
         Files.createDirectories(root.resolve("shared/series"));
@@ -241,6 +244,134 @@ class VolumeShareConfinementTest {
             .as("step 7: THE ASSERTION, its mapping gone with its line, films' kept")
             .containsExactly("root:1000000:1000000000\nroot:" + first + ":1\n", false);
         assertThat(news).as("step 7: news had a number of its own").isNotEqualTo(String.valueOf(first));
+
+        // 7b. (helper 28) The mapping is taken out under shadow's own lock on the file, never by usermod, which refuses
+        //     while root runs anything: a lock a live process holds refuses the release with the number still held
+        //     and its line kept; one a process that no longer runs left is taken over as shadow's own tools take it
+        //     over, and once held, what earlier runs left beside the file goes (the file of a process that no longer
+        //     runs, a new file older than a minute), nothing else; a line an older helper left behind (the map then
+        //     adds nothing) goes with the release, no lock left.
+        Files.createDirectories(root.resolve("shared/radio"));
+        String radio = claim("radio");
+        String older = "root:1000000:1000000000\nroot:" + first + ":1\nroot:" + radio + ":1\n";
+        Files.writeString(this.subgid, older);
+        assertThat(run("volume-group", root + "/shared/radio", "map").exitCode()).as("step 7b: mapped").isZero();
+        Files.delete(root.resolve("shared/radio"));
+        Path lock = Path.of(this.subgid + ".lock");
+        // The helper runs in a pid namespace of its own (inNamespace): the one live process its kill -0 sees is the
+        // namespace's first, pid 1, and a number past every pid_max a kernel ships is a process that does not run.
+        Files.writeString(lock, "1");
+        assertRefused(run("volume-group", root + "/shared/radio", "release"), "step 7b: a live lock",
+            "is locked by process 1;");
+        assertThat(List.of(Files.readString(this.subgid), Files.readString(this.ledger).contains("/shared/radio")))
+            .as("step 7b: THE ASSERTION, refused with its line and its number kept").containsExactly(older, true);
+        Files.writeString(lock, "4999999");
+        Path etc = this.subgid.getParent();
+        Path deadOwn = etc.resolve("subgid.4999998");
+        Path oldFresh = etc.resolve("subgid.hohenheim-Ab3xYz");
+        Path newFresh = etc.resolve("subgid.hohenheim-Zz9zzz");
+        Path other = etc.resolve("subgid.Ab3xYz");
+        for (Path left : List.of(deadOwn, oldFresh, newFresh, other)) {
+            Files.writeString(left, "left\n");
+        }
+        Files.setLastModifiedTime(oldFresh, FileTime.from(Now.instant().minus(Duration.ofMinutes(3))));
+        Files.setLastModifiedTime(other, FileTime.from(Now.instant().minus(Duration.ofMinutes(3))));
+        Result freed = run("volume-group", root + "/shared/radio", "release");
+        assertThat(freed.exitCode()).as("step 7b: a dead lock taken over (" + freed.stderr().trim() + ")").isZero();
+        assertThat(List.of(Files.readString(this.subgid), Files.readString(this.ledger).contains("/shared/radio"),
+                Files.exists(lock)))
+            .as("step 7b: THE ASSERTION, the line gone, every other kept, no lock left")
+            .containsExactly("root:1000000:1000000000\nroot:" + first + ":1\n", false, false);
+        assertThat(List.of(Files.exists(deadOwn), Files.exists(oldFresh), Files.exists(newFresh), Files.exists(other)))
+            .as("step 7b: THE ASSERTION, a dead process's file and an old new file gone, a fresh one and others kept")
+            .containsExactly(false, false, true, true);
+        Files.delete(newFresh);
+        Files.delete(other);
+
+        // 7c. A number whose line the file does not hold is released with the file left byte for byte as it was.
+        String kept = "root:1000000:1000000000\nroot:" + first + ":1\n";
+        claim("tv");
+        Files.delete(root.resolve("shared/tv"));
+        assertThat(run("volume-group", root + "/shared/tv", "release").exitCode()).as("step 7c: released").isZero();
+        assertThat(Files.readString(this.subgid)).as("step 7c: THE ASSERTION, the file as it was").isEqualTo(kept);
+
+        // 7d. A file whose last line is the dropped one and is not closed loses that line alone; root's own range and
+        //     the other mapping stay, the file closed.
+        String jazz = claim("jazz");
+        Files.writeString(this.subgid, kept + "root:" + jazz + ":1");
+        Files.delete(root.resolve("shared/jazz"));
+        Result unclosed = run("volume-group", root + "/shared/jazz", "release");
+        assertThat(unclosed.exitCode()).as("step 7d: released (" + unclosed.stderr().trim() + ")").isZero();
+        assertThat(Files.readString(this.subgid)).as("step 7d: THE ASSERTION, only its line gone").isEqualTo(kept);
+
+        // 7e. A file that cannot be read refuses the release with nothing changed: the ledger keeps its line, so the
+        //     next release tries again. /proc/sys/vm/drop_caches is a regular file no one may read, root included.
+        String blues = claim("blues");
+        Files.delete(root.resolve("shared/blues"));
+        String installedSubgid = "\nSUBGID=\"$SHADOW_PREFIX/etc/subgid\"\n";
+        assertThat(this.body).as("the helper's subordinate group file, which this step moves").contains(installedSubgid);
+        Files.writeString(this.helper, this.body.replace(installedSubgid, "\nSUBGID=/proc/sys/vm/drop_caches\n"));
+        assertRefused(run("volume-group", root + "/shared/blues", "release"), "step 7e: an unreadable file",
+            "'/proc/sys/vm/drop_caches' could not be read; group " + blues + " is still mapped and nothing was changed");
+        Files.writeString(this.helper, this.body);
+        assertThat(Files.readString(this.ledger)).as("step 7e: THE ASSERTION, its line kept")
+            .contains(blues + " " + root + "/shared/blues");
+
+        // 7f. (review of 2026-12-08) The drop never says done for what it did not do: a file that is a symlink is
+        //     refused, its target and the ledger's line kept; a line with trailing blanks and a carriage return goes,
+        //     and a line of another number that starts alike (root:<n>0:1) or carries a leading zero stays.
+        String soul = claim("soul");
+        Files.delete(root.resolve("shared/soul"));
+        Path target = this.ledgerDirectory.resolve("subgid-target");
+        String linked = kept + "root:" + soul + ":1\n";
+        Files.writeString(target, linked);
+        Files.delete(this.subgid);
+        Files.createSymbolicLink(this.subgid, target);
+        assertRefused(run("volume-group", root + "/shared/soul", "release"), "step 7f: a symlinked file",
+            "is not a plain file; group " + soul + " is still mapped");
+        assertThat(List.of(Files.readString(target), Files.readString(this.ledger).contains("/shared/soul")))
+            .as("step 7f: THE ASSERTION, the target and the ledger's line as they were").containsExactly(linked, true);
+        Files.delete(this.subgid);
+        Files.writeString(this.subgid, kept + "root:" + soul + ":1 \t\r\nroot:" + soul + "0:1\nroot:0" + soul
+            + ":1\n");
+        Result blank = run("volume-group", root + "/shared/soul", "release");
+        assertThat(blank.exitCode()).as("step 7f: released (" + blank.stderr().trim() + ")").isZero();
+        assertThat(List.of(Files.readString(this.subgid), Files.readString(this.ledger).contains("/shared/soul")))
+            .as("step 7f: THE ASSERTION, exactly its own line gone, blanks and all")
+            .containsExactly(kept + "root:" + soul + "0:1\nroot:0" + soul + ":1\n", false);
+        Files.writeString(this.subgid, kept);
+
+        // 7g. A ledger line edited by hand to a number outside the window is judged as a claim judges one: the
+        //     release is refused before the subordinate groups are touched.
+        Files.writeString(this.ledger, Files.readString(this.ledger) + "70 " + root + "/shared/hand\n");
+        Files.writeString(this.subgid, kept + "root:70:1\n");
+        assertRefused(run("volume-group", root + "/shared/hand", "release"), "step 7g: a hand-edited number",
+            "group 70 is outside");
+        assertThat(List.of(Files.readString(this.subgid), Files.readString(this.ledger).contains("/shared/hand")))
+            .as("step 7g: THE ASSERTION, nothing changed").containsExactly(kept + "root:70:1\n", true);
+        Files.writeString(this.ledger, Files.readString(this.ledger).replace("70 " + root + "/shared/hand\n", ""));
+        Files.writeString(this.subgid, kept);
+
+        // 7h. (review of 2026-12-08) A mapping of the window no folder holds (an older helper's release dropped the
+        //     ledger's line and kept it) goes before a claim hands a number out; a line outside the window and root's
+        //     own range stay. One that cannot be dropped (its file locked by a live process) is passed by.
+        String next = claim("probe");
+        Files.delete(root.resolve("shared/probe"));
+        assertThat(run("volume-group", root + "/shared/probe", "release").exitCode()).as("step 7h: freed").isZero();
+        String orphaned = kept + "root:" + next + ":1\nroot:7000:1\n";
+        Files.writeString(this.subgid, orphaned);
+        assertThat(claim("orchid")).as("step 7h: the orphan's number, its mapping gone first").isEqualTo(next);
+        assertThat(Files.readString(this.subgid)).as("step 7h: THE ASSERTION, the orphan healed, every other line kept")
+            .isEqualTo(kept + "root:7000:1\n");
+        Files.delete(root.resolve("shared/orchid"));
+        assertThat(run("volume-group", root + "/shared/orchid", "release").exitCode()).as("step 7h: freed").isZero();
+        Files.writeString(this.subgid, orphaned);
+        Files.writeString(lock, "1");
+        String passed = claim("lotus");
+        Files.delete(lock);
+        assertThat(List.of(passed.equals(next), Files.readString(this.subgid)))
+            .as("step 7h: THE ASSERTION, a mapping that stays is never handed out, the file as it was")
+            .containsExactly(false, orphaned);
 
         // 8. Another word than claim, map, release or list is the usage.
         assertThat(run("volume-group", root + "/shared/films", "steal").exitCode()).as("step 8: the usage")

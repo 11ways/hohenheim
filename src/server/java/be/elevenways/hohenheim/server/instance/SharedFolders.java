@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.runtime.GuestGroup;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
@@ -27,6 +28,7 @@ import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -37,12 +39,15 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * THE rules of shared folders ({@link SharedFolderModel}) and the apps using them ({@link SharedFolderUseModel}),
@@ -83,6 +88,16 @@ public final class SharedFolders {
     /** What a shared folder may be called: a plain segment every filesystem, ZFS and SMB take, never all digits. */
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
 
+    /** The longest stored name {@link #NAME} takes. */
+    private static final int NAME_MAX = 64;
+
+    /**
+     * The stored name of a folder an app owns: {@code a}, the app's id, a dot, then the app's own name for it
+     * ({@link #ownedName}); kept from every other folder, so an app's names are its own on a server where names are
+     * unique (M023 shared_folders_name).
+     */
+    private static final Pattern OWNED = Pattern.compile("^a[0-9]+\\..*$", Pattern.CASE_INSENSITIVE);
+
     /** Where no folder is mounted: in place of the guest's own system, which it would not start or run without. */
     private static final Set<String> SYSTEM_PATHS = Set.of("/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib32",
         "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var");
@@ -90,9 +105,14 @@ public final class SharedFolders {
     /** Where no folder is mounted inside either: the kernel's and the init's own trees. */
     private static final List<String> SYSTEM_TREES = List.of("/boot", "/dev", "/proc", "/run", "/sys");
 
+    /** Per thread, while one app's list of uses is written (judgedTogether): each listed folder's path as it leaves it. */
+    private static final ThreadLocal<Map<Integer, String>> JUDGED_TOGETHER = new ThreadLocal<>();
+
     private static final String DOOMED = "hohenheim.shared-folder.doomed";
 
     private static final String CLAIMED = "hohenheim.shared-folder.claimed";
+
+    private static final String LIMIT_CHANGED = "hohenheim.shared-folder.limit-changed";
 
     /**
      * One lock per server and folder directory, which a folder's create of its directory and a removed folder's destroy
@@ -135,6 +155,25 @@ public final class SharedFolders {
     /** @return where a folder of that name lives on that area */
     public static @NonNull String pathOn(StorageAreas.@NonNull Area area, @NonNull String name) {
         return area.root() + "/" + SHARED_DIRECTORY + "/" + name;
+    }
+
+    /** @return the stored name of the folder an app calls {@code own}: what keeps its names its own on a server */
+    public static @NonNull String ownedName(int appId, @NonNull String own) {
+        return "a" + appId + "." + own;
+    }
+
+    /**
+     * @return the app's own name for a folder it owns stored as {@code stored} ({@link #ownedName} the other way), null
+     *         when the stored name is not of that app's shape
+     */
+    public static @Nullable String ownName(int appId, @NonNull String stored) {
+        String prefix = ownedName(appId, "");
+        return stored.regionMatches(true, 0, prefix, 0, prefix.length()) ? stored.substring(prefix.length()) : null;
+    }
+
+    /** @return the longest own name an app may give a folder, the stored name's rule less its {@link #ownedName} part */
+    public static int ownNameMax(int appId) {
+        return NAME_MAX - ownedName(appId, "").length();
     }
 
     /** @return the area a folder lives on: the one its row names, else its server's first */
@@ -396,6 +435,50 @@ public final class SharedFolders {
         }
     }
 
+    /** @return the name a folder's group has inside the guests that write in it, from the folder's code alone */
+    public static @NonNull String guestGroupName(@NonNull String folderCode) {
+        return GuestGroup.PREFIX + folderCode.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The groups a computer's own database holds for the folders it writes in on its own machine, each under
+     * {@link #guestGroupName}, so a user of it its owner adds to one writes there too.
+     *
+     * AIDEV-NOTE: a computer's alone (an app's system container, InstanceModel.OWNER_APP_ID): an operator's system
+     * container keeps its group database as it is. A use that only reads gets no group: the folder's default ACL lets
+     * everyone read what is written in it (d:o::rx, the helper's volume-share).
+     *
+     * @return null for a workload that is no computer, else its groups, empty for none
+     */
+    public static @Nullable List<GuestGroup> guestGroupsOf(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        if (instance == null || instance.get(InstanceModel.OWNER_APP_ID) == null) {
+            return null;
+        }
+        List<Row> writing = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOfApp(instanceId)) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null
+                    && Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))) {
+                writing.add(use);
+            }
+        }
+        List<Row> folders = new ArrayList<>();
+        for (Row folder : writing.isEmpty() ? List.<Row>of() : foldersOf(writing).values()) {
+            if (!RemoteFolders.isRemote(folder) && folder.get(SharedFolderModel.GROUP_ID) != null) {
+                folders.add(folder);
+            }
+        }
+        Map<String, String> codes = folders.isEmpty() ? Map.of() : RecordCodes.codesUnjudged(SharedFolderModel.MODEL_ID,
+            folders.stream().map(folder -> String.valueOf((Object) folder.get(SharedFolderModel.ID))).toList());
+        List<GuestGroup> groups = new ArrayList<>();
+        for (Row folder : folders) {
+            String code = codes.get(String.valueOf((Object) folder.get(SharedFolderModel.ID)));
+            groups.add(new GuestGroup(folder.get(SharedFolderModel.GROUP_ID), guestGroupName(Objects.requireNonNull(code,
+                "a shared folder's code"))));
+        }
+        return groups;
+    }
+
     // -- what reaches a running app -----------------------------------------------------------
 
     /**
@@ -512,6 +595,8 @@ public final class SharedFolders {
             if (!secrets.isEmpty()) {
                 throw secrets;
             }
+            // Only a save that changes the size limit reaches the folder's filesystem (afterFolderSave).
+            context.setAttribute(LIMIT_CHANGED, !Objects.equals(limitOf(row), limitOf(stored)));
             return;
         }
         // An owner is written by the sandbox side alone, at the folder's make: never by an operator or a tenant.
@@ -526,9 +611,16 @@ public final class SharedFolders {
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_no_server"));
         }
         String name = Objects.requireNonNullElse(row.get(SharedFolderModel.NAME), "").trim();
-        if (!NAME.matcher(name).matches() || name.chars().allMatch(Character::isDigit)) {
+        Integer owner = row.get(SharedFolderModel.OWNER_APP_ID);
+        String own = owner == null ? name : ownName(owner, name);
+        if (!NAME.matcher(name).matches() || own == null || !NAME.matcher(own).matches()
+                || own.chars().allMatch(Character::isDigit)) {
             throw Violations.ofField(SharedFolderModel.NAME.getName(), name,
                 HohenheimMicrocopy.VIOLATIONS.of("shared_folder_name_invalid"));
+        }
+        if (owner == null && OWNED.matcher(name).matches()) {
+            throw Violations.ofField(SharedFolderModel.NAME.getName(), name,
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_name_reserved"));
         }
         for (Row other : model.findOnServer(serverId)) {
             if (name.equalsIgnoreCase(other.get(SharedFolderModel.NAME))) {
@@ -562,7 +654,7 @@ public final class SharedFolders {
         // marked being made until the save's outcome, so no destroy of a removed folder's directory takes it.
         StorageAreas.Area area = areaOf(row, server);
         Claimed claimed = new Claimed(server, StorageAreas.operations(server, area), pathOn(area, name),
-            new AtomicBoolean());
+            new AtomicBoolean(), new AtomicInteger());
         context.setAttribute(CLAIMED, claimed);
         String directory = directoryKey(serverId, claimed.path());
         try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directory)) {
@@ -578,7 +670,8 @@ public final class SharedFolders {
             });
             claimed.made().set(claimed.operations().create(claimed.path()));
         }
-        row.set(SharedFolderModel.GROUP_ID, claimed.operations().claimGroup(claimed.path(), null));
+        claimed.number().set(claimed.operations().claimGroup(claimed.path(), null));
+        row.set(SharedFolderModel.GROUP_ID, claimed.number().get());
     }
 
     /** @return the key of a folder directory on a server, for {@link #DIRECTORY_LOCKS} and {@link #BEING_MADE} */
@@ -621,28 +714,60 @@ public final class SharedFolders {
      * AIDEV-NOTE: the save runs in a transaction (SharedFolderModel saves atomically), so a refusal after the claim (a
      * later hook, the insert, the folder's group in {@link #afterFolderSave}) rolls the row back and lands here: the
      * directory goes only when this save made it, and the number only once the directory is gone, as the helper's
-     * release refuses while it is there.
+     * release refuses while it is there. A number not given back now (a helper older than
+     * PrivilegedHelper.GROUP_RELEASE_SINCE, a server not answering) is recorded as a removed folder's
+     * (SharedGroupReleaseModel), so the settling gives it back later, its directory removed first where it stayed.
+     *
+     * @param number the number the claim answered, 0 before it answered
      */
     private record Claimed(@NonNull Row server, @NonNull VolumeOperations operations, @NonNull String path,
-                           @NonNull AtomicBoolean made) {
+                           @NonNull AtomicBoolean made, @NonNull AtomicInteger number) {
 
         void giveBack() {
+            boolean left = this.made.get();
             try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(this.server.get(HostModel.ID), this.path))) {
-                if (this.made.get()) {
+                if (left) {
                     this.operations.destroy(this.path);
+                    left = false;
                 }
-                this.operations.releaseGroup(this.path);
+                if (this.number.get() > 0) {
+                    this.operations.releaseGroup(this.path);
+                }
             } catch (RuntimeException failed) {
-                // After the transaction, with nobody left to tell: what stays on the machine is named in the log.
-                Blast.log("SHARED FOLDER: the number claimed for", this.path, "was not given back -",
+                // After the transaction, with nobody left to tell: the settling takes over what stays.
+                Blast.log("SHARED FOLDER: the number claimed for", this.path, "was not given back yet -",
                     failed.getMessage());
+                if (this.number.get() > 0) {
+                    recordRelease(this.server.get(HostModel.ID), this.path, this.number.get(),
+                        left ? LeftReason.NOT_REMOVED : null);
+                }
             }
         }
     }
 
     /**
-     * Gives the folder its size limit and its group once it is saved (made in {@link #beforeFolderWrite}), and follows
-     * a changed size limit; the area's own operations refuse in words what its filesystem cannot do.
+     * Records the number a removed folder held on its server until the settling gives it back, replacing an older
+     * record of the same path.
+     *
+     * @param left why its directory is still there, null once it is gone
+     */
+    private static void recordRelease(int serverId, @NonNull String path, @Nullable Integer group,
+                                      @Nullable LeftReason left) {
+        SharedGroupReleaseModel releases = Models.get(SharedGroupReleaseModel.class);
+        releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(serverId))
+            .where(SharedGroupReleaseModel.HOST_PATH.eq(path)).delete();
+        Row release = releases.createEmptyRow();
+        release.set(SharedGroupReleaseModel.SERVER_ID, serverId);
+        release.set(SharedGroupReleaseModel.HOST_PATH, path);
+        release.set(SharedGroupReleaseModel.GROUP_ID, group);
+        release.set(SharedGroupReleaseModel.LEFT_REASON, left == null ? null : left.name());
+        releases.save(release);
+    }
+
+    /**
+     * Gives a folder just made its size limit and its group (made in {@link #beforeFolderWrite}), and follows a changed
+     * size limit; a save that changes no limit never touches the filesystem. The area's own operations refuse in words
+     * what its filesystem cannot do.
      */
     private static void afterFolderSave(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -656,13 +781,28 @@ public final class SharedFolders {
             RemoteFolders.mountAfterSave(row.get(SharedFolderModel.ID));
             return;
         }
+        boolean made = context.getAttribute(CLAIMED) instanceof Claimed;
+        if (!made && !Boolean.TRUE.equals(context.getAttribute(LIMIT_CHANGED))) {
+            return;
+        }
         StorageAreas.Area area = areaOf(row, server);
         VolumeOperations operations = StorageAreas.operations(server, area);
         String path = pathOn(area, row.get(SharedFolderModel.NAME));
-        Long quota = row.get(SharedFolderModel.QUOTA_BYTES);
-        operations.create(path);
-        operations.setQuota(path, quota == null || quota <= 0 ? null : quota);
-        operations.share(path, row.get(SharedFolderModel.GROUP_ID));
+        Long limit = limitOf(row);
+        if (made) {
+            if (limit != null) {
+                operations.setQuota(path, limit);
+            }
+            operations.share(path, row.get(SharedFolderModel.GROUP_ID));
+        } else {
+            operations.setQuota(path, limit);
+        }
+    }
+
+    /** @return the folder's size limit in bytes, null for none */
+    private static @Nullable Long limitOf(@NonNull Row folder) {
+        Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
+        return quota == null || quota <= 0 ? null : quota;
     }
 
     /**
@@ -757,6 +897,13 @@ public final class SharedFolders {
             }
         }
         if (destroyed.isEmpty()) {
+            return;
+        }
+        // A helper older than the release keeps every recorded number for a later settling, quietly: the server's
+        // helper check is what says to run the installer, never a log line per row per run (review of 2026-12-08).
+        if (PrivilegedHelperCheck.verbRefusal(PrivilegedHelperCheck.askedForVerb(server,
+                PrivilegedHelper.Verb.VOLUME_GROUP, PrivilegedHelper.GROUP_RELEASE_SINCE),
+                PrivilegedHelper.Verb.VOLUME_GROUP, PrivilegedHelper.GROUP_RELEASE_SINCE) != null) {
             return;
         }
         Map<String, Integer> ledger;
@@ -916,14 +1063,7 @@ public final class SharedFolders {
                     // A folder of another machine held no number of the ledger.
                     continue;
                 }
-                Integer serverId = gone.server().get(HostModel.ID);
-                releases.find().where(SharedGroupReleaseModel.SERVER_ID.eq(serverId))
-                    .where(SharedGroupReleaseModel.HOST_PATH.eq(gone.path())).delete();
-                Row release = releases.createEmptyRow();
-                release.set(SharedGroupReleaseModel.SERVER_ID, serverId);
-                release.set(SharedGroupReleaseModel.HOST_PATH, gone.path());
-                release.set(SharedGroupReleaseModel.GROUP_ID, gone.group());
-                releases.save(release);
+                recordRelease(gone.server().get(HostModel.ID), gone.path(), gone.group(), null);
             }
         }
         Models.get(SharedFolderModel.class).getResolvedDatasource().afterTransactionOutcome(committed -> {
@@ -1046,20 +1186,44 @@ public final class SharedFolders {
         }
         String inside = Objects.requireNonNullElse(row.afterWrite(SharedFolderUseModel.CONTAINER_PATH,
             stored), "").trim();
-        Microcopy refused = pathRefusal(inside);
-        if (refused != null) {
-            throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside, refused);
-        }
-        for (Row other : model.findOfApp(appId)) {
-            if (!Objects.equals(other.get(SharedFolderUseModel.ID), row.get(SharedFolderUseModel.ID))
-                    && other.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null
-                    && nested(inside, other.get(SharedFolderUseModel.CONTAINER_PATH))) {
-                throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside,
-                    HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_nested").withArg("path", inside)
-                        .withArg("other", String.valueOf((Object) other.get(SharedFolderUseModel.CONTAINER_PATH))));
+        // A path is judged when it is written, never again: a use stored before a stricter rule keeps its path, saves,
+        // converges and starts as before until its path itself changes.
+        if (stored == null || !inside.equals(stored.get(SharedFolderUseModel.CONTAINER_PATH))) {
+            Microcopy refused = pathRefusal(inside);
+            if (refused != null) {
+                throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside, refused);
+            }
+            Map<Integer, String> together = JUDGED_TOGETHER.get();
+            for (Row other : model.findOfApp(appId)) {
+                Integer otherFolder = other.get(SharedFolderUseModel.FOLDER_ID);
+                String otherPath = together != null && together.containsKey(otherFolder) ? together.get(otherFolder)
+                    : other.get(SharedFolderUseModel.CONTAINER_PATH);
+                if (!Objects.equals(other.get(SharedFolderUseModel.ID), row.get(SharedFolderUseModel.ID))
+                        && other.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null && nested(inside, otherPath)) {
+                    throw Violations.ofField(SharedFolderUseModel.CONTAINER_PATH.getName(), inside,
+                        HohenheimMicrocopy.VIOLATIONS.of("shared_folder_use_path_nested").withArg("path", inside)
+                            .withArg("other", otherPath));
+                }
             }
         }
         row.set(SharedFolderUseModel.CONTAINER_PATH, inside);
+    }
+
+    /**
+     * Writes one app's uses as one list: while it runs, each use's path is judged against the others' paths as the
+     * list leaves them (by folder), so two uses may swap paths.
+     *
+     * AIDEV-NOTE: the caller has judged the list itself (no two of it at the same or nested paths); a use of the app
+     * outside the list is judged at its stored path.
+     */
+    public static <T> T judgedTogether(@NonNull Map<Integer, String> pathsByFolder, @NonNull Supplier<T> writes) {
+        Map<Integer, String> before = JUDGED_TOGETHER.get();
+        JUDGED_TOGETHER.set(Map.copyOf(pathsByFolder));
+        try {
+            return writes.get();
+        } finally {
+            JUDGED_TOGETHER.set(before);
+        }
     }
 
     /**

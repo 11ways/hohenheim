@@ -99,7 +99,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("27 542daa30bc53400f6b13c1968ee7298cb09b435b6ab6845620fe7db1f98ad0e5");
+            .isEqualTo("28 2f6f1cce91223266abdef7a8810694654a03fbf46cd633a867b63bd5d18a9ba7");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -282,15 +282,36 @@ class PrivilegedHelperDriftTest {
             .contains("        shared_ledger \"$folder\"\n").contains("            shared_ledger \"\"\n");
 
         // 17. (SF2e) Both arms judge a group held from one reading of the ledger and the disk, a group is a plain
-        //     number with no leading zero, and root's subordinate groups change only through shadow's usermod.
+        //     number with no leading zero, and root's subordinate groups are added through shadow's usermod and taken
+        //     out under shadow's own lock on the file (helper 28): usermod refuses that while root runs anything, which
+        //     is always (daystrom 2026-12-08). The lock goes on every exit (a trap), a lock a dead process left is taken
+        //     over as shadow's own tools take it over and checked to be ours by inode, and the new file replaces the
+        //     old only once checked. The release judges the ledger's number as a claim does, then drops the mapping
+        //     before the ledger's line, so a refusal there leaves the number held and asked again; a claim drops the
+        //     window's mappings no folder holds before it enters a number. The controller asks a release of helper 28
+        //     alone, an older one refused before anything changes.
         assertThat(body).as("step 17: the share and the claim read what other folders hold through one function")
             .contains("        case \" $(shared_groups_elsewhere \"$folder\" | tr '\\n' ' ') \" in")
             .contains("            taken=\" $(shared_groups_elsewhere \"$folder\" | tr '\\n' ' ') \"")
             .as("step 17: a group is checked by one function")
             .contains("    local plain='^[1-9][0-9]{0,4}$'\n    [[ \"$1\" =~ $plain ]] ")
-            .as("step 17: subgid through usermod alone")
-            .contains("--add-subgids \"$1-$1\" root").contains("--del-subgids \"$1-$1\" root")
-            .doesNotContain("> \"$SUBGID\"").doesNotContain(">> \"$SUBGID\"");
+            .as("step 17: added through usermod, taken out under shadow's lock, never by usermod's busy check")
+            .contains("--add-subgids \"$1-$1\" root").doesNotContain("--del-subgids")
+            .contains("    trap subgid_unlock EXIT\n")
+            .contains("    until ln -- \"$SUBGID_OWN\" \"$lock\" 2>/dev/null; do\n")
+            .contains("        if [[ \"$holder\" =~ ^[1-9][0-9]{0,9}$ ]] && ! kill -0 \"$holder\" 2>/dev/null; then\n")
+            .contains("    [ \"$SUBGID_OWN\" -ef \"$lock\" ] || refuse")
+            .contains("        if [ \"$SUBGID_OWN\" -ef \"$SUBGID.lock\" ]; then\n")
+            .contains("    sync -- \"$SUBGID_FRESH\" && mv -f -- \"$SUBGID_FRESH\" \"$SUBGID\" \\\n")
+            .doesNotContain("> \"$SUBGID\"").doesNotContain(">> \"$SUBGID\"")
+            .as("step 17: the release judges its number, then the mapping goes before the ledger's line")
+            .contains("                shared_group \"$GROUP_OF\"\n                subgid_drop \"$GROUP_OF\"\n"
+                + "                kept=\"$(grep -vxF -- \"$GROUP_OF $folder\"")
+            .as("step 17: a claim heals the window before it hands a number out, and passes a number left mapped by")
+            .contains("                subgid_heal \"$taken$own \"\n")
+            .contains("                    case \"$taken$UNHEALED\" in *\" $group \"*) continue ;; esac\n");
+        assertThat(PrivilegedHelper.GROUP_RELEASE_SINCE).as("step 17: a release is asked of helper 28 alone")
+            .isEqualTo(28);
 
         // 18. (SFC, SFCc) A shared folder on another machine: the remote-mount and remote-kerberos arms of helper 25
         //     (a machine by name at an address) and the remote-ticket arm of helper 24 work under the one root the
@@ -375,14 +396,21 @@ class PrivilegedHelperDriftTest {
             }
         }
 
-        // 21. (found 2026-12-07) The root-disk count of an Incus btrfs pool is one text on both sides: the helper's
-        //     incus-quota arm takes the pool and the action, then runs exactly PrivilegedHelper.INCUS_QUOTA_LINES, which
-        //     a root controller runs itself. It is optional and new in 27, so no server's helper is behind for it.
-        assertThat(List.of(PrivilegedHelper.Verb.INCUS_QUOTA.since(), PrivilegedHelper.Verb.INCUS_QUOTA.optional()))
-            .as("step 21: new in 27 and optional").containsExactly(27, true);
+        // 21. (found 2026-12-07) The quota count of a btrfs filesystem is one text on both sides: the helper's
+        //     incus-quota arm takes the pool (or, since 28, a storage area's root) and the action, sets its own storage
+        //     areas as the positional parameters, then runs exactly PrivilegedHelper.INCUS_QUOTA_LINES, which a root
+        //     controller runs itself after setting its records' areas: one check of a root for both. It is optional
+        //     and new in 27, so no server's helper is behind for it; an area's root and sync are asked for by 28.
+        assertThat(List.of(PrivilegedHelper.Verb.INCUS_QUOTA.since(), PrivilegedHelper.Verb.INCUS_QUOTA.optional(),
+                PrivilegedHelper.QUOTA_AREAS_SINCE))
+            .as("step 21: new in 27 and optional, areas in 28").containsExactly(27, true, 28);
         assertThat(PrivilegedHelper.needed()).as("step 21: so it raises what a server needs not").isLessThan(27);
-        assertThat(body).as("step 21: the arm runs the one text after its two arguments")
+        assertThat(PrivilegedHelper.INCUS_QUOTA_LINES).as("step 21: the one text refuses a root of no area given it")
+            .contains("is no storage area of this machine");
+        assertThat(body).as("step 21: the arm runs the one text after its two arguments and its own areas")
             .contains("\n    incus-quota)\n")
-            .contains("\n        pool=\"$1\"\n        action=\"$2\"\n        " + PrivilegedHelper.INCUS_QUOTA_LINES + "\n");
+            .contains("\n        pool=\"$1\"\n        action=\"$2\"\n        set -- \"$VOLUME_ROOT_FIRST\""
+                + " ${AREA_ROOTS[@]+\"${AREA_ROOTS[@]}\"} $(pool_roots)\n        " + PrivilegedHelper.INCUS_QUOTA_LINES
+                + "\n");
     }
 }

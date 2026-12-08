@@ -48,7 +48,6 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -60,6 +59,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * THE computers of an app: sandboxes of the computer tier, each a system container of its own that the app owns
@@ -640,7 +640,7 @@ public final class Computers {
             } catch (GuestUnreachable unreachable) {
                 throw unreached(this.sandbox, unreachable);
             } catch (GuestCannotHold cannot) {
-                throw new DomainRefusal(HohenheimRefusalReason.SANDBOX_UNAVAILABLE, "guest_command_cannot_hold",
+                throw new DomainRefusal(HohenheimRefusalReason.SANDBOX_UNAVAILABLE, String.valueOf(cannot.words().key()),
                     cannot.words());
             } catch (IOException failed) {
                 // The daemon's words may echo the app's command: the log names its kind alone.
@@ -860,12 +860,14 @@ public final class Computers {
 
     /** @return the names of the live computers each app owns, by app id, in one read; an app with none is absent */
     public static @NonNull Map<Integer, List<String>> namesOwnedBy(@NonNull Collection<Integer> appIds) {
-        Map<Integer, List<String>> names = new HashMap<>();
-        for (Row computer : ownedBy(appIds)) {
-            names.computeIfAbsent(computer.get(InstanceModel.OWNER_APP_ID), ignored -> new ArrayList<>())
-                .add(computer.get(InstanceModel.NAME));
-        }
-        return names;
+        return namesByOwner(ownedBy(appIds), computer -> computer.get(InstanceModel.OWNER_APP_ID),
+            computer -> computer.get(InstanceModel.NAME));
+    }
+
+    /** @return the rows' names grouped by their owner app's id; an app with none is absent */
+    static @NonNull Map<Integer, List<String>> namesByOwner(@NonNull List<Row> rows,
+            @NonNull Function<Row, Integer> owner, @NonNull Function<Row, String> name) {
+        return rows.stream().collect(Collectors.groupingBy(owner, Collectors.mapping(name, Collectors.toList())));
     }
 
     /** @return the live records the apps own, read through instances_owner_app_id_index */

@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer;
 import be.elevenways.hohenheim.migration.M021_AppMoves;
 import be.elevenways.hohenheim.migration.M022_GuestRestoreJournal;
 import be.elevenways.hohenheim.migration.M023_KeptDatabases;
+import be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -52,7 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * touches it. It is history, never regenerated; an appended migration changes neither side. The baseline runs with
  * no other Hohenheim stream; core's baseline runs beside it because the published M006 depends on it, and zenit-auth's
  * because the published M009 reads its grants; their tables are left out of the compare (read from a database those
- * two baselines built alone). The published M002 to M023 run with it (a runner admits no chain short of its published
+ * two baselines built alone). The published M002 to M024 run with it (a runner admits no chain short of its published
  * migration) and are rolled back through their own down() before the compare; M011's and M013's only clear core's
  * kept model states, so they leave the compared schema as it was.
  *
@@ -84,8 +85,10 @@ class HohenheimBaselineSnapshotTest {
             M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
             M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
             M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
-            M023_KeptDatabases::new);
+            M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new);
         new MigrationRunner(datasource, migrations).migrate().requireSuccess();
+        new MigrationRunner(datasource, migrations)
+            .rollback(MigrationKey.of(new M024_RemoteFoldersAndRoutedLans())).requireSuccess();
         new MigrationRunner(datasource, migrations)
             .rollback(MigrationKey.of(new M023_KeptDatabases())).requireSuccess();
         new MigrationRunner(datasource, migrations)

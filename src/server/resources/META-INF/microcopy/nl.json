@@ -16311,6 +16311,7 @@
   },
   "fix_privileged_helper": {"text": "Voer het commando uit dat de bevinding noemt, op de machine waarop Hohenheim draait; het installeert of werkt alleen de helper en zijn sudoers-toelating bij, uit de jar die Hohenheim draait.", "scope": "server_overview"},
   "fix_volume_accounting": {"text": "Voer het commando uit dat de bevinding noemt, eenmaal, op die server; een groottelimiet wordt dan afgewogen tegen wat elke map bevat. De eerste groottelimiet die Hohenheim daar op een map zet, zet het ook aan.", "scope": "server_overview"},
+  "fix_pool_accounting": {"text": "Voer het commando uit dat de bevinding noemt, als root, op die server; zodra de pools weer tellen, houden de groottelimieten van hun rootschijven stand. Een pool waarvan de toestand niet gelezen kon worden, heeft de nieuwste helper (het installatieprogramma) nodig om gelezen te worden.", "scope": "server_overview"},
   "fix_lsm": {
     "text": "Schakel AppArmor of SELinux in op de host, zodat containers afgeschermd draaien.",
     "scope": "server_overview"
@@ -25549,7 +25550,7 @@
   "sandbox_folder_quota_range": {"text": "De quota_mb van een map is verplicht, een geheel aantal MB van 1 tot {$max}.", "scope": "violations"},
   "sandbox_folders_shape": {"text": "folders is een lijst van objecten, elk met folder (de id van de map, zoals SF3), path (absoluut, in de computer) en eventueel writes (true of false).", "scope": "violations"},
   "sandbox_folder_twice": {"text": "Map {$folder} staat er twee keer: een computer koppelt een map maar een keer.", "scope": "violations"},
-  "sandbox_folder_name_taken": {"text": "Op de machine van deze app bestaat al een map met de naam {$name}: kies een andere naam.", "scope": "violations"},
+  "sandbox_folder_name_taken": {"text": "Deze app heeft al een map met de naam {$name}: kies een andere naam.", "scope": "violations"},
   "app_move_has_folders": {"text": "Deze app heeft mappen ({$folders}), die op de opslag van haar machine staan en niet met haar meeverhuizen: verwijder ze eerst.", "scope": "violations"},
   "app_move_has_computers_and_folders": {"text": "Deze app heeft computers ({$computers}) en mappen ({$folders}), die op haar machine blijven en niet met haar meeverhuizen: verwijder ze eerst.", "scope": "violations"},
   "folders_not_removed": {"text": "De mappen van de app konden nog niet van hun server verwijderd worden; probeer het opnieuw zodra de server antwoordt.", "scope": "violations"},
@@ -25557,5 +25558,19 @@
   "delete_confirm_stranding_owned": {"text": "Dit verwijdert de app van zijn host maar behoudt de gegevens. Deze sites stellen hem beschikbaar en worden UITGESCHAKELD zodat ze niet langer antwoorden: {$sites}. Hun hostnamen, certificaten en toegangsregels blijven behouden -- richt ze op een andere app en schakel ze opnieuw in. Zijn computers en mappen worden mee verwijderd, hun schijven en bestanden voorgoed: {$owned}.", "scope": "instance"},
   "sf_owner": {"text": "Map van app", "scope": "shared_folder"},
   "folder_allowed_mb": [{"text": "Toegestane mappen (MB)", "scope": "hohenheim_field"}, {"text": "De ruimte die een beheerder alle eigen mappen van deze app samen toestaat, elke map geteld op zijn groottegrens, in MB. 0, de standaard, staat er geen toe.", "scope": "help"}],
-  "folder_largest_mb": [{"text": "Grootste map (MB)", "scope": "hohenheim_field"}, {"text": "De grootste groottegrens die een map van deze app mag hebben, in MB. 0, de standaard, laat het totaal de enige grens.", "scope": "help"}]
+  "folder_largest_mb": [{"text": "Grootste map (MB)", "scope": "hohenheim_field"}, {"text": "De grootste groottegrens die een map van deze app mag hebben, in MB. 0, de standaard, laat het totaal de enige grens.", "scope": "help"}],
+  "deploy_failed_guest_group_tools": {"text": "het systeem van de computer mist de hulpmiddelen die het de groepen geven van de mappen waarin hij schrijft (getent, groupadd, groupdel, groupmod en gpasswd), dus is hij weer gestopt. Start u hem vanaf een image dat ze heeft", "scope": "violations"},
+  "deploy_failed_guest_group_taken": {"text": "groepsnummer {$number}, dat de mapgroep {$group} in de computer nodig heeft, is daar in gebruik door zijn eigen groep {$holder}, dus is hij weer gestopt. Geeft u {$holder} daarin een ander nummer en start u hem daarna opnieuw", "scope": "violations"},
+  "deploy_failed_guest_group_failed": {"text": "de groepen van de mappen waarin hij schrijft konden niet in de computer worden geschreven, dus is hij weer gestopt; het serverlogboek heeft de details", "scope": "violations"},
+  "guest_command_cannot_switch_user": {"text": "Deze gast kan een opdracht niet uitvoeren als zijn gebruiker met de groepen van die gebruiker: hij heeft geen setpriv of getent (de pakketten util-linux en libc-bin op Debian), dus de opdracht is niet uitgevoerd", "scope": "violations"},
+  "finding_volume_accounting_uncounted": {"text": "Zijn btrfs-volumemap {$root} telt wat elke map bevat, maar het bestandssysteem noemt die telling inconsistent, dus daar houdt geen groottelimiet stand tot ze opnieuw geteld is. Tel ze opnieuw met: {$command}", "scope": "host_check"},
+  "volume_quota_uncounted": {"text": "De groottelimiet van volume '{$path}' zou niets tegenhouden op de {$backend}-backend: het bestandssysteem houdt zijn telling niet bij ({$said}) en opnieuw tellen bracht dat niet in orde. Voer {$command} uit op de server als root en probeer het dan opnieuw.", "scope": "violations"},
+  "finding_volume_accounting_unknown": {"text": "Zijn btrfs-volumemap {$root} telt wat elke map bevat, maar of die telling bijgehouden wordt kon niet gelezen worden, dus is niet bekend of groottelimieten daar standhouden. Tel ze opnieuw met: {$command}", "scope": "host_check"},
+  "check_pool_accounting": {"text": "Telling van opslagpoolgrootte", "scope": "host_check"},
+  "finding_pool_accounting_kept": {"text": "Zijn btrfs-opslagpools {$pools} houden hun telling bij, dus de groottelimieten van hun rootschijven houden stand.", "scope": "host_check"},
+  "finding_pool_accounting_uncounted": {"text": "Zijn btrfs-opslagpools {$pools} houden hun telling niet bij, dus daar houdt geen groottelimiet van een rootschijf stand tot ze opnieuw geteld zijn. Tel ze opnieuw met: {$command}", "scope": "host_check"},
+  "finding_pool_accounting_unknown": {"text": "Of zijn btrfs-opslagpools {$pools} hun telling bijhouden kon niet gelezen worden, dus is niet bekend of groottelimieten van rootschijven daar standhouden. Installeer u de nieuwste helper met het installatieprogramma, zodat Hohenheim het kan lezen.", "scope": "host_check"},
+  "pool_accounting": {"text": "Van de opslagpools op {$host} is niet bekend dat hun groottelimieten standhouden", "scope": "attention_title"},
+  "sandbox_folder_name_invalid": {"text": "De naam van een map bestaat uit letters, cijfers, punten, - en _ (hoogstens {$max}), begint met een letter of cijfer en is niet enkel cijfers", "scope": "violations"},
+  "shared_folder_name_reserved": {"text": "Een naam die begint met a, een getal en een punt is voorbehouden aan de mappen die apps maken: kies u een andere naam", "scope": "violations"}
 }

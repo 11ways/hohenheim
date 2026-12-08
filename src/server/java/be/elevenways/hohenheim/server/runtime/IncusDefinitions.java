@@ -104,6 +104,13 @@ public final class IncusDefinitions {
     static final String SHARED_GROUPS_KEY = USER_PREFIX + "hohenheim.shared_groups";
 
     /**
+     * The config key naming the {@code hohenheim-*} groups the guest group script last wrote inside a system container,
+     * space separated (IncusInstanceRuntime.settleGuestGroups): a guest that writes in no folder and never did runs no
+     * script.
+     */
+    static final String GUEST_GROUPS_KEY = USER_PREFIX + "hohenheim.guest_groups";
+
+    /**
      * Pass the group of every shared folder the app writes in straight through an unprivileged system container's id
      * map ({@code gid N N}), so what it writes there carries the folder's group on the server; the lines this wrote
      * before ({@link #SHARED_GROUPS_KEY}) are rewritten from the app's uses on every converge, every other line stays.
@@ -312,8 +319,10 @@ public final class IncusDefinitions {
     static boolean isManagedKey(@NonNull String key) {
         // The record of the id map's lines is read by the converge that rewrites them (applySharedGroups), which
         // writes or drops it itself: cleared first, it would forget which lines are this driver's. The record of the
-        // isolated id map is the same (applyIsolatedIds), and that map's own key is never managed.
-        return (key.startsWith(USER_PREFIX) && !key.equals(SHARED_GROUPS_KEY) && !key.equals(ISOLATED_IDS_OWNED_KEY))
+        // isolated id map is the same (applyIsolatedIds), and that map's own key is never managed; so is the record of
+        // the groups written inside the guest, which only the guest group script writes or drops.
+        return (key.startsWith(USER_PREFIX) && !key.equals(SHARED_GROUPS_KEY) && !key.equals(ISOLATED_IDS_OWNED_KEY)
+                && !key.equals(GUEST_GROUPS_KEY))
             || key.startsWith("environment.")
             || key.startsWith("limits.") || key.startsWith("cloud-init.")
             || key.equals("security.privileged") || key.equals("security.secureboot")

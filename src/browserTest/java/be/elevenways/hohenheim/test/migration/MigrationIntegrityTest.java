@@ -24,6 +24,8 @@ import be.elevenways.hohenheim.migration.M020_FirstAreaOfEveryServer;
 import be.elevenways.hohenheim.migration.M021_AppMoves;
 import be.elevenways.hohenheim.migration.M022_GuestRestoreJournal;
 import be.elevenways.hohenheim.migration.M023_KeptDatabases;
+import be.elevenways.hohenheim.migration.M024_RemoteFoldersAndRoutedLans;
+import be.elevenways.hohenheim.migration.M025_SandboxesAndComputers;
 import be.elevenways.zenit.auth.server.migration.M001_AuthBaseline;
 import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.M002_ZenitPostSquash;
@@ -93,6 +95,21 @@ class MigrationIntegrityTest {
 
     /** Classpath resource holding one {@code <class><TAB><digest>} line per pinned migration. */
     private static final String PIN_RESOURCE = "migration-pins.txt";
+
+    /**
+     * The chain up to its published migration, the least a runner admits of this stream, with core's baseline that the
+     * published M006 and M010 depend on, core's post-squash migration the published M011 and M013 write, and
+     * zenit-auth's, whose grants the published M009 reads.
+     */
+    private static final List<Supplier<Migration>> PUBLISHED_CHAIN = List.of(M001_ZenitBaseline::new,
+        M002_ZenitPostSquash::new, M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
+        M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
+        M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
+        M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
+        M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
+        M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
+        M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
+        M023_KeptDatabases::new, M024_RemoteFoldersAndRoutedLans::new);
 
     @Test
     void aFreshInstallMigratesReMigratesAndPassesStrictIntegrity() throws Exception {
@@ -353,18 +370,8 @@ class MigrationIntegrityTest {
     @Test
     void theBaselineRefusesARollbackAndKeepsTheSchema() throws Exception {
         SqliteDatasource datasource = emptyDatabase("rollback");
-        // The chain up to its published migration, the least a runner admits of this stream, with core's baseline
-        // that the published M006 and M010 depend on, core's post-squash migration the published M011 and M013 write,
-        // and zenit-auth's, whose grants the published M009 reads.
-        List<Supplier<Migration>> chain = List.of(M001_ZenitBaseline::new, M002_ZenitPostSquash::new,
-            M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
-            M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
-            M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
-            M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
-            M023_KeptDatabases::new);
+        // The chain up to its published migration with no stream but core's and zenit-auth's baselines beside it.
+        List<Supplier<Migration>> chain = PUBLISHED_CHAIN;
 
         // 1. Build the whole schema with no stream but core's and zenit-auth's baselines beside it.
         assertThat(new MigrationRunner(datasource, chain).migrate().isSuccess()).as("step 1: the schema builds")
@@ -375,7 +382,7 @@ class MigrationIntegrityTest {
         // 2. Rolling the chain back is refused up front at the baseline, and every table survives it, the published
         //    migrations' own included: no down() ran.
         assertThatThrownBy(() -> new MigrationRunner(datasource, chain).rollback(List.of(
-                MigrationKey.of(new M023_KeptDatabases()),
+                MigrationKey.of(new M024_RemoteFoldersAndRoutedLans()), MigrationKey.of(new M023_KeptDatabases()),
                 MigrationKey.of(new M022_GuestRestoreJournal()), MigrationKey.of(new M021_AppMoves()),
                 MigrationKey.of(new M020_FirstAreaOfEveryServer()), MigrationKey.of(new M019_SharedSnapshots()),
                 MigrationKey.of(new M018_StorageAreas()), MigrationKey.of(new M017_AppLinks()),
@@ -405,16 +412,9 @@ class MigrationIntegrityTest {
     @Test
     void theSiteOutagesMigrationAddsItsTableAndItsDownTakesItAway() throws Exception {
         SqliteDatasource datasource = emptyDatabase("site-outages");
-        List<Supplier<Migration>> chain = List.of(M001_ZenitBaseline::new, M002_ZenitPostSquash::new,
-            M001_AuthBaseline::new, M001_HohenheimBaseline::new, M002_AfterBaseline::new,
-            M003_CertificateSigningRequests::new, M004_SiteOutages::new, M005_LinkedServers::new,
-            M006_SharedRecords::new, M007_LinkConfirmations::new, M008_StreamPortLists::new, M009_StorageChoices::new,
-            M010_GamePagesAndProjects::new, M011_SharedRowsRetakenWithoutSecrets::new, M012_ProjectDatabaseSwitch::new,
-            M013_KeptRowsRetakenWithBases::new, M014_ContainerVolumesOnHostFolders::new, M015_FolderFirstFill::new,
-            M016_SpamServiceAtAnAddress::new, M017_AppLinks::new, M018_StorageAreas::new, M019_SharedSnapshots::new,
-            M020_FirstAreaOfEveryServer::new, M021_AppMoves::new, M022_GuestRestoreJournal::new,
-            M023_KeptDatabases::new);
-        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M023_KeptDatabases()),
+        List<Supplier<Migration>> chain = PUBLISHED_CHAIN;
+        List<MigrationKey> throughM004 = List.of(MigrationKey.of(new M024_RemoteFoldersAndRoutedLans()),
+            MigrationKey.of(new M023_KeptDatabases()),
             MigrationKey.of(new M022_GuestRestoreJournal()),
             MigrationKey.of(new M021_AppMoves()),
             MigrationKey.of(new M020_FirstAreaOfEveryServer()),
@@ -462,12 +462,13 @@ class MigrationIntegrityTest {
             .containsExactlyElementsOf(siteColumns);
         assertThat(columnsOf(datasource, instances)).as("step 1: an instance gains the app its image comes from,"
                 + " M010's description and card layout, M021's five columns of a move between servers, M022's"
-                + " ten of the restore journal, the landing and the forward and M023's imported configuration")
+                + " ten of the restore journal, the landing and the forward, M023's imported configuration and"
+                + " M024's kept old volumes")
             .contains("image_app_id", "description", "card_layout", "move_to", "move_to_name", "move_restart",
                 "move_from", "moved_from", "restore_way_back", "restore_settled", "restore_restart",
                 "restore_backup_id", "restore_put_back", "landing", "landing_made", "restore_made", "forward_until",
-                "forward_to", "imported_config")
-            .hasSize(instanceColumns.size() + 19);
+                "forward_to", "imported_config", "old_volumes")
+            .hasSize(instanceColumns.size() + 20);
 
         // 2. The site stored before holds no outage: nothing to alert about.
         assertThat(scalar(datasource, "SELECT COUNT(*) AS c FROM site_outages"))
@@ -483,6 +484,67 @@ class MigrationIntegrityTest {
             .containsExactlyElementsOf(instanceColumns);
         assertThat(scalar(datasource, "SELECT COUNT(*) AS c FROM sites")).as("step 3: the site survives")
             .isEqualTo(1L);
+        datasource.close();
+    }
+
+    /**
+     * The open M025 makes a shared folder's group number unique per server instead of per installation, changing no
+     * stored row; its down() refuses, writing nothing, while two servers hold one number, and puts the old index back
+     * once they no longer do.
+     */
+    @Test
+    void theGroupNumberBecomesPerServerAndItsDownRefusesWhileTwoServersShareOne() throws Exception {
+        SqliteDatasource datasource = emptyDatabase("server-group");
+        List<Supplier<Migration>> chain = new ArrayList<>(PUBLISHED_CHAIN);
+        chain.add(M025_SandboxesAndComputers::new);
+        String folders = "SELECT COUNT(*) AS c FROM shared_folders";
+        String sharedSecond = "INSERT INTO shared_folders (id, server_id, name, group_id) VALUES (2, 2, 'second', 8001)";
+        String m025 = "SELECT COUNT(*) AS c FROM zenit_migrations WHERE stream = '" + HohenheimMigration.STREAM
+            + "' AND version = '" + new M025_SandboxesAndComputers().getVersion() + "' AND state = 'APPLIED'";
+
+        // 1. The published chain: one number per installation, so a second server's folder may not reuse 8001.
+        new MigrationRunner(datasource, PUBLISHED_CHAIN).migrate().requireSuccess();
+        datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (1, 'local')");
+        datasource.rawUpdate("INSERT INTO servers (id, name) VALUES (2, 'far')");
+        datasource.rawUpdate("INSERT INTO shared_folders (id, server_id, name, group_id) VALUES (1, 1, 'first', 8001)");
+        assertThatThrownBy(() -> datasource.rawUpdate(sharedSecond))
+            .as("step 1: before M025 a number is the installation's").isNotNull();
+
+        // 2. M025 applies over the stored folder, which keeps its row and belongs to its server alone.
+        MigrationRunnerResult applied = new MigrationRunner(datasource, chain).migrate();
+        assertThat(applied.isSuccess()).as("step 2: M025 applies: %s", failureDetail(applied)).isTrue();
+        assertThat(datasource.rawQuery("SELECT name, group_id, owner_app_id FROM shared_folders").stream()
+                .map(row -> row.get("name") + " " + row.get("group_id") + " " + row.get("owner_app_id")).toList())
+            .as("step 2: the stored folder is as it was, owned by no app").containsExactly("first 8001 null");
+
+        // 3. Now a second server's folder holds 8001 too, while one server still cannot hold it twice.
+        datasource.rawUpdate(sharedSecond);
+        assertThatThrownBy(() -> datasource.rawUpdate(
+                "INSERT INTO shared_folders (id, server_id, name, group_id) VALUES (3, 1, 'third', 8001)"))
+            .as("step 3: one server never holds one number twice").isNotNull();
+
+        // 4. Rolling M025 back is refused while two servers hold 8001: nothing written, M025 still applied.
+        MigrationRunnerResult refused = new MigrationRunner(datasource, chain)
+            .rollback(MigrationKey.of(new M025_SandboxesAndComputers()));
+        assertThat(refused.isSuccess()).as("step 4: the rollback is refused").isFalse();
+        assertThat(failureDetail(refused)).as("step 4: naming the number both folders hold")
+            .contains("both hold group number 8001");
+        assertThat(scalar(datasource, m025)).as("step 4: M025 stays applied").isEqualTo(1L);
+        assertThat(scalar(datasource, folders)).as("step 4: both folders stay").isEqualTo(2L);
+        assertThat(columnsOf(datasource, "SELECT name FROM pragma_table_info('shared_folders')"))
+            .as("step 4: the owner column stays").contains("owner_app_id");
+
+        // 5. Once the second folder is gone the rollback runs: the owner column goes, the old index is back.
+        datasource.rawUpdate("DELETE FROM shared_folders WHERE id = 2");
+        MigrationRunnerResult undone = new MigrationRunner(datasource, chain)
+            .rollback(MigrationKey.of(new M025_SandboxesAndComputers()));
+        assertThat(undone.isSuccess()).as("step 5: the rollback runs: %s", failureDetail(undone)).isTrue();
+        assertThat(scalar(datasource, m025)).as("step 5: M025 is no longer applied").isZero();
+        assertThat(columnsOf(datasource, "SELECT name FROM pragma_table_info('shared_folders')"))
+            .as("step 5: the owner column is gone").doesNotContain("owner_app_id");
+        assertThat(scalar(datasource, folders)).as("step 5: the first folder stays").isEqualTo(1L);
+        assertThatThrownBy(() -> datasource.rawUpdate(sharedSecond))
+            .as("step 5: the number is the installation's again").isNotNull();
         datasource.close();
     }
 
@@ -531,8 +593,8 @@ class MigrationIntegrityTest {
             .isNotEmpty()
             .allSatisfy(entry -> assertThat(entry).endsWith(" stream=" + HohenheimMigration.STREAM));
         assertThat(found)
-            .as("step 1: and the stream is the published baseline and its published successors through M023, then"
-                + " the open M024; a new one is appended here")
+            .as("step 1: and the stream is the published baseline and its published successors through M024, then"
+                + " the open M025; a new one is appended here")
             .containsExactly("M001_HohenheimBaseline stream=" + HohenheimMigration.STREAM,
                 "M002_AfterBaseline stream=" + HohenheimMigration.STREAM,
                 "M003_CertificateSigningRequests stream=" + HohenheimMigration.STREAM,
@@ -556,7 +618,8 @@ class MigrationIntegrityTest {
                 "M021_AppMoves stream=" + HohenheimMigration.STREAM,
                 "M022_GuestRestoreJournal stream=" + HohenheimMigration.STREAM,
                 "M023_KeptDatabases stream=" + HohenheimMigration.STREAM,
-                "M024_RemoteFoldersAndRoutedLans stream=" + HohenheimMigration.STREAM);
+                "M024_RemoteFoldersAndRoutedLans stream=" + HohenheimMigration.STREAM,
+                "M025_SandboxesAndComputers stream=" + HohenheimMigration.STREAM);
 
         // 2. The deployed high-water mark. Every migration at or below DEPLOYED_THROUGH is
         //    APPLIED somewhere, so its structural checksum is recorded in that install's

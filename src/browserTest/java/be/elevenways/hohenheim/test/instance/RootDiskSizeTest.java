@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.QuotaCount;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -150,6 +151,8 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
         String ct = PREFIX + "ct";
         List<String> scripts = new ArrayList<>();
         String[] said = {"running no\nconsistent no\n"};
+        // What the state says from its next ask on, where a row sets it.
+        String[] then = {null};
         boolean[] counts = {true};
         HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
         HostShell.SHELLS.install(row -> (script, timeout) -> {
@@ -161,7 +164,15 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                 }
                 return new HostShell.Result(0, "started\n");
             }
-            return new HostShell.Result(0, script.contains("action=state") ? said[0] : "");
+            if (script.contains("action=state")) {
+                String now = said[0];
+                if (then[0] != null) {
+                    said[0] = then[0];
+                    then[0] = null;
+                }
+                return new HostShell.Result(0, now);
+            }
+            return new HostShell.Result(0, "");
         });
         Row https = Models.get(HostModel.class).createEmptyRow();
         try {
@@ -258,6 +269,23 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                     IncusWorkloadType.CONTAINER))))
                 .as("step 4d: quotas off").isEqualTo(DeployFailure.ROOT_DISK_UNCOUNTED);
 
+            // 4i. (review of 2026-12-08) A status the count cannot read is no idle count: nothing is started while it
+            //     says so, the deploy failing only when the budget ends; and a filesystem that is counted once it reads
+            //     again (another's count ended) settles the root with no count of its own.
+            scripts.clear();
+            said[0] = "running unknown\nconsistent no\n";
+            Throwable unread = catchThrowable(() -> new IncusRootDiskCount(client, null, run, Duration.ZERO)
+                .settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER));
+            assertThat(List.of(rescans(scripts), DeployFailure.of(unread))).as("step 4i: THE ASSERTION, an unread"
+                + " status starts nothing and fails at the budget's end")
+                .containsExactly(0L, DeployFailure.ROOT_DISK_UNCOUNTED);
+            scripts.clear();
+            then[0] = "running no\nconsistent yes\n";
+            daemon.rootUsedBytes.put(FakeIncusTransport.SECOND_POOL + "/container/" + ct, 629_661_696L);
+            count.settle(ct, FakeIncusTransport.SECOND_POOL, IncusWorkloadType.CONTAINER);
+            assertThat(rescans(scripts)).as("step 4i: THE ASSERTION, counted by another meanwhile, none started")
+                .isZero();
+
             // 4h. (KC1b R5) Where the pool cannot be asked, a root that reads data is left as it was, silently; one
             //     that reads nothing fails naming the real cause: a helper older than the count or none (the
             //     installer's command), or a daemon reached over https without an ssh lane.
@@ -299,7 +327,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
             //     count's words, which this row tells apart.
             for (String language : List.of("en", "nl")) {
                 List<String> sentences = new ArrayList<>();
-                for (IncusRootDiskCount.Cause cause : IncusRootDiskCount.Cause.values()) {
+                for (QuotaCount.Cause cause : QuotaCount.Cause.values()) {
                     sentences.add(DeployFailure.reasonOf(new DeployFailure.Named(DeployFailure.ROOT_DISK_UNCOUNTED,
                         "drift", Map.of("pool", "p", "command", "c", "cause", cause.token(), "state", "s")))
                         .resolve(LocaleChain.ofTags(language), Zenit.getMessageResolver()));

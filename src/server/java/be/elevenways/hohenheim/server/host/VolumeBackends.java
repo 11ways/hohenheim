@@ -51,9 +51,17 @@ public final class VolumeBackends {
      * @param accounting  whether the root's quota accounting is on, null where it was not read (a kind with none to
      *                    switch, or a kernel that does not show it)
      * @param mountTarget the mount point the probed path lies on, null where the probe did not say
+     * @param counted     whether a root whose accounting is on keeps its count, so its size limits hold
      */
     public record Detection(@NonNull VolumeBackend backend, @NonNull String root,
-                            @NonNull String detail, @Nullable Boolean accounting, @Nullable String mountTarget) {
+                            @NonNull String detail, @Nullable Boolean accounting, @Nullable String mountTarget,
+                            @NonNull Counted counted) {
+
+        /** A finding whose count, where it has one, is kept. */
+        public Detection(@NonNull VolumeBackend backend, @NonNull String root, @NonNull String detail,
+                         @Nullable Boolean accounting, @Nullable String mountTarget) {
+            this(backend, root, detail, accounting, mountTarget, Counted.KEPT);
+        }
 
         /** A finding that says nothing of accounting or its mount point. */
         public Detection(@NonNull VolumeBackend backend, @NonNull String root, @NonNull String detail) {
@@ -70,6 +78,19 @@ public final class VolumeBackends {
         public boolean mountedAt(@NonNull String path) {
             return path.equals(this.mountTarget);
         }
+    }
+
+    /** Whether a root that counts keeps its count, as its probe's accounting line says. */
+    public enum Counted {
+
+        /** Its count is kept ({@code accounting=on}), or it has none to keep. */
+        KEPT,
+
+        /** The filesystem calls its count inconsistent ({@code accounting=uncounted}): no size limit there holds. */
+        NOT_KEPT,
+
+        /** Whether its count is kept could not be read ({@code accounting=unknown}): no limit is known to hold. */
+        NOT_KNOWN
     }
 
     private VolumeBackends() {
@@ -171,7 +192,7 @@ public final class VolumeBackends {
         if (mountPoint && !detection.mountedAt(root)) {
             return new Detection(VolumeBackend.NONE, root, detection.detail() + " (not a mount point: "
                 + root + " is a folder of the filesystem mounted at " + detection.mountTarget() + ")",
-                detection.accounting(), detection.mountTarget());
+                detection.accounting(), detection.mountTarget(), detection.counted());
         }
         return detection;
     }
@@ -187,12 +208,16 @@ public final class VolumeBackends {
 
         List<String> lines = new ArrayList<>();
         Boolean accounting = null;
+        Counted counted = Counted.KEPT;
         String target = null;
 
         for (String line : output.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.startsWith(ACCOUNTING_LINE)) {
-                accounting = "on".equals(trimmed.substring(ACCOUNTING_LINE.length()));
+                String said = trimmed.substring(ACCOUNTING_LINE.length());
+                counted = UNCOUNTED.equals(said) ? Counted.NOT_KEPT : UNKNOWN.equals(said) ? Counted.NOT_KNOWN
+                    : Counted.KEPT;
+                accounting = "on".equals(said) || counted != Counted.KEPT;
             } else if (trimmed.startsWith(TARGET_LINE)) {
                 target = trimmed.substring(TARGET_LINE.length());
             } else {
@@ -203,7 +228,11 @@ public final class VolumeBackends {
         String probed = lines.isEmpty() ? root : lines.get(0);
         String type = lines.size() > 1 ? lines.get(1).toLowerCase(Locale.ROOT) : "";
         String options = lines.size() > 2 ? lines.get(2).toLowerCase(Locale.ROOT) : "";
-        String detail = "path=" + probed + " fstype=" + type + " options=" + options;
+        String detail = "path=" + probed + " fstype=" + type + " options=" + options + switch (counted) {
+            case KEPT -> "";
+            case NOT_KEPT -> " (size limits not kept: its quota count is inconsistent until it is counted again)";
+            case NOT_KNOWN -> " (not known whether size limits are kept: whether its quota count is kept was not read)";
+        };
         Set<String> optionSet = new LinkedHashSet<>();
         for (String option : options.split(",")) {
             optionSet.add(option.trim());
@@ -215,7 +244,7 @@ public final class VolumeBackends {
                 continue;
             }
             if (kind.recognises(type, optionSet)) {
-                return new Detection(kind, root, detail, accounting, target);
+                return new Detection(kind, root, detail, accounting, target, counted);
             }
             if (advice == null && kind.filesystem().equals(type) && !kind.mountOptions().isEmpty()) {
                 advice = " (" + type + " without " + String.join(" or ", kind.mountOptions()) + ": mount it with "
@@ -229,19 +258,35 @@ public final class VolumeBackends {
     /** The probe line naming the mount point the probed path lies on. */
     private static final String TARGET_LINE = "target=";
 
+    /** What an accounting line says of a root that counts and does not keep its count. */
+    private static final String UNCOUNTED = "uncounted";
+
+    /** What an accounting line says of a root that counts where whether it keeps its count could not be read. */
+    private static final String UNKNOWN = "unknown";
+
     /**
      * The check saying whether a volume root counts what its folders hold: off, a size limit cannot be judged against
-     * a folder's use until Hohenheim's first limit switches it on, so the server's page and the attention list say so
-     * with the command that switches it on.
+     * a folder's use until Hohenheim's first limit switches it on; on and not kept (uncounted), or not known to be
+     * kept, no size limit there is known to hold until it is counted again; so the server's page and the attention
+     * list say so with the command that mends it.
      *
      * @return the check, null where it says nothing (a kind with no accounting to switch, or accounting the probe could
      *         not read)
      */
     public static HostPreflight.@Nullable Check accountingCheck(@NonNull Detection detection) {
-        String command = detection.backend() instanceof VolumeBackendKind kind
-            ? kind.accountingCommand(detection.root()) : null;
-        if (command == null || detection.accounting() == null) {
+        VolumeBackendKind kind = detection.backend() instanceof VolumeBackendKind member ? member : null;
+        String command = kind == null ? null : kind.accountingCommand(detection.root());
+        if (kind == null || command == null || detection.accounting() == null) {
             return null;
+        }
+        String recount = kind.recountCommand(detection.root());
+        if (recount != null && detection.counted() != Counted.KEPT) {
+            PreflightFinding finding = switch (detection.counted()) {
+                case NOT_KEPT -> PreflightFinding.VOLUME_ACCOUNTING_UNCOUNTED;
+                case NOT_KNOWN, KEPT -> PreflightFinding.VOLUME_ACCOUNTING_UNKNOWN;
+            };
+            return HostPreflight.Check.of(ACCOUNTING_CHECK, HostPreflight.STATUS_WARN, false,
+                finding.with("root", detection.root(), "command", recount));
         }
         if (detection.accounting()) {
             return HostPreflight.Check.of(ACCOUNTING_CHECK, HostPreflight.STATUS_PASS, false,

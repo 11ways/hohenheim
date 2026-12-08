@@ -185,7 +185,9 @@ public final class PrivilegedHelperCheck {
                  STORAGE_NONE_CREATED, STORAGE_UNLISTED, BRIDGE_PRESENT, BRIDGE_MISSING, NETWORKS_UNLISTED,
                  ACL_ENFORCEABLE, ACL_NOT_READ_BACK, ACL_REFUSED, LAN_PARENT_ADMITTED, LAN_PARENT_ABSENT,
                  LAN_PARENT_MANAGED, LAN_PARENT_UNSUPPORTED, LAN_PARENT_DOWN, LAN_PARENT_UNREADABLE,
-                 VOLUME_ACCOUNTING_ON, VOLUME_ACCOUNTING_OFF, LAN_PARENT_BRIDGE_PORT -> false;
+                 VOLUME_ACCOUNTING_ON, VOLUME_ACCOUNTING_OFF, VOLUME_ACCOUNTING_UNCOUNTED, VOLUME_ACCOUNTING_UNKNOWN,
+                 POOL_ACCOUNTING_KEPT, POOL_ACCOUNTING_UNCOUNTED, POOL_ACCOUNTING_UNKNOWN,
+                 LAN_PARENT_BRIDGE_PORT -> false;
         };
     }
 
@@ -198,12 +200,23 @@ public final class PrivilegedHelperCheck {
      *         helper's own guard says it where it is missing)
      */
     public static @Nullable Microcopy verbRefusal(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
+        return verbRefusal(server, verb, verb.since());
+    }
+
+    /**
+     * {@link #verbRefusal(Row, PrivilegedHelper.Verb)} for a form of the verb a later helper added, its words naming
+     * that form's own version.
+     *
+     * @param since the lowest helper version that does the form asked ({@link PrivilegedHelper#GROUP_RELEASE_SINCE})
+     */
+    public static @Nullable Microcopy verbRefusal(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb,
+                                                 int since) {
         Microcopy helper = HostPreflight.storedFinding(server, NAME);
-        if (helper == null || doesVerb(server, verb)) {
+        if (helper == null || doesVerb(server, Math.max(verb.since(), since))) {
             return null;
         }
         return HohenheimMicrocopy.HOST_CHECK.of("helper_verb_refused").withArg("server", ServerPrograms.nameOf(server))
-            .withArg("needed", verb.since()).withArg("helper", helper);
+            .withArg("needed", Math.max(verb.since(), since)).withArg("helper", helper);
     }
 
     /**
@@ -217,7 +230,12 @@ public final class PrivilegedHelperCheck {
      * @return the record to judge and run it with, the given one where nothing was asked
      */
     public static @NonNull Row askedForVerb(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
-        return verbRefusal(server, verb) == null ? server : askedNow(server);
+        return askedForVerb(server, verb, verb.since());
+    }
+
+    /** {@link #askedForVerb(Row, PrivilegedHelper.Verb)} for a form of the verb a later helper added. */
+    public static @NonNull Row askedForVerb(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb, int since) {
+        return verbRefusal(server, verb, since) == null ? server : askedNow(server);
     }
 
     /** @return the server's record once its helper was asked again ({@link #askAndStore}), for a verb that runs now */
@@ -227,10 +245,10 @@ public final class PrivilegedHelperCheck {
         return now == null ? server : now;
     }
 
-    /** @return whether the server's stored check names a helper at least as new as the verb */
-    private static boolean doesVerb(@NonNull Row server, PrivilegedHelper.@NonNull Verb verb) {
+    /** @return whether the server's stored check names a helper of at least that version */
+    private static boolean doesVerb(@NonNull Row server, int since) {
         Integer installed = RawValues.parsedInt(HostPreflight.storedFindingArg(server, NAME, "installed"));
-        return installed != null && installed >= verb.since();
+        return installed != null && installed >= since;
     }
 
     /** @return the command that brings this server's helper level, run on the controller's machine */

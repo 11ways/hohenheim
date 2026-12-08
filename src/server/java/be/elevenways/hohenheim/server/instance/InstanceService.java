@@ -40,6 +40,7 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.FolderFirstUseSupport;
+import be.elevenways.hohenheim.server.runtime.GuestGroup;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -110,6 +111,9 @@ public final class InstanceService {
 
     /** Publications bind loopback (DockerInstanceRuntime.HOST_BIND_ADDRESS's ledger spelling). */
     private static final String BIND_ADDRESS = "127.0.0.1";
+
+    /** How long a computer that could not hold its folders' groups is given to stop again. */
+    private static final int GUEST_GROUPS_STOP_SECONDS = 10;
 
     /** The trigger a deploy records when its caller names none. */
     public static final String DEFAULT_DEPLOY_REASON = DeployTrigger.SYSTEM.word();
@@ -663,6 +667,7 @@ public final class InstanceService {
             watch = InstanceConsoles.prepare(resolved, instanceId, this.leases);
             // A port this start claimed may still be held by the container it replaces, a moment after its exit.
             PortPublications.startOnClaims(resolved.runtime(), handle, spec);
+            settleGuestGroups(resolved, instanceId, handle);
             InstanceStatus status = resolved.runtime().status(handle);
             // Assert the DAEMON's binding against the declaration BEFORE any outcome
             // write: a mismatch (wrong bind address, wrong pre-allocated number) stops
@@ -791,6 +796,30 @@ public final class InstanceService {
             } ? status : null;
         } catch (RuntimeException unanswered) {
             return null;
+        }
+    }
+
+    /**
+     * Gives a computer that just started the groups of the folders it writes in (SharedFolders.guestGroupsOf), so its
+     * users run with them; a guest that cannot hold them is stopped again, never left running half set up.
+     *
+     * @throws IOException the refusal in its DeployFailure words, the guest stopped
+     */
+    private static void settleGuestGroups(@NonNull Resolved resolved, int instanceId, @NonNull String handle)
+            throws IOException {
+        List<GuestGroup> groups = SharedFolders.guestGroupsOf(instanceId);
+        if (groups == null) {
+            return;
+        }
+        try {
+            resolved.runtime().settleGuestGroups(handle, groups);
+        } catch (IOException refused) {
+            try {
+                resolved.runtime().stop(handle, GUEST_GROUPS_STOP_SECONDS);
+            } catch (IOException | RuntimeException stopping) {
+                refused.addSuppressed(stopping);
+            }
+            throw refused;
         }
     }
 

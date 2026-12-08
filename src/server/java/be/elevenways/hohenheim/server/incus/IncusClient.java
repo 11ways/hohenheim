@@ -634,8 +634,16 @@ public class IncusClient {
      */
     public @NonNull String instanceLogTail(@NonNull String name, @NonNull String file, int maxBytes)
             throws IOException {
-        Http11.Raw raw = this.transport.exchange("GET", "/1.0/instances/" + name + "/logs/" + file, null,
-            Map.of("Range", "bytes=-" + maxBytes), DEFAULT_TIMEOUT_MS);
+        return rawTail("/1.0/instances/" + name + "/logs/" + file, maxBytes);
+    }
+
+    /**
+     * THE bounded read of a daemon log file: the last {@code maxBytes} of the file at {@code path}, asked with a suffix
+     * {@code Range} and cut to that tail where the daemon answers whole; its first line may be cut.
+     */
+    private @NonNull String rawTail(@NonNull String path, int maxBytes) throws IOException {
+        Http11.Raw raw = this.transport.exchange("GET", path, null, Map.of("Range", "bytes=-" + maxBytes),
+            DEFAULT_TIMEOUT_MS);
         if (raw.status() < 200 || raw.status() >= 300) {
             envelopeOf(raw);   // throws the typed refusal
             throw new IOException("unreachable");
@@ -675,6 +683,23 @@ public class IncusClient {
                                     @NonNull Map<String, String> environment,
                                     @Nullable Integer uid, @Nullable String cwd,
                                     long timeoutMs) throws IOException {
+        return exec(name, command, environment, uid, cwd, timeoutMs, 0);
+    }
+
+    /**
+     * {@link #exec(String, List, Map, long)} as root, keeping only the last {@code maxBytes} of each of its output and
+     * error ({@link #rawTail}): a command whose output the caller only judges, so a guest cannot make it read a flood.
+     */
+    public @NonNull ExecResult execTail(@NonNull String name, @NonNull List<String> command,
+                                        @NonNull Map<String, String> environment, long timeoutMs, int maxBytes)
+            throws IOException {
+        return exec(name, command, environment, null, null, timeoutMs, maxBytes);
+    }
+
+    /** @param maxBytes the tail of each output stream kept, 0 for all of it */
+    private @NonNull ExecResult exec(@NonNull String name, @NonNull List<String> command,
+                                     @NonNull Map<String, String> environment, @Nullable Integer uid,
+                                     @Nullable String cwd, long timeoutMs, int maxBytes) throws IOException {
         Map<String, Object> request = execRequest(command, environment, uid, cwd);
         request.put("record-output", true);
         request.put("interactive", false);
@@ -695,7 +720,7 @@ public class IncusClient {
                 for (Object logPath : new TreeMap<>(RawValues.map(files)).values()) {
                     String path = String.valueOf(logPath);
                     try {
-                        output.append(rawText(path));
+                        output.append(maxBytes > 0 ? rawTail(path, maxBytes) : rawText(path));
                     } finally {
                         try {
                             syncMetadata("DELETE", path, null, DEFAULT_TIMEOUT_MS);

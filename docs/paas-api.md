@@ -1373,7 +1373,12 @@ end with it:
 `stdout` and `stderr` events (`{"text": "..."}`) as the command writes, then one
 `exit` event with the fields above, or one `error` event `{status, code,
 message}`. A computer's command runs as root in root's home unless `user` (a
-user number inside it) and `cwd` (an absolute path) say otherwise; a task takes
+user number inside it) and `cwd` (an absolute path) say otherwise; it runs with
+the groups the computer's own `/etc/group` gives that user, and without `cwd`
+starts in the home its `/etc/passwd` names, whose `HOME` and `USER` it gets (a
+number that file does not name runs with no other group, in `/`, without
+either). A computer whose system has no `setpriv` or `getent` answers 503
+`guest_command_cannot_switch_user`. A task takes
 neither (422 `sandbox_input_refused`). A stopped computer is started for a
 command or a file first (`started: true`), within the running-memory
 allowance, unless the call says `"start": false` (or `?start=false`), which
@@ -1413,10 +1418,16 @@ never `/`, `..`, `.`, a directory of its own system (`/etc`, `/usr`, `/var`,
 (422 `sandbox_input_refused`); `writes` is false (read only) unless sent true.
 A computer takes its folders when it starts: a change of a running one answers
 `folders_effective: "next_start"` and is mounted after its next stop and start.
-A writing use passes the folder's own group into the computer, but a command
-the app runs there runs as root without that group, and the folder lets only
-its group write: a command cannot write in it yet (measured on a live Incus,
-2026-12-08). A folder is removed by the app (409 `sandbox_folder_in_use` while
+A writing use gives the computer the folder's group under the name
+`hohenheim-<id>` (`hohenheim-sf12` for `SF12`), with the folder's group number
+and root a member, when it starts; the group goes when the use does, at the
+next start, and Hohenheim removes no other group. Its other users get it the
+way any group is given: `usermod -aG hohenheim-sf12 <user>`. A computer whose
+system cannot hold such a group (no `getent`, `groupadd`, `groupdel`,
+`groupmod` or `gpasswd`), or holds the folder's number under a group of its
+own, is stopped again and its start answers why. A read-only use gets no group:
+the folder lets everyone read what is written in it, so every user reads it and
+none writes. A folder is removed by the app (409 `sandbox_folder_in_use` while
 a computer mounts it, running or stopped; removing that computer frees it),
 by an operator, or with the app: deleting the app names its folders in the
 confirmation and removes them after its computers, as its purge does, and a

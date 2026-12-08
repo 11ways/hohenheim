@@ -41,18 +41,28 @@ public final class BtrfsVolumeKind implements VolumeBackendKind {
 
     /**
      * A btrfs root's quota accounting is read off sysfs, which needs no root: its qgroups folder exists exactly while
-     * accounting is on (R12 B2: a fresh root had it off, and a size limit then went unjudged).
+     * accounting is on (R12 B2: a fresh root had it off, and a size limit then went unjudged), and its
+     * {@code inconsistent} file says 1 while the count is not kept, when no limit holds, and 0 while it is (daystrom
+     * 2026-12-08); a file that is missing or says anything else is {@code unknown}, never read as kept.
      */
     @Override
     public @NonNull String probeLines() {
         return "u=$(findmnt -no UUID --target \"$p\" || true); "
-            + "if [ -n \"$u\" ] && [ -d \"/sys/fs/btrfs/$u\" ]; then if [ -d \"/sys/fs/btrfs/$u/qgroups\" ];"
-            + " then echo " + ACCOUNTING_LINE + "on; else echo " + ACCOUNTING_LINE + "off; fi; fi";
+            + "if [ -n \"$u\" ] && [ -d \"/sys/fs/btrfs/$u\" ]; then if [ -d \"/sys/fs/btrfs/$u/qgroups\" ]; then"
+            + " case \"$(cat \"/sys/fs/btrfs/$u/qgroups/inconsistent\" 2>/dev/null || true)\" in"
+            + " 0) echo " + ACCOUNTING_LINE + "on ;; 1) echo " + ACCOUNTING_LINE + "uncounted ;;"
+            + " *) echo " + ACCOUNTING_LINE + "unknown ;; esac;"
+            + " else echo " + ACCOUNTING_LINE + "off; fi; fi";
     }
 
     @Override
     public @Nullable String accountingCommand(@NonNull String root) {
         return "sudo btrfs quota enable " + HostShell.quote(root);
+    }
+
+    @Override
+    public @Nullable String recountCommand(@NonNull String root) {
+        return "sudo " + QuotaCount.command(HostShell.quote(root));
     }
 
     @Override

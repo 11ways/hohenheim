@@ -1996,7 +1996,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=27
+HELPER_VERSION=28
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3029,12 +3029,150 @@ subgid_add() {
         || refuse "group $1 could not be added to root's subordinate groups in $SUBGID"
 }
 
-# Takes "root:<group $1>:1" out of $SUBGID again through shadow's own usermod, every other line kept as it is.
+# The pattern of a line of $SUBGID mapping group $1 to root alone, "root:<group>:1": the number exact as written
+# (never root:80010:1 for 8001, never root:08001:1), trailing blanks or a carriage return allowed.
+subgid_line() {
+    SUBGID_LINE="^root:$1:1[[:blank:]"$'\r'"]*\$"
+}
+
+# Prints, one per line, each group of the shared window $SUBGID maps to root alone; nothing where it is no plain file.
+subgid_window() {
+    local entry="" number plain="^root:([1-9][0-9]{0,4}):1[[:blank:]"$'\r'"]*\$"
+    [ -f "$SUBGID" ] && [ ! -L "$SUBGID" ] || return 0
+    while IFS= read -r entry || [ -n "$entry" ]; do
+        if [[ "$entry" =~ $plain ]]; then
+            number="${BASH_REMATCH[1]}"
+            if [ "$number" -ge "$SHARED_GROUP_FIRST" ] && [ "$number" -le "$SHARED_GROUP_LAST" ]; then
+                printf '%s\n' "$number"
+            fi
+        fi
+        entry=""
+    done < "$SUBGID"
+}
+
+# Takes every "root:<group $1>:1" line (subgid_line) out of $SUBGID, every other line kept as it is, under shadow's own
+# lock on the file: <file>.lock made by a hard link of <file>.<pid> naming this process, as shadow's commonio takes it,
+# so a usermod waits for it and this waits for a usermod. shadow's usermod cannot do it: it refuses to take a range
+# from root while root runs any process ("user root is currently used by process 1", daystrom 2026-12-08), which is
+# always. A lock a live process holds is waited for five seconds, then refused with nothing changed. One whose process
+# no longer runs is taken over as shadow's own tools take it over (its pid read, kill -0 failing, the file unlinked
+# while it still names that pid, ours linked, then checked to be ours by inode): measured on daystrom 2026-12-08,
+# shadow 4.20 in a copied prefix, a usermod waits on "<file>.lock" holding a live pid and then refuses ("lock
+# .../subgid.lock already used by PID n"), and takes over one holding a dead pid. Two helpers never race for it, as
+# every caller holds the ledger's lock (shared_ledger). Once held, what earlier runs left of this protocol goes:
+# <file>.<pid> of a process that no longer runs, and a new file of this helper's (<file>.hohenheim-XXXXXX) older than
+# a minute; nothing else. Our lock goes on every exit (subgid_unlock, a trap). The new file is written beside it and
+# only renamed over it once it holds exactly the old lines but the dropped ones, with the old file's mode, owner and
+# security context. A missing file maps nothing; a symlink or anything else that is no plain file, and a read that
+# fails, refuse with nothing changed, so the caller keeps its ledger line. Every step is checked by hand: a caller may
+# run it where errexit is off (subgid_heal).
 subgid_drop() {
-    [ -f "$SUBGID" ] && [ ! -L "$SUBGID" ] && grep -qxF "root:$1:1" "$SUBGID" || return 0
-    command -v usermod >/dev/null 2>&1 || refuse "usermod is missing (package passwd); nothing was changed"
-    usermod ${SHADOW_PREFIX:+--prefix "$SHADOW_PREFIX"} --del-subgids "$1-$1" root \
-        || refuse "group $1 could not be taken out of root's subordinate groups in $SUBGID"
+    local lock="$SUBGID.lock" tries=0 taken=0 holder="" inode="" found=0 lines=0 dropped=0 kept=0 context=""
+    [ -e "$SUBGID" ] || [ -L "$SUBGID" ] || return 0
+    [ -f "$SUBGID" ] && [ ! -L "$SUBGID" ] \
+        || refuse "'$SUBGID' is not a plain file; group $1 is still mapped and nothing was changed"
+    subgid_line "$1"
+    grep -qE -- "$SUBGID_LINE" "$SUBGID" || found=$?
+    [ "$found" -le 1 ] || refuse "'$SUBGID' could not be read; group $1 is still mapped and nothing was changed"
+    [ "$found" -eq 0 ] || return 0
+    SUBGID_OWN="$SUBGID.$$"
+    trap subgid_unlock EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    printf '%s' "$$" > "$SUBGID_OWN" || refuse "'$SUBGID' could not be locked; group $1 is still mapped"
+    until ln -- "$SUBGID_OWN" "$lock" 2>/dev/null; do
+        inode="$(stat -c %i -- "$lock" 2>/dev/null || true)"
+        holder="$(cat -- "$lock" 2>/dev/null || true)"
+        if [[ "$holder" =~ ^[1-9][0-9]{0,9}$ ]] && ! kill -0 "$holder" 2>/dev/null; then
+            # Left by a process that no longer runs: unlinked only while it is still that file naming that process.
+            taken=$((taken + 1))
+            [ "$taken" -le 3 ] || refuse "'$lock' keeps being left by processes that no longer run; group $1 is still mapped"
+            if [ -n "$inode" ] && [ "$(stat -c %i -- "$lock" 2>/dev/null || true)" = "$inode" ] \
+                    && [ "$(cat -- "$lock" 2>/dev/null || true)" = "$holder" ]; then
+                rm -f -- "$lock" || refuse "'$lock' of process $holder, which no longer runs, could not be taken over; group $1 is still mapped"
+            fi
+            continue
+        fi
+        tries=$((tries + 1))
+        [ "$tries" -lt 50 ] || refuse "'$SUBGID' is locked by process ${holder:-unknown}; group $1 is still mapped"
+        sleep 0.1
+    done
+    [ "$SUBGID_OWN" -ef "$lock" ] || refuse "'$lock' is not this helper's after it was taken; group $1 is still mapped"
+    subgid_leftovers
+    lines="$(grep -c '' -- "$SUBGID")" || [ $? -eq 1 ] || refuse "'$SUBGID' could not be read; it is as it was"
+    dropped="$(grep -cE -- "$SUBGID_LINE" "$SUBGID")" || [ $? -eq 1 ] || refuse "'$SUBGID' could not be read; it is as it was"
+    SUBGID_FRESH="$(mktemp -- "$SUBGID.hohenheim-XXXXXX")" || refuse "'$SUBGID' cannot be rewritten; it is as it was"
+    grep -vE -- "$SUBGID_LINE" "$SUBGID" > "$SUBGID_FRESH" || [ $? -eq 1 ] \
+        || refuse "'$SUBGID' could not be read; it is as it was"
+    kept="$(grep -c '' -- "$SUBGID_FRESH")" || [ $? -eq 1 ] || refuse "'$SUBGID' could not be rewritten; it is as it was"
+    if [ "$kept" -ne $((lines - dropped)) ] || grep -qE -- "$SUBGID_LINE" "$SUBGID_FRESH" \
+            || { [ "$kept" -gt 0 ] && ! grep -vE -- "$SUBGID_LINE" "$SUBGID" | cmp -s -- - "$SUBGID_FRESH"; }; then
+        refuse "the new '$SUBGID' would not hold exactly its other lines; it is as it was"
+    fi
+    chmod --reference="$SUBGID" -- "$SUBGID_FRESH" && chown --reference="$SUBGID" -- "$SUBGID_FRESH" \
+        || refuse "the new '$SUBGID' could not take its mode and owner; it is as it was"
+    context="$(stat -c %C -- "$SUBGID" 2>/dev/null)" || context=""
+    if [ -n "$context" ] && [ "$context" != "?" ]; then
+        chcon --reference="$SUBGID" -- "$SUBGID_FRESH" \
+            || refuse "the new '$SUBGID' could not take its security context; it is as it was"
+    fi
+    [ "$(stat -c '%a %u %g' -- "$SUBGID_FRESH")" = "$(stat -c '%a %u %g' -- "$SUBGID")" ] \
+        || refuse "the new '$SUBGID' does not have its mode and owner; it is as it was"
+    sync -- "$SUBGID_FRESH" && mv -f -- "$SUBGID_FRESH" "$SUBGID" \
+        || refuse "'$SUBGID' could not be rewritten; it is as it was"
+    SUBGID_FRESH=""
+    subgid_unlock
+    trap - EXIT HUP INT TERM
+}
+
+# Removes, while this helper holds shadow's lock on $SUBGID (subgid_drop), what earlier runs left of that protocol
+# beside it: <file>.<pid> of a process that no longer runs, and <file>.hohenheim-XXXXXX (its mktemp's) older
+# than a minute. Nothing else, and never the lock or this process's own file.
+subgid_leftovers() {
+    local path rest base="${SUBGID##*/}"
+    while IFS= read -r path; do
+        [ -n "$path" ] && [ "$path" != "$SUBGID_OWN" ] || continue
+        rest="${path##*/}"
+        rest="${rest#"$base".}"
+        if [[ "$rest" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            kill -0 "$rest" 2>/dev/null || rm -f -- "$path" || true
+        elif [[ "$rest" =~ ^hohenheim-[A-Za-z0-9]{6}$ ]] && [ -n "$(find "$path" -maxdepth 0 -mmin +1 2>/dev/null || true)" ]; then
+            rm -f -- "$path" || true
+        fi
+    done <<< "$(find "${SUBGID%/*}" -mindepth 1 -maxdepth 1 -type f -name "$base.*" 2>/dev/null || true)"
+}
+
+# Drops, under the ledger's lock, every mapping of the shared window $SUBGID holds that no folder holds: neither a
+# ledger line nor a folder on disk carrying its group (an older helper's release dropped the line and kept this), nor
+# one of the groups $1 names (" <group> ..."), which the caller is about to hand out. Sets UNHEALED to the groups whose
+# mapping stays (" <group> ..."), never handed out; once one drop is refused the rest are not tried.
+subgid_heal() {
+    local held="$1" number healed=" " blocked=""
+    UNHEALED=" "
+    while read -r number; do
+        [ -n "$number" ] || continue
+        case "$held$healed$UNHEALED" in *" $number "*) continue ;; esac
+        if [ -z "$blocked" ] && ( subgid_drop "$number" ) >/dev/null 2>&1; then
+            healed+="$number "
+        else
+            blocked=yes
+            UNHEALED+="$number "
+        fi
+    done <<< "$(subgid_window)"
+}
+
+# Removes what subgid_drop left of its work: its new file when it was not renamed, its file naming this process, and
+# shadow's lock only while that is still the same file as ours, so a lock another process holds is never removed.
+subgid_unlock() {
+    [ -z "${SUBGID_FRESH:-}" ] || rm -f -- "$SUBGID_FRESH"
+    if [ -n "${SUBGID_OWN:-}" ]; then
+        if [ "$SUBGID_OWN" -ef "$SUBGID.lock" ]; then
+            rm -f -- "$SUBGID.lock"
+        fi
+        rm -f -- "$SUBGID_OWN"
+        SUBGID_OWN=""
+    fi
 }
 
 # Refuses a pool name that is not Hohenheim's own: a lowercase letter, then up to 15 lowercase letters or digits.
@@ -5260,7 +5398,9 @@ case "$verb" in
         # A shared folder's group number, from the machine's ledger whichever installation asks. claim prints the
         # number the folder holds there; a folder on disk that has none yet (a helper older than 23 made it) is entered
         # with the group it carries; else the lowest of the shared window that no other folder holds (the ledger, the
-        # folders on the storage areas) nor the machine's own groups, entered first. claim <group> enters the folder
+        # folders on the storage areas) nor the machine's own groups, entered first; before a folder is entered, every
+        # root mapping of the window no folder holds is dropped (subgid_heal) and one that stays is never handed out.
+        # claim <group> enters the folder
         # with exactly that number, refused where the ledger or the folder itself says another or another folder holds
         # it. claim asks a folder that is there. map lets an unprivileged guest map the folder's group (subgid_add),
         # asked only for one that writes in it. release drops the folder's line and that mapping once the folder is
@@ -5295,9 +5435,14 @@ case "$verb" in
             mountpoint -q "$VOLUME_ROOT" 2>/dev/null || refuse "$VOLUME_ROOT is not mounted, so whether '$1' is gone cannot be told"
             [ ! -e "$folder" ] && [ ! -L "$folder" ] || refuse "'$1' is still there, so it keeps its group"
             if [ -n "$GROUP_OF" ]; then
-                kept="$(grep -vxF -- "$GROUP_OF $folder" "$SHARED_GROUPS" || true)"
-                replace_file "$SHARED_GROUPS" "${kept:+$kept$'\n'}" 0644
+                # The number read from the ledger is judged as a claim judges one (a hand-edited line aims nowhere
+                # else), then the mapping goes first: a refusal there keeps the ledger's line, so the next release
+                # tries again.
+                shared_group "$GROUP_OF"
                 subgid_drop "$GROUP_OF"
+                kept="$(grep -vxF -- "$GROUP_OF $folder" "$SHARED_GROUPS")" || [ $? -eq 1 ] \
+                    || refuse "the ledger of shared groups could not be read; it is as it was"
+                replace_file "$SHARED_GROUPS" "${kept:+$kept$'\n'}" 0644
             fi
             exit 0
         fi
@@ -5324,8 +5469,11 @@ case "$verb" in
                 esac
                 GROUP_OF="$own"
             else
+                # A mapping of the window no folder holds (an older helper's release left it) goes before a number is
+                # handed out, so no new folder inherits it; a number whose mapping stays is passed by.
+                subgid_heal "$taken$own "
                 for ((group = SHARED_GROUP_FIRST; group <= SHARED_GROUP_LAST; group++)); do
-                    case "$taken" in *" $group "*) continue ;; esac
+                    case "$taken$UNHEALED" in *" $group "*) continue ;; esac
                     ! getent group "$group" >/dev/null 2>&1 || continue
                     GROUP_OF="$group"
                     break
@@ -5556,13 +5704,17 @@ case "$verb" in
         kerberos_facts
         ;;
     incus-quota)
-        # Whether the btrfs pool Incus mounts at /var/lib/incus/storage-pools/<pool> counts its quota groups now, or
-        # start that count again: a root disk given its first size can read nothing until it ran (Kumulus 2026-12-07).
-        # The line after the arguments is PrivilegedHelper.INCUS_QUOTA_LINES (PrivilegedHelperDriftTest binds the two).
+        # Whether the btrfs pool Incus mounts at /var/lib/incus/storage-pools/<pool>, or a storage area of this machine
+        # named by its root, counts its quota groups now, start that count again, or wait until what was deleted there
+        # is cleaned (sync, since 28): a root disk given its first size can read nothing until it ran (Kumulus
+        # 2026-12-07), and no size limit holds while a btrfs filesystem's count is inconsistent (daystrom 2026-12-08).
+        # The line after the arguments and the machine's storage areas is PrivilegedHelper.INCUS_QUOTA_LINES
+        # (PrivilegedHelperDriftTest binds the two), whose check of a root a root controller runs with its own records.
         [ $# -eq 2 ] || usage
         pool="$1"
         action="$2"
-        case "$pool" in ''|.*|-*|*[!A-Za-z0-9_.-]*) echo 'hohenheim-helper: refused: not a plain pool name' >&2; exit 77 ;; esac; m="/var/lib/incus/storage-pools/$pool"; if [ -L "$m" ] || [ "$(findmnt -n -f -o FSTYPE --mountpoint "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a mounted btrfs pool of Incus' >&2; exit 77; fi; case "$action" in state) r="$(btrfs quota rescan -s "$m" 2>&1 || true)"; case "$r" in *'operation running'*) echo 'running yes' ;; *) echo 'running no' ;; esac; if q="$(btrfs qgroup show "$m" 2>&1)"; then case "$q" in *'not enabled'*) echo 'consistent off' ;; *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case "$q" in *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;; rescan) if ! btrfs quota rescan "$m" >/dev/null 2>&1; then case "$(btrfs quota rescan -s "$m" 2>&1 || true)" in *'operation running'*) ;; *) echo 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;; *) echo 'hohenheim-helper: refused: a quota action is state or rescan' >&2; exit 77 ;; esac
+        set -- "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"} $(pool_roots)
+        case "$pool" in /*) k=''; for r in "$@"; do [ "$r" != "$pool" ] || k=yes; done; if [ -z "$k" ]; then echo "hohenheim-helper: refused: '$pool' is no storage area of this machine" >&2; exit 77; fi; m="$pool"; if [ -L "$m" ] || [ "$(stat -f -c %T "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a btrfs storage area' >&2; exit 77; fi ;; ''|.*|-*|*[!A-Za-z0-9_.-]*) echo 'hohenheim-helper: refused: not a plain pool name' >&2; exit 77 ;; *) m="/var/lib/incus/storage-pools/$pool"; if [ -L "$m" ] || [ "$(findmnt -n -f -o FSTYPE --mountpoint "$m" 2>/dev/null || true)" != btrfs ]; then echo 'hohenheim-helper: refused: not a mounted btrfs pool of Incus' >&2; exit 77; fi ;; esac; case "$action" in state) r="$(btrfs quota rescan -s "$m" 2>&1 || true)"; case "$r" in *'operation running'*) echo 'running yes' ;; *'no rescan operation in progress'*) echo 'running no' ;; *) echo 'running unknown' ;; esac; if q="$(btrfs qgroup show "$m" 2>&1)"; then case "$q" in *'not enabled'*) echo 'consistent off' ;; *inconsistent*) echo 'consistent no' ;; *) echo 'consistent yes' ;; esac; else case "$q" in *'not enabled'*) echo 'consistent off' ;; *) echo 'consistent unknown' ;; esac; fi ;; rescan) if ! btrfs quota rescan "$m" >/dev/null 2>&1; then case "$(btrfs quota rescan -s "$m" 2>&1 || true)" in *'operation running'*) ;; *) echo 'hohenheim-helper: refused: the count of the pool did not start' >&2; exit 77 ;; esac; fi; echo started ;; sync) if ! timeout 120 btrfs subvolume sync "$m" >/dev/null 2>&1; then echo 'hohenheim-helper: refused: what was deleted there was not cleaned within 120 seconds' >&2; exit 77; fi; echo synced ;; *) echo 'hohenheim-helper: refused: a quota action is state, rescan or sync' >&2; exit 77 ;; esac
         ;;
     remote-ticket)
         # The ticket of principal $3 for number $2 of this machine, which rpc.gssd hands the NFS client for that

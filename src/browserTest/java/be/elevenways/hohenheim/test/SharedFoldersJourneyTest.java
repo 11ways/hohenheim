@@ -56,6 +56,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
@@ -158,9 +159,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .isEqualTo(PrivilegedHelper.SHARED_GROUP_FIRST + 1);
             String hostPath = StorageAreas.first(serverRow).root() + "/shared/" + name;
             assertThat(SharedFolders.hostPathOf(folder)).as("step 2: its place").isEqualTo(hostPath);
+            // Made with no size limit, the folder's filesystem is given none: only a limit really given reaches it.
             assertThat(FakeHostVolumes.SEEN).as("step 2: the server handed out its group, made it and gave it it")
-                .contains("group " + hostPath + " " + group, "quota " + hostPath + " none",
-                    "share " + hostPath + " " + group);
+                .contains("group " + hostPath + " " + group, "share " + hostPath + " " + group)
+                .doesNotContain("quota " + hostPath + " none");
             assertThat(volumes.directoryOf(serverName, hostPath)).as("step 2: its directory").isDirectory();
             assertThat(InstanceVolumes.instanceOfHostPath(hostPath)).as("step 2: never read as an app's folder")
                 .isNull();
@@ -234,6 +236,41 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(List.of(FakeHostVolumes.SHARED_GROUPS.get(serverName).get(fleetingPath),
                     releaseRecorded(fleetingPath)))
                 .as("step 2e: THE ASSERTION, not given back while its area is not mounted, the record kept")
+                .containsExactly(fleetingGroup, true);
+            //     (review of 2026-12-08) Mounted again under a helper older than the release (27, which claims): the
+            //     settling asks it once, gives nothing back and keeps the record, said by the helper check alone.
+            HostShell.Shells shellsOlder = HostShell.SHELLS.installed();
+            HostShell.Shells realOlder = HostShell.SHELLS.require();
+            HostShell older = new HostShell() {
+                @Override
+                public HostShell.Result run(String script, long timeoutSeconds) {
+                    return script.contains(PrivilegedHelper.Verb.HELPER_VERSION.token())
+                        ? new HostShell.Result(0, (PrivilegedHelper.GROUP_RELEASE_SINCE - 1) + " 1")
+                        : realOlder.of(serverRow).run(script, timeoutSeconds);
+                }
+
+                @Override
+                public boolean elevated() {
+                    return false;
+                }
+            };
+            FakeHostVolumes.UNMOUNTED.clear();
+            // As its last ask stored it: a server whose check names no helper is a root one, which nothing refuses.
+            HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId)),
+                PrivilegedHelperCheck.NAME, PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(
+                    PrivilegedHelper.GROUP_RELEASE_SINCE - 1), "the installer"));
+            try {
+                HostShell.SHELLS.install(each -> each != null && Objects.equals(each.get(HostModel.ID), serverId)
+                    ? older : realOlder.of(each));
+                SharedFolders.settleLedgers();
+            } finally {
+                HostShell.SHELLS.restoreInstalled(shellsOlder);
+                HostPreflight.storeCheck(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId)),
+                    PrivilegedHelperCheck.NAME, null);
+            }
+            assertThat(List.of(FakeHostVolumes.SHARED_GROUPS.get(serverName).get(fleetingPath),
+                    releaseRecorded(fleetingPath)))
+                .as("step 2e: THE ASSERTION, a helper older than the release gives nothing back, the record kept")
                 .containsExactly(fleetingGroup, true);
             FakeHostVolumes.UNMOUNTED.clear();
             SharedFolders.settleLedgers();
@@ -486,6 +523,56 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("delete", Map.of("code", ownedCode)).error()).as("step 3b2: the operator removes it")
                 .isFalse();
             assertThat(Models.get(SharedFolderModel.class).findById(ownedId)).as("step 3b2: gone").isNull();
+
+            times.step("3b3");
+            // 3b3. A path is judged when it is written: a use stored at a directory of the guest's system and a pair
+            //      stored one inside the other (rows written before that rule) save again with their paths unchanged,
+            //      converge into the guest's disks, start and list as before; only a change of such a path is judged.
+            String lab2Code = McpCalls.code(SharedFolderModel.MODEL_ID, lab2Id, operator);
+            String lab2Path = SharedFolders.hostPathOf(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+                .findById(lab2Id)));
+            Map<String, String> oldPaths = new LinkedHashMap<>(Map.of(labCode, "/home", lab2Code, "/home/inner"));
+            Map<String, String> useCodes = new LinkedHashMap<>();
+            for (Map.Entry<String, String> old : oldPaths.entrySet()) {
+                McpHttpSession.Answer given3 = admin.call("shared_folder_app_set", Map.of("app", privilegedCode,
+                    "folder", old.getKey(), "container_path", "/srv/given-" + useCodes.size(), "writes", true));
+                assertThat(given3.error()).as("step 3b3: " + given3.text()).isFalse();
+                int folder3 = old.getKey().equals(labCode) ? labId : lab2Id;
+                int useId = Objects.requireNonNull(Models.get(SharedFolderUseModel.class).findPair(folder3,
+                    privilegedId)).get(SharedFolderUseModel.ID);
+                // As a row written before the rule: its path set beside the write hooks.
+                Models.get(SharedFolderUseModel.class).find().where(SharedFolderUseModel.ID.eq(useId))
+                    .assign(SharedFolderUseModel.CONTAINER_PATH, old.getValue()).updateAll();
+                useCodes.put(old.getKey(), McpCalls.code(SharedFolderUseModel.MODEL_ID, useId, operator));
+            }
+            for (Map.Entry<String, String> old : oldPaths.entrySet()) {
+                McpHttpSession.Answer saved = admin.call("shared_folder_app_set", Map.of("code",
+                    useCodes.get(old.getKey()), "container_path", old.getValue(), "writes", true));
+                assertThat(saved.error()).as("step 3b3: THE ASSERTION, %s saves at its old path: %s", old.getValue(),
+                    saved.text()).isFalse();
+            }
+            FakeIncusTransport oldIncus = new FakeIncusTransport();
+            IncusInstanceRuntime oldRuntime = new IncusInstanceRuntime(new IncusClient(oldIncus), Egress.OPEN,
+                IncusWorkloadType.CONTAINER, null, null);
+            InstanceSpec oldGuest = guest("old-paths-" + tag, privilegedId, SystemContainerKind.PRIVILEGED);
+            oldRuntime.create(oldGuest);
+            oldRuntime.start(oldGuest.handle());
+            assertThat(List.of(diskOf(oldIncus, oldGuest, labPath).get("path"),
+                    diskOf(oldIncus, oldGuest, lab2Path).get("path"), oldIncus.stateChanges.getLast().split(" ")[0]))
+                .as("step 3b3: THE ASSERTION, both converge at their old paths and the guest starts")
+                .isEqualTo(List.of("/home", "/home/inner", "start"));
+            Map<String, List<RecordReadLines.Line>> oldListed = SharedFolderParts.readLines(List.of(
+                String.valueOf(labId), String.valueOf(lab2Id)), operator);
+            assertThat(List.of(oldListed.get(String.valueOf(labId)).stream().anyMatch(line -> line.value()
+                    .startsWith(privilegedCode + " at /home")), oldListed.get(String.valueOf(lab2Id)).stream()
+                    .anyMatch(line -> line.value().startsWith(privilegedCode + " at /home/inner"))))
+                .as("step 3b3: both list at their old paths").isEqualTo(List.of(true, true));
+            assertRefused(admin.call("shared_folder_app_set", Map.of("code", useCodes.get(labCode), "container_path",
+                "/etc", "writes", true)), "step 3b3: a changed path is judged", "is part of the system");
+            assertRefused(admin.call("shared_folder_app_set", Map.of("code", useCodes.get(lab2Code),
+                "container_path", "/home/other", "writes", true)), "step 3b3: and so is its nesting",
+                "another folder of the app is mounted");
+            HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.INSTANCE_ID.eq(privilegedId));
 
             times.step("3c");
             // 3c. The folders' list reads where each lives and how many apps use it in the same statements for one

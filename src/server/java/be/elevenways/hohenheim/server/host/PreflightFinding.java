@@ -101,7 +101,17 @@ public enum PreflightFinding {
     /** A helper that does all a server needs, too old to keep a card given whole apart: giving one is refused. */
     HELPER_DEVICES_OLDER,
     VOLUME_ACCOUNTING_ON,
-    VOLUME_ACCOUNTING_OFF;
+    VOLUME_ACCOUNTING_OFF,
+    /** A btrfs volume root counts, but not keeping its count: no size limit on it holds until it is counted again. */
+    VOLUME_ACCOUNTING_UNCOUNTED,
+    /** A btrfs volume root counts, but whether it keeps its count could not be read: no limit is known to hold. */
+    VOLUME_ACCOUNTING_UNKNOWN,
+    /** Every btrfs storage pool of an Incus server keeps its count, so the size limits of its roots hold. */
+    POOL_ACCOUNTING_KEPT,
+    /** A btrfs storage pool does not keep its count: no root size limit on it holds until it is counted again. */
+    POOL_ACCOUNTING_UNCOUNTED,
+    /** Whether a btrfs storage pool keeps its count could not be read: no root size limit there is known to hold. */
+    POOL_ACCOUNTING_UNKNOWN;
 
     private final boolean unanswered;
 

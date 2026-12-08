@@ -8,18 +8,27 @@ import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.QuotaCount;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * What each volume backend DOES, over a fake host shell: the btrfs member's real commands,
@@ -40,7 +49,8 @@ class VolumeOperationsTest {
     /** A shell that records what it was asked and answers whatever the test decides. */
     private static final class FakeShell implements HostShell {
 
-        private final List<String> scripts = new ArrayList<>();
+        /** Written by the background count after a delete as well as by the test's own thread. */
+        private final List<String> scripts = Collections.synchronizedList(new ArrayList<>());
         private final Function<String, Result> answer;
         /** Whether the fake pretends to be root; the default every older step assumes. */
         private boolean elevated = true;
@@ -70,11 +80,36 @@ class VolumeOperationsTest {
         }
 
         String last() {
-            return this.scripts.get(this.scripts.size() - 1);
+            synchronized (this.scripts) {
+                return this.scripts.get(this.scripts.size() - 1);
+            }
+        }
+
+        /**
+         * @return the operation's own acting script: the last that is no part of a count (the kernel's flag, the
+         *         helper's state, rescan or sync), which a limit and a delete run beside their command
+         */
+        String acted() {
+            synchronized (this.scripts) {
+                for (int at = this.scripts.size() - 1; at >= 0; at--) {
+                    if (!counting(this.scripts.get(at))) {
+                        return this.scripts.get(at);
+                    }
+                }
+            }
+            throw new AssertionError("no acting script: " + this.scripts);
         }
 
         String all() {
-            return String.join("\n", this.scripts);
+            synchronized (this.scripts) {
+                return String.join("\n", this.scripts);
+            }
+        }
+
+        /** @return whether the script is part of a count: a read of the flag, or one of the helper's quota actions */
+        static boolean counting(String script) {
+            return script.contains("qgroups/inconsistent") || script.contains("action=")
+                || script.contains("incus-quota");
         }
     }
 
@@ -93,12 +128,12 @@ class VolumeOperationsTest {
         // 1. CREATE is idempotent by construction: it makes the parent, then creates the
         //    subvolume only when `subvolume show` does not already answer for it.
         btrfs.create(volume);
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 1: create makes the parent, probes, and creates a SUBVOLUME")
             .contains("mkdir -p '/srv/data/volumes/42'")
             .contains("btrfs subvolume show '" + volume + "'")
             .contains("btrfs subvolume create '" + volume + "'");
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 1: and never falls back to a plain directory, which would take no"
                 + " quota and no snapshot while looking identical")
             .doesNotContain("mkdir -p '" + volume + "'");
@@ -107,7 +142,7 @@ class VolumeOperationsTest {
         //    limited on the subvolume's quota group, named by its id on the volume root. Without the enable the FIRST
         //    volume on a fresh host silently has no cap.
         btrfs.setQuota(volume, 5L * 1024 * 1024 * 1024);
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 2: quota enable precedes the limit, and the limit is in bytes")
             .contains("btrfs quota enable '/srv/data/volumes'")
             .contains("btrfs inspect-internal rootid '" + volume + "'")
@@ -115,7 +150,7 @@ class VolumeOperationsTest {
 
         // 3. A cleared cap is the word btrfs uses, not a zero.
         btrfs.setQuota(volume, null);
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 3: a null cap clears the limit")
             .contains("btrfs qgroup limit none \"0/$qgroup\" '/srv/data/volumes'");
 
@@ -142,7 +177,7 @@ class VolumeOperationsTest {
             .startsWith("/srv/data/volumes/" + VolumeOperations.SNAPSHOT_DIRECTORY
                 + "/42/home@predeploy-")
             .doesNotContain(volume + "/");
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 4: taken read-only")
             .contains("btrfs subvolume snapshot -r '" + volume + "'");
 
@@ -153,7 +188,7 @@ class VolumeOperationsTest {
         assertThat(shell.scripts.get(shell.scripts.size() - 2))
             .as("step 4b: the snapshot subvolume goes first")
             .contains("btrfs subvolume delete '" + snapshot + "'");
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 4b: then the emptied snapshot-tree folder of instance 42, through the prune")
             .contains("rmdir --ignore-fail-on-non-empty '/srv/data/volumes/"
                 + VolumeOperations.SNAPSHOT_DIRECTORY + "/42'")
@@ -162,7 +197,7 @@ class VolumeOperationsTest {
         // 5. DESTROY deletes the subvolume; only a path that is NOT a subvolume falls back
         //    to rm -rf, so a stray directory is still reclaimed.
         btrfs.destroy(volume);
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 5: destroy deletes the subvolume, with rm -rf only as the fallback")
             .contains("btrfs subvolume delete '" + volume + "'")
             .contains("rm -rf '" + volume + "'");
@@ -170,12 +205,122 @@ class VolumeOperationsTest {
         // 5b. PRUNE takes the instance's folder and its snapshot mirror only when they hold nothing: Delete with data
         //     left an empty /volumes/<id> behind on the host.
         btrfs.pruneOwner("/srv/data/volumes/42");
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 5b: prune removes the empty instance folder and its snapshot mirror, nothing that holds data")
             .contains("rmdir --ignore-fail-on-non-empty '/srv/data/volumes/42'")
             .contains("rmdir --ignore-fail-on-non-empty '/srv/data/volumes/"
                 + VolumeOperations.SNAPSHOT_DIRECTORY + "/42'")
             .doesNotContain("rm -rf");
+
+        // 5c. (daystrom 2026-12-08) No size limit holds while the filesystem calls its count inconsistent, and the
+        //     kernel says so seconds after a delete, once its cleaner dropped what went. A limit is written only once
+        //     the kernel's flag (read without root) says counted, the count started again where it does not, at most
+        //     twice, and refused in words quoting the filesystem, NOTHING written, when it still is not; accounting
+        //     that is off is switched on first; a filesystem whose state can be read neither way gets its limit as
+        //     before. A delete answers once the subvolume is gone; the wait for the cleaning and the count again run
+        //     after it, in the background.
+        record Row(String step, boolean flagReadable, boolean stateAnswers, boolean on, boolean counted,
+                   boolean counts, int rescans, boolean refused, List<String> written) {}
+        for (Row row : List.of(
+                new Row("counted: the flag read alone", true, true, true, true, true, 0, false, List.of("1024")),
+                new Row("inconsistent: counted again once, then written", true, true, true, false, true, 1, false,
+                    List.of("1024")),
+                new Row("inconsistent and staying so: refused after two counts, nothing written", true, true, true,
+                    false, false, 2, true, List.of()),
+                new Row("not known either way: written as before", false, false, true, false, true, 0, false,
+                    List.of("1024")),
+                new Row("accounting off: switched on, counted by it, then written", false, true, false, false, true, 0,
+                    false, List.of("none", "1024")))) {
+            boolean[] counted = {row.counted()};
+            boolean[] on = {row.on()};
+            FakeShell counting = new FakeShell(script -> {
+                if (script.contains("qgroups/inconsistent")) {
+                    return new HostShell.Result(0, !row.flagReadable() ? "unread\n" : counted[0] ? "0\n" : "1\n");
+                }
+                if (script.contains("action=state")) {
+                    return row.stateAnswers() ? new HostShell.Result(0, "running no\nconsistent "
+                        + (!on[0] ? "off" : counted[0] ? "yes" : "no") + "\n")
+                        : new HostShell.Result(1, "hohenheim-helper: refused: no such pool");
+                }
+                if (script.contains("qgroup limit") && !on[0]) {
+                    // Switching accounting on counts what the filesystem holds.
+                    on[0] = true;
+                    counted[0] = true;
+                }
+                return new HostShell.Result(0, script.contains("action=rescan") ? rescanned(counted, row.counts())
+                    : "");
+            });
+            VolumeOperations limited = VolumeOperations.forBackend(HostFixtures.btrfs(), counting);
+            Throwable said = catchThrowable(() -> limited.setQuota(volume, 1024L));
+            List<String> written = new ArrayList<>();
+            Matcher limit = Pattern.compile("qgroup limit (\\S+) ").matcher(counting.all());
+            while (limit.find()) {
+                written.add(limit.group(1));
+            }
+            assertThat(List.of(counting.all().split("action=rescan", -1).length - 1, said != null, written))
+                .as("step 5c: %s", row.step()).containsExactly(row.rescans(), row.refused(), row.written());
+            if (row.refused()) {
+                assertThat(said).as("step 5c: THE ASSERTION, refused in words with what btrfs said and the command")
+                    .isInstanceOf(Violations.class).hasMessageContaining("volume_quota_uncounted");
+            }
+        }
+        boolean[] afterDelete = {false};
+        CountDownLatch recounted = new CountDownLatch(1);
+        FakeShell deleting = new FakeShell(script -> {
+            if (script.contains("action=rescan")) {
+                recounted.countDown();
+            }
+            return new HostShell.Result(0,
+                script.contains("qgroups/inconsistent") ? (afterDelete[0] ? "0\n" : "1\n")
+                    : script.contains("action=rescan") ? rescanned(afterDelete, true)
+                    : script.contains("action=state") ? "running no\nconsistent " + (afterDelete[0] ? "yes" : "no") + "\n"
+                    : script.contains("action=sync") ? "synced\n" : "");
+        });
+        VolumeOperations.forBackend(HostFixtures.btrfs(), deleting).destroy(volume);
+        assertThat(deleting.acted()).as("step 5c: the delete answered with its own command")
+            .contains("btrfs subvolume delete '" + volume + "'");
+        ThreadWaits.await(recounted, Duration.ofSeconds(10), "the count after the delete");
+        assertThat(deleting.scripts.stream().map(script -> script.contains("subvolume delete") ? "delete"
+                : script.contains("action=sync") ? "sync" : script.contains("qgroups/inconsistent") ? "flag"
+                : script.contains("action=rescan") ? "rescan" : script.contains("action=state") ? "state" : "other")
+                .distinct().toList())
+            .as("step 5c: THE ASSERTION, a delete, then in the background the read of its filesystem (which job counts"
+                + " it), the wait for its cleaning, the flag, and the count again")
+            .startsWith("delete", "flag", "sync", "state", "rescan");
+
+        // 5d. (review of 2026-12-08) One count per FILESYSTEM: a storage area and an Incus pool on one filesystem
+        //     (daystrom's /dev/sda2) are one job, keyed by its UUID, so the pool's count waits for the area's round
+        //     and runs after it, never beside it.
+        CountDownLatch bothRead = new CountDownLatch(2);
+        CountDownLatch areaRuns = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch bothRan = new CountDownLatch(2);
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        FakeShell sharing = new FakeShell(script -> {
+            if (script.contains("qgroups/inconsistent")) {
+                bothRead.countDown();
+            }
+            return new HostShell.Result(0, "0\nfilesystem d642d88d-15c3-49b5-875f-74bce8ba5241\n");
+        });
+        Runnable round = () -> {
+            most.accumulateAndGet(running.incrementAndGet(), Math::max);
+            areaRuns.countDown();
+            ThreadWaits.hold(release);
+            running.decrementAndGet();
+            bothRan.countDown();
+        };
+        QuotaCount.afterDelete("", sharing, "/srv/data/volumes", () -> true, round);
+        ThreadWaits.await(areaRuns, Duration.ofSeconds(10), "the area's round");
+        QuotaCount.afterDelete("", sharing, PrivilegedHelper.INCUS_POOLS + "/default", () -> true, () -> {
+            most.accumulateAndGet(running.incrementAndGet(), Math::max);
+            running.decrementAndGet();
+            bothRan.countDown();
+        });
+        ThreadWaits.await(bothRead, Duration.ofSeconds(10), "both filesystems read");
+        release.countDown();
+        ThreadWaits.await(bothRan, Duration.ofSeconds(10), "both rounds");
+        assertThat(most.get()).as("step 5d: THE ASSERTION, never two counts of one filesystem at once").isEqualTo(1);
 
         // 6. A refusing host is a NAMED violation carrying the command's own words, never
         //    a silent success -- a create nobody checked is a deploy onto no storage.
@@ -204,23 +349,23 @@ class VolumeOperationsTest {
 
         // 1. own: chown to the foreign uid and the chmod both need root.
         btrfs.own(volume, 100042);
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 1: chown and chmod are elevated")
             .contains("sudo -n chown 100042:100042 '" + volume + "'")
             .contains("sudo -n chmod 0700 '" + volume + "'");
 
         // 2. create, quota, snapshot, destroy: every btrfs verb, mkdir and rm alike.
         btrfs.create(volume);
-        assertThat(shell.last()).as("step 2: create")
+        assertThat(shell.acted()).as("step 2: create")
             .contains("sudo -n mkdir -p").contains("sudo -n btrfs subvolume create");
         btrfs.setQuota(volume, 1024L);
-        assertThat(shell.last()).as("step 2: quota")
+        assertThat(shell.acted()).as("step 2: quota")
             .contains("sudo -n btrfs quota enable").contains("sudo -n btrfs qgroup limit");
         btrfs.snapshot(volume, "pre");
-        assertThat(shell.last()).as("step 2: snapshot")
+        assertThat(shell.acted()).as("step 2: snapshot")
             .contains("sudo -n btrfs subvolume snapshot -r");
         btrfs.destroy(volume);
-        assertThat(shell.last()).as("step 2: destroy")
+        assertThat(shell.acted()).as("step 2: destroy")
             .contains("sudo -n btrfs subvolume delete").contains("sudo -n rm -rf");
         assertThat(shell.all())
             .as("step 2: no privileged binary is ever spelled without the prefix")
@@ -256,7 +401,7 @@ class VolumeOperationsTest {
         // 1. own: the helper verb with the path and uid as separate quoted arguments when the
         //    installed helper answers that verb, the legacy chown only in the else branch.
         btrfs.own(volume, 100042);
-        assertThat(shell.last())
+        assertThat(shell.acted())
             .as("step 1: own calls the helper's volume-own verb when the helper answers it")
             .startsWith(probe.apply("volume-own") + "volume-own '" + volume + "' '100042'; else ")
             .contains("sudo -n chown 100042:100042 '" + volume + "'")
@@ -267,23 +412,24 @@ class VolumeOperationsTest {
         // 2. Every other operation names its own verb the same way; a create first asks whether the folder is there,
         //    in the same shell call, and a folder that was not reads as made by it.
         assertThat(btrfs.create(volume)).as("step 2: a silent probe means the create made the folder").isTrue();
-        assertThat(shell.last()).as("step 2: create")
+        assertThat(shell.acted()).as("step 2: create")
             .startsWith("if [ -e '" + volume + "' ]; then echo hohenheim-volume-kept; fi; "
                 + probe.apply("volume-create") + "volume-create '" + volume + "'; else ");
         btrfs.setQuota(volume, 1024L);
-        assertThat(shell.last()).as("step 2: quota carries the limit, and asks the helper's version that does it now")
+        assertThat(shell.acted())
+            .as("step 2: quota carries the limit, and asks the helper's version that does it now")
             .startsWith("if [ -x " + helper + " ]; then if grep -qxF '    volume-quota)' " + helper
                 + " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge 2 ] 2>/dev/null;"
                 + " then sudo -n " + helper + " volume-quota '" + volume + "' '1024'; else ");
         String snapshot = btrfs.snapshot(volume, "pre");
-        assertThat(shell.last()).as("step 2: snapshot carries its target")
+        assertThat(shell.acted()).as("step 2: snapshot carries its target")
             .startsWith(probe.apply("volume-snapshot") + "volume-snapshot '" + volume + "' '" + snapshot
                 + "'; else ");
         btrfs.destroy(volume);
-        assertThat(shell.last()).as("step 2: destroy")
+        assertThat(shell.acted()).as("step 2: destroy")
             .startsWith(probe.apply("volume-destroy") + "volume-destroy '" + volume + "'; else ");
         btrfs.usage(volume);
-        assertThat(shell.last()).as("step 2: usage")
+        assertThat(shell.acted()).as("step 2: usage")
             .startsWith(probe.apply("volume-usage") + "volume-usage '" + volume + "'; else ");
 
         // 3. A root shell needs neither: no helper, no sudo.
@@ -516,5 +662,13 @@ class VolumeOperationsTest {
                 .as("step 4: and a picker narrowing on the tokens never offers it", backend)
                 .doesNotContain(backend.token());
         }
+    }
+
+    /** @return what a fake rescan prints, the filesystem counted after it where {@code counts} says it ends so */
+    private static String rescanned(boolean[] counted, boolean counts) {
+        if (counts) {
+            counted[0] = true;
+        }
+        return "started\n";
     }
 }

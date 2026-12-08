@@ -16311,6 +16311,7 @@
   },
   "fix_privileged_helper": {"text": "Run the command its finding names on the machine Hohenheim runs on; it installs or updates only the helper and its sudoers grant, from the jar Hohenheim runs.", "scope": "server_overview"},
   "fix_volume_accounting": {"text": "Run the command its finding names on that server, once; a size limit is then judged against what each folder holds. Hohenheim's first size limit on a folder there also switches it on.", "scope": "server_overview"},
+  "fix_pool_accounting": {"text": "Run the command its finding names on that server, as root; once its pools count again, the size limits of their root disks hold. A pool whose state could not be read needs the newest helper (the installer) to be read.", "scope": "server_overview"},
   "fix_lsm": {
     "text": "Enable AppArmor or SELinux on the host so containers run confined.",
     "scope": "server_overview"
@@ -25549,7 +25550,7 @@
   "sandbox_folder_quota_range": {"text": "A folder's quota_mb is required, a whole number of MB from 1 to {$max}.", "scope": "violations"},
   "sandbox_folders_shape": {"text": "folders is a list of objects, each with folder (the folder's id, such as SF3), path (absolute, inside the computer) and optionally writes (true or false).", "scope": "violations"},
   "sandbox_folder_twice": {"text": "Folder {$folder} is named twice: a computer mounts one folder once.", "scope": "violations"},
-  "sandbox_folder_name_taken": {"text": "A folder named {$name} exists on this app's machine already: choose another name.", "scope": "violations"},
+  "sandbox_folder_name_taken": {"text": "This app has a folder named {$name} already: choose another name.", "scope": "violations"},
   "app_move_has_folders": {"text": "This app owns folders ({$folders}), which are kept on its machine's storage and do not move with it: remove them first.", "scope": "violations"},
   "app_move_has_computers_and_folders": {"text": "This app owns computers ({$computers}) and folders ({$folders}), which stay on its machine and do not move with it: remove them first.", "scope": "violations"},
   "folders_not_removed": {"text": "The app's folders could not be removed from their server yet; try again once the server answers.", "scope": "violations"},
@@ -25557,5 +25558,19 @@
   "delete_confirm_stranding_owned": {"text": "This removes the app from its host but keeps its data. These sites expose it and will be DISABLED so they stop answering: {$sites}. Their hostnames, certificates and access rules are kept -- point them at another app and enable them again. Its computers and folders are removed with it, their disks and files for good: {$owned}.", "scope": "instance"},
   "sf_owner": {"text": "Folder of app", "scope": "shared_folder"},
   "folder_allowed_mb": [{"text": "Folders allowed (MB)", "scope": "hohenheim_field"}, {"text": "The room an operator allows all of this app's own folders together, each counted at its size limit, in MB. 0, the default, allows none.", "scope": "help"}],
-  "folder_largest_mb": [{"text": "Largest folder (MB)", "scope": "hohenheim_field"}, {"text": "The largest size limit one folder of this app may have, in MB. 0, the default, leaves the total as the only bound.", "scope": "help"}]
+  "folder_largest_mb": [{"text": "Largest folder (MB)", "scope": "hohenheim_field"}, {"text": "The largest size limit one folder of this app may have, in MB. 0, the default, leaves the total as the only bound.", "scope": "help"}],
+  "deploy_failed_guest_group_tools": {"text": "the computer's system lacks the tools that give it the groups of the folders it writes in (getent, groupadd, groupdel, groupmod and gpasswd), so it was stopped again. Start it from an image that has them", "scope": "violations"},
+  "deploy_failed_guest_group_taken": {"text": "group number {$number}, which the folder group {$group} needs inside the computer, is held there by its own group {$holder}, so it was stopped again. Give {$holder} another number inside it, then start it again", "scope": "violations"},
+  "deploy_failed_guest_group_failed": {"text": "the groups of the folders it writes in could not be written inside the computer, so it was stopped again; the server log has the details", "scope": "violations"},
+  "guest_command_cannot_switch_user": {"text": "This guest cannot run a command as its user with that user's groups: it has no setpriv or getent (the util-linux and libc-bin packages on Debian), so the command was not run", "scope": "violations"},
+  "finding_volume_accounting_uncounted": {"text": "Its btrfs volume root {$root} counts what each folder holds, but the filesystem calls that count inconsistent, so no size limit there holds until it is counted again. Count it again with: {$command}", "scope": "host_check"},
+  "volume_quota_uncounted": {"text": "The size limit of volume '{$path}' would hold nothing on the {$backend} backend: its filesystem does not keep its count ({$said}) and counting it again did not end it. Run {$command} on the server as root, then try again.", "scope": "violations"},
+  "finding_volume_accounting_unknown": {"text": "Its btrfs volume root {$root} counts what each folder holds, but whether that count is kept could not be read, so it is not known whether size limits there hold. Count it again with: {$command}", "scope": "host_check"},
+  "check_pool_accounting": {"text": "Storage pool size accounting", "scope": "host_check"},
+  "finding_pool_accounting_kept": {"text": "Its btrfs storage pools {$pools} keep their count, so the size limits of their root disks hold.", "scope": "host_check"},
+  "finding_pool_accounting_uncounted": {"text": "Its btrfs storage pools {$pools} do not keep their count, so no root disk size limit there holds until they are counted again. Count them again with: {$command}", "scope": "host_check"},
+  "finding_pool_accounting_unknown": {"text": "Whether its btrfs storage pools {$pools} keep their count could not be read, so it is not known whether root disk size limits there hold. Install the newest helper with the installer to let Hohenheim read it.", "scope": "host_check"},
+  "pool_accounting": {"text": "The storage pools on {$host} are not known to keep their size limits", "scope": "attention_title"},
+  "sandbox_folder_name_invalid": {"text": "A folder's name is letters, digits, dots, - and _ ({$max} at most), starts with a letter or digit and is not only digits", "scope": "violations"},
+  "shared_folder_name_reserved": {"text": "A name starting with a, a number and a dot is kept for the folders apps make: choose another name", "scope": "violations"}
 }

@@ -10,8 +10,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 
 /**
- * A guest cannot hold a command's limits (its process cap and the kill of everything it starts), so the command was
- * not run at all.
+ * A guest cannot hold a command's limits (its process cap and the kill of everything it starts), or cannot run it as
+ * its user with that user's groups, so the command was not run at all.
  *
  * AIDEV-NOTE: the message stays the technical English the log and the tests key on; {@link #words} is what a reader
  * gets, as for {@link GuestUnreachable}.
@@ -21,13 +21,25 @@ import java.io.IOException;
  */
 public final class GuestCannotHold extends IOException {
 
+    private final @NonNull String wordsKey;
+
     public GuestCannotHold(@NonNull String message) {
+        this(message, "guest_command_cannot_hold");
+    }
+
+    private GuestCannotHold(@NonNull String message, @NonNull String wordsKey) {
         super(message);
+        this.wordsKey = wordsKey;
+    }
+
+    /** @return a guest without the tools that run a command as its user with that user's groups (setpriv, getent) */
+    static @NonNull GuestCannotHold cannotSwitchUser(@NonNull String message) {
+        return new GuestCannotHold(message, "guest_command_cannot_switch_user");
     }
 
     /** @return the refusal in the reader's words */
     public @NonNull Microcopy words() {
-        return HohenheimMicrocopy.VIOLATIONS.of("guest_command_cannot_hold");
+        return HohenheimMicrocopy.VIOLATIONS.of(this.wordsKey);
     }
 
     /** @return the refusal in its own words when the failure is or was caused by one, null for any other failure */

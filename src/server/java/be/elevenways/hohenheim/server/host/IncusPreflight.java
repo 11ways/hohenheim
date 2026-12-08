@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.incus.IncusLanParent;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
@@ -82,7 +83,7 @@ public final class IncusPreflight {
     public static final Set<String> BATTERY = Set.of("daemon", "resources", "trusted",
         "driver_lxc", "storage_pool", "managed_network", "network_acl",
         KERNEL_LANE_CHECK, USERNS_CHECK, SECCOMP_CHECK, "lsm", LAN_PARENT_CHECK, PrivilegedHelperCheck.NAME,
-        VolumeBackends.ACCOUNTING_CHECK);
+        VolumeBackends.ACCOUNTING_CHECK, IncusRootDiskCount.POOL_ACCOUNTING_CHECK);
 
     /**
      * Whether {@code checkName}'s required-ness on this host is decided by the posture
@@ -119,8 +120,8 @@ public final class IncusPreflight {
         HostPreflight.Report report;
         try {
             IncusClient client = IncusClients.forHost(server);
-            report = withLanParentCheck(server.get(HostModel.LAN_PARENT),
-                withContainerKernelChecks(server, run(client), client), client);
+            report = withPoolAccountingCheck(server, withLanParentCheck(server.get(HostModel.LAN_PARENT),
+                withContainerKernelChecks(server, run(client), client), client), client);
         } catch (HostKeys.HostTrustException refusal) {
             // Same stance as the ssh lane: an unpinned host cannot be probed at all,
             // and that refusal IS the stored verdict.
@@ -162,6 +163,19 @@ public final class IncusPreflight {
         } catch (IOException unreadable) {
             check = HostPreflight.Check.of(LAN_PARENT_CHECK, HostPreflight.STATUS_FAIL, false,
                 PreflightFinding.LAN_PARENT_UNREADABLE.with("parent", parent, "error", unreadable.getMessage()));
+        }
+        List<HostPreflight.Check> checks = new ArrayList<>(report.checks());
+        checks.add(check);
+        return new HostPreflight.Report(List.copyOf(checks), report.facts(), report.passed(), report.at(),
+            report.daemonFailure());
+    }
+
+    /** Adds whether the server's btrfs pools keep their roots' size limits, where it has one (IncusRootDiskCount). */
+    private static HostPreflight.@NonNull Report withPoolAccountingCheck(@NonNull Row server,
+            HostPreflight.@NonNull Report report, @NonNull IncusClient client) {
+        HostPreflight.Check check = IncusRootDiskCount.poolAccountingCheck(client, server);
+        if (check == null) {
+            return report;
         }
         List<HostPreflight.Check> checks = new ArrayList<>(report.checks());
         checks.add(check);

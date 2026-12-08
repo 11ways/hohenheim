@@ -132,13 +132,13 @@ public final class SandboxFolders {
                 SharedFolderModel folders = Models.get(SharedFolderModel.class);
                 Row row = folders.createEmptyRow();
                 row.set(SharedFolderModel.SERVER_ID, incus.get(HostModel.ID));
-                row.set(SharedFolderModel.NAME, name);
+                row.set(SharedFolderModel.NAME, SharedFolders.ownedName(appId, name));
                 row.set(SharedFolderModel.QUOTA_BYTES, quotaMb * MIB);
                 row.set(SharedFolderModel.OWNER_APP_ID, appId);
                 try {
                     return folders.save(row);
                 } catch (Violations refused) {
-                    throw madeRefusal(refused, name);
+                    throw madeRefusal(refused, appId, name);
                 }
             });
             return described(List.of(made)).getFirst();
@@ -157,7 +157,7 @@ public final class SandboxFolders {
             List<Integer> users = usedBy(List.of(folderId)).getOrDefault(folderId, List.of());
             if (!users.isEmpty()) {
                 throw Sandboxes.refused(HohenheimRefusalReason.SANDBOX_FOLDER_IN_USE, "sandbox_folder_in_use",
-                    Map.of("name", String.valueOf((Object) folder.get(SharedFolderModel.NAME)), "sandboxes",
+                    Map.of("name", nameOf(folder), "sandboxes",
                         joined(users)));
             }
             try {
@@ -242,8 +242,9 @@ public final class SandboxFolders {
 
     /**
      * Makes the computer's uses of the app's folders exactly those asked, in one transaction: a use no longer asked
-     * is taken away (kept, marked, while the computer runs), a changed one written in place, a new one added. A use
-     * of a folder the app does not own (an operator's) is left as it is.
+     * is taken away (kept, marked, while the computer runs), a changed one written in place, a new one added, each
+     * judged against the list as it is asked, so two folders may swap paths. A use of a folder the app does not own
+     * (an operator's) is left as it is.
      *
      * @throws DomainRefusal SANDBOX_INPUT_REFUSED in the use rule's own words
      */
@@ -259,8 +260,10 @@ public final class SandboxFolders {
                 held.put(use.get(SharedFolderUseModel.FOLDER_ID), use);
             }
         }
+        Map<Integer, String> pathsByFolder = new LinkedHashMap<>();
+        asked.forEach(attach -> pathsByFolder.put(attach.folder().get(SharedFolderModel.ID), attach.path()));
         try {
-            uses.getResolvedDatasource().inTransaction(() -> {
+            uses.getResolvedDatasource().inTransaction(() -> SharedFolders.judgedTogether(pathsByFolder, () -> {
                 Set<Integer> kept = new LinkedHashSet<>();
                 asked.forEach(attach -> kept.add(attach.folder().get(SharedFolderModel.ID)));
                 for (Map.Entry<Integer, Row> use : held.entrySet()) {
@@ -284,7 +287,7 @@ public final class SandboxFolders {
                     uses.save(use);
                 }
                 return null;
-            });
+            }));
         } catch (Violations refused) {
             Microcopy words = refused.all().getFirst().message();
             throw new DomainRefusal(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED, words.key(), words);
@@ -355,12 +358,8 @@ public final class SandboxFolders {
 
     /** @return the names of the folders each app owns, by app id, in one read; an app with none is absent */
     public static @NonNull Map<Integer, List<String>> namesOwnedBy(@NonNull Collection<Integer> appIds) {
-        Map<Integer, List<String>> names = new HashMap<>();
-        for (Row folder : Models.get(SharedFolderModel.class).findOwnedBy(List.copyOf(appIds))) {
-            names.computeIfAbsent(folder.get(SharedFolderModel.OWNER_APP_ID), ignored -> new ArrayList<>())
-                .add(folder.get(SharedFolderModel.NAME));
-        }
-        return names;
+        return Computers.namesByOwner(Models.get(SharedFolderModel.class).findOwnedBy(List.copyOf(appIds)),
+            folder -> folder.get(SharedFolderModel.OWNER_APP_ID), folder -> folder.get(SharedFolderModel.NAME));
     }
 
     // -- answers ------------------------------------------------------------------
@@ -377,7 +376,7 @@ public final class SandboxFolders {
             Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("id", codes.get(String.valueOf(id)));
-            body.put("name", folder.get(SharedFolderModel.NAME));
+            body.put("name", nameOf(folder));
             body.put("quota_mb", quota == null ? null : Math.ceilDiv(quota, MIB));
             body.put("used_bytes", SharedFolders.usedBytes(folder));
             body.put("used_by", users.getOrDefault(id, List.of()));
@@ -419,14 +418,25 @@ public final class SandboxFolders {
     }
 
     /**
-     * @return a refused make in the app's words: a name of the wrong shape or one its machine holds already (never
-     *         naming the server or whose folder holds it), else its server's failure, logged
+     * @return the app's own name for one of its folders, its stored name less the part that keeps it the app's own
+     *         (SharedFolders.ownedName); the stored name of one made before that part was stored
      */
-    private static @NonNull DomainRefusal madeRefusal(@NonNull Violations refused, @NonNull String name) {
+    private static @NonNull String nameOf(@NonNull Row folder) {
+        String stored = folder.get(SharedFolderModel.NAME);
+        Integer owner = folder.get(SharedFolderModel.OWNER_APP_ID);
+        String own = owner == null ? null : SharedFolders.ownName(owner, stored);
+        return own == null ? stored : own;
+    }
+
+    /**
+     * @return a refused make in the app's words: a name of the wrong shape (its length the app's own room) or one the
+     *         app holds already (never naming the server or the stored name), else its server's failure, logged
+     */
+    private static @NonNull DomainRefusal madeRefusal(@NonNull Violations refused, int appId, @NonNull String name) {
         Microcopy words = refused.all().getFirst().message();
         return switch (words.key()) {
-            case "shared_folder_name_invalid" -> new DomainRefusal(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED,
-                words.key(), words);
+            case "shared_folder_name_invalid" -> Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED,
+                "sandbox_folder_name_invalid", Map.of("max", SharedFolders.ownNameMax(appId)));
             case "shared_folder_name_taken" -> Sandboxes.refused(HohenheimRefusalReason.SANDBOX_INPUT_REFUSED,
                 "sandbox_folder_name_taken", Map.of("name", name));
             default -> {

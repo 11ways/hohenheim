@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.GuestGroup;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -137,6 +138,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -1408,20 +1410,46 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
             notesRead.remove("used_bytes");
             assertThat(notesRead).as("step 5b: what the app reads of it")
                 .isEqualTo(Map.of("id", notesCode, "name", PREFIX + "notes", "quota_mb", 256, "used_by", List.of()));
-            Row notes = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incus, PREFIX + "notes"),
-                "step 5b: the folder");
+            Row notes = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(incus,
+                SharedFolders.ownedName(appC, PREFIX + "notes")), "step 5b: the folder, stored with its owner's part");
             assertThat(List.of(notesCode.startsWith("SF"), notes.get(SharedFolderModel.OWNER_APP_ID),
                     notes.get(SharedFolderModel.QUOTA_BYTES)))
                 .as("step 5b: its code, owned by the app, its size limit").isEqualTo(List.of(true, appC, 256L << 20));
             assertThat(call(keyC, "POST", "/api/v1/sandbox-folders", "{\"name\": \"" + PREFIX + "notes-2\", "
                 + "\"quota_mb\": 64}").statusCode()).as("step 5b: a second one").isEqualTo(201);
             String notes2Code = RecordCodes.codeUnjudged(SharedFolderModel.MODEL_ID, String.valueOf((Object) Objects
-                .requireNonNull(Models.get(SharedFolderModel.class).findNamed(incus, PREFIX + "notes-2"))
+                .requireNonNull(Models.get(SharedFolderModel.class).findNamed(incus,
+                    SharedFolders.ownedName(appC, PREFIX + "notes-2")))
                 .get(SharedFolderModel.ID)));
             assertThat(((List<?>) json(call(keyC, "GET", "/api/v1/sandbox-folders", null)).get("folders")).size())
                 .as("step 5b: the app lists both").isEqualTo(2);
             assertThat(json(call(keyD, "GET", "/api/v1/sandbox-folders", null)).get("folders"))
                 .as("step 5b: another app lists none of them").isEqualTo(List.of());
+            // 5b'. (review of 2026-12-08) An app's folder names are its own: another app on the same machine makes a
+            //      folder of the same name beside it, each stored with its owner's part; only an app's own name again
+            //      is taken (row "folder: a name the app holds"), and an operator may not name a folder in an app's shape.
+            int appE = computerApp("e", docker);
+            apps.add(appE);
+            HttpResponse<String> sameName = call(keyOf(appE), "POST", "/api/v1/sandbox-folders",
+                "{\"name\": \"" + PREFIX + "notes\", \"quota_mb\": 16}");
+            assertThat(sameName.statusCode()).as("step 5b': another app makes the same name (%s)", sameName.body())
+                .isEqualTo(201);
+            Row others = Models.get(SharedFolderModel.class).findNamed(incus,
+                SharedFolders.ownedName(appE, PREFIX + "notes"));
+            assertThat(List.of(json(sameName).get("name"), others == null ? "none" : others.get(
+                    SharedFolderModel.OWNER_APP_ID)))
+                .as("step 5b': THE ASSERTION, read by its own name, stored as its own").isEqualTo(List.of(PREFIX
+                    + "notes", appE));
+            assertThat(SandboxFolders.removeAllOf(appE)).as("step 5b': and gone with its app").isTrue();
+            Throwable shaped = catchThrowable(() -> {
+                Row row = Models.get(SharedFolderModel.class).createEmptyRow();
+                row.set(SharedFolderModel.SERVER_ID, incus);
+                row.set(SharedFolderModel.NAME, SharedFolders.ownedName(appC, "mine"));
+                Models.get(SharedFolderModel.class).save(row);
+            });
+            assertThat(shaped instanceof Violations violations ? violations.all().getFirst().message().key()
+                : shaped).as("step 5b': an operator's folder named in an app's shape").isEqualTo(
+                    "shared_folder_name_reserved");
             assertThat(((Map<?, ?>) json(call(keyC, "GET", "/api/v1/sandboxes", null)).get("budget"))
                 .get("folder_used_mb")).as("step 5b: what its folders hold of the allowance").isEqualTo(320);
             Row films = Models.get(SharedFolderModel.class).createEmptyRow();
@@ -1489,8 +1517,8 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                     "{\"name\": \"x\"}", 422, "sandbox_input_refused"),
                 new ComputerRefusal("folder: a name of digits alone", "C", none, "POST", "/api/v1/sandbox-folders",
                     "{\"name\": \"1234\", \"quota_mb\": 1}", 422, "sandbox_input_refused"),
-                new ComputerRefusal("folder: a name its machine holds", "C", none, "POST", "/api/v1/sandbox-folders",
-                    "{\"name\": \"" + PREFIX + "films\", \"quota_mb\": 1}", 422, "sandbox_input_refused"),
+                new ComputerRefusal("folder: a name the app holds", "C", none, "POST", "/api/v1/sandbox-folders",
+                    "{\"name\": \"" + PREFIX + "notes\", \"quota_mb\": 1}", 422, "sandbox_input_refused"),
                 new ComputerRefusal("folder: past the largest, within the total", "C", none, "POST",
                     "/api/v1/sandbox-folders", "{\"name\": \"x\", \"quota_mb\": 513}", 409,
                     "sandbox_folder_budget_reached"),
@@ -1647,13 +1675,26 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                 .as("step 6b: the move names its computers and folders")
                 .isEqualTo("app_move_has_computers_and_folders");
             assertThat(SandboxFolders.namesOwnedBy(List.of(appC, appD)))
-                .as("step 6b: what the delete names, in one read")
-                .isEqualTo(Map.of(appC, List.of(PREFIX + "notes", PREFIX + "notes-2")));
+                .as("step 6b: what the delete names to the operator, in one read: the stored names")
+                .isEqualTo(Map.of(appC, List.of(SharedFolders.ownedName(appC, PREFIX + "notes"),
+                    SharedFolders.ownedName(appC, PREFIX + "notes-2"))));
+            // A swap of two folders' paths is judged as the whole list it leaves, so it is no nesting.
+            HttpResponse<String> both = call(keyC, "PUT", "/api/v1/sandboxes/" + stoppedId + "/folders",
+                "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/srv/notes\"}, {\"folder\": \""
+                    + notes2Code + "\", \"path\": \"/srv/notes-2\"}]}");
+            assertThat(both.statusCode()).as("step 6b: both attached (%s)", both.body()).isEqualTo(200);
+            HttpResponse<String> swapped = call(keyC, "PUT", "/api/v1/sandboxes/" + stoppedId + "/folders",
+                "{\"folders\": [{\"folder\": \"" + notesCode + "\", \"path\": \"/srv/notes-2\"}, {\"folder\": \""
+                    + notes2Code + "\", \"path\": \"/srv/notes\"}]}");
+            assertThat(List.of(swapped.statusCode(), json(swapped).get("folders")))
+                .as("step 6b: the two paths swapped (%s)", swapped.body())
+                .isEqualTo(List.of(200, List.of(Map.of("folder", notesCode, "path", "/srv/notes-2", "writes", false),
+                    Map.of("folder", notes2Code, "path", "/srv/notes", "writes", false))));
             HttpResponse<String> detached = call(keyC, "PUT", "/api/v1/sandboxes/" + stoppedId + "/folders",
                 "{\"folders\": []}");
             assertThat(List.of(json(detached).get("folders"), Models.get(SharedFolderUseModel.class)
                     .findOfApp(computer).size()))
-                .as("step 6b: an empty list takes it off a stopped computer at once").isEqualTo(List.of(List.of(), 0));
+                .as("step 6b: an empty list takes them off a stopped computer at once").isEqualTo(List.of(List.of(), 0));
             HttpResponse<String> removed = call(keyC, "DELETE", "/api/v1/sandbox-folders/" + notes2Code, null);
             assertThat(List.of(removed.statusCode(), Models.get(SharedFolderModel.class).findOwnedBy(List.of(appC))
                     .size())).as("step 6b: a folder no computer has is removed").isEqualTo(List.of(200, 1));
@@ -1686,10 +1727,12 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
                 .as("step 7: ready, its app's, hidden behind the isolation rules, its one guest running")
                 .isEqualTo(List.of(SandboxModel.STATE_READY, appC, "hidden", List.of(ContainerState.RUNNING)));
             assertThat(List.of(json(made).get("folders"), InstanceVolumes.workloadMounts(madeComputer)
-                    .get(SharedFolders.hostPathOf(notes))))
-                .as("step 7: its folder written with its record, so its first start mounts it")
+                    .get(SharedFolders.hostPathOf(notes)), List.copyOf(guests.groups.values())))
+                .as("step 7: its folder written with its record, so its first start mounts it and gives the guest the"
+                    + " folder's group under the name its code gives it")
                 .isEqualTo(List.of(List.of(Map.of("folder", notesCode, "path", "/srv/notes", "writes", true)),
-                    "/srv/notes"));
+                    "/srv/notes", List.of(List.of(new GuestGroup(notes.get(SharedFolderModel.GROUP_ID),
+                        "hohenheim-" + notesCode.toLowerCase(Locale.ROOT))))));
 
             // 7a. Stopped, its guest stops; then a start its server answers with a failure after the guest ran: the
             //     row says what runs (ready, read from the guest), never a guess.
@@ -1823,8 +1866,12 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
         } finally {
             HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.INSTANCE_ID.in(
                 computers.isEmpty() ? List.of(-1) : computers));
-            HardDeletes.where(Models.get(SharedFolderModel.class), SharedFolderModel.NAME.in(List.of(PREFIX + "notes",
-                PREFIX + "notes-2", PREFIX + "films")));
+            List<String> folderNames = new ArrayList<>(List.of(PREFIX + "films"));
+            for (int app : apps) {
+                folderNames.add(SharedFolders.ownedName(app, PREFIX + "notes"));
+                folderNames.add(SharedFolders.ownedName(app, PREFIX + "notes-2"));
+            }
+            HardDeletes.where(Models.get(SharedFolderModel.class), SharedFolderModel.NAME.in(folderNames));
             FakeHostVolumes.uninstall();
             InstanceKinds.replace(new SystemContainerKind());
             WorkloadNetworkPolicy.overrideForTest(null);
@@ -1866,9 +1913,13 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
     private record OwnerWrite(String name, String code, Consumer<Row> change) {
     }
 
-    /** The Incus of the journey: each guest's state by handle, the starts asked, and a start that fails once run. */
+    /**
+     * The Incus of the journey: each guest's state by handle, the starts asked, a start that fails once run, and the
+     * folders' groups each guest was last given.
+     */
     private static final class FakeGuests implements InstanceRuntime {
         private final Map<String, ContainerState> guests = new ConcurrentHashMap<>();
+        final Map<String, List<GuestGroup>> groups = new ConcurrentHashMap<>();
         final AtomicInteger starts = new AtomicInteger();
         volatile boolean failAfterRunning;
 
@@ -1895,6 +1946,10 @@ class SandboxJourneyTest extends HohenheimHttpTestBase {
 
         @Override public InstanceStatus status(String handle) {
             return new InstanceStatus(this.guests.getOrDefault(handle, ContainerState.ABSENT), (Integer) null);
+        }
+
+        @Override public void settleGuestGroups(String handle, List<GuestGroup> given) {
+            this.groups.put(handle, List.copyOf(given));
         }
 
         /** @return every guest's state, in no order but for one guest */

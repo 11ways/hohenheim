@@ -13,13 +13,13 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * The schema changes after M023_KeptDatabases, which a deploy publishes.
+ * The schema changes after M023_KeptDatabases that the live servers of origin 7ac7f702f applied on 2026-12-07.
  *
- * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
- * first block of down(), kept separable. Its first blocks were added to M023 after origin a7f44daa8 shipped M023 to
- * the live servers (2026-12-06); M023's reconcile could not judge their change of shared_folders.group_id, so the
- * deploy rehearsal of 2026-12-07 refused, and they moved here unchanged, in the same order (2026-12-07). Every block
- * runs after M023 as the live servers hold it: each table it alters is one M023 or an earlier migration made.
+ * AIDEV-NOTE: PUBLISHED and pinned since 2026-12-08, never edited again: a later schema change is a new migration.
+ * Its body is byte for byte the one 7ac7f702f shipped (the blocks lanes added after it went to M025). Its first blocks
+ * were added to M023 after origin a7f44daa8 shipped M023 to the live servers (2026-12-06); M023's reconcile could not
+ * judge their change of shared_folders.group_id, so the deploy rehearsal of 2026-12-07 refused, and they moved here
+ * unchanged, in the same order (2026-12-07). Every block runs after M023 as the live servers hold it.
  * A server routing its local network into the VPN (lane hh-vr1, wave VR1, 2026-12-06): vpn_connections.lan_server_id,
  * lan_ranges and lan_groups (the operator's choice, null on every stored connection: no server routes), and
  * lan_host_id, lan_left, lan_peer, lan_scoped, lan_group, lan_setup_key, lan_network, lan_router, lan_resources,
@@ -57,33 +57,6 @@ import java.util.List;
  * Every Docker container removal keeps an app's data (lane hh-sf2g, wave SF2g, 2026-12-07): servers.old_volumes, the
  * old anonymous volumes a removal kept of a container no stored app's row names, and shared_group_releases.left_reason,
  * why a removed shared folder's directory is still on its server; null on every stored row; down() drops both.
- * A card its running guest could not bring up (lane hh-w1, 2026-12-07): network_members.card_waits_since, since when
- * the app's card waits for its next start, null on every stored row; down() drops it.
- * What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07): servers.kerberos_rpcbind, null on
- * every stored row; down() drops it.
- * A card set up by hand inside its guest (lane hh-w2, 2026-12-07): network_members.card_by_hand, whether a virtual
- * machine's card is its operator's to set up inside it (its agent did not answer, or it runs no Linux), false on every
- * stored row; down() drops it.
- * Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07): sandboxes, an app's short-lived confined containers,
- * and sandbox_accesses, the record an app's sandbox key belongs to (one per app), both new tables; down() drops both.
- * Both RESTRICT the delete of the app or server they name: the product destroys a sandbox's container before its row.
- * And instance_variables.system_owned, whether Hohenheim itself wrote the row (an app's sandbox key and address),
- * false on every stored row: what an app holds already stays its own; down() drops it first.
- * The extensions a database was made with (lane hh-pg19d, 2026-12-07): managed_databases.extensions, null on every
- * stored row, which keeps the list every database had then (vector); down() drops it.
- * The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07): vpn_connections.lan_peer_name, null on
- * every stored row until a round reads it beside the device's id; down() drops it.
- * Computers of an app (lane hh-cc1, 2026-12-08): sandboxes.tier, computer_id, network and disk_gb (null on every
- * stored row: a task sandbox on no network, as every one made before), computer_id RESTRICTing its system container's
- * delete, and instances.owner_app_id, the app a computer belongs to (null on every stored row, cleared when that app's
- * row goes), indexed (instances_owner_app_id_index) so an app's computers are read without a scan; down() drops the
- * index, then all five.
- * Folders an app owns (lane hh-cc3, 2026-12-08): shared_folders.owner_app_id, the app a folder was made for through
- * its sandbox key (null on every stored row: every folder made before belongs to its server alone), RESTRICTing the
- * app's delete for good as its folders go first, indexed (shared_folders_owner_app_id_index) so an app's folders are
- * read without a scan; and a folder's group number unique per server (shared_folders_server_group) in place of M023's
- * installation-wide shared_folders_group, as each machine's ledger hands its own numbers out; down() puts the old
- * index back (refused while two servers hold one number), then drops the owner's index and column, first of all.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -192,108 +165,10 @@ public final class M024_RemoteFoldersAndRoutedLans extends HohenheimMigration {
             column -> column.nullable(true)));
         builder.alterTable("shared_group_releases", table -> table.addColumn("left_reason", ColumnType.TEXT,
             column -> column.nullable(true)));
-        // A card its running guest could not bring up (lane hh-w1, 2026-12-07).
-        builder.alterTable("network_members", table -> table.addColumn("card_waits_since", ColumnType.DATETIME,
-            column -> column.nullable(true)));
-        // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).
-        builder.alterTable("servers", table -> table.addColumn("kerberos_rpcbind", ColumnType.STRING,
-            column -> column.nullable(true).maxLength(255)));
-        // A card set up by hand inside its guest (lane hh-w2, 2026-12-07).
-        builder.alterTable("network_members", table -> table.addColumn("card_by_hand", ColumnType.BOOLEAN,
-            column -> column.nullable(false).defaultValue(false)));
-        // Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07).
-        builder.createTable("sandboxes", table -> {
-            table.id();
-            table.addColumn("instance_id", ColumnType.INTEGER,
-                column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
-            table.addColumn("server_id", ColumnType.INTEGER,
-                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.RESTRICT));
-            table.addColumn("runtime", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
-            table.addColumn("image", ColumnType.STRING, column -> column.nullable(false).maxLength(512));
-            table.addColumn("memory_mb", ColumnType.INTEGER, column -> column.nullable(false));
-            table.addColumn("cpu_percent", ColumnType.INTEGER, column -> column.nullable(false));
-            table.addColumn("pids", ColumnType.INTEGER, column -> column.nullable(false));
-            table.addColumn("work_mb", ColumnType.INTEGER, column -> column.nullable(false));
-            table.addColumn("capacity_mb", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("state", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
-            table.addColumn("memory_kills", ColumnType.INTEGER, column -> column.nullable(true));
-            table.addColumn("last_used_at", ColumnType.DATETIME, column -> column.nullable(true));
-            table.timestamps();
-            table.addIndex("sandboxes_instance_id_index", List.of("instance_id"));
-        });
-        builder.createTable("sandbox_accesses", table -> {
-            table.addColumn("id", ColumnType.UUID, column -> column.primaryKey());
-            table.addColumn("instance_id", ColumnType.INTEGER,
-                column -> column.nullable(false).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
-            table.timestamps();
-            table.unique("sandbox_accesses_instance_id_unique", List.of("instance_id"));
-        });
-        builder.alterTable("instance_variables", table -> table.addColumn("system_owned", ColumnType.BOOLEAN,
-            column -> column.nullable(false).defaultValue(false)));
-        // The extensions a database was made with (lane hh-pg19d, 2026-12-07).
-        builder.alterTable("managed_databases", table -> table.addColumn("extensions", ColumnType.STRING,
-            column -> column.nullable(true).maxLength(255)));
-        // The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07).
-        builder.alterTable("vpn_connections", table -> table.addColumn("lan_peer_name", ColumnType.STRING,
-            column -> column.nullable(true).maxLength(255)));
-        // Computers of an app (lane hh-cc1, 2026-12-08).
-        builder.alterTable("sandboxes", table -> {
-            table.addColumn("tier", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
-            table.addColumn("computer_id", ColumnType.INTEGER,
-                column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
-            table.addColumn("network", ColumnType.STRING, column -> column.nullable(true).maxLength(32));
-            table.addColumn("disk_gb", ColumnType.INTEGER, column -> column.nullable(true));
-        });
-        builder.alterTable("instances", table -> {
-            table.addColumn("owner_app_id", ColumnType.INTEGER,
-                column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.SET_NULL));
-            table.addIndex("instances_owner_app_id_index", List.of("owner_app_id"));
-        });
-        // Folders an app owns (lane hh-cc3, 2026-12-08).
-        builder.alterTable("shared_folders", table -> {
-            table.addColumn("owner_app_id", ColumnType.INTEGER,
-                column -> column.nullable(true).references("instances", "id").onDelete(ForeignKeyAction.RESTRICT));
-            table.addIndex("shared_folders_owner_app_id_index", List.of("owner_app_id"));
-            // A group number is its machine's, from its helper's ledger: two machines hand the same one out, so it is
-            // unique per server, never across the installation (the first folder of a second machine was refused).
-            table.dropIndex("shared_folders_group");
-            table.unique("shared_folders_server_group", List.of("server_id", "group_id"));
-        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
-        // Folders an app owns (lane hh-cc3, 2026-12-08).
-        builder.alterTable("shared_folders", table -> {
-            table.dropIndex("shared_folders_server_group");
-            table.unique("shared_folders_group", List.of("group_id"));
-            table.dropIndex("shared_folders_owner_app_id_index");
-            table.dropColumn("owner_app_id");
-        });
-        // Computers of an app (lane hh-cc1, 2026-12-08).
-        builder.alterTable("instances", table -> {
-            table.dropIndex("instances_owner_app_id_index");
-            table.dropColumn("owner_app_id");
-        });
-        builder.alterTable("sandboxes", table -> {
-            for (String added : List.of("tier", "computer_id", "network", "disk_gb")) {
-                table.dropColumn(added);
-            }
-        });
-        // The name the VPN gives the routing server's device (lane hh-kc2, 2026-12-07).
-        builder.alterTable("vpn_connections", table -> table.dropColumn("lan_peer_name"));
-        // The extensions a database was made with (lane hh-pg19d, 2026-12-07).
-        builder.alterTable("managed_databases", table -> table.dropColumn("extensions"));
-        // Task sandboxes of an app (lane hh-sb1, wave SB1, 2026-12-07).
-        builder.alterTable("instance_variables", table -> table.dropColumn("system_owned"));
-        builder.dropTable("sandbox_accesses");
-        builder.dropTable("sandboxes");
-        // A card set up by hand inside its guest (lane hh-w2, 2026-12-07).
-        builder.alterTable("network_members", table -> table.dropColumn("card_by_hand"));
-        // What a server's Kerberos set did with rpcbind (lane hh-w3, wave W3b, 2026-12-07).
-        builder.alterTable("servers", table -> table.dropColumn("kerberos_rpcbind"));
-        // A card its running guest could not bring up (lane hh-w1, 2026-12-07).
-        builder.alterTable("network_members", table -> table.dropColumn("card_waits_since"));
         // Every Docker container removal keeps an app's data (lane hh-sf2g, wave SF2g, 2026-12-07).
         builder.alterTable("shared_group_releases", table -> table.dropColumn("left_reason"));
         builder.alterTable("servers", table -> table.dropColumn("old_volumes"));
