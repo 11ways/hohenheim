@@ -42,6 +42,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -71,6 +72,13 @@ public final class SystemContainerKind implements InstanceKindHandler {
         new ContainerHardening.Profile("incus-unprivileged", List.of());
     public static final ContainerHardening.Profile PRIVILEGED =
         new ContainerHardening.Profile(IncusInstanceRuntime.PROFILE_PRIVILEGED, List.of());
+
+    /**
+     * Unprivileged with a range of user numbers of its own ({@link #ISOLATED_IDS}): the NAME is the declaration, which
+     * IncusDefinitions maps onto {@code security.idmap.isolated=true}.
+     */
+    public static final ContainerHardening.Profile ISOLATED =
+        new ContainerHardening.Profile(IncusInstanceRuntime.PROFILE_ISOLATED, List.of());
 
     public static final StringField IMAGE = SETTINGS_SCHEMA.addField(
         StringField.builder().name(InstanceKindFields.IMAGE).label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("incus_image"))
@@ -193,6 +201,29 @@ public final class SystemContainerKind implements InstanceKindHandler {
     /** The guest's own game package ({@link GamePackages}), asked on its published ports. */
     public static final TextField GAME_PACKAGE = SETTINGS_SCHEMA.addField(GamePackages.field());
 
+    /** The most processes it may hold at once ({@link InstanceKindFields#PROCESS_LIMIT}), in place while it runs. */
+    public static final IntegerField PROCESS_LIMIT = SETTINGS_SCHEMA.addField(InstanceKindFields.processLimit());
+
+    /**
+     * Its own range of user numbers on its server, so its root is nobody in any other guest given one; off by default,
+     * refused beside {@link #PRIVILEGED_FLAG}, {@link #NESTING} and folders of its own (InstanceDeclarations).
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-07 (Incus 7.3, debian/13): each isolated guest takes 65536 numbers of
+     * root's delegated range (/etc/subuid and /etc/subgid, root:1000000:1000000000 there, room for about 15000), the
+     * first from 1065536 on; once the range is spent a create is refused "Failed creating instance record: Failed
+     * initializing instance: Not enough uid/gid available for the container" and every guest made before keeps
+     * running and restarting. A guest WITHOUT the switch maps the whole range, those of the isolated guests included,
+     * so the wall stands between isolated guests only. Beside a shared folder's {@code gid N N} line it composes: two
+     * isolated guests wrote, renamed and removed each other's files there, each reading the other's as nobody, and
+     * root of one could not change a file root of the other made. A folder of its own is refused beside it: such a
+     * folder is given to the server number of a guest's root before the guest is made, which the daemon picks only
+     * when it makes an isolated one (InstanceVolumes.materializeAll).
+     */
+    public static final BooleanField ISOLATED_IDS = SETTINGS_SCHEMA.addField(
+        BooleanField.builder("isolated_ids").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("isolated_ids"))
+            .help(HohenheimMicrocopy.HELP.of("isolated_ids")).build());
+
     // A pet box is decided by its image, where that image comes from, what it carries and
     // whether it is privileged; the four ceilings all have "unset means unbounded" and
     // fold under one header. AIDEV-NOTE: after the fields -- membership is validated eagerly.
@@ -200,7 +231,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.LIMITS,
             HohenheimFormSections.limitsNote(),
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), SWAP_LIMIT_MB.getName(),
-                CPU_LIMIT.getName(), ROOT_DISK_GB.getName(), NETWORK_LIMIT_MBIT.getName())));
+                CPU_LIMIT.getName(), ROOT_DISK_GB.getName(), NETWORK_LIMIT_MBIT.getName(), PROCESS_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
@@ -274,10 +305,14 @@ public final class SystemContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull DeviceHolder deviceHolder() { return DeviceHolder.SYSTEM_CONTAINER; }
 
-    /** Its main NIC and its nesting switch reach a running container only by a restart (measured, see NESTING). */
+    /**
+     * Its main NIC, its nesting switch and its own range of user numbers reach a running container only by a restart
+     * (measured, see NESTING; the daemon maps a changed range at the next start).
+     */
     @Override
     public @NonNull Object restartBound(@NonNull Map<String, Object> settings) {
-        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, NESTING));
+        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, NESTING),
+            RawValues.isOn(settings, ISOLATED_IDS));
     }
 
     @Override
@@ -300,7 +335,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
         // No command override (a system container boots its init); its ports are NAT proxies as a VM's are, its
         // folders ride the spec's binds, its rootfs is its own disk.
         return IncusSpecs.spec(instanceId, settings, defaultFootprintMb(settings),
-                privileged ? PRIVILEGED : UNPRIVILEGED)
+                privileged ? PRIVILEGED : RawValues.isOn(settings, ISOLATED_IDS) ? ISOLATED : UNPRIVILEGED)
             .env(EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
             .binds(InstanceVolumes.workloadMounts(instanceId))
             .nesting(RawValues.isOn(settings, NESTING))
@@ -357,6 +392,7 @@ public final class SystemContainerKind implements InstanceKindHandler {
     @Override
     public @NonNull Map<String, String> prepareForDeploy(int instanceId, @NonNull String serverName,
                                                          @NonNull Map<String, Object> settings) {
+        requireIsolatedWithoutOwnFolders(instanceId, settings);
         if (InstanceVolumes.declaresAny(instanceId)) {
             InstanceVolumes.materializeAll(instanceId, serverName, volumeOwnerUid(instanceId, serverName));
         }
@@ -364,6 +400,20 @@ public final class SystemContainerKind implements InstanceKindHandler {
             SharedFolders.prepareGuestWriters(instanceId);
         }
         return Map.of();
+    }
+
+    /**
+     * THE rule that a guest with its own user numbers has no folder of its own, at its save and at its deploy: such a
+     * folder is given to the server number of its root before the guest is made, which the daemon picks only when it
+     * makes an isolated one (InstanceVolumes.materializeAll).
+     *
+     * @param instanceId the record, null before it exists (no folder of its own yet)
+     */
+    static void requireIsolatedWithoutOwnFolders(@Nullable Integer instanceId, @NonNull Map<String, Object> settings) {
+        if (instanceId != null && RawValues.isOn(settings, ISOLATED_IDS) && InstanceVolumes.declaresAny(instanceId)) {
+            throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + ISOLATED_IDS.getName(), true,
+                HohenheimMicrocopy.VIOLATIONS.of("isolated_ids_own_folders"));
+        }
     }
 
     /**

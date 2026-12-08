@@ -100,6 +100,8 @@ public final class InstanceDeclarations {
         collect(refused, () -> requireProgramsOnItsServer(row, stored));
         collect(refused, () -> requireSwapBesideMemory(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         collect(refused, () -> requirePortsApart(row, stored));
+        collect(refused, () -> requireConfinement(row.get(InstanceModel.ID),
+            RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
         if (stored != null) {
             // The form offers exactly InstanceKinds.kindChangesOf; this is the write's half of the same answer.
             collect(refused, () -> InstanceKinds.requireKindChange(stored,
@@ -158,6 +160,41 @@ public final class InstanceDeclarations {
         if (RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)) == null) {
             throw Violations.ofField(field, swap, HohenheimMicrocopy.VIOLATIONS.of("swap_without_memory_limit"));
         }
+    }
+
+    /**
+     * A process limit is a whole number of at least {@link InstanceKindFields#PROCESS_LIMIT_FLOOR}, and a guest's own
+     * range of user numbers is refused beside privileged (which uses the server's numbers as they are), beside nesting
+     * and beside folders of its own: each in words before anything is stored. An empty value is no declaration.
+     *
+     * AIDEV-NOTE: a settings write that skips the form is not coerced by the field (InstanceKindFields.typedNumbers),
+     * so text or a number past an int would read as absent and pass silently: refused here instead.
+     *
+     * @param instanceId the record's id, null on a create (which declares no folder of its own yet)
+     */
+    static void requireConfinement(@Nullable Integer instanceId, @NonNull Map<String, Object> settings) {
+        Object rawProcesses = settings.get(InstanceKindFields.PROCESS_LIMIT);
+        Integer processes = RawValues.parsedInt(rawProcesses);
+        String processField = InstanceModel.SETTINGS.getName() + "." + InstanceKindFields.PROCESS_LIMIT;
+        if (processes == null && !RawValues.trimmed(rawProcesses).isEmpty()) {
+            throw Violations.ofField(processField, String.valueOf(rawProcesses),
+                HohenheimMicrocopy.VIOLATIONS.of("process_limit_not_a_number"));
+        }
+        if (processes != null && processes < InstanceKindFields.PROCESS_LIMIT_FLOOR) {
+            throw Violations.ofField(processField, processes, HohenheimMicrocopy.VIOLATIONS.of("process_limit_too_low")
+                .withArg("least", InstanceKindFields.PROCESS_LIMIT_FLOOR));
+        }
+        if (!RawValues.isOn(settings, SystemContainerKind.ISOLATED_IDS)) {
+            return;
+        }
+        String field = InstanceModel.SETTINGS.getName() + "." + SystemContainerKind.ISOLATED_IDS.getName();
+        if (RawValues.isOn(settings, SystemContainerKind.PRIVILEGED_FLAG)) {
+            throw Violations.ofField(field, true, HohenheimMicrocopy.VIOLATIONS.of("isolated_ids_privileged"));
+        }
+        if (RawValues.isOn(settings, SystemContainerKind.NESTING)) {
+            throw Violations.ofField(field, true, HohenheimMicrocopy.VIOLATIONS.of("isolated_ids_nesting"));
+        }
+        SystemContainerKind.requireIsolatedWithoutOwnFolders(instanceId, settings);
     }
 
     /**

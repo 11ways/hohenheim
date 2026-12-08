@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.server.docker;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
+import be.elevenways.hohenheim.server.runtime.ExecFrames;
+import be.elevenways.hohenheim.server.runtime.FramedExec;
 import be.elevenways.hohenheim.server.util.Http11;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.util.PermissionBits;
@@ -1218,17 +1220,6 @@ public class DockerClient {
 
         int exitCode = this.execExitCode(execId);
         return new ExecStreamResult(exitCode, demux.stderrText(), demux.stdoutBytes());
-    }
-
-    /** What one framed exec ended with: its exit code, or that its deadline ended it first (exit code -1). */
-    public record FramedExec(int exitCode, boolean timedOut) {}
-
-    /** Takes one exec's output frame by frame, as it arrives. */
-    @FunctionalInterface
-    public interface ExecFrames {
-
-        /** @param stderr whether the bytes are the command's standard error */
-        void accept(boolean stderr, byte @NonNull [] data) throws IOException;
     }
 
     /**

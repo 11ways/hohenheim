@@ -1,6 +1,5 @@
-package be.elevenways.hohenheim.server.sandbox;
+package be.elevenways.hohenheim.server.runtime;
 
-import be.elevenways.hohenheim.server.docker.DockerClient;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -12,8 +11,8 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
 /**
- * One sandbox command's output as the app is given it: text up to the installation's output limit, standard output
- * and error apart, every byte past the limit counted and dropped.
+ * One command's output as an app is given it, whichever engine ran it (a Docker task sandbox, an Incus guest): text
+ * up to an output limit, standard output and error apart, every byte past the limit counted and dropped.
  *
  * AIDEV-NOTE: the limit is on both streams together and it is the whole of what the heap holds: kept text, or for a
  * streamed answer nothing at all beyond the piece being sent. Text is decoded as UTF-8 across frame borders (a
@@ -22,7 +21,7 @@ import java.nio.charset.StandardCharsets;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public final class CommandOutput implements DockerClient.ExecFrames {
+public final class CommandOutput implements ExecFrames {
 
     /** Takes each piece of text as it is decoded, for an answer streamed while the command runs. */
     @FunctionalInterface

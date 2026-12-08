@@ -80,13 +80,16 @@ public final class IncusInstanceRuntime
         implements InstanceRuntime, ConsoleStreamSupport, NativeSnapshotSupport,
         InstallSupport, AppUpdateSupport, DeviceAttachSupport, RootDiskSizeSupport,
         RootDiskUsageSupport, ExecSupport, ImagePublishSupport, GuestAddressSupport, StatsStreamSupport,
-        PtySupport, InstanceFileSupport, FileStagingSupport {
+        PtySupport, InstanceFileSupport, FileStagingSupport, GuestCommandSupport {
 
     /** The public image server system-container aliases resolve against. */
     public static final String IMAGE_SERVER = "https://images.linuxcontainers.org";
 
     /** Hardening profile name that maps onto {@code security.privileged=true}. */
     public static final String PROFILE_PRIVILEGED = "incus-privileged";
+
+    /** Hardening profile name of an unprivileged container with a user-number range of its own. */
+    public static final String PROFILE_ISOLATED = "incus-isolated";
 
     private final @NonNull IncusClient incus;
     private final @NonNull IncusNetworkPolicy policy;
@@ -99,6 +102,7 @@ public final class IncusInstanceRuntime
     private final @NonNull IncusArchiveLane archive;
     private final @NonNull IncusFileLane files;
     private final @NonNull IncusGuestCards guestCards;
+    private final @NonNull IncusCommandLane commands;
 
     public IncusInstanceRuntime(@NonNull IncusClient incus) {
         this(incus, Egress.OPEN);
@@ -141,6 +145,7 @@ public final class IncusInstanceRuntime
         this.lanParent = lanParent;
         this.devices = new IncusDeviceLane(this, incus, this.policy, egress, type);
         this.guest = new IncusGuestLane(this, incus, type);
+        this.commands = new IncusCommandLane(incus, this.guest, type);
         this.archive = new IncusArchiveLane(this, incus, this.policy, egress, type);
         this.files = new IncusFileLane(incus);
         this.guestCards = new IncusGuestCards(incus);
@@ -235,6 +240,14 @@ public final class IncusInstanceRuntime
         if (spec.nesting() && this.type != IncusWorkloadType.CONTAINER) {
             throw new IOException("REFUSED to create '" + spec.handle() + "': nesting is a system container's"
                 + " setting, and a " + this.type.apiType() + " has no such switch.");
+        }
+        // A process limit and a range of user numbers of its own are a system container's keys; the daemon has
+        // neither for a VM, whose processes and users live under its own kernel.
+        if ((spec.limits().processes() != null || PROFILE_ISOLATED.equals(spec.hardening().name()))
+                && this.type != IncusWorkloadType.CONTAINER) {
+            throw new IOException("REFUSED to create '" + spec.handle() + "': a process limit and a range of user"
+                + " numbers of its own are a system container's settings, and a " + this.type.apiType()
+                + " has neither.");
         }
         // A TPM is a VM's device; a system container shares the host kernel's.
         if (spec.tpm() && this.type != IncusWorkloadType.VIRTUAL_MACHINE) {
@@ -1458,6 +1471,13 @@ public final class IncusInstanceRuntime
                                                     ExecSupport.@NonNull ExecOptions options,
                                                     long timeoutMs) throws IOException {
         return this.guest.runExec(spec, command, options, timeoutMs);
+    }
+
+    /** The app's command lane, a system container's alone; see {@link IncusCommandLane}. */
+    @Override
+    public @NonNull FramedExec runCommand(@NonNull InstanceSpec spec, GuestCommandSupport.@NonNull GuestCommand command,
+                                          @NonNull ExecFrames frames) throws IOException {
+        return this.commands.run(spec, command, frames);
     }
 
     /** Runs INSIDE the instance's own rootfs; see {@link IncusGuestLane#runInstall}. */

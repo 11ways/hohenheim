@@ -88,7 +88,7 @@ final class IncusGuestLane {
      * @throws GuestUnreachable when the workload is stopped or declares no agent: nothing runs inside it then
      * @throws IOException      when the daemon itself does not answer, which says nothing of the guest
      */
-    private void requireReachable(@NonNull InstanceSpec spec, @NonNull String what) throws IOException {
+    void requireReachable(@NonNull InstanceSpec spec, @NonNull String what) throws IOException {
         InstanceStatus status = this.runtime.status(spec.handle());
         if (status.state() == ContainerState.UNREACHABLE) {
             throw new IOException("The Incus daemon holding '" + spec.handle() + "' did not answer; " + what

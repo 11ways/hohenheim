@@ -83,7 +83,8 @@ class DockerCpuCapTest {
         DockerClient docker = new DockerClient(daemon, 5_000);
 
         // 1. Reserved below the maximum: both figures are created, the strict hardening refusing neither.
-        docker.createContainer("reserving", spec(new ResourceLimits(64, null, 32, null)), ContainerHardening.STRICT);
+        docker.createContainer("reserving", spec(new ResourceLimits(64, null, 32, null, null)),
+            ContainerHardening.STRICT);
         assertThat(daemon.creates.get(0)).as("step 1: the cap and the soft limit below it")
             .contains("\"Memory\":67108864").contains("\"MemoryReservation\":33554432");
 

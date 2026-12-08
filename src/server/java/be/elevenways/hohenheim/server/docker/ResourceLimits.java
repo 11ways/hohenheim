@@ -11,8 +11,8 @@ import java.util.Objects;
 
 /**
  * Optional, OPERATOR-CONFIGURED cgroup caps: memory in MiB and CPUs as a decimal
- * (1.5 = one and a half cores), and the memory reserved below the memory cap. Null or non-positive members mean
- * "unlimited"; a reservation that is absent, or not below the cap, is the cap.
+ * (1.5 = one and a half cores), the memory reserved below the memory cap, and the most processes it may hold. Null or
+ * non-positive members mean "unlimited"; a reservation that is absent, or not below the cap, is the cap.
  *
  * AIDEV-NOTE: this type is cgroup knobs (a memory cap, its soft reservation, CPUs) and NOTHING
  * about isolation -- the name once read as though a container carrying a ResourceLimits was
@@ -37,11 +37,15 @@ import java.util.Objects;
  * {@code RootDiskSizeSupport} is a DECLARED capability the Incus runtime implements and
  * the Docker runtime does not, so a spec carrying {@code rootDiskGb} is refused by name.
  * Do not add a memoryMb-style {@code diskGb} member here to make the sentence true.
+ *
+ * AIDEV-NOTE: {@code processes} is the system container's own process limit ({@code limits.processes}, declared by
+ * {@code SystemContainerKind} alone, so no Docker kind carries it and {@link #applyTo} stamps nothing for it): a Docker
+ * container's process cap is the hardening's, which an operator does not set.
  */
 public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, @Nullable Integer reservedMb,
-                             @Nullable Integer swapMb) {
+                             @Nullable Integer swapMb, @Nullable Integer processes) {
 
-    private static final ResourceLimits NONE = new ResourceLimits(null, null, null, null);
+    private static final ResourceLimits NONE = new ResourceLimits(null, null, null, null, null);
 
     public static ResourceLimits none() {
         return NONE;
@@ -49,16 +53,17 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
 
     /** The caps alone, reserving the whole memory cap and leaving swap to the runtime. */
     public static ResourceLimits of(@Nullable Integer memoryMb, @Nullable Double cpus) {
-        return new ResourceLimits(memoryMb, cpus, null, null);
+        return new ResourceLimits(memoryMb, cpus, null, null, null);
     }
 
-    /** Read the memory cap, CPU, memory reservation and swap settings ({@link InstanceKindFields}). */
+    /** Read the memory cap, CPU, memory reservation, swap and process settings ({@link InstanceKindFields}). */
     public static ResourceLimits fromSettings(Map<String, Object> settings) {
         return new ResourceLimits(
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)),
             RawValues.parsedDouble(settings.get(InstanceKindFields.CPU_LIMIT)),
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)),
-            swapOf(settings));
+            swapOf(settings),
+            RawValues.positiveInt(settings.get(InstanceKindFields.PROCESS_LIMIT)));
     }
 
     /** @return the declared swap in MB, 0 for none, null for none declared (the runtime's own default) */
@@ -88,7 +93,8 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
                 defaultMemoryMb),
             RawValues.parsedDouble(settings.get(InstanceKindFields.CPU_LIMIT)),
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)),
-            swapOf(settings));
+            swapOf(settings),
+            RawValues.positiveInt(settings.get(InstanceKindFields.PROCESS_LIMIT)));
     }
 
     /**

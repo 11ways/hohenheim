@@ -8,6 +8,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.runtime.CommandOutput;
+import be.elevenways.hohenheim.server.runtime.ExecWriteBound;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.protoblast.common.Blast;
@@ -34,7 +36,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -54,8 +55,8 @@ import java.util.function.Function;
  * AIDEV-NOTE: nothing a request holds is taken before its bounds: an app has {@link #IN_FLIGHT_PER_APP} requests at
  * once, each holding a slot lease from before its body is read until its answer (a streamed command's to its end); a
  * file's body is read only under the sandbox's use lease, into memory the framework's body budget reserves, never a
- * spool; a streamed command's reader that does not take a write within {@link #streamWriteBound} is cut, and the
- * command's processes end with it.
+ * spool; a streamed command's reader that does not take a write within the command lanes' write bound
+ * ({@link ExecWriteBound}) is cut, and the command's processes end with it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -67,14 +68,6 @@ public final class SandboxApi {
 
     /** How many requests one app's key may have running at once. */
     public static final int IN_FLIGHT_PER_APP = 4;
-
-    /**
-     * How long one write of a streamed command may wait on its reader before the reader is cut.
-     *
-     * AIDEV-NOTE: package-private and not final: the one seam a live test lowers it through (SandboxStreamBound in the
-     * test sources), so the cut is proven in seconds; no production code writes it, and it is no setting on purpose.
-     */
-    static volatile Duration streamWriteBound = Duration.ofSeconds(20);
 
     private static final LeaseKeys FLIGHT_LEASES = LeaseKeys.declare(HohenheimIds.id("sandbox_flight"),
         "hohenheim_sandbox_flight_");
@@ -168,7 +161,7 @@ public final class SandboxApi {
      *
      * AIDEV-NOTE: the events are written on the request's own thread (EventStreamResult.Source returns when the
      * stream is over), so the conduit still answers the caller's locale for a refusal's words. A reader that goes
-     * away, or does not take a write within {@link #streamWriteBound}, fails the next piece, which ends the
+     * away, or does not take a write within {@link ExecWriteBound}, fails the next piece, which ends the
      * command's processes (Sandboxes.Run.run).
      *
      * AIDEV-NOTE: the stream takes one of the app's request slots of its own while it runs: the handler's slot is let
@@ -202,7 +195,7 @@ public final class SandboxApi {
                             "code", refused.reason().code(), "message", refused.shown().asString(conduit)))));
                     }
                 }
-            })).writeBound(streamWriteBound);
+            })).writeBound(ExecWriteBound.get());
     }
 
     /**

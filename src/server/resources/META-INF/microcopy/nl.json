@@ -25477,5 +25477,19 @@
   "lets_encrypt_off": [
     {"text": "Let's Encrypt staat uit op {$server}", "scope": "attention_title"},
     {"text": "Een nieuw adres krijgt niet vanzelf een certificaat. Geef een e-mailadres op ({$email}) en zet {$setting} aan in de HTTPS-instellingen, of met de tool {$tool} van de assistent.", "scope": "attention_detail"}
-  ]
+  ],
+  "process_limit": [
+    {"scope": "hohenheim_field", "text": "Procesgrens"},
+    {"scope": "help", "text": "Het hoogste aantal processen dat deze container tegelijk mag hebben, zodat een op hol geslagen programma of een fork bomb erin blijft en zijn server blijft antwoorden. Minstens {$least :number}; een Debian-systeem dat niets doet heeft er ongeveer 15. Leeg stelt geen grens buiten die van zijn server. Een draaiende container neemt een wijziging meteen over."}
+  ],
+  "isolated_ids": [
+    {"scope": "hohenheim_field", "text": "Eigen gebruikersnummers"},
+    {"scope": "help", "text": "Geeft deze container een reeks gebruikersnummers op zijn server die geen andere container deelt, zodat zijn root niemand is in elke andere container die er een heeft, ook in een gedeelde map die ze allebei gebruiken. Niet samen met bevoorrecht of nesting, en niet met eigen mappen: een gedeelde map werkt wel. De wijziging werkt pas wanneer de container herstart: een draaiende container herstart wanneer u opslaat, en bij die start worden haar eigen bestanden hernummerd. Bestanden die ze al in een gedeelde map schreef, houden hun oude nummers."}
+  ],
+  "process_limit_too_low": {"text": "Een procesgrens onder {$least :number} laat het eigen systeem van de container geen ruimte om te starten. Stel minstens {$least :number} in, of laat het leeg", "scope": "violations"},
+  "isolated_ids_privileged": {"text": "Een bevoorrechte container gebruikt de gebruikersnummers van zijn server zoals ze zijn, dus kan ze geen eigen reeks hebben. Zet bevoorrecht of eigen gebruikersnummers uit", "scope": "violations"},
+  "isolated_ids_own_folders": {"text": "Een container met eigen gebruikersnummers kan nog geen eigen mappen hebben: zijn server kiest die nummers pas wanneer hij de container maakt, nadat haar mappen aan haar root zijn gegeven. Gebruik een gedeelde map, of zet eigen gebruikersnummers uit", "scope": "violations"},
+  "isolated_ids_nesting": {"text": "Een container die zelf containers draait, heeft meer gebruikersnummers nodig dan een eigen reeks geeft. Zet nesting of eigen gebruikersnummers uit", "scope": "violations"},
+  "process_limit_not_a_number": {"text": "Een procesgrens is een geheel aantal processen, of leeg voor geen grens", "scope": "violations"},
+  "guest_command_cannot_hold": {"text": "Deze gast kan de grenzen van een opdracht niet bewaken: hij geeft geen controlegroep om de processen van een opdracht te begrenzen en allemaal te beeindigen, dus de opdracht is niet uitgevoerd", "scope": "violations"}
 }

@@ -85,6 +85,7 @@ public final class IncusDefinitions {
         if (spec.nesting()) {
             config.put(NESTING_KEY, "true");
         }
+        applyIsolatedIds(spec, config);
         applyRunUser(spec, config);
         stampNetworkMode(spec, config);
         // In the create's own definition and every converge, never a write after it: a refused write cannot leave a
@@ -158,6 +159,33 @@ public final class IncusDefinitions {
     /** The config key of the daemon's nesting switch. */
     static final String NESTING_KEY = "security.nesting";
 
+    /** The config key of the daemon's isolated id map: a range of user numbers of the guest's own. */
+    static final String ISOLATED_IDS_KEY = "security.idmap.isolated";
+
+    /**
+     * The record that {@link #ISOLATED_IDS_KEY} is this driver's, written beside it while the guest declares its own
+     * user numbers (the {@code incus-isolated} profile): the only case a converge takes the key away again.
+     */
+    static final String ISOLATED_IDS_OWNED_KEY = USER_PREFIX + "hohenheim.isolated_ids";
+
+    /**
+     * Writes the daemon's isolated id map for a guest declaring its own user numbers, and takes it away only where
+     * this driver wrote it.
+     *
+     * AIDEV-NOTE: the key is NOT a managed key. Removing it renumbers the guest's whole disk at its next start, so a
+     * key somebody set on the instance by hand stays through every converge; only a guest whose profile wrote it
+     * (recorded by {@link #ISOLATED_IDS_OWNED_KEY}, kept out of the user-key strip as the shared groups are) loses it
+     * when the setting is turned off.
+     */
+    private static void applyIsolatedIds(@NonNull InstanceSpec spec, @NonNull Map<String, Object> config) {
+        if (IncusInstanceRuntime.PROFILE_ISOLATED.equals(spec.hardening().name())) {
+            config.put(ISOLATED_IDS_KEY, "true");
+            config.put(ISOLATED_IDS_OWNED_KEY, "true");
+        } else if (config.remove(ISOLATED_IDS_OWNED_KEY) != null) {
+            config.remove(ISOLATED_IDS_KEY);
+        }
+    }
+
     /** The NIC device key holding its hardware address. */
     static final String HWADDR_KEY = "hwaddr";
 
@@ -219,13 +247,22 @@ public final class IncusDefinitions {
     static final String SWAP_LIMIT_KEY = "limits.memory.swap";
 
     /**
+     * The most processes a system container may hold.
+     *
+     * AIDEV-NOTE: measured on daystrom 2026-12-07 (Incus 7.3): written on a running container it is the pids.max of
+     * its control group at once, and a fork bomb inside stays there (the host's process count and every other guest
+     * untouched; the command lane's own group holds a bomb below it, see IncusCommandLane).
+     */
+    static final String PROCESS_LIMIT_KEY = "limits.processes";
+
+    /**
      * The config keys {@link #applyLimits} writes, the memory, swap and cpu ceilings and nothing else.
      *
      * AIDEV-NOTE: not {@link #isManagedKey}'s {@code limits.} prefix: that one says the whole namespace is the
      * driver's (a converge drops a key the product does not declare), this one which keys an in-place update replaces.
      */
     static final List<String> CEILING_KEYS = List.of(MEMORY_LIMIT_KEY, CPU_LIMIT_KEY, CPU_ALLOWANCE_KEY,
-        SWAP_LIMIT_KEY);
+        SWAP_LIMIT_KEY, PROCESS_LIMIT_KEY);
 
     /** Replace exactly the ceiling keys of {@code config} with {@code limits}; every other key stays as it is. */
     static void applyCeilings(@NonNull ResourceLimits limits, @NonNull Map<String, Object> config) {
@@ -274,8 +311,10 @@ public final class IncusDefinitions {
      */
     static boolean isManagedKey(@NonNull String key) {
         // The record of the id map's lines is read by the converge that rewrites them (applySharedGroups), which
-        // writes or drops it itself: cleared first, it would forget which lines are this driver's.
-        return (key.startsWith(USER_PREFIX) && !key.equals(SHARED_GROUPS_KEY)) || key.startsWith("environment.")
+        // writes or drops it itself: cleared first, it would forget which lines are this driver's. The record of the
+        // isolated id map is the same (applyIsolatedIds), and that map's own key is never managed.
+        return (key.startsWith(USER_PREFIX) && !key.equals(SHARED_GROUPS_KEY) && !key.equals(ISOLATED_IDS_OWNED_KEY))
+            || key.startsWith("environment.")
             || key.startsWith("limits.") || key.startsWith("cloud-init.")
             || key.equals("security.privileged") || key.equals("security.secureboot")
             || key.equals(NESTING_KEY) || key.equals("security.csm");
@@ -315,6 +354,9 @@ public final class IncusDefinitions {
                 // and no ceiling at all, while "150ms/100ms" writes cpu.max "150000 100000".
                 config.put(CPU_ALLOWANCE_KEY, Math.round(cpus * 100) + "ms/100ms");
             }
+        }
+        if (limits.processes() != null && limits.processes() > 0) {
+            config.put(PROCESS_LIMIT_KEY, String.valueOf(limits.processes()));
         }
     }
 

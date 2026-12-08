@@ -15,10 +15,12 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.MoveWork;
+import be.elevenways.hohenheim.server.runtime.ExecFrames;
+import be.elevenways.hohenheim.server.runtime.FramedExec;
+import be.elevenways.hohenheim.server.runtime.KillTries;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
-import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.common.coerce.PrimitiveCoercion;
@@ -106,10 +108,6 @@ public final class Sandboxes {
 
     /** The status an exec answers when the daemon could not start it in the sandbox (no free process slot). */
     private static final int EXEC_NOT_STARTED = 128;
-
-    /** How often a kill the daemon could not start is tried, and the wait between tries. */
-    private static final int KILL_TRIES = 3;
-    private static final Duration KILL_RETRY_WAIT = Duration.ofMillis(250);
 
     /** Prints the sandbox's own memory events, with the shell's builtins alone. */
     public static final List<String> MEMORY_EVENTS = List.of(SHELL, "-c",
@@ -387,11 +385,11 @@ public final class Sandboxes {
          *                       its server could not run it or {@code frames} failed (its reader went away, or did
          *                       not read within its write bound), the command's processes ended first
          */
-        public @NonNull ExecOutcome run(DockerClient.@NonNull ExecFrames frames) {
+        public @NonNull ExecOutcome run(@NonNull ExecFrames frames) {
             int sandboxId = this.sandbox.get(SandboxModel.ID);
             DockerClient docker = dockerOf(this.sandbox);
             String handle = handleOf(sandboxId);
-            DockerClient.FramedExec ran;
+            FramedExec ran;
             try {
                 ran = docker.execFramed(handle, this.command, null, null, this.deadlineMs, frames);
             } catch (DockerClient.ApiException refusedByDaemon) {
@@ -498,17 +496,16 @@ public final class Sandboxes {
      * AIDEV-NOTE: the kill is an exec, so it needs a free process slot: a sandbox whose processes fill its limit
      * (a fork bomb's leftovers) answers the exec with exit 128 and HTTP 200 ("unable to start container process",
      * measured on Daystrom and on darkshire 2026-12-07), never an error. The bomb's processes come and go as their
-     * forks fail, so a slot frees within moments: the kill is tried {@link #KILL_TRIES} times (measured on darkshire:
-     * ten fork bombs at 64 pids, the kill started at the latest on its third try). Any other nonzero exit, or no start
-     * at all, counts as failed.
+     * forks fail, so a slot frees within moments: the kill is tried as {@link KillTries} says, the one rule of every
+     * command lane. Any other nonzero exit, or no start at all, counts as failed.
      *
      * @return whether the sandbox still stands
      */
     private static boolean endEveryProcess(@NonNull DockerClient docker, @NonNull Row sandbox) {
         String failure;
         try {
-            DockerClient.ExecResult killed = Retry.of(Backoff.fixed(KILL_RETRY_WAIT), KILL_TRIES)
-                .judgedBy(failed -> failed instanceof KillNotStarted ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
+            DockerClient.ExecResult killed = KillTries.retry(
+                    failed -> failed instanceof KillNotStarted ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
                 .<DockerClient.ExecResult, IOException>run(() -> {
                     DockerClient.ExecResult result = docker.exec(handleOf(sandbox.get(SandboxModel.ID)), KILL_ALL,
                         List.of(), null, null, HOUSEKEEPING_MS);
@@ -644,7 +641,7 @@ public final class Sandboxes {
         long limit = SandboxLimits.fromSettings().fileBytes();
         DockerClient docker = dockerOf(sandbox);
         long[] size = {0};
-        DockerClient.FramedExec ran;
+        FramedExec ran;
         try (Lease ignored = use(sandbox); OutputStream out = Files.newOutputStream(into)) {
             long[] errors = {0};
             ran = docker.execFramed(handleOf(sandbox.get(SandboxModel.ID)),

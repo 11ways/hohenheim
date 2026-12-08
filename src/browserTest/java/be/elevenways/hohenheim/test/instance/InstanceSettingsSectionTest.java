@@ -207,17 +207,19 @@ class InstanceSettingsSectionTest {
             .containsExactly("console_kind", "play_page", "game_package", "stop_command", "stop_grace_seconds",
                 "capabilities");
 
-        // 2. A system container adds the privilege declaration, whether containers run inside it and the storage pool
-        //    its disk is made on to that visible run -- a security or placement decision is never folded away. How it
-        //    is attached to the network and who on that network may reach it fold, as the VM's.
+        // 2. A system container adds the privilege declaration, whether containers run inside it, the storage pool
+        //    its disk is made on and whether it has user numbers of its own to that visible run -- a security or
+        //    placement decision is never folded away. How it is attached to the network and who on that network may
+        //    reach it fold, as the VM's.
         assertThat(visibleRun(SystemContainerKind.SETTINGS_SCHEMA))
-            .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting", "storage_pool");
+            .containsExactly("image", "image_origin", "environment_variables", "privileged", "nesting", "storage_pool",
+                "isolated_ids");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address", "only_listed", "listed_ports");
         assertThat(sectionMembers(SystemContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))
-            .as("its swap sits beside its memory, as a Proxmox container's does")
+            .as("its swap sits beside its memory, as a Proxmox container's does, and its process limit after them")
             .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit", "root_disk_gb",
-                "network_limit_mbit");
+                "network_limit_mbit", "process_limit");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))
             .as("and a container's, Docker's --memory-swap")
             .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit");

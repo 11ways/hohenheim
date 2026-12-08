@@ -20,19 +20,26 @@ import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.WorkspaceKind;
 import be.elevenways.hohenheim.server.instance.WorkspaceUids;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
+import be.elevenways.hohenheim.server.runtime.CommandOutput;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.ExecFrames;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
+import be.elevenways.hohenheim.server.runtime.FramedExec;
+import be.elevenways.hohenheim.server.runtime.GuestCannotHold;
+import be.elevenways.hohenheim.server.runtime.GuestCommandSupport;
 import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.sandbox.SandboxStreamBound;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -50,12 +57,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -317,6 +327,213 @@ class IncusGuestAccessLiveTest {
         }
     }
 
+    /**
+     * An app's command in a system container through the command lane, against the real daemon, in two guests with
+     * user numbers of their own sharing one folder (the first with a process limit, the second without), and one
+     * openrc guest that cannot hold a command's limits.
+     *
+     * AIDEV-NOTE: every object this journey makes on the host carries the prefix cc1- (the shared test server's rule
+     * for this lane's objects): the guests, the folder under /var/tmp, and the one /etc/subgid line it adds only when
+     * it was absent and removes by its exact text.
+     */
+    @Test
+    void anAppsCommandIsBoundedAndEndsEverythingItStarted() {
+        Db.run(datasource, () -> {
+            IncusClient incus = new HostService().incusClientFor(HOST);
+            IncusInstanceRuntime runtime = new IncusInstanceRuntime(incus, Egress.OPEN, IncusWorkloadType.CONTAINER);
+            String suffix = UUID.randomUUID().toString().substring(0, 8);
+            String one = "cc1-lane-" + suffix;
+            String two = "cc1-peer-" + suffix;
+            String openrc = "cc1-oprc-" + suffix;
+            String folder = "/var/tmp/cc1-shared-" + suffix;
+            boolean subgidAdded = false;
+            try {
+                subgidAdded = remote.shell().run("grep -qx 'root:" + SHARED_GID + ":1' /etc/subgid && echo kept"
+                    + " || { usermod --add-subgids " + SHARED_GID + "-" + SHARED_GID + " root && echo added; }")
+                    .text().strip().equals("added");
+                assertThat(remote.shell().run("mkdir " + folder + " && chgrp " + SHARED_GID + " " + folder
+                    + " && chmod 2775 " + folder).ok()).as("the shared folder is made").isTrue();
+                for (String handle : List.of(one, two)) {
+                    Map<String, Object> config = new LinkedHashMap<>(Map.of("security.idmap.isolated", "true",
+                        "raw.idmap", "gid " + SHARED_GID + " " + SHARED_GID, "limits.memory", "256MiB"));
+                    if (handle.equals(one)) {
+                        config.put("limits.processes", "200");
+                    }
+                    incus.createInstance(Map.of("name", handle, "type", "container",
+                        "source", Map.of("type", "image", "alias", COMMAND_IMAGE, "protocol", "simplestreams",
+                            "server", IncusInstanceRuntime.IMAGE_SERVER),
+                        "config", config,
+                        "devices", Map.of("shared", Map.of("type", "disk", "source", folder, "path", "/shared"))));
+                    incus.changeState(handle, "start", -1, false);
+                    Poll.until("the guest " + handle + " answers", WAIT, INTERVAL, () -> answers(handle));
+                }
+                InstanceSpec lane = commandSpec(one);
+                InstanceSpec peer = commandSpec(two);
+
+                // 1. Its two outputs come apart, and past the limit the rest is counted and dropped.
+                Ran apart = run(runtime, lane, List.of("/bin/sh", "-c", "printf out-one; printf err-two >&2"),
+                    null, null, 30_000, 1024);
+                assertThat(List.of(apart.exit(), apart.output().stdout(), apart.output().stderr()))
+                    .as("step 1: exit 0, standard output and error apart").containsExactly(0, "out-one", "err-two");
+                Ran bounded = run(runtime, lane, List.of("/bin/sh", "-c",
+                    "head -c 5000 /dev/zero | tr '\\0' a; printf e >&2"), null, null, 30_000, 100);
+                assertThat(List.of(bounded.output().stdout().length() + bounded.output().stderr().length(),
+                        bounded.output().stdoutBytes(), bounded.output().stderrBytes(), bounded.output().truncated()))
+                    .as("step 1: 100 bytes given of both together, every byte counted, the rest dropped")
+                    .containsExactly(100, 5000L, 1L, true);
+
+                // 2. What a command leaves behind ends with it: a setsid child holding its output ends when the
+                //    command does (not at the deadline), and a deadline ends the command and its setsid child.
+                Ran left = run(runtime, lane, List.of("/bin/sh", "-c", "setsid sleep 4711 & echo started"),
+                    null, null, 60_000, 1024);
+                assertThat(List.of(left.exit(), left.timedOut(), left.output().stdout().strip()))
+                    .as("step 2: the command ended on its own").containsExactly(0, false, "started");
+                assertThat(left.tookMs()).as("step 2: at its end, not at its deadline").isLessThan(30_000);
+                assertThat(everyProcess(one)).as("step 2: its background child is gone")
+                    .doesNotContain("sleep 4711");
+                Ran late = run(runtime, lane, List.of("/bin/sh", "-c", "setsid sleep 4712 & exec sleep 600"),
+                    null, null, 3_000, 1024);
+                assertThat(List.of(late.exit(), late.timedOut())).as("step 2: the deadline ended it")
+                    .containsExactly(-1, true);
+                assertThat(late.tookMs()).as("step 2: at its deadline").isLessThan(30_000);
+                assertThat(everyProcess(one)).as("step 2: the deadline ended its setsid child too")
+                    .doesNotContain("sleep 4712").doesNotContain("sleep 600");
+
+                // 3. A user of its own, in its own group, in the directory asked; one it cannot enter is exit 126.
+                Ran user = run(runtime, lane, List.of("/bin/sh", "-c", "id -u; id -g; pwd"), 1000, "/tmp",
+                    30_000, 1024);
+                assertThat(user.output().stdout().strip()).as("step 3: uid and gid 1000, in /tmp")
+                    .isEqualTo("1000\n1000\n/tmp");
+                Ran missing = run(runtime, lane, List.of("pwd"), 1000, "/nope", 30_000, 1024);
+                assertThat(missing.exit()).as("step 3: a directory it cannot enter is refused, not /")
+                    .isEqualTo(126);
+
+                // 4. A fork bomb is held inside its command's group, below the guest's process limit, and another
+                //    command still answers while it runs; its deadline ends every process of it.
+                CompletableFuture<Ran> bomb = CompletableFuture.supplyAsync(() -> run(runtime, lane,
+                    List.of("/bin/sh", "-c", "f(){ f|f& }; f; exec sleep 600"), null, null, 20_000, 1024));
+                Poll.until("step 4: the bomb reaches its group's limit", WAIT, INTERVAL,
+                    () -> bombed(one) >= 140);
+                Ran alive = run(runtime, lane, List.of("echo", "alive"), null, null, 30_000, 1024);
+                assertThat(List.of(alive.exit(), alive.output().stdout().strip()))
+                    .as("step 4: another command answers beside the bomb").containsExactly(0, "alive");
+                assertThat(guest(one, "cat /sys/fs/cgroup/pids.max")).as("step 4: the guest's process limit")
+                    .isEqualTo("200");
+                assertThat(bombed(one)).as("step 4: the bomb held at three quarters of it").isLessThanOrEqualTo(150);
+                assertThat(bomb.join().timedOut()).as("step 4: the bomb ended at its deadline").isTrue();
+                assertThat(guest(one, "find /sys/fs/cgroup/hohenheim.exec -mindepth 1 -type d | wc -l"))
+                    .as("step 4: no command's group is left").isEqualTo("0");
+                assertThat(Integer.parseInt(guest(one, "cat /sys/fs/cgroup/pids.current")))
+                    .as("step 4: the guest is back to its own few processes").isLessThan(40);
+
+                // 4b. The command's group is capped at the caller's cap, lowered to three quarters of the guest's own
+                //     limit; a guest without a limit (every guest made before the setting) still caps it.
+                List<String> ownCap = List.of("/bin/sh", "-c",
+                    "cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max");
+                assertThat(List.of(run(runtime, lane, ownCap, null, null, 30_000, 1024, 1024).output().stdout().strip(),
+                        run(runtime, lane, ownCap, null, null, 30_000, 1024, 100).output().stdout().strip(),
+                        run(runtime, peer, ownCap, null, null, 30_000, 1024, 64).output().stdout().strip()))
+                    .as("step 4b: 150 of the guest's 200, the caller's 100 below that, 64 where the guest has none")
+                    .containsExactly("150", "100", "64");
+
+                // 4c. A sink that never returns defeats neither the deadline nor the call: the command's processes
+                //     are gone at the deadline while the sink still blocks, and the write bound ends the call.
+                CountDownLatch never = new CountDownLatch(1);
+                long blockedFrom = Now.millis();
+                CompletableFuture<Ran> blocked;
+                try (SandboxStreamBound ignored = SandboxStreamBound.lowered(Duration.ofSeconds(8))) {
+                    blocked = CompletableFuture.supplyAsync(() -> run(runtime, lane, List.of("/bin/sh", "-c",
+                        "echo x; setsid sleep 4714 & exec sleep 600"), null, null, 2_000, 1024, 1024,
+                        (stderr, data) -> {
+                            try {
+                                never.await();
+                            } catch (InterruptedException interrupted) {
+                                throw new InterruptedIOException("the sink was interrupted");
+                            }
+                        }));
+                    Poll.until("step 4c: the deadline ends the command while its sink blocks", WAIT, INTERVAL,
+                        () -> !everyProcess(one).contains("sleep 4714") && !everyProcess(one).contains("sleep 600"));
+                    assertThat(blocked.isDone()).as("step 4c: the processes went while the sink still blocked")
+                        .isFalse();
+                    Throwable cut = catchThrowable(blocked::join);
+                    assertThat(String.valueOf(cut)).as("step 4c: the write bound ended the call")
+                        .contains("did not read within its write bound");
+                }
+                assertThat(Now.millis() - blockedFrom).as("step 4c: within the bound, not at the 600 s sleep")
+                    .isLessThan(30_000);
+
+                // 4d. A sink that throws unchecked while output flows: the failure reaches the caller as it is, the
+                //     command's processes are gone, and no thread of the lane outlives the call.
+                int[] pieces = {0};
+                Throwable thrown = catchThrowable(() -> run(runtime, lane, List.of("/bin/sh", "-c",
+                    "yes hohenheim-flow | head -c 50000000"), null, null, 30_000, 1024, 1024, (stderr, data) -> {
+                        if (++pieces[0] == 3) {
+                            throw new IllegalStateException("the sink broke");
+                        }
+                    }));
+                assertThat(thrown).as("step 4d: the sink's own failure").isInstanceOf(IllegalStateException.class)
+                    .hasMessage("the sink broke");
+                assertThat(everyProcess(one)).as("step 4d: the flowing command is gone")
+                    .doesNotContain("hohenheim-flow");
+                assertThat(Thread.getAllStackTraces().keySet().stream().filter(Thread::isAlive)
+                        .map(Thread::getName).filter(name -> name.startsWith("incus-command-output-io-")).toList())
+                    .as("step 4d: no reader, exit waiter or kill of the lane is left").isEmpty();
+
+                // 5. Two guests with user numbers of their own: different ranges, each changes the other's files in
+                //    the shared folder and reads their owner as nobody, and root of one is nobody in the other.
+                assertThat(remote.hostCommand("incus", "config", "get", one, "volatile.idmap.base"))
+                    .as("step 5: two ranges of their own")
+                    .isNotEqualTo(remote.hostCommand("incus", "config", "get", two, "volatile.idmap.base"));
+                run(runtime, lane, List.of("/bin/sh", "-c", "umask 002; echo one > /shared/one.txt"), SHARED_GID,
+                    null, 30_000, 1024);
+                Ran changed = run(runtime, peer, List.of("/bin/sh", "-c", "umask 002; echo two >> /shared/one.txt"
+                    + " && mv /shared/one.txt /shared/moved.txt && stat -c '%u %g' /shared/moved.txt"), SHARED_GID,
+                    null, 30_000, 1024);
+                assertThat(List.of(changed.exit(), changed.output().stdout().strip()))
+                    .as("step 5: the peer changed and renamed the file, its owner nobody to it")
+                    .containsExactly(0, "65534 " + SHARED_GID);
+                // The lane runs a user in the group of its own number, so the peer's root writes in the folder's
+                // group over the host's own CLI (an exec's group, measured: the daemon gives no supplementary groups).
+                remote.hostCommand("incus", "exec", "--group", String.valueOf(SHARED_GID), two, "--", "sh", "-c",
+                    HostShell.quote("echo root > /shared/root.txt && chmod 644 /shared/root.txt"));
+                Ran rootless = run(runtime, lane, List.of("/bin/sh", "-c", "stat -c %u /shared/root.txt;"
+                    + " echo more >> /shared/root.txt"), null, null, 30_000, 1024);
+                assertThat(List.of(rootless.output().stdout().strip(), rootless.exit() != 0))
+                    .as("step 5: the peer's root is nobody here and its file is not this root's to change")
+                    .containsExactly("65534", true);
+                assertThat(guest(one, "cat /shared/moved.txt")).as("step 5: both wrote the one file")
+                    .isEqualTo("one\ntwo");
+
+                // 6. A guest that cannot hold a command's limits (openrc keeps its init in the root of its cgroup tree,
+                //    so no controller can be enabled below it) refuses the command in its typed words, and nothing ran.
+                incus.createInstance(Map.of("name", openrc, "type", "container",
+                    "source", Map.of("type", "image", "alias", IMAGE, "protocol", "simplestreams",
+                        "server", IncusInstanceRuntime.IMAGE_SERVER),
+                    "config", Map.of("limits.memory", "128MiB")));
+                incus.changeState(openrc, "start", -1, false);
+                Poll.until("the guest " + openrc + " answers", WAIT, INTERVAL, () -> answers(openrc));
+                Throwable refused = catchThrowable(() -> run(runtime, commandSpec(openrc), List.of("touch",
+                    "/tmp/cc1-ran"), null, null, 30_000, 1024, 1024));
+                assertThat(refused).as("step 6: refused as a guest that cannot hold it").hasCauseInstanceOf(
+                    GuestCannotHold.class);
+                assertThat(GuestCannotHold.refusalOf(refused).all().get(0).message().key())
+                    .as("step 6: in its keyed words").isEqualTo("guest_command_cannot_hold");
+                assertThat(guest(openrc, "test -e /tmp/cc1-ran && echo ran || echo not-run"))
+                    .as("step 6: nothing ran").isEqualTo("not-run");
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            } finally {
+                remote.forceDelete(one);
+                remote.forceDelete(two);
+                remote.forceDelete(openrc);
+                remote.shell().run("rm -rf " + folder);
+                if (subgidAdded) {
+                    remote.shell().run("sed -i '/^root:" + SHARED_GID + ":1$/d' /etc/subgid");
+                }
+            }
+        });
+    }
+
     // -- plumbing -------------------------------------------------------------
 
     private static int instanceRecord(String name, Map<String, Object> settings) {
@@ -353,9 +570,75 @@ class IncusGuestAccessLiveTest {
         return row.get(InstanceModel.ID);
     }
 
+    /** The group number the command lane journey's guests share a folder by. */
+    private static final int SHARED_GID = 4247;
+
+    /**
+     * The command lane journey's guest image: a systemd one, whose init leaves the pids controller free below the
+     * guest's root for a command's own limit (an openrc guest, alpine, cannot give it; see IncusCommandLane).
+     */
+    private static final String COMMAND_IMAGE = "debian/13";
+
+    /** One command's ending, its output and how long it took. */
+    private record Ran(int exit, boolean timedOut, CommandOutput output, long tookMs) {}
+
+    private static Ran run(IncusInstanceRuntime runtime, InstanceSpec spec, List<String> words, Integer user,
+                           String cwd, long deadlineMs, long limit) {
+        return run(runtime, spec, words, user, cwd, deadlineMs, limit, 1024);
+    }
+
+    private static Ran run(IncusInstanceRuntime runtime, InstanceSpec spec, List<String> words, Integer user,
+                           String cwd, long deadlineMs, long limit, int processes) {
+        return run(runtime, spec, words, user, cwd, deadlineMs, limit, processes, null);
+    }
+
+    /** @param sink where the output goes as well, before it is kept; null keeps it only */
+    private static Ran run(IncusInstanceRuntime runtime, InstanceSpec spec, List<String> words, Integer user,
+                           String cwd, long deadlineMs, long limit, int processes, ExecFrames sink) {
+        CommandOutput output = new CommandOutput(limit, null);
+        long started = Now.millis();
+        try {
+            FramedExec ran = runtime.runCommand(spec, new GuestCommandSupport.GuestCommand(words, user, cwd, Map.of(),
+                deadlineMs, processes), (stderr, data) -> {
+                    if (sink != null) {
+                        sink.accept(stderr, data);
+                    }
+                    output.accept(stderr, data);
+                });
+            output.finish();
+            return new Ran(ran.exitCode(), ran.timedOut(), output, Now.millis() - started);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static InstanceSpec commandSpec(String handle) {
+        return InstanceSpec.builder(handle, COMMAND_IMAGE, ResourceLimits.none(),
+            new ContainerHardening.Profile("live", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 1)).build();
+    }
+
+    private static boolean answers(String handle) {
+        try {
+            return remote.exec(handle, "echo up").equals("up");
+        } catch (IOException notYet) {
+            return false;
+        }
+    }
+
+    /** The processes in every command group of the guest together, 0 when none is there. */
+    private static int bombed(String handle) {
+        return Integer.parseInt(guest(handle, "cat /sys/fs/cgroup/hohenheim.exec/*/pids.current 2>/dev/null"
+            + " | awk '{ s += $1 } END { print s + 0 }'"));
+    }
+
     /** The guest's process list over the host's own CLI. */
     private static String processes(String handle) {
         return guest(handle, "ps -o args");
+    }
+
+    /** Every process of a systemd guest, over the host's own CLI (procps lists only the caller's own without -e). */
+    private static String everyProcess(String handle) {
+        return guest(handle, "ps -eo args");
     }
 
     /** One shell command inside the guest, over the host's own CLI. */

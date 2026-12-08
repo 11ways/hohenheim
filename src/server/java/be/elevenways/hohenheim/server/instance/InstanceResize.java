@@ -134,7 +134,8 @@ public final class InstanceResize {
         ResourceLimits freshLimits = ResourceLimits.fromSettings(fresh);
         boolean ceilings = !(Objects.equals(oldLimits.memoryMb(), freshLimits.memoryMb())
             && Objects.equals(oldLimits.cpus(), freshLimits.cpus())
-            && Objects.equals(oldLimits.swapMb(), freshLimits.swapMb()));
+            && Objects.equals(oldLimits.swapMb(), freshLimits.swapMb())
+            && Objects.equals(oldLimits.processes(), freshLimits.processes()));
         // Who may reach it alone is the kernel's, applied in place; with a ceiling, the ports apply brings both.
         return reach ? (ceilings ? Apply.PORTS : Apply.REACH) : ceilings ? Apply.CEILINGS : Apply.NONE;
     }

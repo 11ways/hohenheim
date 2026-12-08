@@ -25477,5 +25477,19 @@
   "lets_encrypt_off": [
     {"text": "Let's Encrypt is off on {$server}", "scope": "attention_title"},
     {"text": "No new address gets a certificate by itself. Give an e-mail address ({$email}) and switch {$setting} on in the HTTPS settings, or with the assistant's {$tool} tool.", "scope": "attention_detail"}
-  ]
+  ],
+  "process_limit": [
+    {"scope": "hohenheim_field", "text": "Process limit"},
+    {"scope": "help", "text": "The most processes this container may hold at once, so a runaway program or a fork bomb stays inside it and its server keeps answering. At least {$least :number}; an idle Debian system holds about 15. Empty sets no limit beyond its server's own. A running container takes a change at once."}
+  ],
+  "isolated_ids": [
+    {"scope": "hohenheim_field", "text": "Own user numbers"},
+    {"scope": "help", "text": "Gives this container a range of user numbers on its server that no other container shares, so its root is nobody in every other container that has one, also in a shared folder they both use. Not together with privileged or nesting, and not with folders of its own: a shared folder works. The change takes effect only when the container restarts: a running container restarts when you save, and its own files are renumbered at that start. Files it already wrote in a shared folder keep their old numbers."}
+  ],
+  "process_limit_too_low": {"text": "A process limit below {$least :number} leaves the container's own system no room to start. Set at least {$least :number}, or leave it empty", "scope": "violations"},
+  "isolated_ids_privileged": {"text": "A privileged container uses its server's user numbers as they are, so it cannot have a range of its own. Turn off privileged or own user numbers", "scope": "violations"},
+  "isolated_ids_own_folders": {"text": "A container with own user numbers cannot have folders of its own yet: its server picks those numbers only when it makes the container, after its folders are given to its root. Use a shared folder, or turn off own user numbers", "scope": "violations"},
+  "isolated_ids_nesting": {"text": "A container that runs containers inside it needs more user numbers than a range of its own gives. Turn off nesting or own user numbers", "scope": "violations"},
+  "process_limit_not_a_number": {"text": "A process limit is a whole number of processes, or empty for none", "scope": "violations"},
+  "guest_command_cannot_hold": {"text": "This guest cannot hold a command's limits: it gives no control group to cap a command's processes and end them all, so the command was not run", "scope": "violations"}
 }

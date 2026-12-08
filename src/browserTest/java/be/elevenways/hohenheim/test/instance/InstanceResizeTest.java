@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -23,6 +24,7 @@ import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceResize.Apply;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.runtime.Egress;
@@ -47,6 +49,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -208,7 +211,13 @@ class InstanceResizeTest {
             Arguments.of("who may reach a stopped container's port waits for its start", with(limits(512, null),
                     PublishedPort.FIELD, Map.of("game", "25565/tcp")), with(limits(512, null), PublishedPort.FIELD,
                     Map.of("game", "25565/tcp from local")), InstanceModel.STATUS_STOPPED, SYSTEM_CONTAINER,
-                Apply.NONE));
+                Apply.NONE),
+            Arguments.of("a process limit given: a ceiling, in place on Incus", limits(512, null),
+                with(limits(512, null), InstanceKindFields.PROCESS_LIMIT, 1024), InstanceModel.STATUS_RUNNING,
+                SYSTEM_CONTAINER, Apply.CEILINGS),
+            Arguments.of("own user numbers on: the restart that maps them", limits(512, null),
+                with(limits(512, null), SystemContainerKind.ISOLATED_IDS.getName(), true),
+                InstanceModel.STATUS_RUNNING, SYSTEM_CONTAINER, Apply.RESTART));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -288,6 +297,33 @@ class InstanceResizeTest {
             assertThat(this.applied).as("step 6: beside the memory, a ceiling")
                 .containsExactly("CEILINGS " + container);
 
+            // 6a. A process limit is a whole number of at least the floor, and own user numbers never beside
+            //     privileged, nesting or a folder of the guest's own: each refused in words at the save, nothing of
+            //     it stored.
+            this.applied.clear();
+            Map<String, Object> confined = with(carried, InstanceKindFields.SWAP_LIMIT_MB, 256);
+            assertThat(refusalsOf(container, with(confined, InstanceKindFields.PROCESS_LIMIT, 10)))
+                .as("step 6a: a process limit below the floor").containsExactly("process_limit_too_low");
+            assertThat(refusalsOf(container, with(confined, InstanceKindFields.PROCESS_LIMIT, "many")))
+                .as("step 6a: text is no process limit, never read as none").containsExactly(
+                    "process_limit_not_a_number");
+            assertThat(refusalsOf(container, with(confined, InstanceKindFields.PROCESS_LIMIT, 99_999_999_999L)))
+                .as("step 6a: nor a number past an int").containsExactly("process_limit_not_a_number");
+            Map<String, Object> isolatedOn = with(confined, SystemContainerKind.ISOLATED_IDS.getName(), true);
+            assertThat(refusalsOf(container, with(isolatedOn, SystemContainerKind.PRIVILEGED_FLAG.getName(), true)))
+                .as("step 6a: own user numbers beside privileged").containsExactly("isolated_ids_privileged");
+            assertThat(refusalsOf(container, isolatedOn))
+                .as("step 6a: own user numbers beside nesting").containsExactly("isolated_ids_nesting");
+            Row folder = InstanceVolumes.declare(container, "data", "/srv/data", null, false);
+            assertThat(refusalsOf(container, with(isolatedOn, "nesting", false)))
+                .as("step 6a: own user numbers beside a folder of its own, in the deploy's words")
+                .containsExactly("isolated_ids_own_folders");
+            HardDeletes.byId(Models.get(InstanceVolumeModel.class), folder.get(InstanceVolumeModel.ID));
+            assertThat(InstanceModel.settingsOf(Models.get(InstanceModel.class).findById(container)))
+                .as("step 6a: nothing of any stored").doesNotContainKeys(InstanceKindFields.PROCESS_LIMIT,
+                    SystemContainerKind.ISOLATED_IDS.getName());
+            assertThat(this.applied).as("step 6a: and nothing asked of the workload").isEmpty();
+
             // 6b. A port published by the running system container asks for its ports to be applied; the same
             //     ports saved again ask nothing.
             this.applied.clear();
@@ -331,10 +367,10 @@ class InstanceResizeTest {
 
         // 8. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
         //    fractional core count is a time quota (a percentage would only be a weight).
-        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null, null));
+        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null, null, null));
         lxc.create(before);
         Object nic = devicesOf(daemon, before.handle()).get("eth0");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 256)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 256, null)));
         Map<String, Object> config = configOf(daemon, before.handle());
         assertThat(config).as("step 8: the new memory ceiling").containsEntry("limits.memory", "1024MiB")
             .as("step 8: a hard quota of one and a half cores").containsEntry("limits.cpu.allowance", "150ms/100ms")
@@ -342,13 +378,52 @@ class InstanceResizeTest {
             .as("step 8: nesting untouched").containsEntry("security.nesting", "true")
             .as("step 8: the swap beside the memory, measured to apply at once").containsEntry("limits.memory.swap",
                 "256MiB");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 0)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 0, null)));
         assertThat(configOf(daemon, before.handle())).as("step 8: no swap at all is the daemon's false")
             .containsEntry("limits.memory.swap", "false");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, null)));
         assertThat(configOf(daemon, before.handle())).as("step 8: an undeclared swap leaves the key off, as before")
             .doesNotContainKey("limits.memory.swap");
         assertThat(devicesOf(daemon, before.handle()).get("eth0")).as("step 8: the NIC untouched").isEqualTo(nic);
+
+        // 9. A process limit is a ceiling the in-place lane writes too (measured to apply at once), and an undeclared
+        //    one leaves the key off again, so a guest stored before the setting is as it was.
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, 1024)));
+        assertThat(configOf(daemon, before.handle())).as("step 9: the process limit")
+            .containsEntry("limits.processes", "1024");
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, null)));
+        assertThat(configOf(daemon, before.handle())).as("step 9: undeclared, the key is gone")
+            .doesNotContainKey("limits.processes");
+
+        // 10. Own user numbers are the daemon's isolated id map, written when the guest is defined and taken away by
+        //     the converge of one that no longer declares them; the same key set on a guest by hand is not this
+        //     driver's and stays (taking it away would renumber the guest's disk at its next start); a VM is refused
+        //     a process limit in words.
+        InstanceSpec isolated = containerSpec(new ResourceLimits(512, null, null, null, null),
+            SystemContainerKind.ISOLATED);
+        lxc.create(isolated);
+        assertThat(configOf(daemon, isolated.handle())).as("step 10: own user numbers")
+            .containsEntry("security.idmap.isolated", "true");
+        InstanceSpec plain = containerSpec(new ResourceLimits(512, null, null, null, null),
+            SystemContainerKind.UNPRIVILEGED);
+        lxc.create(plain);
+        assertThat(configOf(daemon, isolated.handle())).as("step 10: converged without them, the key is gone")
+            .doesNotContainKey("security.idmap.isolated");
+        configOf(daemon, plain.handle()).put("security.idmap.isolated", "true");
+        lxc.create(plain);
+        assertThat(configOf(daemon, plain.handle())).as("step 10: a key set by hand survives the converge")
+            .containsEntry("security.idmap.isolated", "true");
+        InstanceSpec machine = InstanceSpec.builder(PREFIX + "machine", "debian/12",
+            new ResourceLimits(512, null, null, null, 1024), SystemContainerKind.UNPRIVILEGED,
+            OwnerLabels.of(InstanceModel.MODEL_ID, 4722)).build();
+        String refused = "";
+        try {
+            vm.create(machine);
+        } catch (IOException refusal) {
+            refused = refusal.getMessage();
+        }
+        assertThat(refused).as("step 10: a VM has no process limit of the daemon's")
+            .contains("a process limit and a range of user numbers of its own are a system container's settings");
     }
 
     // -- helpers --------------------------------------------------------------
@@ -372,8 +447,12 @@ class InstanceResizeTest {
     }
 
     private static InstanceSpec containerSpec(ResourceLimits limits) {
-        return InstanceSpec.builder(PREFIX + "inplace", "debian/12", limits,
-                new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 4721))
+        return containerSpec(limits, new ContainerHardening.Profile("fake", List.of()));
+    }
+
+    private static InstanceSpec containerSpec(ResourceLimits limits, ContainerHardening.Profile profile) {
+        return InstanceSpec.builder(PREFIX + "inplace", "debian/12", limits, profile,
+                OwnerLabels.of(InstanceModel.MODEL_ID, 4721))
             .nesting(true).build();
     }
 

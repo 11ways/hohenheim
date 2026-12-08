@@ -95,6 +95,18 @@ public final class InstanceKindFields {
      */
     public static final int STOP_GRACE_SECONDS = 30;
 
+    /**
+     * The most processes a system container may hold at once ({@code limits.processes}), so a fork bomb stays inside
+     * it; absent, it holds as many as its server lets it, as before the setting existed.
+     */
+    public static final String PROCESS_LIMIT = "process_limit";
+
+    /**
+     * The least {@link #PROCESS_LIMIT} a write takes: measured on daystrom 2026-12-07, a booted debian/13 container
+     * holds 14 processes doing nothing, and a command's own share is three quarters of the limit.
+     */
+    public static final int PROCESS_LIMIT_FLOOR = 64;
+
     private InstanceKindFields() {
     }
 
@@ -255,5 +267,12 @@ public final class InstanceKindFields {
             }
         });
         return typed;
+    }
+
+    /** @return the most processes a system container may hold at once, empty by default ({@link #PROCESS_LIMIT}) */
+    public static @NonNull IntegerField processLimit() {
+        return IntegerField.builder().name(PROCESS_LIMIT)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(PROCESS_LIMIT))
+            .help(HohenheimMicrocopy.HELP.of(PROCESS_LIMIT).withArg("least", PROCESS_LIMIT_FLOOR)).build();
     }
 }

@@ -675,39 +675,13 @@ public class IncusClient {
                                     @NonNull Map<String, String> environment,
                                     @Nullable Integer uid, @Nullable String cwd,
                                     long timeoutMs) throws IOException {
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("command", command);
-        request.put("environment", environment);
-        if (uid != null) {
-            request.put("user", uid);
-            request.put("group", uid);
-        }
-        if (cwd != null && !cwd.isBlank()) {
-            request.put("cwd", cwd);
-        }
+        Map<String, Object> request = execRequest(command, environment, uid, cwd);
         request.put("record-output", true);
         request.put("interactive", false);
         request.put("wait-for-websocket", false);
         String operation = asyncOperation("POST", "/1.0/instances/" + name + "/exec",
             Json.stringify(request), DEFAULT_TIMEOUT_MS);
-        // NOT waitOperation: the daemon marks an exec whose process exits 127 as a
-        // FAILED operation ("Command not found", status 400) while metadata.return and
-        // the output files are all present -- for exec, a carried return code IS a
-        // completed run, whatever the operation's own verdict says.
-        long seconds = Math.max(1, timeoutMs / 1000);
-        Map<String, Object> finished = syncMetadata("GET",
-            operation + "/wait?timeout=" + seconds, null, timeoutMs + 5000);
-        boolean carriedReturn = finished.get("metadata") instanceof Map<?, ?> meta
-            && meta.get("return") instanceof Number;
-        Object statusCode = finished.get("status_code");
-        if (!carriedReturn
-                && (!(statusCode instanceof Number number) || number.intValue() != 200)) {
-            Object err = finished.get("err");
-            throw new ApiException(500, "Incus operation " + finished.get("description")
-                + " " + finished.get("status")
-                + (err != null && !String.valueOf(err).isEmpty() ? ": " + err : ""));
-        }
-
+        Map<String, Object> finished = execEnded(operation, timeoutMs);
         int exitCode = -1;
         StringBuilder output = new StringBuilder();
         if (finished.get("metadata") instanceof Map<?, ?> meta) {
@@ -736,6 +710,92 @@ public class IncusClient {
         return new ExecResult(exitCode, output.toString());
     }
 
+    /**
+     * The body of an exec: its words and environment, run as {@code uid} in its own group, in {@code cwd}.
+     *
+     * AIDEV-NOTE: the group is always written beside the user: measured on daystrom 2026-12-07 (Incus 7.3), an exec
+     * given {@code user} alone runs in group 0, root's. The daemon gives the process no supplementary groups (an
+     * account in an extra group runs without it), and a {@code cwd} that does not exist runs the command in / without
+     * a word.
+     */
+    private static @NonNull Map<String, Object> execRequest(@NonNull List<String> command,
+                                                            @NonNull Map<String, String> environment,
+                                                            @Nullable Integer uid, @Nullable String cwd) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("command", command);
+        request.put("environment", environment);
+        if (uid != null) {
+            request.put("user", uid);
+            request.put("group", uid);
+        }
+        if (cwd != null && !cwd.isBlank()) {
+            request.put("cwd", cwd);
+        }
+        return request;
+    }
+
+    /**
+     * Waits for an exec's operation to end and answers its final object, which carries the process's exit code as
+     * {@code metadata.return}.
+     *
+     * AIDEV-NOTE: NOT waitOperation: the daemon marks an exec whose process exits 127 as a FAILED operation ("Command
+     * not found", status 400) while metadata.return and the output files are all present; for exec, a carried return
+     * code IS a completed run, whatever the operation's own verdict says.
+     *
+     * @throws ApiException when the operation ended without a return code and did not succeed
+     */
+    private @NonNull Map<String, Object> execEnded(@NonNull String operation, long timeoutMs) throws IOException {
+        long seconds = Math.max(1, timeoutMs / 1000);
+        Map<String, Object> finished = syncMetadata("GET",
+            operation + "/wait?timeout=" + seconds, null, timeoutMs + 5000);
+        boolean carriedReturn = finished.get("metadata") instanceof Map<?, ?> meta
+            && meta.get("return") instanceof Number;
+        Object statusCode = finished.get("status_code");
+        if (!carriedReturn
+                && (!(statusCode instanceof Number number) || number.intValue() != 200)) {
+            Object err = finished.get("err");
+            throw new ApiException(500, "Incus operation " + finished.get("description")
+                + " " + finished.get("status")
+                + (err != null && !String.valueOf(err).isEmpty() ? ": " + err : ""));
+        }
+        return finished;
+    }
+
+    /**
+     * The exit code of an exec whose process ended: what {@link #startStreamedExec} started, once its output sockets
+     * closed.
+     *
+     * @param operationPath {@code /1.0/operations/<id>}
+     * @throws ApiException when the operation ended without a return code and did not succeed
+     */
+    public int execReturn(@NonNull String operationPath, long timeoutMs) throws IOException {
+        Map<String, Object> finished = execEnded(operationPath, timeoutMs);
+        return finished.get("metadata") instanceof Map<?, ?> meta && meta.get("return") instanceof Number code
+            ? code.intValue() : -1;
+    }
+
+    /**
+     * Start one NON-interactive exec WITHOUT waiting, its standard input, output and error each a websocket of its own
+     * the daemon awaits before the program starts. The returned map is the operation object whose
+     * {@code metadata.fds} carries the secrets of {@code "0"}, {@code "1"}, {@code "2"} and {@code "control"}.
+     *
+     * @param uid the numeric identity inside the instance, run in its own group; null for root
+     */
+    public @NonNull Map<String, Object> startStreamedExec(@NonNull String name, @NonNull List<String> command,
+                                                          @NonNull Map<String, String> environment,
+                                                          @Nullable Integer uid) throws IOException {
+        Map<String, Object> request = execRequest(command, environment, uid, null);
+        request.put("interactive", false);
+        request.put("wait-for-websocket", true);
+        Http11.Raw raw = this.transport.exchange("POST", "/1.0/instances/" + name + "/exec",
+            Json.stringify(request), DEFAULT_TIMEOUT_MS);
+        Object metadata = envelopeOf(raw).get("metadata");
+        if (!(metadata instanceof Map<?, ?> operation)) {
+            throw new IOException("exec operation of '" + name + "' carried no metadata");
+        }
+        return RawValues.map(operation);
+    }
+
     /** One raw-text API path's content (log files; plain text, NOT an envelope). */
     private @NonNull String rawText(@NonNull String path) throws IOException {
         Http11.Raw raw = this.transport.exchange("GET", path, null, DEFAULT_TIMEOUT_MS);
@@ -759,16 +819,7 @@ public class IncusClient {
                                                              @NonNull Map<String, String> environment,
                                                              @Nullable Integer uid, @Nullable String cwd,
                                                              int cols, int rows) throws IOException {
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("command", command);
-        request.put("environment", environment);
-        if (uid != null) {
-            request.put("user", uid);
-            request.put("group", uid);
-        }
-        if (cwd != null && !cwd.isBlank()) {
-            request.put("cwd", cwd);
-        }
+        Map<String, Object> request = execRequest(command, environment, uid, cwd);
         request.put("interactive", true);
         request.put("wait-for-websocket", true);
         request.put("width", cols);
@@ -1469,9 +1520,15 @@ public class IncusClient {
         /** The {@code fds} key of an operation's control stream. */
         public static final String CONTROL = "control";
 
+        /** The {@code fds} key of a non-interactive exec's standard output; its standard input is {@link #DATA}. */
+        public static final String STDOUT = "1";
+
+        /** The {@code fds} key of a non-interactive exec's standard error. */
+        public static final String STDERR = "2";
+
         /**
          * @param operation an operation as the daemon returned it
-         * @param stream    the {@code fds} key of the stream, {@link #DATA} or {@link #CONTROL}
+         * @param stream    the {@code fds} key of the stream, one of the keys above
          * @param what      what the operation is, for the refusal
          * @throws IOException when it carries no id or no secret for that stream
          */
