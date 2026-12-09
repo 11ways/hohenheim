@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.incus.IncusClient;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.instance.ImageOrigin;
@@ -18,6 +19,7 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
@@ -43,7 +45,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * Windows-shaped branch: {@link ImageOrigin}, {@code secure_boot} and {@code guest_agent}
  * are the capabilities that carry what a prepared image needs that a cloud-init Linux
  * guest does not. This journey walks the source-map shape, the alias preflight refusal,
- * the managed secure-boot key, the guest-agent exec refusal, the Docker driver's refusal,
+ * a pinned build the server no longer holds refused in words, the managed secure-boot key,
+ * the guest-agent exec refusal, the Docker driver's refusal,
  * and the image-authorisation gate's origin comparison -- no live daemon needed
  * ({@link FakeIncusTransport} is an in-memory echo of the handful of endpoints the
  * driver touches).
@@ -132,9 +135,10 @@ class PreparedImageTest extends HohenheimHttpTestBase {
             .as("step 3: the refusal happened BEFORE any create reached the daemon")
             .isNull();
 
-        // 4. A PREPARED spec with a PINNED fingerprint uses the fingerprint, not the
-        //    alias, and skips the alias preflight entirely (no lookup needed for a pin).
+        // 4. A PREPARED spec with a PINNED fingerprint its store holds uses the fingerprint, not
+        //    the alias, and skips the alias preflight entirely (no lookup needed for a pin).
         FakeIncusTransport pinnedDaemon = new FakeIncusTransport();
+        pinnedDaemon.imageStore.add("fp-pinned-abc");
         IncusInstanceRuntime pinnedRuntime = new IncusInstanceRuntime(
             new IncusClient(pinnedDaemon), Egress.OPEN, IncusWorkloadType.CONTAINER, null);
         InstanceSpec pinnedSpec = spec("prep-img-pinned", "windows-2022-rdp",
@@ -149,9 +153,46 @@ class PreparedImageTest extends HohenheimHttpTestBase {
             .doesNotContainKey("protocol")
             .doesNotContainKey("server");
 
+        // 4b. A pinned PREPARED build the store no longer holds is refused before any create, in words naming the
+        //     image, the build and the server: a prepared image is never fetched, and no other build is taken.
+        FakeIncusTransport prunedDaemon = new FakeIncusTransport();
+        prunedDaemon.imageAliases.put("windows-2022-rdp", "fp-republished");
+        IncusInstanceRuntime prunedRuntime = new IncusInstanceRuntime(
+            new IncusClient(prunedDaemon), Egress.OPEN, IncusWorkloadType.CONTAINER, "vm-host-7");
+        Throwable gone = catchThrowable(() -> prunedRuntime.create(spec("prep-img-gone", "windows-2022-rdp",
+            ImageOrigin.PREPARED, false, true, "fp-gone-0123456789abcdef")));
+        Microcopy goneWords = DeployFailure.reasonOf(gone);
+        assertThat(List.of(DeployFailure.of(gone), goneWords.key(), goneWords.args().get("image"),
+                goneWords.args().get("build"), goneWords.args().get("server"), goneWords.args().get("origin")))
+            .as("step 4b: refused in words naming the prepared image, the build and the server")
+            .containsExactly(DeployFailure.PINNED_BUILD_GONE, "deploy_failed_pinned_build", "windows-2022-rdp",
+                "fp-gone-0123", "vm-host-7", "prepared");
+        assertThat(prunedDaemon.lastCreateBody).as("step 4b: before any create reached the daemon").isNull();
+
+        // 4c. A pinned CATALOG build the store lacks is fetched by the create while the image server offers it; one
+        //     it no longer offers is refused in the same words, and nothing is made from another build.
+        FakeIncusTransport catalogPinDaemon = new FakeIncusTransport();
+        IncusInstanceRuntime catalogPinRuntime = new IncusInstanceRuntime(
+            new IncusClient(catalogPinDaemon), Egress.OPEN, IncusWorkloadType.CONTAINER, "vm-host-7");
+        catalogPinRuntime.create(spec("prep-img-fetched", "debian/13", ImageOrigin.CATALOG, false, true,
+            "fp-offered"));
+        assertThat(List.of(sourceOf(catalogPinDaemon).get("fingerprint"),
+                catalogPinDaemon.imageStore.contains("fp-offered")))
+            .as("step 4c: an offered build is made from by its fingerprint, fetched into the store")
+            .containsExactly("fp-offered", true);
+        catalogPinDaemon.unofferedBuilds.add("fp-pruned-abcdef0123456789");
+        Throwable pruned = catchThrowable(() -> catalogPinRuntime.create(spec("prep-img-pruned", "debian/13",
+            ImageOrigin.CATALOG, false, true, "fp-pruned-abcdef0123456789")));
+        Microcopy prunedWords = DeployFailure.reasonOf(pruned);
+        assertThat(List.of(DeployFailure.of(pruned), prunedWords.args().get("image"), prunedWords.args().get("build"),
+                prunedWords.args().get("origin"), catalogPinDaemon.instances.containsKey("prep-img-pruned")))
+            .as("step 4c: a build the image server no longer offers is refused in words, nothing made")
+            .containsExactly(DeployFailure.PINNED_BUILD_GONE, "debian/13", "fp-pruned-ab", "catalog", false);
+
         // 5. secure_boot rides the MANAGED config key on a VM: true lands "true", false
         //    lands "false", and the key is present (managed, re-asserted) either way.
         FakeIncusTransport secureBootTrueDaemon = new FakeIncusTransport();
+        secureBootTrueDaemon.imageStore.add("fp-sb-true");
         IncusInstanceRuntime vmRuntimeTrue = new IncusInstanceRuntime(
             new IncusClient(secureBootTrueDaemon), Egress.OPEN, IncusWorkloadType.VIRTUAL_MACHINE,
             null);

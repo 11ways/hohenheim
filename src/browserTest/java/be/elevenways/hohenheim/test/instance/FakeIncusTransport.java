@@ -195,6 +195,12 @@ public final class FakeIncusTransport implements IncusTransport {
     /** The properties each imported image's metadata.yaml gave it, by fingerprint. */
     public final Map<String, Map<String, String>> imageProperties = new LinkedHashMap<>();
 
+    /** The builds the daemon's own image store holds by fingerprint, beside those an import or a publish made. */
+    public final Set<String> imageStore = new LinkedHashSet<>();
+
+    /** The builds the image server no longer offers: a create from one the store lacks fails as the daemon's fetch. */
+    public final Set<String> unofferedBuilds = new LinkedHashSet<>();
+
     /** The instances a create operation still runs on, as {@code /1.0/operations} lists them. */
     public final Set<String> creating = new LinkedHashSet<>();
 
@@ -532,6 +538,12 @@ public final class FakeIncusTransport implements IncusTransport {
             return fingerprint == null ? notFound("Image alias not found")
                 : sync(Map.of("target", fingerprint));
         }
+        if ("GET".equals(method) && path.startsWith("/1.0/images/")) {
+            String fingerprint = path.substring("/1.0/images/".length());
+            return this.imageStore.contains(fingerprint) || this.importedImages.containsKey(fingerprint)
+                || this.imageAliases.containsValue(fingerprint) ? sync(Map.of("fingerprint", fingerprint))
+                : notFound("Image \"" + fingerprint + "\" not found");
+        }
         if ("GET".equals(method) && path.equals("/1.0/images")) {
             List<Map<String, Object>> images = new ArrayList<>();
             this.importedImages.keySet().forEach(fingerprint -> images.add(Map.of("fingerprint", fingerprint,
@@ -574,6 +586,15 @@ public final class FakeIncusTransport implements IncusTransport {
             }
             Map<String, Object> body = parse(jsonBody);
             this.lastCreateBody = body;
+            // The daemon fetches a pinned build its store lacks before it makes anything (measured on Incus 7.3).
+            if (body.get("source") instanceof Map<?, ?> source && source.get("fingerprint") instanceof String build
+                    && source.get("server") != null && !this.imageStore.contains(build)) {
+                if (this.unofferedBuilds.contains(build)) {
+                    return failedAsync("Failed getting remote image info: Failed getting image: The requested image"
+                        + " couldn't be found");
+                }
+                this.imageStore.add(build);
+            }
             Map<String, Object> raced = this.takesNextCreateName;
             if (raced != null) {
                 this.takesNextCreateName = null;

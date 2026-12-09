@@ -344,6 +344,7 @@ public final class IncusInstanceRuntime
         // recreated from THAT image, never by re-resolving the mutable alias.
         Map<String, Object> source = new LinkedHashMap<>();
         boolean pinned = spec.imageFingerprint() != null && !spec.imageFingerprint().isBlank();
+        boolean fetchesPin = false;
         if (!spec.imageOrigin().carriesImage()) {
             // An EMPTY workload: no image anywhere, the OS arrives interactively from
             // attached install media. VM-only -- a system container shares the host
@@ -370,6 +371,12 @@ public final class IncusInstanceRuntime
             }
             if (pinned) {
                 source.put("fingerprint", spec.imageFingerprint());
+                // A pinned build the store lost is fetched by the create itself, a catalog one only: a prepared
+                // image is never fetched, and the daemon's own refusal of it does not name the build.
+                fetchesPin = !this.incus.holdsImage(Objects.requireNonNull(spec.imageFingerprint()));
+                if (fetchesPin && spec.imageOrigin() == ImageOrigin.PREPARED) {
+                    throw pinnedBuildGone(spec, null);
+                }
             } else {
                 source.put("alias", spec.image());
             }
@@ -400,7 +407,7 @@ public final class IncusInstanceRuntime
             createImported(definition, source, machine, Objects.requireNonNull(file), owner, spec.ownerLabels(),
                 progress);
         } else {
-            this.incus.createInstance(definition);
+            createFetching(definition, spec, fetchesPin);
         }
         verifyIsolated(spec);
         this.devices.verifyRootDiskDeclared(spec);
@@ -414,6 +421,46 @@ public final class IncusInstanceRuntime
         }
         return spec.handle();
     }
+
+    /**
+     * Creates the workload; a create that had to fetch its pinned build and failed with the build still not in the
+     * store is refused in words naming the build ({@link DeployFailure#PINNED_BUILD_GONE}), never made from another.
+     *
+     * AIDEV-NOTE: no daemon call asks a remote image server whether it still offers a build: the create IS that
+     * fetch, and the store holding the build afterwards or not tells it, never the daemon's words (measured on Incus
+     * 7.3: "Failed getting remote image info: Failed getting image: The requested image couldn't be found"). A
+     * failure after the fetch, which leaves the build stored, stays the daemon's own.
+     */
+    private void createFetching(@NonNull Map<String, Object> definition, @NonNull InstanceSpec spec,
+                                boolean fetchesPin) throws IOException {
+        try {
+            this.incus.createInstance(definition);
+        } catch (IOException failed) {
+            if (fetchesPin && !this.incus.holdsImage(Objects.requireNonNull(spec.imageFingerprint()))) {
+                throw pinnedBuildGone(spec, failed);
+            }
+            throw failed;
+        }
+    }
+
+    /** @return the refusal of a workload whose pinned build its server no longer holds, its fetch's failure the cause */
+    private DeployFailure.@NonNull Named pinnedBuildGone(@NonNull InstanceSpec spec, @Nullable IOException failed) {
+        String fingerprint = Objects.requireNonNull(spec.imageFingerprint());
+        String server = Objects.toString(this.serverName, "");
+        DeployFailure.Named gone = new DeployFailure.Named(DeployFailure.PINNED_BUILD_GONE, "'" + spec.handle()
+            + "' keeps to build " + fingerprint + " of image '" + spec.image() + "', which server '" + server
+            + "' no longer holds" + (failed == null ? "; a prepared image is never fetched" : " and could not fetch: "
+            + failed.getMessage()), Map.of("image", String.valueOf(spec.image()),
+            "build", fingerprint.substring(0, Math.min(SHOWN_BUILD_LENGTH, fingerprint.length())), "server", server,
+            "origin", spec.imageOrigin().key()));
+        if (failed != null) {
+            gone.initCause(failed);
+        }
+        return gone;
+    }
+
+    /** How much of a fingerprint names a build to a person: as much as the daemon's own listings show. */
+    private static final int SHOWN_BUILD_LENGTH = 12;
 
     /**
      * Writes the name server an imported machine's operator chose (GuestNameServerChoice) into it, made and not yet

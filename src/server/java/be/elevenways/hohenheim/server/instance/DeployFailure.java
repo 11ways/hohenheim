@@ -165,6 +165,12 @@ public enum DeployFailure {
     /** A computer's folders' groups could not be written inside it; it was stopped again. */
     GUEST_GROUP_FAILED("deploy_failed_guest_group_failed", failure -> false),
 
+    /**
+     * A guest recreated from the build its record keeps to, which its server no longer holds and could not fetch: the
+     * words name the image, the build and the server, and how to take the image's current build.
+     */
+    PINNED_BUILD_GONE("deploy_failed_pinned_build", failure -> false),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 

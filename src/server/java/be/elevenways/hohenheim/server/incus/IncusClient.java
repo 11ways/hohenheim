@@ -319,6 +319,11 @@ public class IncusClient {
         return Texts.stringOrNull(target);
     }
 
+    /** Whether the daemon's OWN image store holds the image of this fingerprint; never asks a remote server. */
+    public boolean holdsImage(@NonNull String fingerprint) throws IOException {
+        return metadataOrNull("/1.0/images/" + fingerprint) != null;
+    }
+
     /**
      * Publish one STOPPED instance's current state as an image under {@code alias}
      * (the {@code incus publish} lane) and return the published fingerprint.
