@@ -76,14 +76,12 @@ abstract class QuotaDriftReconcileTest {
     private final List<Integer> instances = new ArrayList<>();
     private final List<Integer> hosts = new ArrayList<>();
     private Integer previousMemoryCap;
+    private Runnable budgetRestore;
 
     @BeforeEach
     void setUp() {
         this.datasource = (SqlDatasource) Models.get(InstanceModel.class).getResolvedDatasource();
-        Zenit.SETTINGS_VALUES.setValue(
-            HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB, 0);
-        Zenit.SETTINGS_VALUES.setValue(
-            HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO, 1.0);
+        this.budgetRestore = HostFixtures.measuredMemoryIsBookable();
     }
 
     @AfterEach
@@ -103,6 +101,7 @@ abstract class QuotaDriftReconcileTest {
                 HohenheimSettings.Quota.MAX_MEMORY_MB_PER_OWNER, this.previousMemoryCap);
             this.previousMemoryCap = null;
         }
+        this.budgetRestore.run();
     }
 
     @Test

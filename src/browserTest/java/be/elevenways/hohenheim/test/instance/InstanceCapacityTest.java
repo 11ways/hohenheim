@@ -33,6 +33,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.quota.Quotas;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -71,6 +72,7 @@ class InstanceCapacityTest {
     private static final String PREFIX = "capacity-";
 
     private static SqlDatasource datasource;
+    private static Runnable budgetRestore;
 
     private final List<Integer> hosts = new ArrayList<>();
     private final List<Integer> instances = new ArrayList<>();
@@ -79,10 +81,12 @@ class InstanceCapacityTest {
     @BeforeAll
     static void setUp() throws Exception {
         datasource = APP.database();
-        Zenit.SETTINGS_VALUES.setValue(
-            HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB, 0);
-        Zenit.SETTINGS_VALUES.setValue(
-            HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO, 1.0);
+        budgetRestore = HostFixtures.measuredMemoryIsBookable();
+    }
+
+    @AfterAll
+    static void putBackTheBudget() {
+        budgetRestore.run();
     }
 
     @AfterEach

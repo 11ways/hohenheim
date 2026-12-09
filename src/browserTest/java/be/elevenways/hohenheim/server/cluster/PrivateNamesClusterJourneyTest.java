@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.hohenheim.test.FakeNetbird;
+import be.elevenways.hohenheim.test.FreePorts;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.PrivateNamesWorld;
@@ -28,8 +29,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.net.DatagramSocket;
-import java.net.InetAddress;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -140,8 +139,8 @@ class PrivateNamesClusterJourneyTest {
 
             // 5. One group for the installation, kept by the master alone once its switch is on: Kuifje reports
             //    where it answers in its status, the master names itself and Kuifje, and Kuifje's polls write no group.
-            int robbedoesPort = freeUdpPort();
-            int kuifjePort = freeUdpPort();
+            int robbedoesPort = FreePorts.tcpAndUdp();
+            int kuifjePort = FreePorts.tcpAndUdp();
             assertThat(kuifje.ask("vpn-listen " + kuifjePort)).as("step 5: Kuifje is a device")
                 .isEqualTo("listens 127.0.0.1:" + kuifjePort);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
@@ -227,11 +226,5 @@ class PrivateNamesClusterJourneyTest {
 
     private static Map<String, Object> server(int port) {
         return FakeNetbird.object("ip", "127.0.0.1", "ns_type", "udp", "port", port);
-    }
-
-    private static int freeUdpPort() throws Exception {
-        try (DatagramSocket socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 }

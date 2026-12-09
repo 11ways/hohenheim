@@ -863,6 +863,9 @@ class AdminPagesTest extends HohenheimTestBase {
         var serverModel = Models.get(HostModel.class);
         Row local = serverModel.findById(HostModel.localHostId());
         HostFixtures.LocalHostState captured = HostFixtures.captureLocal();
+        // The stat grid belongs to an install with something online; a fresh one leads with "Put something online",
+        // and which rows other classes of the shared world left behind is no ground for this journey.
+        int site = FixtureRows.site("dashboard-stats-site");
         try {
             // 1. A host that is not admitted: the amber onboarding card and the attention
             //    list must agree, so "All clear" is impossible while the card is up.
@@ -934,6 +937,7 @@ class AdminPagesTest extends HohenheimTestBase {
             assertThat(cordoned).as("step 5: a cordoned host raises nothing either").isEmpty();
         } finally {
             captured.restore();
+            HardDeletes.byId(Models.get(SiteModel.class), site);
         }
     }
 

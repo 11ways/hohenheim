@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.util.Tar;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
@@ -35,6 +36,7 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.Zenit;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.ByteArrayInputStream;
@@ -60,6 +62,24 @@ import java.util.Map;
 public final class HostFixtures {
 
     private HostFixtures() {
+    }
+
+    /**
+     * Makes a host's bookable memory its measured total (no host reserve, no overcommit) until the returned restore
+     * runs, for a journey whose subject is the budget arithmetic.
+     *
+     * AIDEV-NOTE: the settings are the process's: a class that pinned them and never put them back moved every later
+     * class's budgets in its fork (RuntimeImageSeedTest read 1 GB where 256 MB stands under the default reserve).
+     */
+    public static @NonNull Runnable measuredMemoryIsBookable() {
+        Integer reserve = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB);
+        Double ratio = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB, 0);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO, 1.0);
+        return () -> {
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB, reserve);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO, ratio);
+        };
     }
 
     /**

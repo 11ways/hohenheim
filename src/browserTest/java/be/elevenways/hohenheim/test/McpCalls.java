@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -137,8 +138,20 @@ public final class McpCalls {
         return Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(model, code), code));
     }
 
-    /** @return letters alone, so a name says no number an answer could be suspected of */
+    /** The length of {@link #letters()}: a name it ends stays within the tightest name ceiling a tool applies. */
+    private static final int LETTERS = 12;
+
+    /**
+     * Twelve random letters, so a name says no number an answer could be suspected of.
+     *
+     * AIDEV-NOTE: a fixed length, never a UUID's letters (0 to 32 of them): a database label of "mcp-db-cramped" and
+     * nineteen of them passed TenantDatabases' 32-character ceiling and was refused by its name, not by its host.
+     */
     public static String letters() {
-        return UUID.randomUUID().toString().replaceAll("[^a-f]", "");
+        StringBuilder letters = new StringBuilder(LETTERS);
+        for (int at = 0; at < LETTERS; at++) {
+            letters.append((char) ('a' + ThreadLocalRandom.current().nextInt(26)));
+        }
+        return letters.toString();
     }
 }

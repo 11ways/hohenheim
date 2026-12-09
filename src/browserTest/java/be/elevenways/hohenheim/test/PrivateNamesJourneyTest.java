@@ -37,7 +37,6 @@ import org.xbill.DNS.Record;
 import org.xbill.DNS.SimpleResolver;
 import org.xbill.DNS.Type;
 
-import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.URI;
 import java.time.Duration;
@@ -182,7 +181,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             //    domains is left alone, and NetBird takes a name once: Hohenheim makes its own under its name and
             //    this server's, naming where this server answers, finds it again by the id NetBird gave, and the read
             //    says under which name it stands.
-            int port = freeUdpPort();
+            int port = FreePorts.tcpAndUdp();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, "Kumulus");
@@ -458,12 +457,6 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
     /** @return how many requests it was sent that make, change or delete */
     private static long writes(FakeNetbird vpn) {
         return vpn.requests().stream().filter(request -> !request.method().equals("GET")).count();
-    }
-
-    private static int freeUdpPort() throws Exception {
-        try (DatagramSocket socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 
     /** @return the answer of the listener on 127.0.0.1:{@code port} over UDP, as PrivateNamesWorld words it */

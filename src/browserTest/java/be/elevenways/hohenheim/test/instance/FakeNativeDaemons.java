@@ -134,17 +134,29 @@ public final class FakeNativeDaemons {
         return FakeNativeKind.ID;
     }
 
-    /** Drops the scripted streams of the previous database once a fresh one is in place. */
+    /**
+     * Drops the scripted streams and the daemons' workloads, volumes and link networks of the previous database once
+     * a fresh one is in place.
+     *
+     * AIDEV-NOTE: a fresh database restarts instance ids, so a handle of the last one recurs: a workload a class left
+     * on a host of the same name (the same class again in a warm worker, or a sibling sharing its fixture) answered
+     * the next one's deploy check and copy as "already exists". The maps are emptied in place, since a runtime holds
+     * its host's maps.
+     */
     private static synchronized void followDatabase() {
         SqlDatasource current = HohenheimDatabase.datasource();
         if (current != streamsDatabase) {
             streamsDatabase = current;
             resetStreams();
+            DAEMONS.values().forEach(Map::clear);
+            VOLUME_STORES.values().forEach(Map::clear);
+            LINK_NETWORKS.values().forEach(Set::clear);
         }
     }
 
     /** The fake daemon of a host record, created on first use. */
     public static Map<String, FakeWorkload> daemonOf(int serverId) {
+        followDatabase();
         return DAEMONS.computeIfAbsent(HostModel.nameOf(serverId),
             name -> new ConcurrentHashMap<>());
     }
@@ -202,6 +214,7 @@ public final class FakeNativeDaemons {
 
     /** The volume store of a host record, created on first use. */
     static Map<String, FakeVolume> volumesOf(int serverId) {
+        followDatabase();
         return VOLUME_STORES.computeIfAbsent(HostModel.nameOf(serverId),
             name -> new ConcurrentHashMap<>());
     }
@@ -213,6 +226,7 @@ public final class FakeNativeDaemons {
 
     /** The link networks of a host record, created on first use. */
     static Set<String> linkNetworksOf(int serverId) {
+        followDatabase();
         return LINK_NETWORKS.computeIfAbsent(HostModel.nameOf(serverId),
             name -> ConcurrentHashMap.newKeySet());
     }

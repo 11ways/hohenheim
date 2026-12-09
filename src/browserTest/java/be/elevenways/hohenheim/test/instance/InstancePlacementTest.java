@@ -6,7 +6,6 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.host.VolumeBackend;
@@ -34,7 +33,6 @@ import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -44,6 +42,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +83,7 @@ class InstancePlacementTest {
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     private static SqlDatasource datasource;
+    private static Runnable budgetRestore;
 
     private final List<Integer> hosts = new ArrayList<>();
     private final List<Integer> instances = new ArrayList<>();
@@ -102,10 +102,12 @@ class InstancePlacementTest {
         // thread-hopping work a different controller's token than the records came from.
         // The budget arithmetic is the SUBJECT here, so the two knobs that shape it are
         // pinned rather than inherited: bookable memory == the host's measured total.
-        Zenit.SETTINGS_VALUES.setValue(
-            HohenheimSettings.Capacity.HOST_MEMORY_RESERVE_MB, 0);
-        Zenit.SETTINGS_VALUES.setValue(
-            HohenheimSettings.Capacity.MEMORY_OVERCOMMIT_RATIO, 1.0);
+        budgetRestore = HostFixtures.measuredMemoryIsBookable();
+    }
+
+    @AfterAll
+    static void putBackTheBudget() {
+        budgetRestore.run();
     }
 
     @AfterEach

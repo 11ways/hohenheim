@@ -84,9 +84,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.EnumSet;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -845,6 +847,11 @@ class OutsideChecksJourneyTest {
      */
     @Test
     void anAskThatProvesItselfIsNoVisitAndAnythingElseIs() throws Exception {
+        // The site's visits are counted in stores of this test's own: another class of the fork counted a site of the
+        // same id in the shared ones, or stopped them.
+        Deque<Runnable> traffic = new ArrayDeque<>();
+        TrafficFixtures.countUnder(traffic, "outside-asks");
+        this.cleanup.add(() -> traffic.forEach(Runnable::run));
         String accessPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_PATH);
         Boolean accessOn = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Logging.ACCESS_TO_FILE);
         Path log = Files.createTempDirectory("hh-outside-asks").resolve("access.log");

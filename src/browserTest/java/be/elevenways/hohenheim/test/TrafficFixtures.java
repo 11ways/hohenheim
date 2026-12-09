@@ -39,7 +39,13 @@ public final class TrafficFixtures {
     private TrafficFixtures() {
     }
 
-    /** Points the data path, and so the stores, at a folder of the test's own; the stores count again at the end. */
+    /**
+     * Points the data path, and so the stores, at a folder of the test's own and lets them count; the stores count
+     * again where they did at the end.
+     *
+     * AIDEV-NOTE: the stores may be stopped when the test begins: a class earlier in the fork ran a server's stop step
+     * (HohenheimTraffic.stop), and nothing counts until a start.
+     */
     public static void countUnder(Deque<Runnable> cleanUp, String name) throws Exception {
         String dataPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
         cleanUp.push(() -> {
@@ -48,6 +54,7 @@ public final class TrafficFixtures {
         });
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH,
             Files.createTempDirectory("hh-traffic-" + name).toString());
+        HohenheimTraffic.start();
     }
 
     /** @return the source's totals since the test began, once they hold at least this many requests */
