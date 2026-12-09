@@ -52,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Map;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Test-side operator decisions over the host record: the admission gate refuses
@@ -531,5 +532,31 @@ public final class HostFixtures {
             + "/dev/loop0 rw,relatime,space_cache=v2 /srv/plain\n"
             + "@@hh disk\n   1B-blocks        Used Mounted on\n" + disks
             + "@@hh end\n";
+    }
+
+    /** @return a gzip tar in the vzdump shape whose first entry is {@code first}, holding {@code firstBody} */
+    public static @NonNull Path vzdump(@NonNull Path file, @NonNull String first, @NonNull String firstBody)
+            throws IOException {
+        return vzdump(file, first, firstBody, new byte[0]);
+    }
+
+    /** @return {@link #vzdump(Path, String, String)} holding {@code data} in one more file */
+    public static @NonNull Path vzdump(@NonNull Path file, @NonNull String first, @NonNull String firstBody,
+                                       byte @NonNull [] data) throws IOException {
+        try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(file))) {
+            Tar.Writer tar = new Tar.Writer(out, Tar.Ownerships.AS_ON_DISK);
+            for (String name : List.of(first, "./etc/hostname")) {
+                byte[] body = (name.equals(first) ? firstBody : name + "\n").getBytes(StandardCharsets.UTF_8);
+                tar.addFile(name, body.length, 0644, 0, new ByteArrayInputStream(body));
+            }
+            byte[] note = "hi\n".getBytes(StandardCharsets.UTF_8);
+            tar.addFile("./home/alice/note", note.length, 0644, 0, new ByteArrayInputStream(note),
+                new Tar.Owner(1000, 1000));
+            if (data.length > 0) {
+                tar.addFile("./var/data", data.length, 0644, 0, new ByteArrayInputStream(data));
+            }
+            tar.finish();
+        }
+        return file;
     }
 }

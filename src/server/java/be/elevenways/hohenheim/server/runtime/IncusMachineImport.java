@@ -271,7 +271,7 @@ public final class IncusMachineImport {
      */
     public @NonNull Source judge(@NonNull String path, @Nullable Integer rootDiskGb,
                                 @Nullable String pool) throws IOException {
-        return judged(path, rootDiskGb, pool, false);
+        return judged(probe(path), rootDiskGb, pool, false);
     }
 
     /**
@@ -283,7 +283,81 @@ public final class IncusMachineImport {
      */
     public @NonNull Source judgeWhole(@NonNull String path, @Nullable Integer rootDiskGb,
                                      @Nullable String pool) throws IOException {
-        return judged(path, rootDiskGb, pool, true);
+        return judged(probe(path), rootDiskGb, pool, true);
+    }
+
+    /**
+     * A file an imported machine names, as its server read it.
+     *
+     * @param real      its real path on the server, links resolved, in a storage area
+     * @param key       the server, the real path and the file's identity (size, blocks, inode, modification and change
+     *                  time), which a changed file changes
+     * @param size      its size in bytes
+     * @param allocated the bytes its blocks take
+     * @param head      its first bytes in hex
+     */
+    public record Probed(@NonNull String real, @NonNull String key, long size, long allocated,
+                         @NonNull String head) {
+    }
+
+    /**
+     * Reads where the file an imported machine names really lies, its identity and its head, in one host command.
+     *
+     * AIDEV-NOTE: the storage area is judged on the path resolved without asking that it exists ({@code realpath -m}),
+     * before its existence is said: a path outside every area is refused in the same words whether or not a file is
+     * there, so an import answers nothing about the server's other files. A link is judged where it points.
+     *
+     * @throws Violations in the operator's words: outside every storage area, missing or unreadable
+     * @throws IOException when the server answers in a shape the probe never gives
+     */
+    public @NonNull Probed probe(@NonNull String path) throws IOException {
+        String serverName = String.valueOf((Object) this.server.get(HostModel.NAME));
+        if (path.chars().anyMatch(Character::isISOControl)) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_control_character")
+                .withArg("server", serverName));
+        }
+        String probe = "p=$(realpath -m -- " + HostShell.quote(path) + " 2>/dev/null) || exit 0\n"
+            + "echo \"$p\"\n"
+            + "if [ ! -e \"$p\" ]; then echo missing; exit 0; fi\n"
+            + "if [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then echo unreadable; exit 0; fi\n"
+            + "stat -c '%s %b %B %i %Y %Z' -- \"$p\"\n"
+            + "head -c " + HEAD_BYTES + " -- \"$p\" | od -An -tx1 -v | tr -d ' \\n'; echo\n";
+        HostShell.Result answer = this.shell.run(probe);
+        List<String> lines = linesOf(answer);
+        // A path the server cannot resolve lies in no area it can name.
+        String real = lines.isEmpty() ? "" : lines.get(0);
+        if (!lines.isEmpty() && !real.startsWith("/")) {
+            throw unexpected(serverName, answer);
+        }
+        requireInArea(path, real, serverName);
+        if (lines.size() < 2) {
+            throw unexpected(serverName, answer);
+        }
+        if ("missing".equals(lines.get(1))) {
+            throw refusal("import_source_missing", path, serverName);
+        }
+        if ("unreadable".equals(lines.get(1))) {
+            throw refusal("import_source_unreadable", real, serverName);
+        }
+        long size;
+        long allocated;
+        String identity = lines.get(1);
+        try {
+            String[] stat = identity.split(" ");
+            if (stat.length != 6) {
+                throw unexpected(serverName, answer);
+            }
+            size = Long.parseLong(stat[0]);
+            allocated = Math.multiplyExact(Long.parseLong(stat[1]), Long.parseLong(stat[2]));
+        } catch (NumberFormatException | ArithmeticException notASize) {
+            throw unexpected(serverName, answer);
+        }
+        // An empty file has no head line: it is then refused as a file of no known format.
+        String head = lines.size() > 2 ? lines.get(2) : "";
+        if (size < 0 || allocated < 0 || lines.size() > 3 || !head.matches("[0-9a-f]*")) {
+            throw unexpected(serverName, answer);
+        }
+        return new Probed(real, serverName + "\n" + real + "\n" + identity, size, allocated, head);
     }
 
     /**
@@ -308,49 +382,12 @@ public final class IncusMachineImport {
      * it. The deploy holds the server's stores ({@link IncusStores#sharing}) from this judge to the create, so no
      * store moves in between.
      */
-    private @NonNull Source judged(@NonNull String path, @Nullable Integer rootDiskGb, @Nullable String pool,
+    private @NonNull Source judged(@NonNull Probed file, @Nullable Integer rootDiskGb, @Nullable String pool,
                                    boolean measured) throws IOException {
         String serverName = String.valueOf((Object) this.server.get(HostModel.NAME));
-        if (path.chars().anyMatch(Character::isISOControl)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_control_character")
-                .withArg("server", serverName));
-        }
-        String probe = "p=$(realpath -e -- " + HostShell.quote(path) + " 2>/dev/null) || { echo missing; exit 0; }\n"
-            + "echo \"$p\"\n"
-            + "if [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then echo unreadable; exit 0; fi\n"
-            + "stat -c '%s %b %B %i %Y %Z' -- \"$p\"\n"
-            + "head -c " + HEAD_BYTES + " -- \"$p\" | od -An -tx1 -v | tr -d ' \\n'; echo\n";
-        HostShell.Result answer = this.shell.run(probe);
-        List<String> lines = linesOf(answer);
-        if (lines.isEmpty() || "missing".equals(lines.get(0))) {
-            throw refusal("import_source_missing", path, serverName);
-        }
-        String real = lines.get(0);
-        if (!real.startsWith("/")) {
-            throw unexpected(serverName, answer);
-        }
-        requireInArea(path, real, serverName);
-        if (lines.size() < 2 || "unreadable".equals(lines.get(1))) {
-            throw refusal("import_source_unreadable", real, serverName);
-        }
-        long size;
-        long allocated;
-        String identity = lines.size() < 2 ? "" : lines.get(1);
-        try {
-            String[] stat = identity.split(" ");
-            if (stat.length != 6) {
-                throw unexpected(serverName, answer);
-            }
-            size = Long.parseLong(stat[0]);
-            allocated = Math.multiplyExact(Long.parseLong(stat[1]), Long.parseLong(stat[2]));
-        } catch (NumberFormatException | ArithmeticException notASize) {
-            throw unexpected(serverName, answer);
-        }
-        // An empty file has no head line: it is then refused as a file of no known format.
-        String head = lines.size() > 2 ? lines.get(2) : "";
-        if (size < 0 || allocated < 0 || lines.size() > 3 || !head.matches("[0-9a-f]*")) {
-            throw unexpected(serverName, answer);
-        }
+        String real = file.real();
+        long size = file.size();
+        String head = file.head();
         Format format = formatOf(head, real, serverName);
         // The pool and its room through the one gate every disk meets (IncusPools): a pool the server does not hold
         // is refused naming the ones it does.
@@ -369,8 +406,7 @@ public final class IncusMachineImport {
         Long data;
         Long declared;
         if (config != null) {
-            data = measured ? measure(format, real, serverName, serverName + "\n" + real + "\n" + identity).room()
-                : null;
+            data = measured ? measure(format, real, serverName, file.key()).room() : null;
             declared = config.statedRoom();
         } else {
             long disk = HexFormat.fromHexDigitsToLong(head, 48, 64);
@@ -384,7 +420,7 @@ public final class IncusMachineImport {
                     .withArg("path", real).withArg("disk", disk).withArg("root", rootDiskGb));
             }
             requireStandalone(head, real, serverName);
-            data = unpackedOf(real, serverName, allocated, warnings);
+            data = unpackedOf(real, serverName, file.allocated(), warnings);
             declared = rootDiskGb == null ? disk : Math.max(disk, rootDiskGb * (1L << 30));
         }
         if (data != null) {

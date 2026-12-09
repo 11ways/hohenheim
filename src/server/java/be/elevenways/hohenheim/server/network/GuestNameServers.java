@@ -448,23 +448,35 @@ public final class GuestNameServers {
         if (!choice.writes()) {
             return null;
         }
-        Row network = server == null ? null
-            : Models.get(LocalNetworkModel.class).findOfServer((Integer) server.get(HostModel.ID));
-        String serverName = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
-        String address = switch (choice) {
-            case SERVER -> network != null && Boolean.TRUE.equals(network.get(LocalNetworkModel.NAMES_ON))
-                && GuestNetworkMode.of(settings) == GuestNetworkMode.LOCAL_NETWORK
-                ? network.get(LocalNetworkModel.ADDRESS) : null;
-            case ROUTER -> network == null ? null : network.get(LocalNetworkModel.GATEWAY);
-            case LEAVE -> null;
-        };
+        String address = offered(choice, server, settings);
         if (address == null) {
+            String serverName = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
             throw Violations.ofField(InstanceModel.SETTINGS.getName() + "." + GuestNameServerChoice.SETTING,
                 choice.token(), HohenheimMicrocopy.VIOLATIONS.of(choice == GuestNameServerChoice.SERVER
                     ? "name_server_choice_server_off" : "name_server_choice_router_unread")
                     .withArg("server", serverName));
         }
         return address;
+    }
+
+    /**
+     * The address a choice that writes gives an imported machine with these settings on its server now: THE rule the
+     * create judges a choice by ({@link #chosenFor}) and the import's step offers its cards by.
+     *
+     * @param server the server it is placed on, null for none yet
+     * @return null where that server cannot give it: no names answered there for this guest, or no router known
+     */
+    public static @Nullable String offered(@NonNull GuestNameServerChoice choice, @Nullable Row server,
+                                           @NonNull Map<String, ?> settings) {
+        Row network = server == null ? null
+            : Models.get(LocalNetworkModel.class).findOfServer((Integer) server.get(HostModel.ID));
+        return switch (choice) {
+            case SERVER -> network != null && Boolean.TRUE.equals(network.get(LocalNetworkModel.NAMES_ON))
+                && GuestNetworkMode.of(settings) == GuestNetworkMode.LOCAL_NETWORK
+                ? network.get(LocalNetworkModel.ADDRESS) : null;
+            case ROUTER -> network == null ? null : network.get(LocalNetworkModel.GATEWAY);
+            case LEAVE -> null;
+        };
     }
 
     /**

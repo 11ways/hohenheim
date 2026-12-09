@@ -193,7 +193,7 @@ public final class InstanceTemplateHandlers {
         replaced.put(InstanceTemplateOperations.VARIABLES, Nested.of(InstanceTemplateOperations.VARIABLES)
             .subSpec(templates.variableFormSpec(templateId)).answeredAsPairs().build());
         replaced.put(InstanceTemplateOperations.HOST_ID.getName(), Select.of(InstanceTemplateOperations.HOST_ID)
-            .options(OptionSource.of(access != null && HohenheimAccess.isAdmin(access) ? hostOptions() : List.of()))
+            .options(OptionSource.of(picksHosts(access) ? hostOptions() : List.of()))
             .judgedBySiblings(List.of(InstanceTemplateOperations.PROJECT_ID.getName(),
                     InstanceTemplateOperations.ENVIRONMENT_ID.getName(),
                     InstanceTemplateOperations.MEMORY_RESERVED.getName(),
@@ -320,6 +320,14 @@ public final class InstanceTemplateHandlers {
             options.add(HostParts.hostOption(server));
         }
         return options;
+    }
+
+    /**
+     * Whether a create offers this caller a host to pick: an operator alone; anyone else is placed by Hohenheim, so a
+     * host they name is no host of theirs.
+     */
+    public static boolean picksHosts(@Nullable AccessContext access) {
+        return access != null && HohenheimAccess.isAdmin(access);
     }
 
     /** The projects the caller may create into: THE one visibility policy. */

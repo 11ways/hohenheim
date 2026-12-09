@@ -25,10 +25,13 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.runtime.IncusMachineImport;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -49,9 +52,11 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * The second instance kind and the proof the driver seam is real: a SYSTEM CONTAINER
@@ -491,5 +496,79 @@ public final class SystemContainerKind implements InstanceKindHandler {
                                                       @NonNull Map<String, Object> settings,
                                                       @NonNull AccessContext caller) {
         return VmKind.takeOverImportedOn(serverName, settings, caller, IncusWorkloadType.CONTAINER);
+    }
+
+    /** How many imported files' name servers a wizard's walks remember. */
+    private static final int ASKED_KEPT = 64;
+
+    /** How long a wizard's walk reads a file's name servers from what it remembers. */
+    private static final Duration ASKED_WALK = Duration.ofMinutes(5);
+
+    /**
+     * What imported files' guests ask for names, as {@link #importedAsks} read them, by server, real path, file identity,
+     * declared root disk and pool: the judge's whole question. Only an answered judge is kept.
+     */
+    private static final Cache<String, List<String>> ASKED = new Cache<>(ASKED_KEPT, ASKED_WALK.toMillis());
+
+    /** The (server, cause) pairs of judges failing unnamed that were already logged. */
+    private static final Cache<String, Boolean> LOGGED = new Cache<>(ASKED_KEPT, 0);
+
+    /**
+     * What an imported container's file says its guest asks for names (board FO162 screen 5), read on its server
+     * through the judge its create asks ({@link VmKind#judgeImported}), remembered for a wizard's walk.
+     *
+     * AIDEV-NOTE: a wizard draws its name server step again on every answer, so the file is probed each time (one
+     * host command: its identity is the key) and an answered judge is kept per identity within {@link #ASKED_WALK};
+     * the create judges it afresh. A judge that refuses, cannot ask its server or fails in a way it does not name is
+     * kept for nothing, so the next draw asks again (a pool given room since then is judged anew); one failing unnamed
+     * passes over the step and is logged once per server and cause: the create then judges the file in its own words.
+     *
+     * @return the addresses its configuration names, in order; empty for a file naming none; null for settings that
+     *         import no file, or a file that judge refuses or cannot read
+     */
+    public static @Nullable List<String> importedAsks(@NonNull String serverName,
+                                                      @NonNull Map<String, Object> settings) {
+        if (ImageOrigin.of(settings) != ImageOrigin.IMPORTED) {
+            return null;
+        }
+        IncusMachineImport.Probed probed = unlessRefused(serverName,
+            () -> VmKind.probeImported(serverName, settings, IncusWorkloadType.CONTAINER));
+        if (probed == null) {
+            return null;
+        }
+        String key = probed.key() + "\n" + RootDisk.declaredGb(settings) + "\n"
+            + GuestStoragePool.declaredIn(settings);
+        List<String> asked = ASKED.get(key);
+        if (asked != null) {
+            return asked;
+        }
+        IncusMachineImport.Source file = unlessRefused(serverName,
+            () -> VmKind.judgeImported(serverName, settings, IncusWorkloadType.CONTAINER));
+        if (file == null) {
+            return null;
+        }
+        asked = file.config() == null ? List.of() : file.config().nameServers();
+        ASKED.set(key, asked);
+        return asked;
+    }
+
+    /**
+     * @return the import lane's answer; null where it answers none, refuses the file, cannot be asked, or fails in a
+     *         way it does not name (logged once per server and cause)
+     */
+    private static <T> @Nullable T unlessRefused(@NonNull String serverName, @NonNull Supplier<@Nullable T> question) {
+        try {
+            return question.get();
+        } catch (Violations | IllegalStateException unread) {
+            return null;
+        } catch (RuntimeException failed) {
+            String cause = serverName + "|" + failed.getClass().getName() + "|" + failed.getMessage();
+            if (!LOGGED.has(cause)) {
+                LOGGED.set(cause, Boolean.TRUE);
+                Blast.log("INCUS IMPORT: the file of an import on", serverName, "was not read for its name servers -",
+                    failed);
+            }
+            return null;
+        }
     }
 }

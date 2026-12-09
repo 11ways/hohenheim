@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.HohenheimDatabase;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -30,8 +31,9 @@ import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.util.Json;
-import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.hohenheim.instance.GuestNameServerChoice;
+import be.elevenways.hohenheim.instance.GuestNetworkMode;
+import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
@@ -47,19 +49,32 @@ import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.FormStep;
+import be.elevenways.zenit.common.edit.Nested;
+import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.edit.StepAnswers;
+import be.elevenways.zenit.common.edit.StepDrawing;
+import be.elevenways.zenit.common.edit.StepDrawings;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -80,12 +95,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * A machine imported from a file on its server, through the create's host verdict and the Incus driver over a fake
@@ -140,9 +157,9 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         HostShell.Shells realShells = HostShell.SHELLS.require();
         HostShell.SHELLS.install(row -> qemuImg(realShells.of(row), unpacked));
         try {
-            Path backup = vzdump(area.resolve("guest.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
-            Path foreignTar = vzdump(area.resolve("other.tar.gz"), "./etc/hostname", "guest\n");
-            Path bigBackup = vzdump(area.resolve("big.tar.gz"), "./etc/vzdump/pct.conf",
+            Path backup = HostFixtures.vzdump(area.resolve("guest.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
+            Path foreignTar = HostFixtures.vzdump(area.resolve("other.tar.gz"), "./etc/hostname", "guest\n");
+            Path bigBackup = HostFixtures.vzdump(area.resolve("big.tar.gz"), "./etc/vzdump/pct.conf",
                 "rootfs: local-lvm:vm-101-disk-0,size=80G\nmp0: local-lvm:vm-101-disk-1,mp=/srv,backup=1,size=30G\n"
                     + "mp1: local-lvm:vm-101-disk-2,mp=/tmp/scratch,size=500G\n[vzdump]\nrootfs: x,size=900G\n");
             Path disk = qcow2(area.resolve("disk.qcow2"), 8 * GIB);
@@ -155,7 +172,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             // Two files holding 2 MB of data each, declaring 2 GB and 8 GB, and the backup cut short.
             byte[] twoMegabytes = new byte[2 << 20];
             new Random(7).nextBytes(twoMegabytes);
-            Path fullBackup = vzdump(area.resolve("full.tar.gz"), "./etc/vzdump/pct.conf",
+            Path fullBackup = HostFixtures.vzdump(area.resolve("full.tar.gz"), "./etc/vzdump/pct.conf",
                 "rootfs: local-lvm:vm-102-disk-0,size=2G\n", twoMegabytes);
             Path fullDisk = qcow2(area.resolve("full.qcow2"), 8 * GIB, twoMegabytes);
             Path cut = Files.write(area.resolve("cut.tar.gz"),
@@ -164,11 +181,18 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             // 1. The create's host verdict refuses every broken or foreign file in words, reading only the file's
             //    head and a container backup's first entry through the server's own shell; a good file is admitted. A
             //    path with a control character is refused before the server is asked, and a server that cannot be
-            //    asked refuses rather than admits.
+            //    asked refuses rather than admits. A path outside every area is refused in the same words whether a
+            //    file is there or not, so the import tells nothing of the server's other files.
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), area + "/guest\n.tar.gz", null))
                 .as("step 1: a path holding a line break").isEqualTo("import_source_control_character");
             assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), away.toString(), null))
                 .as("step 1: a file outside every storage area").isEqualTo("import_source_outside_area");
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), outside.resolve("absent.tar.gz")
+                .toString(), null)).as("step 1: THE ASSERTION, a path outside every area where no file is")
+                .isEqualTo("import_source_outside_area");
+            assertThat(createRefusal(hostId, VmKind.ID.toString(), area + "/../" + outside.getFileName()
+                + "/absent.qcow2", null)).as("step 1: an area's path climbing out of it to no file")
+                .isEqualTo("import_source_outside_area");
             assertThat(createRefusal(hostId, VmKind.ID.toString(), link.toString(), null))
                 .as("step 1: a link in an area to a file outside it").isEqualTo("import_source_outside_area");
             assertThat(createRefusal(hostId, VmKind.ID.toString(), area.resolve("absent.qcow2").toString(), null))
@@ -271,7 +295,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
 
             // 6. A create that cannot unpack the file, or runs out of room in the pool unpacking it (the daemon's
             //    words recorded on Incus 7.3), leaves no image, volume or instance, and says which in words.
-            Path second = vzdump(area.resolve("second.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
+            Path second = HostFixtures.vzdump(area.resolve("second.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
             daemon.refuseNextCreate = true;
             Throwable broken = catchThrowable(() -> containers.create(spec("imp-broken", second, 9004).build()));
             assertThat(DeployFailure.of(broken)).as("step 6: the unpack failed, said in words")
@@ -456,7 +480,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                         "Not carried over: frobnicate: 7; this app has no setting for it.")));
             for (Imported row : table) {
                 String step = "step 11 (" + row.name() + ")";
-                Path file = vzdump(area.resolve(row.name() + ".tar.gz"), "./etc/vzdump/pct.conf", row.config());
+                Path file = HostFixtures.vzdump(area.resolve(row.name() + ".tar.gz"), "./etc/vzdump/pct.conf", row.config());
                 Map<String, Object> arguments = new LinkedHashMap<>(Map.of("name", "imp-" + row.name() + "-"
                     + McpCalls.letters(), "host", hostCode, "image", file.toString(), "image_origin",
                     ImageOrigin.IMPORTED.key()));
@@ -498,7 +522,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             //      refused in words while the router of its server's local network is not known; known, the create
             //      keeps the choice and the deploy writes the router into the guest it makes, before its first start,
             //      and says so on the run.
-            Path named = vzdump(area.resolve("named.tar.gz"), "./etc/vzdump/pct.conf",
+            Path named = HostFixtures.vzdump(area.resolve("named.tar.gz"), "./etc/vzdump/pct.conf",
                 "arch: amd64\nmemory: 256\nnameserver: 192.0.2.53\n");
             Map<String, Object> routed = new LinkedHashMap<>(Map.of("name", "imp-routed-" + McpCalls.letters(),
                 "host", hostCode, "image", named.toString(), "image_origin", ImageOrigin.IMPORTED.key(),
@@ -559,8 +583,166 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 .containsKey(routedMachine.handle());
             assertThat(landed).as("step 11c: THE ASSERTION, a move writes no name server")
                 .noneMatch(line -> line.startsWith("Name server: "));
+
+            // 11d. The machine wizard asks the import's name server in a step drawn from its Where and Settings
+            //      answers (board FO162 screen 5): it says what the guest asks and offers the router at its address,
+            //      never this server while it answers no names for the guest, and nothing for a machine that imports
+            //      no file. The final answer is judged by those cards, and one that answers the step unseen is refused.
+            String dnsName = "imp-dns-" + McpCalls.letters();
+            Map<String, Object> importForm = machineForm(dnsName, hostId, Map.of("image", named.toString(),
+                ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()), Map.of());
+            FormStep drawnStep = nameServerStep(OperationPipeline.drawnInputForm(machineRequest(operator, importForm)));
+            assertThat(drawnStep.drawn().asks()).as("step 11d: an import draws the step").isTrue();
+            assertThat(drawnStep.description().key()).as("step 11d: THE ASSERTION, the lead says what the guest asks"
+                + " and that nothing answers there").isEqualTo("name_server_step_lead_silent");
+            assertThat(List.of(arg(drawnStep.description(), "guest"), arg(drawnStep.description(), "servers")))
+                .as("step 11d: the guest and the address it asks").containsExactly(dnsName, "192.0.2.53");
+            FormSpec routerOnly = OperationPipeline.drawnInputForm(machineRequest(operator, importForm));
+            assertThat(cards(routerOnly)).as("step 11d: THE ASSERTION, the router and Leave it; this server answers"
+                + " no names here").containsExactly(GuestNameServerChoice.ROUTER.token(),
+                    GuestNameServerChoice.LEAVE.token());
+            assertThat(arg(cardWords(routerOnly, GuestNameServerChoice.ROUTER), "address"))
+                .as("step 11d: the router's address").isEqualTo("192.0.2.1");
+            // Names switched on at the server, past the network's hooks (no listener starts in this JVM): a guest that
+            // stays hidden behind its server is still offered no card of this server, which answers it no names.
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.ID.eq(lan.get(LocalNetworkModel.ID)))
+                .assign(LocalNetworkModel.NAMES_ON, true).assign(LocalNetworkModel.ADDRESS, "192.0.2.10").updateAll();
+            FormSpec namesOn = OperationPipeline.drawnInputForm(machineRequest(operator, importForm));
+            assertThat(cards(namesOn)).as("step 11d: names on, the guest hidden: still the router and Leave it")
+                .containsExactly(GuestNameServerChoice.ROUTER.token(), GuestNameServerChoice.LEAVE.token());
+            // A guest put on the server's local network (its lan_parent an unmanaged bridge that is up) and names on:
+            // this server is offered by its name, at its address on that network.
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(hostId)).assign(HostModel.LAN_PARENT, "br0")
+                .updateAll();
+            daemon.networkStore.put("br0", Map.of("name", "br0", "type", "bridge", "managed", false));
+            daemon.networkStates.put("br0", "up");
+            FormSpec everyCard = OperationPipeline.drawnInputForm(machineRequest(operator, machineForm(dnsName, hostId,
+                Map.of("image", named.toString(), ImageOrigin.SETTING, ImageOrigin.IMPORTED.key(),
+                    GuestNetworkMode.SETTING, GuestNetworkMode.LOCAL_NETWORK.token()), Map.of())));
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(hostId)).assign(HostModel.LAN_PARENT, null)
+                .updateAll();
+            daemon.networkStore.remove("br0");
+            daemon.networkStates.remove("br0");
+            assertThat(cards(everyCard)).as("step 11d: THE ASSERTION, on the local network with names on: this server"
+                + " too").containsExactly(GuestNameServerChoice.SERVER.token(), GuestNameServerChoice.ROUTER.token(),
+                    GuestNameServerChoice.LEAVE.token());
+            assertThat(String.valueOf(offered(everyCard).get(0).label().key())).as("step 11d: named as the server")
+                .isEqualTo(host);
+            assertThat(arg(cardWords(everyCard, GuestNameServerChoice.SERVER), "address"))
+                .as("step 11d: at its address on that network").isEqualTo("192.0.2.10");
+            FormSpec noImport = OperationPipeline.drawnInputForm(machineRequest(operator, machineForm(dnsName, hostId,
+                Map.of("image", "images:alpine/3.22"), Map.of())));
+            assertThat(nameServerStep(noImport).asksNothing()).as("step 11d: THE ASSERTION, no import, no step")
+                .isTrue();
+            assertThat(noImport.steps()).extracting(FormStep::id).as("step 11d: the wizard walks Where and Settings")
+                .containsExactly("where", "settings");
+            List<String> machineEntries = List.copyOf(PutOnline.PUT_MACHINE_ONLINE.input().form().entryNames());
+            Violations forged = catchThrowableOfType(Violations.class, () -> OperationPipeline.validate(
+                machineRequest(operator, machineForm(dnsName, hostId, Map.of("image", named.toString(),
+                    ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()), Map.of(GuestNameServerChoice.SETTING,
+                    GuestNameServerChoice.SERVER.token(), StepDrawings.SHOWN_FIELD, GuestNameServerChoice.SETTING))),
+                machineEntries));
+            assertThat(forged.all()).extracting(Violation::path)
+                .as("step 11d: THE ASSERTION, a card the step did not offer is refused on the step's choice")
+                .contains(GuestNameServerChoice.SETTING);
+            Violations unseen = catchThrowableOfType(Violations.class, () -> OperationPipeline.validate(
+                machineRequest(operator, machineForm(dnsName, hostId, Map.of("image", named.toString(),
+                    ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()), Map.of(GuestNameServerChoice.SETTING,
+                    GuestNameServerChoice.ROUTER.token()))), machineEntries));
+            assertThat(unseen.all()).extracting(violation -> violation.message().key())
+                .as("step 11d: answered before the step was shown").containsExactly("step_not_shown");
+            OperationPipeline.validate(machineRequest(operator, machineForm(dnsName, hostId, Map.of("image",
+                named.toString(), ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()), Map.of(GuestNameServerChoice.SETTING,
+                GuestNameServerChoice.ROUTER.token(), StepDrawings.SHOWN_FIELD, GuestNameServerChoice.SETTING))),
+                machineEntries);
+            // The JSON lane, as an assistant tool or an API posts the wizard's input, shows nothing: it is judged by the
+            // drawn choices alone. The router is taken; this server, which answers this guest no names, is refused.
+            Map<String, Object> importJson = machineJson(dnsName, hostId, Map.of("image", named.toString(),
+                ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()));
+            importJson.put(GuestNameServerChoice.SETTING, GuestNameServerChoice.ROUTER.token());
+            OperationPipeline.validate(machineJsonRequest(operator, importJson), machineEntries);
+            importJson.put(GuestNameServerChoice.SETTING, GuestNameServerChoice.SERVER.token());
+            Violations notDrawn = catchThrowableOfType(Violations.class, () -> OperationPipeline.validate(
+                machineJsonRequest(operator, importJson), machineEntries));
+            assertThat(notDrawn.all()).extracting(Violation::path, violation -> operator.text(violation.message()))
+                .as("step 11d: THE ASSERTION, a JSON choice the step did not draw is refused in words")
+                .containsExactly(tuple(GuestNameServerChoice.SETTING, "Choose one of the offered options"));
+            // A container and a VM put online without an import: the settings the wizard asks are the kind's own, as
+            // origin's derived entry asked them, but for the name server, which origin drew hidden unless the file
+            // was imported and which a JSON caller now names on the step, never in the settings.
+            Nested originSettings = (Nested) FieldFormEntryRegistry.INSTANCE.deriveEntry(InstanceModel.SETTINGS);
+            Nested askedSettings = (Nested) Objects.requireNonNull(PutOnline.PUT_MACHINE_ONLINE.input().form()
+                .findEntry(InstanceModel.SETTINGS.getName()));
+            assertThat(askedSettings.resolveSubSpec(VmKind.ID.toString()).entryNames())
+                .as("step 11d: THE ASSERTION, a VM is asked exactly origin's settings")
+                .containsExactlyElementsOf(originSettings.resolveSubSpec(VmKind.ID.toString()).entryNames());
+            List<String> originContainer = new ArrayList<>(originSettings.resolveSubSpec(
+                SystemContainerKind.ID.toString()).entryNames());
+            assertThat(originContainer).as("step 11d: origin's container settings held the name server")
+                .contains(GuestNameServerChoice.SETTING);
+            originContainer.remove(GuestNameServerChoice.SETTING);
+            assertThat(askedSettings.resolveSubSpec(SystemContainerKind.ID.toString()).entryNames())
+                .as("step 11d: THE ASSERTION, a container is asked origin's settings but the name server")
+                .containsExactlyElementsOf(originContainer);
+            Violations inSettings = catchThrowableOfType(Violations.class, () -> OperationPipeline.validate(
+                machineJsonRequest(operator, machineJson(dnsName, hostId, Map.of("image", "images:alpine/3.22",
+                    GuestNameServerChoice.SETTING, GuestNameServerChoice.LEAVE.token()))), machineEntries));
+            assertThat(inSettings.all()).extracting(Violation::path, violation -> violation.message().key())
+                .as("step 11d: THE ASSERTION, a JSON name server in a container's settings is refused as unknown")
+                .contains(tuple(InstanceModel.SETTINGS.getName() + "." + GuestNameServerChoice.SETTING,
+                    "unknown_field"));
             Files.delete(namedExport);
             HardDeletes.byId(Models.get(LocalNetworkModel.class), lan.get(LocalNetworkModel.ID));
+
+            // 11e. The step drawn as every lane draws it, from answers and their caller: a host named by a caller who
+            //      picks no hosts draws nothing and runs no command on it, and their post of the wizard, the step
+            //      marked shown with a choice, is refused at admission before any command; a file is judged once in a
+            //      wizard's walk however often the step is drawn again; a judge failing in a way it does not name draws
+            //      nothing instead of failing the wizard, is kept for nothing and asked again on the next draw.
+            FormSpec machineInput = PutOnline.PUT_MACHINE_ONLINE.input().form();
+            StepDrawing drawing = Objects.requireNonNull(nameServerStep(machineInput).drawing());
+            Path walked = Files.copy(named, area.resolve("walked.tar.gz"));
+            Path failing = Files.copy(named, area.resolve("failing.tar.gz"));
+            AtomicInteger commands = new AtomicInteger();
+            AtomicInteger firstEntries = new AtomicInteger();
+            HostShell.Shells beforeWalk = HostShell.SHELLS.installed();
+            HostShell.Shells walkShells = HostShell.SHELLS.require();
+            HostShell.SHELLS.install(row -> row != null && Objects.equals(row.get(HostModel.ID), hostId)
+                ? counting(counting(walkShells.of(row), script -> true, commands, null),
+                    script -> script.contains("base64 -w0"), firstEntries, failing.toString())
+                : walkShells.of(row));
+            try {
+                AccessContext tenant = TestAccessContexts.withPermissions(HohenheimAccess.INSTANCES_CREATE.value());
+                assertThat(drawing.draw(walkAnswers(machineInput, dnsName, hostId, walked, tenant)).asks())
+                    .as("step 11e: THE ASSERTION, a host named by a caller who picks none draws nothing").isFalse();
+                assertThat(commands).as("step 11e: and runs no command on it").hasValue(0);
+                DomainRefusal tenantPost = catchThrowableOfType(DomainRefusal.class, () -> OperationPipeline.invoke(
+                    machineRequest(tenant, machineForm(dnsName, hostId, Map.of("image", walked.toString(),
+                        ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()), Map.of(GuestNameServerChoice.SETTING,
+                        GuestNameServerChoice.ROUTER.token(), StepDrawings.SHOWN_FIELD,
+                        GuestNameServerChoice.SETTING)))));
+                assertThat(tenantPost).as("step 11e: THE ASSERTION, their post choosing on the step is refused at"
+                    + " admission, never a choice dropped").isNotNull().extracting(DomainRefusal::reason)
+                    .isEqualTo(ZenitRefusalReason.FORBIDDEN);
+                assertThat(commands).as("step 11e: THE ASSERTION, before any command on the host").hasValue(0);
+                for (int draw = 1; draw <= 3; draw++) {
+                    assertThat(drawing.draw(walkAnswers(machineInput, dnsName, hostId, walked, operator)).asks())
+                        .as("step 11e: draw %d of the walk asks the name server", draw).isTrue();
+                }
+                assertThat(firstEntries).as("step 11e: THE ASSERTION, three draws judged the file once")
+                    .hasValue(1);
+                for (int draw = 1; draw <= 2; draw++) {
+                    assertThat(drawing.draw(walkAnswers(machineInput, dnsName, hostId, failing, operator)).asks())
+                        .as("step 11e: THE ASSERTION, draw %d over a judge failing unnamed draws nothing", draw)
+                        .isFalse();
+                }
+                assertThat(firstEntries).as("step 11e: THE ASSERTION, a failed judge is kept for nothing: each draw"
+                    + " asks again").hasValue(3);
+            } finally {
+                HostShell.SHELLS.restoreInstalled(beforeWalk);
+            }
+            assertThat(drawing.draw(walkAnswers(machineInput, dnsName, hostId, failing, operator)).asks())
+                .as("step 11e: THE ASSERTION, once the server answers, the walk's next draw asks the step").isTrue();
 
             // 12. A principal who may not set a privileged container, nesting or a MAC address is refused each of
             //     them by name with the backup's value, before anything is uploaded or made.
@@ -664,7 +846,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                     + "' has 100 GB free, less than the 195 GB the volume asked may grow by there");
             assertThat(daemon.customVolumes.get("hohenheim-images")).as("step 13: still its size")
                 .containsEntry("config", Map.of("size", "20GiB"));
-            Path third = vzdump(area.resolve("third.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
+            Path third = HostFixtures.vzdump(area.resolve("third.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
             daemon.volumeUsedBytes.put("default-pool/hohenheim-images", 19 * GIB);
             Microcopy noStore = InstancePlacement.createRefusalOn(hostId, InstanceKinds.getHandler(
                 SystemContainerKind.ID.toString()), null, Map.<String, Object>of("image", third.toString(),
@@ -835,7 +1017,8 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 HostShell.Shells real = HostShell.SHELLS.require();
                 AtomicInteger measures = new AtomicInteger();
                 HostShell.SHELLS.install(row -> row != null && Objects.equals(row.get(HostModel.ID), hostId)
-                    ? measuring(real.of(row), measures) : real.of(row));
+                    ? counting(real.of(row), script -> script.contains("tar -t --totals"), measures, null)
+                    : real.of(row));
                 try {
                     McpHttpSession.Answer made = admin.call("app_system_container_set", Map.of("name",
                         "imp-measured-" + McpCalls.letters(), "host", hostCode, "image", fullBackup.toString(),
@@ -961,7 +1144,7 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             //     made and its image deleted.
             FakeIncusTransport.UploadHold hold = FakeIncusTransport.UploadHold.armed();
             daemon.holdNextUpload = hold;
-            Path held = vzdump(area.resolve("held.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
+            Path held = HostFixtures.vzdump(area.resolve("held.tar.gz"), "./etc/vzdump/pct.conf", "arch: amd64\n");
             Runnable importing = ExecutionContext.wrap(() -> {
                 try {
                     containers.create(spec("imp-held", held, 9013).build());
@@ -1025,13 +1208,21 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         assertThat(daemon.importedImages).as(step + ": no image left").isEmpty();
     }
 
-    /** @return {@code real}, counting each read of a backup through to its end into {@code measures} */
-    private static @NonNull HostShell measuring(@NonNull HostShell real, @NonNull AtomicInteger measures) {
+    /**
+     * @param which  the scripts counted into {@code counted}
+     * @param failOn a file whose counted scripts fail as no shell answer does, null for none
+     * @return {@code real}, counting each run of a script {@code which} takes
+     */
+    private static @NonNull HostShell counting(@NonNull HostShell real, @NonNull Predicate<String> which,
+                                               @NonNull AtomicInteger counted, @Nullable String failOn) {
         return new HostShell() {
             @Override
             public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
-                if (script.contains("tar -t --totals")) {
-                    measures.incrementAndGet();
+                if (which.test(script)) {
+                    counted.incrementAndGet();
+                    if (failOn != null && script.contains(failOn)) {
+                        throw new IllegalArgumentException("the shell broke reading " + failOn);
+                    }
                 }
                 return real.run(script, timeoutSeconds);
             }
@@ -1146,32 +1337,6 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             .imageOrigin(ImageOrigin.IMPORTED);
     }
 
-    /** @return a gzip tar in the vzdump shape whose first entry is {@code first}, holding {@code firstBody} */
-    private static @NonNull Path vzdump(@NonNull Path file, @NonNull String first, @NonNull String firstBody)
-            throws IOException {
-        return vzdump(file, first, firstBody, new byte[0]);
-    }
-
-    /** @return {@link #vzdump(Path, String, String)} holding {@code data} in one more file */
-    private static @NonNull Path vzdump(@NonNull Path file, @NonNull String first, @NonNull String firstBody,
-                                        byte @NonNull [] data) throws IOException {
-        try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(file))) {
-            Tar.Writer tar = new Tar.Writer(out, Tar.Ownerships.AS_ON_DISK);
-            for (String name : List.of(first, "./etc/hostname")) {
-                byte[] body = (name.equals(first) ? firstBody : name + "\n").getBytes(StandardCharsets.UTF_8);
-                tar.addFile(name, body.length, 0644, 0, new ByteArrayInputStream(body));
-            }
-            byte[] note = "hi\n".getBytes(StandardCharsets.UTF_8);
-            tar.addFile("./home/alice/note", note.length, 0644, 0, new ByteArrayInputStream(note),
-                new Tar.Owner(1000, 1000));
-            if (data.length > 0) {
-                tar.addFile("./var/data", data.length, 0644, 0, new ByteArrayInputStream(data));
-            }
-            tar.finish();
-        }
-        return file;
-    }
-
     /** Work against a daemon, which may fail as its calls do. */
     @FunctionalInterface
     private interface DaemonWork {
@@ -1221,6 +1386,80 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
     private static @Nullable String keyOf(@Nullable Throwable thrown) {
         assertThat(thrown).as("refused in words").isInstanceOf(Violations.class);
         return ((Violations) thrown).all().get(0).message().key();
+    }
+
+    /** @return the machine wizard's whole post: Where, the kind's settings, then the extra fields given */
+    private static @NonNull Map<String, Object> machineForm(@NonNull String name, int hostId,
+                                                            @NonNull Map<String, Object> settings,
+                                                            @NonNull Map<String, Object> more) {
+        Map<String, Object> form = new LinkedHashMap<>();
+        form.put(InstanceModel.NAME.getName(), name);
+        form.put("hostId", String.valueOf(hostId));
+        form.put(InstanceModel.KIND.getName(), SystemContainerKind.ID.toString());
+        form.put(InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(settings));
+        form.putAll(more);
+        return form;
+    }
+
+    /** @return the machine wizard's operation request over that post, as its page posts it */
+    private static @NonNull OperationRequest<Void, PutOnline.Machine, Integer> machineRequest(
+            @NonNull AccessContext operator, @NonNull Map<String, Object> form) {
+        return OperationRequest.of(PutOnline.PUT_MACHINE_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+            .formInBody(form);
+    }
+
+    /** @return the machine wizard's input as a JSON caller sends it: the Where answers and the kind's settings */
+    private static @NonNull Map<String, Object> machineJson(@NonNull String name, int hostId,
+                                                            @NonNull Map<String, Object> settings) {
+        Map<String, Object> json = new LinkedHashMap<>();
+        json.put(InstanceModel.NAME.getName(), name);
+        json.put(InstanceTemplateOperations.HOST_ID.getName(), hostId);
+        json.put(InstanceModel.KIND.getName(), SystemContainerKind.ID.toString());
+        json.put(InstanceModel.SETTINGS.getName(), new LinkedHashMap<>(settings));
+        return json;
+    }
+
+    /** @return the machine wizard's operation request over that JSON, as a tool or an API sends it */
+    private static @NonNull OperationRequest<Void, PutOnline.Machine, Integer> machineJsonRequest(
+            @NonNull AccessContext caller, @NonNull Map<String, Object> json) {
+        return OperationRequest.of(PutOnline.PUT_MACHINE_ONLINE, CmsPlacementSurface.ADMIN_ACTION).caller(caller)
+            .json(json);
+    }
+
+    /** @return the answers the name server step is drawn from: a Linux container importing {@code file} */
+    private static @NonNull StepAnswers walkAnswers(@NonNull FormSpec form, @NonNull String name, int hostId,
+                                                    @NonNull Path file, @NonNull AccessContext caller) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put(InstanceTemplateOperations.NAME.getName(), name);
+        values.put(InstanceTemplateOperations.HOST_ID.getName(), hostId);
+        values.put(InstanceModel.KIND.getName(), SystemContainerKind.ID.toString());
+        values.put(InstanceModel.SETTINGS.getName(), Map.of("image", file.toString(), ImageOrigin.SETTING,
+            ImageOrigin.IMPORTED.key()));
+        return StepAnswers.of(form, values, null, caller);
+    }
+
+    private static @NonNull FormStep nameServerStep(@NonNull FormSpec drawn) {
+        return drawn.declaredSteps().stream().filter(step -> step.id().equals(GuestNameServerChoice.SETTING))
+            .findFirst().orElseThrow();
+    }
+
+    /** @return the choices the drawn name server step offers, in its cards' order */
+    private static @NonNull List<Object> cards(@NonNull FormSpec drawn) {
+        return offered(drawn).stream().map(FieldOption::value).map(Object.class::cast).toList();
+    }
+
+    private static @NonNull Microcopy cardWords(@NonNull FormSpec drawn, @NonNull GuestNameServerChoice choice) {
+        return Objects.requireNonNull(offered(drawn).stream().filter(card -> choice.token().equals(card.value()))
+            .findFirst().orElseThrow().description());
+    }
+
+    private static @NonNull List<? extends FieldOption<?>> offered(@NonNull FormSpec drawn) {
+        return ((Select<?>) Objects.requireNonNull(drawn.findEntry(GuestNameServerChoice.SETTING))).options()
+            .resolve(null);
+    }
+
+    private static @NonNull String arg(@NonNull Microcopy words, @NonNull String name) {
+        return String.valueOf(words.args().get(name));
     }
 
     private static @NonNull ProgressSink recording(@NonNull List<Double> told) {

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
+import be.elevenways.hohenheim.instance.GuestNameServerChoice;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -458,22 +459,25 @@ final class PutOnlineHandlers {
         return gated == null ? null : HohenheimViolations.runRefusal("access list", gated);
     }
 
-    /** In the request, before a run is recorded: an operator, and a kind that is put online from its own settings. */
+    /**
+     * In the request, before a run is recorded: a kind that is put online from its own settings (the operator is
+     * admitted by the flow's gate, PutOnline.OPERATOR).
+     */
     private static @Nullable DomainRefusal admitWorkload(@Nullable Void none, PutOnline.@Nullable Workload input,
                                                          @NonNull AccessContext access) {
-        DomainRefusal refusal = admitKind(access, input == null ? null : input.kind(), input != null
+        DomainRefusal refusal = admitKind(input == null ? null : input.kind(), input != null
             && !PutOnline.offeredWith(input.kind(), PutOnlineReach.WEBSITE));
         return refusal != null || input == null ? refusal : httpsRefusal(input.hostname(), input.httpsAnswer(), access);
     }
 
     /**
-     * In the request, before a run is recorded: an operator, a kind put online reached on its ports, its ports
+     * In the request, before a run is recorded: a kind put online reached on its ports, its ports
      * ({@link #servicePorts}) and the service checks the template flow makes too ({@link #serviceRefusal}).
      */
     private static @Nullable DomainRefusal admitWorkloadService(@Nullable Void none,
                                                                 PutOnline.@Nullable WorkloadService input,
                                                                 @NonNull AccessContext access) {
-        DomainRefusal refusal = admitKind(access, input == null ? null : input.kind(), input != null
+        DomainRefusal refusal = admitKind(input == null ? null : input.kind(), input != null
             && !PutOnline.offeredWith(input.kind(), PutOnlineReach.PORTS));
         if (refusal != null || input == null) {
             return refusal;
@@ -488,19 +492,15 @@ final class PutOnlineHandlers {
             ports::get);
     }
 
-    /** In the request, before a run is recorded: an operator, and a kind that is put online as a machine. */
+    /** In the request, before a run is recorded: a kind that is put online as a machine. */
     private static @Nullable DomainRefusal admitMachine(@Nullable Void none, PutOnline.@Nullable Machine input,
                                                         @NonNull AccessContext access) {
-        return admitKind(access, input == null ? null : input.kind(), input != null
+        return admitKind(input == null ? null : input.kind(), input != null
             && !PutOnline.offeredWith(input.kind(), PutOnlineReach.NONE));
     }
 
-    /** An operator's, and refused on the kind when this flow does not put that kind online. */
-    private static @Nullable DomainRefusal admitKind(@NonNull AccessContext access, @Nullable String kind,
-                                                     boolean notThisFlow) {
-        if (!HohenheimAccess.isAdmin(access)) {
-            return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a workload without a template is an operator's");
-        }
+    /** Refused on the kind when this flow does not put that kind online. */
+    private static @Nullable DomainRefusal admitKind(@Nullable String kind, boolean notThisFlow) {
         if (notThisFlow) {
             return new DomainRefusal(ZenitRefusalReason.INVALID, "kind " + kind + " is not put online this way",
                 InstanceModel.KIND.getName(), message("kind_not_a_workload"));
@@ -517,7 +517,7 @@ final class PutOnlineHandlers {
                                                            PutOnline.@Nullable FromRepository input,
                                                            @NonNull AccessContext access) {
         String kind = input == null ? StaticSiteKind.ID.toString() : input.kind();
-        DomainRefusal refusal = admitKind(access, kind, !StaticSiteKind.ID.toString().equals(kind)
+        DomainRefusal refusal = admitKind(kind, !StaticSiteKind.ID.toString().equals(kind)
             || !PutOnline.offeredWith(kind, PutOnlineReach.WEBSITE));
         if (refusal == null) {
             refusal = SiteOperationHandlers.<PutOnline.FromRepository>reachesSite().refuse(site, input, access);
@@ -691,7 +691,7 @@ final class PutOnlineHandlers {
             throw HohenheimViolations.runRefusal("app", Violations.ofField(InstanceOperations.INSTALL_MEDIA.getName(),
                 media, HohenheimMicrocopy.VIOLATIONS.of("install_media_needs_empty_vm")));
         }
-        Row instance = createOfKind(call, input.name(), input.hostId(), input.kind(), input.settings(),
+        Row instance = createOfKind(call, input.name(), input.hostId(), input.kind(), withNameServer(input),
             media == null ? null : placed -> new InstallMedia().requireOn(placed, media));
         int instanceId = instance.get(InstanceModel.ID);
         if (media != null) {
@@ -701,6 +701,20 @@ final class PutOnlineHandlers {
         }
         firstStart(call, instanceId, null, null, null);
         return instanceId;
+    }
+
+    /**
+     * The machine's settings with the import's name server step's answer as the kind's own setting, which the
+     * create judges and the first deploy writes into the guest; the settings as given where that step asked nothing.
+     */
+    private static @Nullable Map<String, Object> withNameServer(PutOnline.@NonNull Machine input) {
+        if (input.name_server() == null) {
+            return input.settings();
+        }
+        Map<String, Object> settings = input.settings() == null ? new LinkedHashMap<>()
+            : new LinkedHashMap<>(input.settings());
+        settings.put(GuestNameServerChoice.SETTING, input.name_server());
+        return settings;
     }
 
     /**

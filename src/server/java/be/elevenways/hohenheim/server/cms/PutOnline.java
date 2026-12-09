@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.KeptFromAssistants;
@@ -12,6 +13,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
+import be.elevenways.hohenheim.instance.GuestNameServerChoice;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.WorkloadIsolation;
@@ -420,22 +422,26 @@ public final class PutOnline {
 
     /**
      * A machine's input: where it runs, then its kind's own settings and, for an empty VM, the ISO it installs from;
-     * no address, so no HTTPS either.
+     * no address, so no HTTPS either. A Linux container imported from a file is asked its name server last, in a step
+     * drawn from those answers ({@link ImportNameServerStep}); any other machine is drawn no such step.
      *
      * AIDEV-NOTE: the ISO entry carries no showWhen on the image origin: the origin is a choice inside the kind's own
      * settings block, which a condition of this form cannot name. Its help says when it applies and the handler
-     * refuses an ISO for any other origin by name.
+     * refuses an ISO for any other origin by name. The kind's own name server setting is asked by that step, never in
+     * the settings block; the handler writes the step's answer into the settings.
      */
     private static final FormSpec MACHINE_INPUT = FormSpec.builder()
         .add(InstanceTemplateOperations.NAME)
         .add(declaredHostPick())
         .add(InstanceModel.KIND)
-        .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(InstanceModel.SETTINGS))
+        .add(Nested.of(InstanceModel.SETTINGS).schemaFrom(InstanceModel.KIND.getName())
+            .omitting(GuestNameServerChoice.SETTING).build())
         .add(Select.of(InstanceOperations.INSTALL_MEDIA)
             .options(OptionSource.dynamic(context -> new InstallMedia().optionsEverywhere()))
             .emptyReason(context -> InstallMedia.noneReason(null))
             .help(record -> HohenheimMicrocopy.INSTANCE_DEVICE.of("install_media_wizard_help"))
             .build())
+        .add(ImportNameServerStep.declared())
         .section(RUNS_ON_HOST)
         .step(FormStep.of(WHERE, STEP_WHERE, InstanceTemplateOperations.NAME.getName(),
             InstanceTemplateOperations.HOST_ID.getName(), InstanceModel.KIND.getName())
@@ -444,6 +450,7 @@ public final class PutOnline {
                 InstanceOperations.INSTALL_MEDIA.getName())
             .describe(HohenheimMicrocopy.PUT_ONLINE.of("step_machine_settings_lead"))
             .summarizedBy(answers -> kindSummary(answers, PutOnlineReach.NONE)))
+        .step(ImportNameServerStep.step())
         .build();
 
     /**
@@ -590,9 +597,15 @@ public final class PutOnline {
         }
     }
 
-    /** A machine of one kind: its name, host (null: placement picks), settings and, for an empty VM, its ISO. */
+    /**
+     * A machine of one kind: its name, host (null: placement picks), settings and, for an empty VM, its ISO.
+     *
+     * @param name_server the import's name server choice ({@link ImportNameServerStep}), spelled as its form field;
+     *                    null where that step asked nothing
+     */
     public record Machine(@Nullable String name, @Nullable Integer hostId, @Nullable String kind,
-                          @Nullable Map<String, Object> settings, @Nullable String installMedia) {
+                          @Nullable Map<String, Object> settings, @Nullable String installMedia,
+                          @Nullable String name_server) {
     }
 
     /**
@@ -619,6 +632,15 @@ public final class PutOnline {
     /** Why the kind-led flows are kept from assistants. */
     private static final String KIND_SETTINGS = "its settings are the chosen kind's own form, which no tool input"
         + " projects yet; its tool comes once one does";
+
+    /**
+     * The gate of a flow an operator alone walks: its own settings, no template.
+     *
+     * AIDEV-NOTE: judged at admission, before the input: the host pick's check (the kind's verdict, which for an import
+     * reads the file on its server) runs only for a caller this admits; until 2026-12-09 these flows were open and
+     * their authorizer refused anyone else after the input had been judged.
+     */
+    private static final OperationGate OPERATOR = OperationGate.permission(HohenheimSources.ADMIN_ACCESS);
 
     /** Puts one template online: the app, its address, its certificate, then the first deploy. */
     public static final Operation<Row, FromTemplate, Integer> PUT_ONLINE =
@@ -715,7 +737,7 @@ public final class PutOnline {
             .icon(Icon.of("rocket"))
             .noSubject()
             .notForAssistants(TAKES_KEY)
-            .gate(OperationGate.open())
+            .gate(OPERATOR)
             .input(OperationInput.of(WORKLOAD_INPUT, Workload.class, values -> new Workload(
                 values.get(InstanceTemplateOperations.NAME), values.get(HOSTNAME),
                 values.get(InstanceTemplateOperations.HOST_ID),
@@ -739,11 +761,11 @@ public final class PutOnline {
             .icon(Icon.of("rocket"))
             .noSubject()
             .notForAssistants(KIND_SETTINGS)
-            .gate(OperationGate.open())
+            .gate(OPERATOR)
             .input(OperationInput.of(MACHINE_INPUT, Machine.class, values -> new Machine(
                 values.get(InstanceTemplateOperations.NAME), values.get(InstanceTemplateOperations.HOST_ID),
                 values.get(InstanceModel.KIND), RawValues.mapOrNull(values.get(InstanceModel.SETTINGS.getName())),
-                values.get(InstanceOperations.INSTALL_MEDIA))))
+                values.get(InstanceOperations.INSTALL_MEDIA), values.get(ImportNameServerStep.FIELD))))
             .result(Integer.class)
             .rateLimit(HohenheimEndpoints.INSTANCE_CREATE_LIMIT)
             .facts(OperationFact.REACHES_OUTSIDE)
@@ -762,7 +784,7 @@ public final class PutOnline {
             .icon(Icon.of("rocket"))
             .noSubject()
             .notForAssistants(KIND_SETTINGS)
-            .gate(OperationGate.open())
+            .gate(OPERATOR)
             .input(OperationInput.of(WORKLOAD_SERVICE_INPUT, WorkloadService.class, values -> new WorkloadService(
                 values.get(InstanceTemplateOperations.NAME), values.get(InstanceTemplateOperations.HOST_ID),
                 values.get(InstanceModel.KIND), RawValues.mapOrNull(values.get(InstanceModel.SETTINGS.getName())),
@@ -788,7 +810,7 @@ public final class PutOnline {
             .one(SiteOperations.SITE)
             .notForAssistants("its settings are the static site kind's, which can carry secret build variables, and"
                 + " an assistant is never sent a secret")
-            .gate(OperationGate.open())
+            .gate(OPERATOR)
             .input(OperationInput.of(REPOSITORY_INPUT, FromRepository.class, values -> new FromRepository(
                 values.get(InstanceTemplateOperations.HOST_ID), values.get(InstanceModel.KIND),
                 RawValues.mapOrNull(values.get(InstanceModel.SETTINGS.getName())))))

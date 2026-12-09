@@ -507,17 +507,46 @@ public final class VmKind implements InstanceKindHandler {
      *         settings that name no file yet
      * @throws Violations in the judge's words
      */
-    private static IncusMachineImport.@Nullable Source judgeImported(@NonNull String serverName,
+    static IncusMachineImport.@Nullable Source judgeImported(@NonNull String serverName,
                                                                      @NonNull Map<String, Object> settings,
                                                                      @NonNull IncusWorkloadType type) {
+        return askImported(serverName, settings, type, (lane, image) -> lane.judge(image,
+            RootDisk.declaredGb(settings), GuestStoragePool.declaredIn(settings)));
+    }
+
+    /**
+     * @return the imported machine's file as its server reads it now ({@link IncusMachineImport#probe}), in one host
+     *         command and no daemon call; null for settings that name no file yet
+     * @throws Violations in the probe's words
+     * @throws IllegalStateException when the server cannot be asked
+     */
+    static IncusMachineImport.@Nullable Probed probeImported(@NonNull String serverName,
+                                                               @NonNull Map<String, Object> settings,
+                                                               @NonNull IncusWorkloadType type) {
+        return askImported(serverName, settings, type, IncusMachineImport::probe);
+    }
+
+    /** One question to the import lane of a server about the file an imported machine names. */
+    @FunctionalInterface
+    private interface ImportQuestion<T> {
+        @NonNull T ask(@NonNull IncusMachineImport lane, @NonNull String image) throws IOException;
+    }
+
+    /**
+     * @return the answer about the file the settings name, null for settings that name no file yet
+     * @throws IllegalStateException when the server cannot be asked
+     */
+    private static <T> @Nullable T askImported(@NonNull String serverName, @NonNull Map<String, Object> settings,
+                                               @NonNull IncusWorkloadType type,
+                                               @NonNull ImportQuestion<T> question) {
         String image = RawValues.trimmed(settings.get(IMAGE.getName()));
         if (image.isEmpty()) {
             // A blank image is the create form's refusal to make, not this one's.
             return null;
         }
         try {
-            return IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName), type)
-                .judge(image, RootDisk.declaredGb(settings), GuestStoragePool.declaredIn(settings));
+            return question.ask(IncusMachineImport.on(serverName, new HostService().incusClientFor(serverName), type),
+                image);
         } catch (IOException unaskable) {
             throw new IllegalStateException("Server '" + serverName + "' could not be asked about " + image, unaskable);
         }

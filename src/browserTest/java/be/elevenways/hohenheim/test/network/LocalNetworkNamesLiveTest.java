@@ -1,11 +1,13 @@
 package be.elevenways.hohenheim.test.network;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.instance.GuestNameServerChoice;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
+import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
@@ -30,6 +32,10 @@ import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.FormStep;
+import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -278,32 +284,33 @@ class LocalNetworkNamesLiveTest {
     }
 
     /**
-     * An imported Proxmox container given a name server of its operator's choice (board FO162 screen 5): made from a
-     * real backup on the live host, the choice is written into its plain resolv.conf by the import while it is made
-     * and not yet started, its other lines kept, and it boots asking there.
+     * An imported Proxmox container given a name server of its operator's choice (board FO162 screen 5): the machine
+     * wizard's name server step is drawn from a real backup on the live host, read through the create's own judge,
+     * and its router card is the choice the import takes; the choice is written into the guest's plain resolv.conf by
+     * the import while it is made and not yet started, its other lines kept, and it boots asking there.
      *
-     * AIDEV-NOTE: the backup is packed on the host from a throwaway n2- Alpine container whose network file brings up
+     * AIDEV-NOTE: the backup is packed on the host from a throwaway w2- Alpine container whose network file brings up
      * no DHCP client (a DHCP client's guest is its operator's to change, step 3 above); the folder, the made guest
      * and the trust entry go in the finally.
      */
     @Test
     void anImportedGuestIsGivenItsNameServerBeforeItsFirstStart() throws Exception {
         LiveIncusHost remote = LiveIncusHost.requirePrimary();
-        String host = "live-n2-import";
+        String host = "live-w2-import";
         String suffix = UUID.randomUUID().toString().substring(0, 6);
-        String source = "n2-imp-src-" + suffix;
-        String handle = "n2-imp-" + suffix;
-        String folder = "/root/n2-import-" + suffix;
+        String source = "w2-imp-src-" + suffix;
+        String handle = "w2-imp-" + suffix;
+        String folder = "/root/w2-import-" + suffix;
         String[] trust = {null};
         try {
-            Db.run(APP.database(), () -> trust[0] = remote.enrollThroughProduct(host, "hohenheim-live-n2-import"));
+            Db.run(APP.database(), () -> trust[0] = remote.enrollThroughProduct(host, "hohenheim-live-w2-import"));
             String script = "set -e\n"
                 + "mkdir -p " + folder + "\n"
                 + "before=$(incus image list -c f --format csv | sort)\n"
                 + "incus launch images:alpine/3.22 " + source + " -c limits.memory=256MiB >/dev/null\n"
                 + "for i in $(seq 60); do incus exec " + source + " -- true 2>/dev/null && break; sleep 1; done\n"
                 + "incus exec " + source + " -- sh -c 'mkdir -p /etc/vzdump"
-                + " && printf \"arch: amd64\\nhostname: n2imp\\nnameserver: 192.0.2.53\\n\" > /etc/vzdump/pct.conf"
+                + " && printf \"arch: amd64\\nhostname: w2imp\\nnameserver: 192.0.2.53\\n\" > /etc/vzdump/pct.conf"
                 + " && printf \"auto lo\\niface lo inet loopback\\n\" > /etc/network/interfaces"
                 + " && rm -f /etc/resolv.conf && printf \"nameserver 192.0.2.53\\nsearch lan\\n\" > /etc/resolv.conf'\n"
                 + "incus stop " + source + "\n"
@@ -317,14 +324,52 @@ class LocalNetworkNamesLiveTest {
             System.out.println("=== input:\n" + remote.hostCommand(600, "bash", "-c", "'" + script.replace("'",
                 "'\\''") + "'"));
             Db.run(APP.database(), () -> HostFixtures.plantArea(Objects.requireNonNull(Models.get(HostModel.class)
-                .findByName(host)).get(HostModel.ID), "n2-imports", folder, HostFixtures.btrfs()));
+                .findByName(host)).get(HostModel.ID), "w2-imports", folder, HostFixtures.btrfs()));
             IncusClient incus = new HostService().incusClientFor(host);
             IncusInstanceRuntime runtime = new IncusInstanceRuntime(incus, Egress.OPEN, IncusWorkloadType.CONTAINER,
                 host);
+
+            // 0. The machine wizard draws its name server step from that backup, read on the live host: the lead names
+            //    what the guest asks, the cards are the router at its address and
+            //    Leave it; the router chosen there is the address the import writes.
+            String[] chosen = {null};
+            Db.run(APP.database(), () -> {
+                Row server = Objects.requireNonNull(Models.get(HostModel.class).findByName(host));
+                Row lan = Models.get(LocalNetworkModel.class).createEmptyRow();
+                lan.set(LocalNetworkModel.SERVER_ID, server.get(HostModel.ID));
+                lan.set(LocalNetworkModel.GATEWAY, "192.0.2.1");
+                lan.set(LocalNetworkModel.RANGE, "192.0.2.0/24");
+                Models.get(LocalNetworkModel.class).save(lan);
+                Map<String, Object> settings = new LinkedHashMap<>(Map.of("image", folder + "/guest.tar.zst",
+                    ImageOrigin.SETTING, ImageOrigin.IMPORTED.key()));
+                Map<String, Object> form = new LinkedHashMap<>(Map.of(InstanceModel.NAME.getName(), handle, "hostId",
+                    String.valueOf((Object) server.get(HostModel.ID)), InstanceModel.KIND.getName(),
+                    SystemContainerKind.ID.toString(), InstanceModel.SETTINGS.getName(), settings));
+                FormSpec drawn = OperationPipeline.drawnInputForm(OperationRequest.of(PutOnline.PUT_MACHINE_ONLINE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).formInBody(form));
+                FormStep step = drawn.declaredSteps().stream()
+                    .filter(declared -> declared.id().equals(GuestNameServerChoice.SETTING)).findFirst().orElseThrow();
+                System.out.println("=== step 0: lead " + step.description().key() + " " + step.description().args());
+                // A server elsewhere is not asked from here whether anything answers at that address, so the lead says
+                // only what the guest asks (GuestNameServers.noneAnswers).
+                assertThat(step.description().key()).as("step 0: THE ASSERTION, drawn from the live backup")
+                    .isEqualTo("name_server_step_lead");
+                assertThat(String.valueOf(step.description().args().get("servers"))).as("step 0: what it asks")
+                    .isEqualTo("192.0.2.53");
+                List<? extends FieldOption<?>> cards = ((Select<?>) Objects.requireNonNull(drawn.findEntry(
+                    GuestNameServerChoice.SETTING))).options().resolve(null);
+                assertThat(cards.stream().map(card -> String.valueOf(card.value())).toList())
+                    .as("step 0: the router and Leave it")
+                    .containsExactly(GuestNameServerChoice.ROUTER.token(), GuestNameServerChoice.LEAVE.token());
+                Map<String, Object> answered = new LinkedHashMap<>(settings);
+                answered.put(GuestNameServerChoice.SETTING, GuestNameServerChoice.ROUTER.token());
+                chosen[0] = GuestNameServers.chosenFor(server, answered);
+            });
+            assertThat(chosen[0]).as("step 0: the router's address is what the import writes").isEqualTo("192.0.2.1");
             InstanceSpec spec = InstanceSpec.builder(handle, folder + "/guest.tar.zst",
                     ResourceLimits.of(256, 1.0), SystemContainerKind.UNPRIVILEGED,
                     OwnerLabels.of(InstanceModel.MODEL_ID, 9_900_001))
-                .imageOrigin(ImageOrigin.IMPORTED).importedNameServer("192.0.2.1").build();
+                .imageOrigin(ImageOrigin.IMPORTED).importedNameServer(chosen[0]).build();
 
             // 1. The import makes the guest and writes the chosen name server into it before it ever started; the
             //    deploy says so on its run.
