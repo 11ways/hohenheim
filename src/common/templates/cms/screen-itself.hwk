@@ -1,0 +1,22 @@
+{#- A server's own screen showing the server itself (ScreenShowsKinds, board FO163 screen 1) in the look chosen for it:
+    the page's own element carries that look's data-theme and data-mode, so the look, its theme package's sheets and
+    the parts it replaces are the screen's, never a viewer's preference. -#}
+{% declare title: String %}
+{% declare view: ServerGlassView %}
+{% declare theme: String = null %}
+{% declare mode: String %}
+{% declare credential: String %}
+{% declare state: Live<ScreenGlassState> %}
+{% declare drawn: String %}
+{% declare here: String %}
+{% extend "plumage:standalone-frame" var:title=title %}
+
+{% block "main" %}
+<main data-hh-screen="itself" attr:data-theme={% theme %} attr:data-mode={% mode %}>
+    <hh-screen-glass state={% state %} drawn={% drawn %} here={% here %} credential={% credential %}>
+        <pl-kiosk always={% true %}>
+            <hh-server-glass view={% view %} state={% state %} credential={% credential %}></hh-server-glass>
+        </pl-kiosk>
+    </hh-screen-glass>
+</main>
+{% /block %}

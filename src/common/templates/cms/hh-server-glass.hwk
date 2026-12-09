@@ -1,0 +1,213 @@
+{% tag HhServerGlass {
+    /* The server itself on its own screen (ServerGlassView, board FO163 screen 1), read from across a room: its name
+       and the office's clock large at the top, what needs attention said first in one sentence (a red mark on the
+       line it is about, no sound and no blinking), then its apps, its figures each in words beside its bar, and what
+       happened lately; the panel's address at the foot. What it shows follows the screen's live part
+       (ScreenGlassState.itself), redrawn in place as the reads it is made of change; the clock ticks here, on the
+       office's wall clock. */
+    public required view: ServerGlassView
+    public required state: Live<ScreenGlassState>
+    public credential: String = null
+
+    /* The office's wall clock as last ticked; null until the first tick, when the render's own reading stands. */
+    private clock: Object = null
+    private timerId: Integer = 0
+
+    private computed now: ServerGlassView = state{:}.value.itself ?? view{:}
+
+    style {
+        display: flex;
+        flex-direction: column;
+        gap: max(var(--pl-space-lg), 2.2vmin);
+        box-sizing: border-box;
+        min-block-size: calc(100vh - 4 * var(--pl-space-lg));
+        padding: max(var(--pl-space-md), 1.6vmin) max(var(--pl-space-lg), 2.4vmin);
+
+        .hh-glass-muted {
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-glass-top {
+            display: flex;
+            align-items: flex-end;
+            flex-wrap: wrap;
+            gap: var(--pl-space-lg);
+        }
+
+        .hh-glass-name {
+            margin: 0;
+            font-size: max(var(--pl-font-size-2xl), 7vmin);
+            font-weight: 700;
+            line-height: 1;
+        }
+
+        .hh-glass-place {
+            font-size: max(var(--pl-font-size-md), 2.2vmin);
+        }
+
+        .hh-glass-clock {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-xs);
+            margin-inline-start: auto;
+            text-align: end;
+        }
+
+        .hh-glass-time {
+            font-size: max(var(--pl-font-size-2xl), 7vmin);
+            font-weight: 600;
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .hh-glass-day {
+            font-size: max(var(--pl-font-size-md), 2.2vmin);
+        }
+
+        .hh-glass-attention,
+        .hh-glass-started {
+            margin: 0;
+            font-size: max(var(--pl-font-size-lg), 2.8vmin);
+            font-weight: 600;
+        }
+
+        .hh-glass-cols {
+            display: grid;
+            grid-template-columns: 1.35fr 1fr 1fr;
+            gap: max(var(--pl-space-xl), 4vmin);
+            flex: 1;
+            min-block-size: 0;
+        }
+
+        .hh-glass-col {
+            display: flex;
+            flex-direction: column;
+            gap: max(var(--pl-space-sm), 1.4vmin);
+            min-inline-size: 0;
+        }
+
+        .hh-glass-label {
+            margin: 0;
+            font-size: max(var(--pl-font-size-sm), 1.9vmin);
+            font-weight: 600;
+            color: var(--pl-color-text-muted);
+        }
+
+        .hh-glass-app {
+            display: flex;
+            align-items: center;
+            gap: var(--pl-space-md);
+            font-size: max(var(--pl-font-size-md), 2.8vmin);
+            white-space: nowrap;
+        }
+
+        .hh-glass-app > .hh-glass-app-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .hh-glass-end {
+            margin-inline-start: auto;
+            font-size: max(var(--pl-font-size-sm), 1.9vmin);
+        }
+
+        .hh-glass-meter {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-xs);
+            font-size: max(var(--pl-font-size-md), 2.4vmin);
+
+            > pl-usage-bar {
+                --pl-usage-bar-track: 100%;
+            }
+        }
+
+        .hh-glass-figure {
+            display: flex;
+            align-items: baseline;
+            gap: var(--pl-space-sm);
+        }
+
+        .hh-glass-line {
+            margin: 0;
+            font-size: max(var(--pl-font-size-md), 2.3vmin);
+            line-height: 1.35;
+        }
+
+        .hh-glass-foot {
+            display: flex;
+            gap: var(--pl-space-lg);
+            font-size: max(var(--pl-font-size-sm), 1.8vmin);
+            color: var(--pl-color-text-muted);
+        }
+    }
+
+    @mount
+    function start() {
+        Live.follow(this, &state, credential)
+        Cleanup.on(this, "hh-server-glass-clock", () => Timer.clearTimeout(timerId))
+        tick()
+    }
+
+    function tick() {
+        clock = OfficeZone.now()
+        timerId = Timer.setClockTimeout(tick, 1000)
+    }
+
+    template {
+        <header class="hh-glass-top">
+            <h1 class="hh-glass-name" data-hh-glass-name>{{ now{:}.name }}</h1>
+            <span class="hh-glass-place hh-glass-muted" data-hh-glass-address>{{ now{:}.address }}</span>
+            <span class="hh-glass-clock">
+                <span class="hh-glass-time" data-hh-glass-time>{{ t("glass_time", scope: "server_overview", at: clock{:} ?? OfficeZone.now()) }}</span>
+                <span class="hh-glass-day hh-glass-muted" data-hh-glass-day>{{ t("glass_day", scope: "server_overview", at: clock{:} ?? OfficeZone.now()) }}</span>
+            </span>
+        </header>
+        {% if now{:}.attention != null %}
+        <pl-alert variant="destructive" ground="page" data-hh-glass-attention>
+            <pl-alert-description><p class="hh-glass-attention">{{ now{:}.attention }}</p></pl-alert-description>
+        </pl-alert>
+        {% /if %}
+        {% if now{:}.started != null %}
+        <p class="hh-glass-started" data-hh-glass-started>{{ now{:}.started }}</p>
+        {% /if %}
+        <div class="hh-glass-cols">
+            <section class="hh-glass-col" data-hh-glass-apps>
+                <h2 class="hh-glass-label">{{ now{:}.heading }}</h2>
+                {% each now{:}.apps as app key app.key %}
+                <div class="hh-glass-app" attr:data-hh-glass-app={% app.key %}>
+                    <pl-status-dot status={% app.dot %}></pl-status-dot>
+                    <span class="hh-glass-app-name">{{ app.name }}</span>
+                    <span class="hh-glass-end hh-glass-muted">{{ app.state }}</span>
+                </div>
+                {% /each %}
+                {% if now{:}.more != null %}
+                <p class="hh-glass-line hh-glass-muted" data-hh-glass-more>{{ now{:}.more }}</p>
+                {% /if %}
+            </section>
+            <section class="hh-glass-col" data-hh-glass-meters>
+                <h2 class="hh-glass-label">{{ t("glass_now", scope: "server_overview") }}</h2>
+                {% each now{:}.meters as meter key meter.key %}
+                <div class="hh-glass-meter" attr:data-hh-glass-meter={% meter.key %}>
+                    <span class="hh-glass-figure"><span>{{ meter.label }}</span><span class="hh-glass-end hh-glass-muted">{{ meter.figure }}</span></span>
+                    {% if meter.percent != null and meter.warningAt != null %}
+                    <pl-usage-bar value={% meter.percent %} max={% 100 %} warningAt={% meter.warningAt %} dangerAt={% meter.dangerAt %} label={% meter.label %}></pl-usage-bar>
+                    {% elseif meter.percent != null %}
+                    <pl-usage-bar variant="share" value={% meter.percent %} max={% 100 %} label={% meter.label %}></pl-usage-bar>
+                    {% /if %}
+                </div>
+                {% /each %}
+            </section>
+            <section class="hh-glass-col" data-hh-glass-lately>
+                <h2 class="hh-glass-label">{{ t("glass_lately", scope: "server_overview") }}</h2>
+                {% each now{:}.lately as line %}
+                <p class="hh-glass-line">{{ line }}</p>
+                {% /each %}
+            </section>
+        </div>
+        <footer class="hh-glass-foot">
+            <span>{{ t("glass_brand", scope: "server_overview") }}</span>
+            <span class="hh-glass-end" data-hh-glass-manage>{{ now{:}.manage }}</span>
+        </footer>
+    }
+} %}

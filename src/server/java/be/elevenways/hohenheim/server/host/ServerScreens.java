@@ -247,6 +247,15 @@ public final class ServerScreens {
     }
 
     /**
+     * @return what a tool's text names after a kind's own word and the stored separator ("mochi dark" of
+     *         "itself:mochi dark"), null when the text does not start so
+     */
+    public static @Nullable String valueNamed(@NonNull ScreenShows shows, @NonNull String text) {
+        String prefix = shows.token() + SEPARATOR;
+        return text.startsWith(prefix) ? text.substring(prefix.length()) : null;
+    }
+
+    /**
      * @return the choice a tool's text names: a kind's own word, a code or an address one kind takes; null for none
      */
     public static @Nullable Chosen parse(@NonNull String text, @NonNull AccessContext caller) {

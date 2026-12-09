@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.host.ServerGlassView;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -99,6 +100,17 @@ public interface ScreenShows {
     default @NonNull Picture picture(@NonNull Row server, @Nullable String value, @NonNull Drawn drawn,
                                      @NonNull AccessContext holder, @NonNull String token) {
         throw new IllegalStateException(this.token() + " shows no page");
+    }
+
+    /**
+     * What the open page redraws in place as the reads it shows change, without drawing itself again: the server
+     * itself, its figures and apps (board FO163). A picture that is drawn whole answers null.
+     *
+     * @param reader the page's reader, whose words it is in
+     */
+    default @Nullable ServerGlassView inPlace(@NonNull Row server, @Nullable String value,
+                                              @NonNull AccessContext reader) {
+        return null;
     }
 
     /**

@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.IntFunction;
 
 /**
  * The one builder of what a server or an app is doing ({@link UsageView}, board FO158): the span its address asks,
@@ -438,6 +439,24 @@ final class UsageScreens {
      */
     private static @NonNull List<UsageView.Disk> disks(@NonNull Row server, HostReadings.@Nullable Usage usage,
                                                        UsageReads.@NonNull Read read) {
+        Map<String, Long> added = new HashMap<>();
+        for (UsageReads.Disk kept : read.disks()) {
+            if (kept.added() != null) {
+                added.put(kept.mount(), kept.added());
+            }
+        }
+        return disks(server, usage, added, null);
+    }
+
+    /**
+     * @param added   what a span added to each mount, none for a reading of now alone (the server's own screen)
+     * @param unnamed the name of the n-th filesystem no storage area names, counted from 1; null to name it by its
+     *                mount point, as the Disks card does
+     * @return a server's filesystems that matter as read now, as its page's Disks card draws them
+     */
+    static @NonNull List<UsageView.Disk> disks(@NonNull Row server, HostReadings.@Nullable Usage usage,
+                                               @NonNull Map<String, Long> added,
+                                               @Nullable IntFunction<Microcopy> unnamed) {
         List<UsageView.Disk> disks = new ArrayList<>();
         if (usage == null || usage.filesystems().isEmpty()) {
             HostDisk.Reading stored = HostDisk.storedOf(server);
@@ -448,14 +467,13 @@ final class UsageScreens {
             return disks;
         }
         Map<String, Microcopy> names = UsageTrouble.diskNames(server);
-        Map<String, Long> added = new HashMap<>();
-        for (UsageReads.Disk kept : read.disks()) {
-            if (kept.added() != null) {
-                added.put(kept.mount(), kept.added());
-            }
-        }
+        int unnamedCount = 0;
         for (HostReadings.Filesystem filesystem : usage.filesystems()) {
-            Microcopy name = UsageTrouble.diskName(names, filesystem.mount());
+            Microcopy name = names.get(filesystem.mount());
+            if (name == null) {
+                name = unnamed == null ? UsageTrouble.diskName(names, filesystem.mount())
+                    : unnamed.apply(++unnamedCount);
+            }
             disks.add(disk(filesystem.mount(), name, filesystem.usedBytes(), filesystem.sizeBytes(),
                 added.get(filesystem.mount())));
         }

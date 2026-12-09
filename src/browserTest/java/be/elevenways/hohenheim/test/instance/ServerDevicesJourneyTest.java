@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -53,6 +55,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.ui.ThemeLook;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.setting.ServerSettings;
@@ -66,6 +69,8 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -94,7 +99,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * journey's own browser at the board's width and kept as screenshots under build/. The real daemon's half is
  * IncusServerDevicesLiveTest. A server's own screen (board screens 6 and 7) is the third journey: what it shows chosen
  * by tool, its page opened signed out through its screen link and drawn in place, its words on the glass, its tab in
- * the strip, and its card's row and tab while an app holds the card.
+ * the strip, and its card's row and tab while an app holds the card; then the server itself on its screen (board
+ * FO163) in the look chosen for it, with its figures, apps and what needs attention, redrawn in place.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -781,6 +787,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         List<Integer> apps = new ArrayList<>();
         List<Integer> servers = new ArrayList<>();
         BrowserContext signedOut = null;
+        List<Integer> backups = new ArrayList<>();
         String mainUrlBefore = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
         try (FakeIncusSocket daemon = FakeIncusSocket.start()) {
             daemon.daemon.resources = lambikResources();
@@ -1056,9 +1063,171 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(screenLinks(lambikId)).as("step 14: one link, live").isEqualTo(1);
             assertThat(httpGet("/screen/" + released.group(1), null).statusCode()).as("step 14: its page opens")
                 .isEqualTo(200);
+            String live = released.group(1);
+
+            // 15. The server itself, chosen in the tab as its second row with Mochi in light: both are stored as one
+            //     choice, nothing restarts (one page for another), and the read says it in words.
+            status(winId, InstanceModel.STATUS_STOPPED);
+            lambik.calls.clear();
+            navigateToApp("/admin/hosts/" + lambikId + "/page/screen");
+            waitForHydration();
+            Locator choice = page.locator("[data-hh-screen-choose]");
+            String rows = choice.textContent();
+            assertThat(rows.indexOf("Its console")).as("step 15: the console first, the server itself second")
+                .isNotNegative().isLessThan(rows.indexOf(name + " itself"));
+            choice.getByText(name + " itself", new Locator.GetByTextOptions().setExact(true)).click();
+            choice.locator("[data-theme-choice='mochi']").click();
+            choice.locator("[data-theme-mode='light']").click();
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-choice-itself.png"))
+                .setFullPage(true));
+            choice.locator("[data-cms-page-action-submit]").click();
+            page.waitForCondition(() -> chosenText(lambikId).equals("itself:mochi light"),
+                new Page.WaitForConditionOptions().setTimeout(15_000));
+            assertThat(shown(lambik)).as("step 15: nothing restarts").isEmpty();
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 15: the read")
+                .contains("Shows: " + name + " itself");
+
+            // 16. Opened signed out at the board's width: the page wears the stored look, whatever the viewer's, and
+            //     says the server's name; what cannot be read (no reading of its figures, no local network, no start)
+            //     says so and nothing throws; no app's address and no person is on the glass.
+            Page itself = signedOut.newPage();
+            itself.setViewportSize(1500, 844);
+            itself.navigate(baseUrl() + "/screen/" + live);
+            itself.waitForSelector("[data-hh-screen='itself'] hh-server-glass [data-hh-glass-name]", WAIT);
+            ThemeLook mochi = Objects.requireNonNull(ThemeLook.parse("mochi light"));
+            assertThat(itself.locator("[data-hh-screen='itself']").getAttribute("data-theme"))
+                .as("step 16: the stored theme").isEqualTo(mochi.dataTheme());
+            assertThat(itself.locator("[data-hh-screen='itself']").getAttribute("data-mode"))
+                .as("step 16: the stored mode").isEqualTo("light");
+            assertThat(itself.locator("[data-hh-glass-name]").textContent().strip()).as("step 16: its name")
+                .isEqualTo(name);
+            assertThat(itself.locator("[data-hh-glass-address]").textContent().strip()).as("step 16: no address read")
+                .isEqualTo("Its address on the local network is not known");
+            assertThat(itself.locator("[data-hh-glass-meter='processor']").textContent()).as("step 16: no reading")
+                .contains("Processor").contains("not known");
+            assertThat(itself.locator("[data-hh-glass-meter='memory']").textContent()).as("step 16: no reading")
+                .contains("not known");
+            assertThat(itself.locator("[data-hh-glass-lately]").textContent()).as("step 16: lately")
+                .contains("When " + name + " started is not known.").contains("Nothing needs attention.");
+            assertThat(itself.locator("[data-hh-glass-attention]").count()).as("step 16: nothing to say").isZero();
+            assertThat(itself.locator("[data-hh-glass-app='" + winId + "']").textContent()).as("step 16: its app")
+                .contains(PREFIX + "screen-win").contains("stopped");
+            String said = itself.locator("hh-server-glass").textContent();
+            assertThat(said).as("step 16: no address, no person").doesNotContain("http").doesNotContain("Test Admin")
+                .doesNotContain(live);
+            assertThat(itself.locator("[data-hh-glass-manage]").textContent()).as("step 16: the foot")
+                .contains("Open " + URI.create(baseUrl()).getHost() + " to manage this server");
+
+            // 17. Just started: its reading arrives with a start two minutes ago, its app not seen running since and
+            //     another that is; the open page redraws in place (never drawn anew) and says it just started.
+            itself.evaluate("() => { window.hhKept = 1; }");
+            Instant now = Now.instant();
+            stamp(winId, InstanceModel.STATUS_RUNNING, now.minus(Duration.ofDays(2)), now.minus(Duration.ofHours(1)));
+            int webId = app("screen-web", "hohenheim:container", lambikId, Map.of(), null, null, apps);
+            stamp(webId, InstanceModel.STATUS_RUNNING, now.minus(Duration.ofMinutes(1)), now);
+            usage(lambikId, now.minus(Duration.ofMinutes(2)), 30L);
+            itself.waitForSelector("[data-hh-glass-started]", WAIT);
+            assertThat(itself.locator("[data-hh-glass-started]").textContent().strip()).as("step 17: just started")
+                .isEqualTo(name + " started 2 minutes ago. 1 of 2 apps is running; the others are starting.");
+            assertThat(itself.locator("[data-hh-glass-app='" + winId + "']").textContent()).as("step 17: not seen")
+                .contains("starting");
+            assertThat(itself.locator("[data-hh-glass-meter='processor']").textContent()).as("step 17: its figure")
+                .contains("25%");
+            assertThat(itself.locator("[data-hh-glass-meter='processor'] pl-usage-bar").count()).as("step 17: a bar")
+                .isEqualTo(1);
+            assertThat(itself.locator("[data-hh-glass-meter='system'] pl-usage-bar").count()).as("step 17: its disk")
+                .isEqualTo(1);
+            assertThat(itself.locator("[data-hh-glass-meters]").textContent()).as("step 17: unnamed disks, no paths")
+                .contains("Disk").contains("Disk 2");
+            assertThat(itself.content()).as("step 17: no mount point anywhere on the page")
+                .doesNotContain("/mnt/backup").doesNotContain("/mnt/scratch");
+            assertThat(itself.evaluate("() => window.hhKept === 1")).as("step 17: redrawn in place").isEqualTo(true);
+
+            // 18. An hour on, twelve apps, one stopped by itself, one whose newest backup failed, the system disk
+            //     nearly full: one sentence says all three first, the stopped app leads the list with a red mark,
+            //     eight are listed and the rest counted honestly.
+            usage(lambikId, now.minus(Duration.ofHours(1)), 97L);
+            int brokenId = app("screen-broken", "hohenheim:container", lambikId, Map.of(), null, null, apps);
+            Row broken = Objects.requireNonNull(Models.get(InstanceModel.class).findById(brokenId));
+            broken.set(InstanceModel.STATUS, InstanceModel.STATUS_ERROR);
+            broken.set(InstanceModel.STOPPAGE_AT, now.minus(Duration.ofMinutes(5)));
+            Models.get(InstanceModel.class).save(broken);
+            for (int more = 1; more <= 9; more++) {
+                int id = app("screen-more-" + more, "hohenheim:container", lambikId, Map.of(), null, null, apps);
+                stamp(id, InstanceModel.STATUS_RUNNING, now.minus(Duration.ofMinutes(30)), now);
+            }
+            Row failed = Models.get(InstanceBackupModel.class).createEmptyRow();
+            failed.set(InstanceBackupModel.INSTANCE_ID, webId);
+            failed.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
+            failed.set(InstanceBackupModel.CREATED_AT, now.minus(Duration.ofMinutes(20)));
+            Models.get(InstanceBackupModel.class).save(failed);
+            backups.add(failed.get(InstanceBackupModel.ID));
+            Row done = Models.get(InstanceBackupModel.class).createEmptyRow();
+            done.set(InstanceBackupModel.INSTANCE_ID, winId);
+            done.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+            done.set(InstanceBackupModel.CREATED_AT, now.minus(Duration.ofMinutes(40)));
+            Models.get(InstanceBackupModel.class).save(done);
+            backups.add(done.get(InstanceBackupModel.ID));
+            itself.waitForSelector("[data-hh-glass-attention]", WAIT);
+            itself.waitForSelector("[data-hh-glass-more]", WAIT);
+            String attention = itself.locator("[data-hh-glass-attention]").textContent().strip();
+            assertThat(attention).as("step 18: one sentence, first").startsWith(PREFIX + "screen-broken stopped by"
+                + " itself at ").contains("The system disk is nearly full.")
+                .endsWith("The newest backup of " + PREFIX + "screen-web failed.");
+            assertThat(itself.locator("[data-hh-glass-app]").count()).as("step 18: as many as fit").isEqualTo(8);
+            Locator first = itself.locator("[data-hh-glass-app]").first();
+            assertThat(first.getAttribute("data-hh-glass-app")).as("step 18: trouble first")
+                .isEqualTo(String.valueOf(brokenId));
+            assertThat(first.locator("pl-status-dot").getAttribute("status")).as("step 18: its red mark")
+                .isEqualTo("destructive");
+            assertThat(itself.locator("[data-hh-glass-more]").textContent().strip()).as("step 18: the rest")
+                .isEqualTo("and 4 more, all running");
+            assertThat(itself.locator("[data-hh-glass-started]").count()).as("step 18: no longer just started")
+                .isZero();
+            assertThat(itself.locator("[data-hh-glass-lately]").textContent()).as("step 18: said once")
+                .contains("Backups: 1 app, the last ").doesNotContain("screen-web")
+                .doesNotContain("Nothing needs attention.");
+            assertThat(itself.evaluate("() => window.hhKept === 1")).as("step 18: still in place").isEqualTo(true);
+            itself.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-itself-mochi.png")));
+
+            // 19. Other looks by tool: the open page is drawn anew in each; Follow device is kept as dark, and a
+            //     Follow device stored past the choice is drawn dark; a theme this build does not draw is refused and
+            //     keeps the choice.
+            Map<String, String> looks = new LinkedHashMap<>();
+            looks.put("itself:light dark", "dark");
+            looks.put("itself:light light", "light");
+            looks.put("itself:y2k device", "y2k-dark");
+            for (Map.Entry<String, String> look : looks.entrySet()) {
+                assertThat(admin.call("server_set", Map.of("code", code, "screen", look.getKey())).error())
+                    .as("step 19: " + look.getKey()).isFalse();
+                itself.waitForSelector("[data-hh-screen='itself'][data-theme='" + look.getValue() + "'] "
+                    + "[data-hh-glass-name]", WAIT);
+                itself.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-itself-"
+                    + look.getValue() + ".png")));
+            }
+            assertThat(chosenText(lambikId)).as("step 19: device kept as dark")
+                .isEqualTo("itself:y2k dark");
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", "itself:nonsense dark")).text())
+                .as("step 19: refused").contains("This names no look offered here");
+            assertThat(chosenText(lambikId)).as("step 19: kept").isEqualTo("itself:y2k dark");
+            Row stored = server(lambikId);
+            stored.set(HostModel.SCREEN, "itself:light device");
+            Models.get(HostModel.class).save(stored);
+            itself.waitForSelector("[data-hh-screen='itself'][data-theme='dark'][data-mode='dark'] "
+                + "[data-hh-glass-name]", WAIT);
+
+            // 20. Traffic again: the open page draws Traffic exactly as before, in no look of its own.
+            assertThat(admin.call("server_set", Map.of("code", code, "screen", "traffic")).error())
+                .as("step 20: chosen").isFalse();
+            itself.waitForSelector("[data-hh-screen='traffic'] hh-traffic-activity[tv]", WAIT);
+            assertThat(itself.locator("[data-hh-screen='traffic']").getAttribute("data-theme"))
+                .as("step 20: no look of its own").isNull();
         } finally {
             if (signedOut != null) {
                 signedOut.close();
+            }
+            for (int backup : backups) {
+                HardDeletes.byId(Models.get(InstanceBackupModel.class), backup);
             }
             HostShell.SHELLS.restoreInstalled(shellsBefore);
             ServerSettings.VALUES.setValue(ServerSettings.Network.MAIN_URL, mainUrlBefore);
@@ -1076,6 +1245,36 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
     /** How long the screen's page may take to draw what it should. */
     private static final Page.WaitForSelectorOptions WAIT = new Page.WaitForSelectorOptions()
         .setState(WaitForSelectorState.ATTACHED).setTimeout(15_000);
+
+    /** @return what the server's screen is chosen to show, as a tool spells it: {@code itself:mochi light} */
+    private static String chosenText(int serverId) {
+        ServerScreens.Chosen chosen = ServerScreens.chosen(server(serverId));
+        return chosen.shows().token() + (chosen.value() == null ? "" : ":" + chosen.value());
+    }
+
+    /** Sets an app's status as its runtime and the status sweep would: when it started and was last seen so. */
+    private static void stamp(int appId, String status, Instant startedAt, Instant observedAt) {
+        Row app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(appId));
+        app.set(InstanceModel.STATUS, status);
+        app.set(InstanceModel.STARTED_AT, startedAt);
+        app.set(InstanceModel.STATUS_OBSERVED_AT, observedAt);
+        Models.get(InstanceModel.class).save(app);
+    }
+
+    /**
+     * Records the server's minute reading as its heartbeat would: a quarter of 8 cores busy, 12 of 32 GiB in use, its
+     * system disk {@code diskPercent} full.
+     */
+    private static void usage(int serverId, Instant upSince, long diskPercent) {
+        long gib = 1L << 30;
+        Row row = server(serverId);
+        HostReadings.record(row, new HostReadings.Usage(2.0, 8, null, null, null, 32 * gib, 12 * gib, 20 * gib, 0L,
+            0L, 0L, null, null, upSince, null, null, null,
+            List.of(new HostReadings.Filesystem("/", 100 * gib, diskPercent * gib),
+                new HostReadings.Filesystem("/mnt/backup", 900 * gib, 90 * gib),
+                new HostReadings.Filesystem("/mnt/scratch", 400 * gib, 40 * gib)), List.of(), Now.instant()));
+        Models.get(HostModel.class).save(row);
+    }
 
     /** @return the server's row as stored now */
     private static Row server(int serverId) {

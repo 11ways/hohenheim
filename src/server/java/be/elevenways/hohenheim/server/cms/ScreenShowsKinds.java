@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.host.ServerGlassView;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -22,9 +23,13 @@ import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.ThemeField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.ui.ColorThemes;
+import be.elevenways.zenit.common.ui.ThemeLook;
+import be.elevenways.zenit.common.ui.ThemeMode;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -39,9 +44,9 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
- * The kinds of what a server's own screen shows, in the order its choice offers them: its console, Traffic, the
- * screen of an app, a web address, nothing (board FO157 screen 6). Each says how it is chosen, said and drawn on the
- * screen's page (board screen 7).
+ * The kinds of what a server's own screen shows, in the order its choice offers them: its console, the server itself,
+ * Traffic, the screen of an app, a web address, nothing (board FO157 screen 6, FO163 screen 2). Each says how it is
+ * chosen, said and drawn on the screen's page (board FO157 screen 7, FO163 screen 1).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -58,6 +63,12 @@ public final class ScreenShowsKinds {
     /** The choice's entry holding a web address. */
     public static final String ADDRESS = "address";
 
+    /** The choice's entry holding the look the server itself is drawn in on its screen. */
+    public static final String LOOK = "look";
+
+    /** The look a screen showing the server itself starts in: the standard theme, dark (ruling on board FO163). */
+    public static final ThemeLook STARTING_LOOK = new ThemeLook(ColorThemes.LIGHT, ThemeMode.DARK);
+
     /**
      * What an outside address may be: http or https, without a quote, space or backslash, as the helper's screen-show
      * arm judges it again on its own ({@code plain_address}, bound by PrivilegedHelperDriftTest).
@@ -67,6 +78,7 @@ public final class ScreenShowsKinds {
     private static final Pattern ADDRESS_RULE = Pattern.compile(PLAIN_ADDRESS);
 
     public static final ScreenShows CONSOLE = declare(new Console());
+    public static final ScreenShows ITSELF = declare(new Itself());
     public static final ScreenShows TRAFFIC = declare(new Traffic());
     public static final ScreenShows APP_SCREEN = declare(new AppScreen());
     public static final ScreenShows WEB = declare(new Address());
@@ -91,6 +103,25 @@ public final class ScreenShowsKinds {
     /** @return the app whose screen a choice shows, null for a choice of anything else */
     public static @Nullable Integer appOf(ServerScreens.@NonNull Chosen chosen) {
         return chosen.shows() == APP_SCREEN ? RawValues.parsedInt(chosen.value()) : null;
+    }
+
+    /**
+     * @return the look a choice of the server itself is drawn in, as a server's screen keeps it: its starting look for
+     *         a value naming none, or a theme this build does not draw; a stored Follow device as Dark
+     */
+    public static @NonNull ThemeLook lookOf(@Nullable String value) {
+        ThemeLook look = ThemeLook.parse(value);
+        return look == null ? STARTING_LOOK : kept(look);
+    }
+
+    /**
+     * AIDEV-NOTE: the picker's third mode, Follow device, has no device to follow on a server's glass (nobody's
+     * screen): it is held as Dark, the ruling on board FO163, since pl-theme-selector offers no way to leave it out.
+     *
+     * @return the look as a server's screen keeps it
+     */
+    private static @NonNull ThemeLook kept(@NonNull ThemeLook look) {
+        return look.mode() == ThemeMode.DEVICE ? look.in(ThemeMode.DARK) : look;
     }
 
     /**
@@ -126,6 +157,85 @@ public final class ScreenShowsKinds {
         @Override
         public @NonNull Microcopy words(@NonNull String server, @Nullable String value) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_shows_console");
+        }
+    }
+
+    /** The server itself: its name, address, apps, figures and what happened lately, in a look of its own. */
+    private static final class Itself implements ScreenShows {
+
+        private static final FormEntry LOOK_ENTRY = Plain.of(ThemeField.builder(LOOK)
+            .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_look"))
+            .help(HohenheimMicrocopy.HELP.of("screen_look")).defaultValue(STARTING_LOOK.spelled()).build());
+
+        @Override public @NonNull String token() { return "itself"; }
+        @Override public @NonNull Helper helper() { return Helper.PAGE; }
+        @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_itself"); }
+
+        @Override
+        public @NonNull Microcopy lead() {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_itself_lead");
+        }
+
+        @Override
+        public @NonNull List<FormEntry> entries() {
+            return List.of(LOOK_ENTRY);
+        }
+
+        @Override
+        public @Nullable String valueFrom(OperationInput.@NonNull Values values, @NonNull AccessContext caller) {
+            Object given = values.get(LOOK);
+            if (given == null || String.valueOf(given).isBlank()) {
+                return STARTING_LOOK.spelled();
+            }
+            ThemeLook look = ThemeLook.parse(String.valueOf(given));
+            if (look == null) {
+                throw Violations.ofField(LOOK, given, HohenheimMicrocopy.VIOLATIONS.of("screen_look_unknown"));
+            }
+            return kept(look).spelled();
+        }
+
+        @Override
+        public @Nullable String takes(@NonNull String text, @NonNull AccessContext caller) {
+            if (this.token().equals(text)) {
+                return STARTING_LOOK.spelled();
+            }
+            String named = ServerScreens.valueNamed(this, text);
+            if (named == null) {
+                return null;
+            }
+            ThemeLook look = ThemeLook.parse(named);
+            if (look == null) {
+                throw Violations.ofField("screen", text, HohenheimMicrocopy.VIOLATIONS.of("screen_look_unknown"));
+            }
+            return kept(look).spelled();
+        }
+
+        @Override
+        public @NonNull Microcopy words(@NonNull String server, @Nullable String value) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_shows_itself").withArg("server", server);
+        }
+
+        @Override
+        public @NonNull Drawn drawn(@NonNull Row server, @Nullable String value, ServerScreens.@NonNull Asked asked) {
+            // The look is drawn on the page's own element: another look is drawn anew, a changed figure in place.
+            return new Drawn(new ServerScreens.Chosen(this, lookOf(value).spelled()).spelled(), null);
+        }
+
+        @Override
+        public @NonNull Picture picture(@NonNull Row server, @Nullable String value, @NonNull Drawn drawn,
+                                        @NonNull AccessContext holder, @NonNull String token) {
+            ThemeLook look = lookOf(value);
+            Map<String, Object> vars = new LinkedHashMap<>();
+            vars.put("theme", look.dataTheme());
+            vars.put("mode", look.dataMode());
+            vars.put("view", ServerGlass.of(server, holder));
+            return new Picture(HohenheimTemplateIds.SCREEN_ITSELF, vars);
+        }
+
+        @Override
+        public @NonNull ServerGlassView inPlace(@NonNull Row server, @Nullable String value,
+                                                @NonNull AccessContext reader) {
+            return ServerGlass.of(server, reader);
         }
     }
 

@@ -661,7 +661,7 @@ public final class UsageTrouble {
     }
 
     /** @return a filesystem named as a sentence about it starts: the system disk, else its name as a card says it */
-    static @NonNull Microcopy diskWords(@NonNull Map<String, Microcopy> names, @NonNull String mount) {
+    public static @NonNull Microcopy diskWords(@NonNull Map<String, Microcopy> names, @NonNull String mount) {
         return "/".equals(mount) ? HohenheimMicrocopy.ATTENTION_TITLE.of("server_system_disk")
             : diskName(names, mount);
     }

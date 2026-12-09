@@ -5,7 +5,9 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.ScreenGlassState;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerScreens;
@@ -47,11 +49,14 @@ import java.util.Objects;
  */
 public final class ServerScreenPages {
 
-    /** What the open page should show now, keyed by its link's token; heard on writes of servers and apps. */
+    /**
+     * What the open page should show now, keyed by its link's token; heard on writes of servers and apps, and of the
+     * apps' backups and the server's local network the picture of the server itself reads.
+     */
     public static final LiveRead<String, ScreenGlassState> PART =
         LiveRead.of(HohenheimIds.id("server_screen"), String.class, ScreenGlassState.class)
             .heard(token -> List.of(LiveFeed.of(access -> heldBy(access, token) != null, HostModel.MODEL_ID,
-                InstanceModel.MODEL_ID)))
+                InstanceModel.MODEL_ID, InstanceBackupModel.MODEL_ID, LocalNetworkModel.MODEL_ID)))
             .admittingLinkBearers();
 
     /** The first segment of the page's address, where its policy admits an outside address's video. */
@@ -127,7 +132,8 @@ public final class ServerScreenPages {
         }
         ServerScreens.Chosen chosen = ServerScreens.chosen(server);
         ScreenShows.Drawn drawn = chosen.shows().drawn(server, chosen.value(), ServerScreens.askedOf(server));
-        return new ScreenGlassState(drawn.key(), drawn.opens());
+        return new ScreenGlassState(drawn.key(), drawn.opens(),
+            chosen.shows().inPlace(server, chosen.value(), access));
     }
 
     /** @return whether a screen link's token admits watching an app's screen: its server's screen shows that app */

@@ -60,6 +60,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier SCREEN_APP = Identifier.of("hohenheim", "cms/screen-app");
     public static final Identifier SCREEN_VIDEO = Identifier.of("hohenheim", "cms/screen-video");
     public static final Identifier SCREEN_WORDS = Identifier.of("hohenheim", "cms/screen-words");
+    /** A server's own screen showing the server itself (board FO163), in the look chosen for it. */
+    public static final Identifier SCREEN_ITSELF = Identifier.of("hohenheim", "cms/screen-itself");
     /** The tab where a server's screen is chosen (ServerScreenActions). */
     public static final Identifier SERVER_SCREEN_CHOICE = Identifier.of("hohenheim", "cms/server-screen-choice");
     public static final Identifier SPAMSERVICE_OVERVIEW = Identifier.of("hohenheim", "cms/spamservice-overview");

@@ -655,34 +655,17 @@ public final class HostOverviewState {
      * @param cores the server's cores as last read, what a processor share is of; 0 when not read
      */
     static @NonNull List<WorkloadView> workloadsOf(@NonNull String panel, int serverId, int cores) {
-        List<Row> databases = Models.get(DatabaseModel.class).find()
-            .where(DatabaseModel.HOST_ID.eq(serverId)).all();
-        List<Row> engines = Models.get(DatabaseEngineModel.class).find()
-            .where(DatabaseEngineModel.HOST_ID.eq(serverId)).all();
-        Set<String> owners = new HashSet<>();
-        for (Row database : databases) {
-            owners.add(ownerKey(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID)));
-        }
-        for (Row engine : engines) {
-            owners.add(ownerKey(DatabaseEngineModel.MODEL_ID, engine.get(DatabaseEngineModel.ID)));
-        }
-        List<Row> instances = Models.get(InstanceModel.class).find()
-            .where(InstanceModel.HOST_ID.eq(serverId))
-            .all();
+        Placed placed = Placed.on(serverId);
+        List<Row> databases = placed.databases();
+        List<Row> engines = placed.engines();
         Set<Integer> appIds = new LinkedHashSet<>();
-        for (Row instance : instances) {
+        for (Row instance : placed.all()) {
             appIds.add(ApplicationReleases.linkOwnerOf(instance));
         }
         Map<Integer, UsageReads.AppNow> used = UsageReads.lastMinute(appIds);
-        Map<String, Row> owned = new HashMap<>();
+        Map<String, Row> owned = placed.owned();
         List<WorkloadView> workloads = new ArrayList<>();
-        for (Row instance : instances) {
-            String owner = ownerKey(instance.get(InstanceModel.GENERATED_FOR_MODEL),
-                instance.get(InstanceModel.GENERATED_FOR_ID));
-            if (owners.contains(owner)) {
-                owned.put(owner, instance);
-                continue;
-            }
+        for (Row instance : placed.instances()) {
             UsageReads.AppNow last = used.get(ApplicationReleases.linkOwnerOf(instance));
             workloads.add(new WorkloadView(
                 String.valueOf((Object) instance.get(InstanceModel.NAME)),
@@ -731,6 +714,45 @@ public final class HostOverviewState {
                     engine.get(DatabaseEngineModel.ID)), processorOf(last, cores), memoryOf(last)));
         }
         return workloads;
+    }
+
+    /**
+     * What is placed on one host, read once: its databases and engines, every instance on it, the instances its page
+     * lists as apps (all but those a database or engine on it owns, which stand for them) and those owned ones by their
+     * owner's key.
+     */
+    record Placed(@NonNull List<Row> databases, @NonNull List<Row> engines, @NonNull List<Row> all,
+                  @NonNull List<Row> instances, @NonNull Map<String, Row> owned) {
+
+        /** @return what is placed on the host, in four queries */
+        static @NonNull Placed on(int serverId) {
+            List<Row> databases = Models.get(DatabaseModel.class).find()
+                .where(DatabaseModel.HOST_ID.eq(serverId)).all();
+            List<Row> engines = Models.get(DatabaseEngineModel.class).find()
+                .where(DatabaseEngineModel.HOST_ID.eq(serverId)).all();
+            Set<String> owners = new HashSet<>();
+            for (Row database : databases) {
+                owners.add(ownerKey(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID)));
+            }
+            for (Row engine : engines) {
+                owners.add(ownerKey(DatabaseEngineModel.MODEL_ID, engine.get(DatabaseEngineModel.ID)));
+            }
+            List<Row> all = Models.get(InstanceModel.class).find()
+                .where(InstanceModel.HOST_ID.eq(serverId))
+                .all();
+            List<Row> listed = new ArrayList<>();
+            Map<String, Row> owned = new HashMap<>();
+            for (Row instance : all) {
+                String owner = ownerKey(instance.get(InstanceModel.GENERATED_FOR_MODEL),
+                    instance.get(InstanceModel.GENERATED_FOR_ID));
+                if (owners.contains(owner)) {
+                    owned.put(owner, instance);
+                } else {
+                    listed.add(instance);
+                }
+            }
+            return new Placed(databases, engines, all, listed, owned);
+        }
     }
 
     /** @return an app's processor in its last kept minute as a share of the server's cores, null without one */

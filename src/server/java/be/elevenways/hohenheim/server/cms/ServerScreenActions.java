@@ -31,6 +31,7 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.server.page.PageActions;
 import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -114,7 +115,7 @@ public final class ServerScreenActions {
     private static @NonNull FormSpec form() {
         FormSpec.Builder form = FormSpec.builder().add(Select.of(StringField.builder(SHOWS)
                 .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_shows_head")).required().build())
-            .options(OptionSource.supplied(ServerScreenActions::kinds)).presentation(Select.Presentation.ROWS)
+            .options(OptionSource.dynamic(ServerScreenActions::kinds)).presentation(Select.Presentation.ROWS)
             .clearable(false).build());
         for (ScreenShows shows : ServerScreens.kinds()) {
             for (FormEntry entry : shows.entries()) {
@@ -124,9 +125,16 @@ public final class ServerScreenActions {
         return form.build();
     }
 
-    /** @return the kinds as the choice offers them, each with its quiet words */
-    private static @NonNull List<FieldOption<String>> kinds() {
-        return FieldOption.eachOf(ServerScreens.kinds(), ScreenShows::token, ScreenShows::label, ScreenShows::lead);
+    /**
+     * @return the kinds as the choice offers them, each with its quiet words, naming the server chosen for ("Lambik
+     *         itself"), or this server where the form names none
+     */
+    private static @NonNull List<FieldOption<String>> kinds(@Nullable EditContext context) {
+        Object record = context == null ? null : context.record();
+        Microcopy server = record instanceof Row row ? Microcopy.literal(ServerPrograms.nameOf(row))
+            : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_this_server");
+        return FieldOption.eachOf(ServerScreens.kinds(), ScreenShows::token,
+            shows -> shows.label().withArg("server", server), shows -> shows.lead().withArg("server", server));
     }
 
     /** @return the choice the form's values name */
@@ -253,6 +261,9 @@ public final class ServerScreenActions {
             if (site != null) {
                 presets.put(ScreenShowsKinds.SITE, String.valueOf(site));
             }
+        }
+        if (chosen.shows() == ScreenShowsKinds.ITSELF) {
+            presets.put(ScreenShowsKinds.LOOK, ScreenShowsKinds.lookOf(chosen.value()).spelled());
         }
         return presets;
     }
