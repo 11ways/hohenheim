@@ -17,6 +17,7 @@ FROM ubuntu:22.04
 # graphicsmagick/imagemagick/webp: alchemy-media shells out to gm, convert and cwebp for
 # every image derivative (see ../node-16/Dockerfile for how each absence shows).
 # libexiv2-27: @11ways/exiv2 links libexiv2.so.27.
+# exiv2: alchemy-media runs the `exiv2` COMMAND (`exiv2 -pt`) on every image upload; the library is not it.
 # libcairo2/libpango-1.0-0/libpangocairo-1.0-0/librsvg2-2/libjpeg-turbo8/libgif7: what
 # canvas links; named here although imagemagick happens to pull most of them in.
 # libx11-6/libxext6/libxi6/libgl1/libgl1-mesa-dri/libglx-mesa0/libegl1/xvfb: the gl module
@@ -26,7 +27,7 @@ FROM ubuntu:22.04
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         bash busybox ca-certificates iproute2 util-linux curl git tini \
-        xz-utils python3 make g++ graphicsmagick imagemagick webp libexiv2-27 \
+        xz-utils python3 make g++ graphicsmagick imagemagick webp libexiv2-27 exiv2 \
         libcairo2 libpango-1.0-0 libpangocairo-1.0-0 librsvg2-2 libjpeg-turbo8 libgif7 \
         libx11-6 libxext6 libxi6 libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 xvfb \
         fontconfig fonts-dejavu-core \

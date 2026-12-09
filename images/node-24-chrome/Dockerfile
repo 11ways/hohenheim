@@ -10,6 +10,7 @@ FROM ubuntu:22.04
 # every other Node 24 app would carry for nothing.
 # The base, the first five package lines and the reasons for both are ../node-18/Dockerfile's
 # (the old Arcana loads canvas, exiv2 and mmmagic compiled on Ubuntu 22.04).
+# exiv2: alchemy-media runs the `exiv2` COMMAND (`exiv2 -pt`) on every image upload; the library is not it.
 # unzip: the browser download is a zip. ghostscript: gs.
 # libnss3 .. libdrm2: the libraries Chrome links (the list its own packaging depends on).
 # fonts-liberation: the metric twins of the fonts most documents name, so a printed page
@@ -17,7 +18,7 @@ FROM ubuntu:22.04
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         bash busybox ca-certificates iproute2 util-linux curl git tini \
-        xz-utils python3 make g++ graphicsmagick imagemagick webp libexiv2-27 \
+        xz-utils python3 make g++ graphicsmagick imagemagick webp libexiv2-27 exiv2 \
         libcairo2 libpango-1.0-0 libpangocairo-1.0-0 librsvg2-2 libjpeg-turbo8 libgif7 \
         libx11-6 libxext6 libxi6 libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 xvfb \
         fontconfig fonts-dejavu-core \

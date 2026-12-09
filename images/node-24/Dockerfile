@@ -9,10 +9,11 @@ FROM ubuntu:22.04
 # sites' node_modules were built on Ubuntu 22.04 and are copied, so the image is Ubuntu 22.04
 # with the libraries their native modules link. A library these sites need goes into
 # node-18, node-20 and node-24 alike.
+# exiv2: alchemy-media runs the `exiv2` COMMAND (`exiv2 -pt`) on every image upload; the library is not it.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         bash busybox ca-certificates iproute2 util-linux curl git tini \
-        xz-utils python3 make g++ graphicsmagick imagemagick webp libexiv2-27 \
+        xz-utils python3 make g++ graphicsmagick imagemagick webp libexiv2-27 exiv2 \
         libcairo2 libpango-1.0-0 libpangocairo-1.0-0 librsvg2-2 libjpeg-turbo8 libgif7 \
         libx11-6 libxext6 libxi6 libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 xvfb \
         fontconfig fonts-dejavu-core \

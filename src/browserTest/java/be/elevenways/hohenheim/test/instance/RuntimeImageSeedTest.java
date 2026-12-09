@@ -155,6 +155,7 @@ class RuntimeImageSeedTest {
         RuntimeImageModel images = Models.get(RuntimeImageModel.class);
         Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
         List<Integer> own = new ArrayList<>();
+        String declared = images.findByName("node-18").get(RuntimeImageModel.DOCKER_IMAGE);
         try {
             // 1. A server from before node-18 and node-20: neither built-in exists, and the operator made two images of
             //    their own since, one of them under the name a later built-in takes.
@@ -175,7 +176,7 @@ class RuntimeImageSeedTest {
             assertThat(List.of(builtin.get(RuntimeImageModel.BUILTIN), builtin.get(RuntimeImageModel.DOCKER_IMAGE),
                     own.contains(builtin.get(RuntimeImageModel.ID))))
                 .as("step 2: and the built-in is a row of its own beside it")
-                .containsExactly(true, "hohenheim/node-18:2", false);
+                .containsExactly(true, declared, false);
 
             // 3. The image that holds a built-in's name keeps it: that built-in is not offered on this server.
             assertThat(List.of(second.get(RuntimeImageModel.DOCKER_IMAGE), second.get(RuntimeImageModel.BUILTIN),

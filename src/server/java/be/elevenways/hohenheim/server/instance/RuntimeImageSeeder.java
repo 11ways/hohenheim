@@ -78,20 +78,20 @@ public final class RuntimeImageSeeder implements Seeder {
         // The base tags are the last releases of those lines, so the runtime is newer than
         // the app was pinned to but the major -- the only thing Alchemy's native modules care
         // about -- matches. node-12's and node-10's Dockerfiles carry the archive.debian.org
-        // rewrite buster needs.
+        // rewrite buster needs. Tag :2 of these three adds the exiv2 command (as :3 of node-18 and up).
         new Builtin("node-16",
             "Node.js 16 on Debian, for a legacy app that cannot run on a current release.",
-            "code", "hohenheim/node-16:1", "images/node-16",
+            "code", "hohenheim/node-16:2", "images/node-16",
             "npm start", 3000, "npm ci && npm run build --if-present", null),
 
         new Builtin("node-12",
             "Node.js 12 on Debian buster, for a legacy app that cannot run on a current release.",
-            "code", "hohenheim/node-12:1", "images/node-12",
+            "code", "hohenheim/node-12:2", "images/node-12",
             "npm start", 3000, "npm ci && npm run build --if-present", null),
 
         new Builtin("node-10",
             "Node.js 10 on Debian buster, the oldest runtime still offered.",
-            "code", "hohenheim/node-10:1", "images/node-10",
+            "code", "hohenheim/node-10:2", "images/node-10",
             "npm start", 3000, "npm ci && npm run build --if-present", null),
 
         // AIDEV-NOTE: java-25 exists because the Zenit chain targets Java 25 (its apps
@@ -107,23 +107,24 @@ public final class RuntimeImageSeeder implements Seeder {
         // and never reinstalled: their Dockerfiles carry the image, exiv2, X and GL libraries
         // those modules shell out to or link. node-24-chrome adds a Chrome and Ghostscript
         // for an app that prints its own PDFs (the old Arcana).
-        // AIDEV-NOTE: tag :2 is these images on Ubuntu 22.04, the system those modules were
-        // compiled on (a canvas built there links libjpeg.so.8, which Debian does not ship). A
-        // host never rebuilds a tag it holds, so a changed Dockerfile is a new tag: an app
-        // takes the new image at its next deploy.
+        // AIDEV-NOTE: tag :2 moved these images to Ubuntu 22.04, the system those modules were
+        // compiled on (a canvas built there links libjpeg.so.8, which Debian does not ship); tag :3
+        // adds the exiv2 command alchemy-media runs on every upload. A host never rebuilds a tag it
+        // holds, so a changed Dockerfile is a new tag: an app takes the new image at its next deploy. Only on a
+        // Docker server: the Incus alias (incusAlias) carries no tag, so an Incus server keeps the image it imported.
         new Builtin("node-18",
             "Node.js 18 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
-            "code", "hohenheim/node-18:2", "images/node-18",
+            "code", "hohenheim/node-18:3", "images/node-18",
             "npm start", 3000, "npm ci && npm run build --if-present", null),
 
         new Builtin("node-20",
             "Node.js 20 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
-            "code", "hohenheim/node-20:2", "images/node-20",
+            "code", "hohenheim/node-20:3", "images/node-20",
             "npm start", 3000, "npm ci && npm run build --if-present", null),
 
         new Builtin("node-24",
             "Node.js 24 on Ubuntu 22.04, with the image and graphics libraries a copied legacy site links.",
-            "code", "hohenheim/node-24:2", "images/node-24",
+            "code", "hohenheim/node-24:3", "images/node-24",
             "npm start", 3000, "npm ci && npm run build --if-present", null),
 
         // AIDEV-NOTE: 4096 MiB, because the build was killed for memory at 2.05 GB under the default 2048 (live,
@@ -133,7 +134,7 @@ public final class RuntimeImageSeeder implements Seeder {
         // never measured; a build killed under this figure says so and names it (SandboxedBuilds).
         new Builtin("node-24-chrome",
             "Node.js 24 on Ubuntu 22.04 with Chrome and Ghostscript, for an app that prints its own PDFs.",
-            "code", "hohenheim/node-24-chrome:2", "images/node-24-chrome",
+            "code", "hohenheim/node-24-chrome:3", "images/node-24-chrome",
             "npm start", 3000, "npm ci && npm run build --if-present", 4096),
 
         // AIDEV-NOTE: kerberos-kdc is the image of the "Kerberos KDC" starter template's container app (KerberosKdc),

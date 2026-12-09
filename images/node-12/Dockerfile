@@ -28,6 +28,7 @@ RUN rm -f /etc/apt/sources.list.d/*.list \
 # and alchemy-media loses image metadata (measured 2026-08-30 on Udesign Preview, which
 # runs on node-10; no node-12 app carries the module today, but they are the same
 # vintage and buster is the base that still ships the matching soname).
+# exiv2: alchemy-media runs the `exiv2` COMMAND (`exiv2 -pt`) on every image upload; the library is not it.
 # webp (cwebp): alchemy-media negotiates WebP by USER-AGENT, so a real browser gets
 # "500: Error: Could not find cwebp path" on every image while curl -- whose UA asks
 # for no WebP -- gets a perfectly good JPEG from the same URL. That asymmetry is why
@@ -36,7 +37,7 @@ RUN rm -f /etc/apt/sources.list.d/*.list \
 # Phoenix under curl.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash busybox ca-certificates iproute2 util-linux curl git tini \
-        python3 make g++ graphicsmagick imagemagick libexiv2-14 webp \
+        python3 make g++ graphicsmagick imagemagick libexiv2-14 exiv2 webp \
  && rm -rf /var/lib/apt/lists/*
 
 # The Incus lane's PID 1 (see ../hohenheim-init): shared by every runtime image and

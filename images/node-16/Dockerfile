@@ -14,11 +14,12 @@ FROM node:16-bullseye-slim
 # the dependency.
 # Deliberately NO libexiv2 here: the Phoenix-era `exiv2` native module links against
 # libexiv2.so.14, and bullseye ships only libexiv2-27 (0.27, soname .so.27), which does
-# not satisfy it -- installing it would add weight and satisfy nothing. Measured
+# not satisfy it -- installing it for that module would add weight and satisfy nothing. Measured
 # 2026-08-30: no node-16 app on robbedoes carries an exiv2 module at all, and buster's
 # node-10/node-12 images are where the module actually lives. An app that needs exiv2
 # on bullseye must have the module rebuilt against 0.27 (libexiv2-27 + libexiv2-dev),
 # which the copy-node_modules-from-Phoenix rule deliberately avoids.
+# exiv2: alchemy-media runs the `exiv2` COMMAND (`exiv2 -pt`) on every image upload; it pulls in libexiv2-27 for itself.
 # webp (cwebp): alchemy-media negotiates WebP by USER-AGENT, so a real browser gets
 # "500: Error: Could not find cwebp path" on every image while curl -- whose UA asks
 # for no WebP -- gets a perfectly good JPEG from the same URL. That asymmetry is why
@@ -26,7 +27,7 @@ FROM node:16-bullseye-slim
 # tavernetomberg.be).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash busybox ca-certificates iproute2 util-linux curl git tini \
-        python3 make g++ graphicsmagick imagemagick webp \
+        python3 make g++ graphicsmagick imagemagick exiv2 webp \
  && rm -rf /var/lib/apt/lists/*
 
 # The Incus lane's PID 1 (see ../hohenheim-init): shared by every runtime image and
