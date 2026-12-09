@@ -22,6 +22,10 @@ import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
+import be.elevenways.zenit.ai.common.storage.AiProviderModelModel;
+import be.elevenways.zenit.ai.common.storage.ModelConfigModel;
+import be.elevenways.zenit.ai.common.storage.ModelProviderLinkModel;
+import be.elevenways.zenit.ai.common.storage.ProviderConfigModel;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RowScope;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -88,6 +92,12 @@ public final class RoleGatedKindReads {
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);
         scopeReads(InstanceBackupModel.REF, TenantScopes.INSTANCE_BACKUPS);
         scopeReads(InstanceSnapshotModel.REF, TenantScopes.INSTANCE_SNAPSHOTS);
+        // zenit-ai's catalog (models, providers, their links and listed models) is stored here, its admin panel
+        // mounted on no Hohenheim panel: operators read it.
+        operatorsRead(ModelConfigModel.REF);
+        operatorsRead(ProviderConfigModel.REF);
+        operatorsRead(ModelProviderLinkModel.REF);
+        operatorsRead(AiProviderModelModel.REF);
     }
 
     /** A kind only the admin panel lists: read by whoever the admin panel admits. */
