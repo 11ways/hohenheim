@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -418,10 +419,18 @@ public final class VpnWayIns {
         server.put("ip", state.gateway());
         server.put("ns_type", "udp");
         server.put("port", 53);
-        Map<String, Object> wanted = body("name", named, "description", "Kept by Hohenheim: the names of network "
+        Set<Object> taken = new LinkedHashSet<>();
+        lists.nameservers().forEach((each, group) -> {
+            if (!each.equals(id)) {
+                taken.add(group.get("name"));
+            }
+        });
+        Map<String, Object> wanted = body("name", VpnNameserverGroup.freeName(named, LinkedServers.ownName(), taken),
+                "description", "Kept by Hohenheim: the names of network "
                 + state.name(), "nameservers", List.of(server), "enabled", true, "primary", false,
             "domains", List.of(state.domain()), "search_domains_enabled", false);
         if (ours == null) {
+            VpnNameserverGroup.refuseLostOwn(named, lists.nameservers().values(), List.of(state.domain()));
             wanted.put("groups", List.of(NetbirdApi.groupAll(lists.groups())));
             keep(network, NetworkModel.VPN_NAMESERVER_GROUP, madeId(api.post("/dns/nameservers", wanted)));
         } else if (!Objects.equals(ours.get("domains"), wanted.get("domains"))

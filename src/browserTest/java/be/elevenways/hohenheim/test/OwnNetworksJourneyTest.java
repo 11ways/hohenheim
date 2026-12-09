@@ -724,6 +724,20 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertThat(OwnNetworks.cardsFor(wayIn)).as("step 7c: its card beside its own way out")
                     .singleElement().matches(card -> !card.takesWayOut() && !card.forwards())
                     .extracting(NetworkCard::address).isEqualTo(wayInAddress);
+                //     Its nameserver group's id lost (an older copy of the database put back), a round makes no second
+                //     group beside the one of its own name sending exactly its domain, and never adopts it by its
+                //     name; with the id back, the round is in step and writes nothing.
+                Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+                    .assign(NetworkModel.VPN_NAMESERVER_GROUP, (Object) null).updateAll();
+                asked = vpn.requests().size();
+                VpnWayIns.keepAll();
+                assertThat(writes(vpn, asked)).as("step 7c: the lost own group: nothing written").isEmpty();
+                assertThat(madeFor(networkId).get("vpn_nameserver_group")).as("step 7c: and none adopted").isNull();
+                Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
+                    .assign(NetworkModel.VPN_NAMESERVER_GROUP, ids.get("vpn_nameserver_group")).updateAll();
+                asked = vpn.requests().size();
+                VpnWayIns.keepAll();
+                assertThat(writes(vpn, asked)).as("step 7c: the id back, in step").isEmpty();
 
                 times.step("7d");
                 // 7d. Who reaches it is the operator's: an access policy from the group Office to the block makes the

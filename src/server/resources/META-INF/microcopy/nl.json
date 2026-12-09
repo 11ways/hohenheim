@@ -25856,5 +25856,7 @@
   "vpn_group_refused_unsaid": {"text": "het VPN zei niet waarom.", "scope": "vpn"},
   "vpn_names_trouble": {"text": "De regel van het VPN voor de prive-namen kon op {$at :datetime} niet bijgewerkt worden: {$words} Het wordt elke minuut opnieuw geprobeerd.", "scope": "vpn"},
   "vpn_sites_sent_before": {"text": ".match {$count :integer}\none {{Zoals laatst verstuurd op {$at :datetime} stuurt het VPN vragen naar 1 site naar {$servers}: {$names}.}}\n* {{Zoals laatst verstuurd op {$at :datetime} stuurt het VPN vragen naar {$count :integer} sites naar {$servers}: {$names}.}}", "scope": "vpn"},
-  "vpn_sites_left_out": {"text": "{$site} gaat niet naar Hohenheim: uw eigen naamservergroep {$group} in het VPN neemt vragen naar {$domain} al aan.", "scope": "vpn"}
+  "vpn_sites_left_out": {"text": "{$site} gaat niet naar Hohenheim: uw eigen naamservergroep {$group} in het VPN neemt vragen naar {$domain} al aan.", "scope": "vpn"},
+  "vpn_group_renamed": {"text": "Een naamservergroep in het VPN heet al {$name}, en het VPN staat een naam maar een keer toe: Hohenheim houdt zijn regel daar bij als {$kept}.", "scope": "vpn"},
+  "vpn_group_lost": {"text": "Een naamservergroep in het VPN heet al {$name} en stuurt precies de vragen die die van Hohenheim zou sturen: waarschijnlijk heeft Hohenheim hem gemaakt en is het hem uit het oog verloren. Verwijder hem in het VPN, of geef hem een andere naam als hij van u is; Hohenheim maakt dan zijn eigen.", "scope": "vpn"}
 }

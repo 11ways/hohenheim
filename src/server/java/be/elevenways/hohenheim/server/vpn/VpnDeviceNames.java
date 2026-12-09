@@ -101,7 +101,7 @@ public final class VpnDeviceNames {
         String ending = PrivateNames.labelledEnding();
         if (!VpnConnections.sendsPrivateNames() || ending == null || LinkedServers.master() != null) {
             asked = List.of();
-            VpnNameserverGroup.PRIVATE_NAMES.inStep();
+            VpnNameserverGroup.PRIVATE_NAMES.off();
             return;
         }
         List<String> answering = new ArrayList<>();
@@ -238,6 +238,10 @@ public final class VpnDeviceNames {
         Microcopy trouble = VpnNameserverGroup.PRIVATE_NAMES.troubleLine();
         if (trouble != null) {
             lines.add(trouble);
+        }
+        Microcopy renamed = VpnNameserverGroup.PRIVATE_NAMES.renamedLine();
+        if (renamed != null) {
+            lines.add(renamed);
         }
         for (Unnamed each : unnamed) {
             lines.add(HohenheimMicrocopy.VPN.of(each.reason()).withArg("device", each.device())

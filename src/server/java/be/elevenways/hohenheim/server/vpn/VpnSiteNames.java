@@ -116,6 +116,9 @@ public final class VpnSiteNames {
             try {
                 List<String> named = VpnConnections.call(api -> VpnNameserverGroup.keep(api, VpnNameserverGroup.SITES,
                     "Kept by Hohenheim: questions for the sites on its local networks go to Hohenheim", operators -> {
+                        // Asked once more when a group of Hohenheim's name may be its lost own: each answer stands alone.
+                        names.clear();
+                        left.clear();
                         Map<String, String> taken = VpnNameserverGroup.operatorsDomains(operators);
                         for (String site : wanted.keySet()) {
                             LeftOut out = leftOut(site, taken);
@@ -159,7 +162,7 @@ public final class VpnSiteNames {
         servers = List.of();
         toldAt = null;
         leftOut = List.of();
-        VpnNameserverGroup.SITES.inStep();
+        VpnNameserverGroup.SITES.off();
     }
 
     /**
@@ -233,6 +236,10 @@ public final class VpnSiteNames {
         Microcopy trouble = VpnNameserverGroup.SITES.troubleLine();
         if (trouble != null) {
             lines.add(trouble);
+        }
+        Microcopy renamed = VpnNameserverGroup.SITES.renamedLine();
+        if (renamed != null) {
+            lines.add(renamed);
         }
         return lines;
     }

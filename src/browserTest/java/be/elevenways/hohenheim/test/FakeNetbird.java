@@ -30,9 +30,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * key), refuses any other token with 401, and keeps every request it was sent.
  *
  * AIDEV-NOTE: an error answers {@code {"message": ..., "code": ...}}, as NetBird's ErrorResponse does (its message
- * lower-cased). Two answers are NetBird's own, measured live on 2026-12-07: a resource name is unique across every
- * network of the account (a second one refused 422 "resource with name ... already exists"), and a network without
- * resources answers its resource list as JSON {@code null}, Go's nil slice.
+ * lower-cased). Three answers are NetBird's own: a resource name is unique across every network of the account (a
+ * second one refused 422 "resource with name ... already exists", measured live on 2026-12-07), a network without
+ * resources answers its resource list as JSON {@code null}, Go's nil slice (measured the same day), and a nameserver
+ * group's name is unique and at most 40 characters, on a make and a change alike (management's validateNSGroupName,
+ * refused as an invalid argument, 422).
  *
  * AIDEV-NOTE: the same API also answers in plain HTTP on {@link #plainPort()}, for a forked server's TLS relay to
  * reach it: a child JVM trusts only its own outbound fixture's certificates.
@@ -281,6 +283,12 @@ public final class FakeNetbird implements AutoCloseable {
                         + " already exists").toLowerCase(Locale.ROOT), "code", 422));
                     return;
                 }
+                String refusedName = path.equals("/dns/nameservers") ? nameserverRefusal(asked.get("name"), null)
+                    : null;
+                if (refusedName != null) {
+                    answer(exchange, 422, object("message", refusedName, "code", 422));
+                    return;
+                }
                 Map<String, Object> stored = new LinkedHashMap<>();
                 String id = String.format("cs1new%014d", this.made.incrementAndGet());
                 stored.put("id", id);
@@ -326,6 +334,12 @@ public final class FakeNetbird implements AutoCloseable {
             case "PUT" -> {
                 Map<String, Object> changed = new LinkedHashMap<>(held);
                 changed.putAll(asMap(body));
+                String refusedName = path.substring(0, slash).equals("/dns/nameservers")
+                    ? nameserverRefusal(changed.get("name"), id) : null;
+                if (refusedName != null) {
+                    answer(exchange, 422, object("message", refusedName, "code", 422));
+                    return;
+                }
                 parent.put(id, changed);
                 answer(exchange, 200, changed);
             }
@@ -354,6 +368,19 @@ public final class FakeNetbird implements AutoCloseable {
             }
         }
         return false;
+    }
+
+    /** @return why NetBird refuses this name for a nameserver group other than {@code self}, null when it takes it */
+    private String nameserverRefusal(Object name, String self) {
+        if (!(name instanceof String text) || text.isEmpty() || text.codePointCount(0, text.length()) > 40) {
+            return "nameserver group name should be between 1 and 40";
+        }
+        for (Map<String, Object> group : this.collections.get("/dns/nameservers").values()) {
+            if (text.equals(group.get("name")) && !Objects.equals(group.get("id"), self)) {
+                return ("nameserver group with name " + text + " already exist").toLowerCase(Locale.ROOT);
+            }
+        }
+        return null;
     }
 
     /** @return the list of ids a network keeps of the resources or the routers under this collection path */

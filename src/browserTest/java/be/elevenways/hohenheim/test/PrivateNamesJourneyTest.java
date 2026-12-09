@@ -78,6 +78,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
         String lab = "lab-" + tag;
         String interfaceWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.VPN_INTERFACE);
         Integer portWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
+        String nameWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Cluster.NAME);
         try (FakeNetbird vpn = FakeNetbird.start()) {
             // 1. The VPN is connected before any zone carries the label: the switch is off, as on every stored
             //    connection. A poll names the devices inside and only reads the VPN; switched on without a label,
@@ -175,22 +176,42 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             // 4. This server is one of the VPN's devices (its loopback stands in for wt0). With the label and the
             //    switch off, a poll still only reads. Switched on, one poll names the devices inside under the
             //    ending, never to the world, and the listener on the VPN address answers them over UDP and nothing
-            //    else. An operator's own group of Hohenheim's name is left alone; Hohenheim makes its own, naming
-            //    where this server answers, and finds it again by the id NetBird gave.
+            //    else. A group of Hohenheim's name sending exactly the ending, while no id is stored, is almost surely
+            //    Hohenheim's own lost one: the round is refused in words naming it and nothing is written, never
+            //    adopted by its name. Once it is gone, an operator's own group of Hohenheim's name sending other
+            //    domains is left alone, and NetBird takes a name once: Hohenheim makes its own under its name and
+            //    this server's, naming where this server answers, finds it again by the id NetBird gave, and the read
+            //    says under which name it stands.
             int port = freeUdpPort();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, "Kumulus");
+            String lost = "cs1nsg00000000000009";
+            vpn.hold("/dns/nameservers", object("id", lost, "name", "Hohenheim private names",
+                "description", "Kept by Hohenheim", "nameservers", List.of(server("127.0.0.1", port)), "enabled", true,
+                "groups", List.of(FakeNetbird.GROUP_ALL), "primary", false, "domains", List.of(ending),
+                "search_domains_enabled", false));
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn)).as("step 4: the label, the switch off: only reads").isZero();
+            McpHttpSession.Answer saved = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
+                "send_private_names", true));
+            assertThat(saved.error()).as("step 4: " + saved.text()).isFalse();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn)).as("step 4: Hohenheim's lost own group: nothing written").isZero();
+            assertThat(VpnConnections.nameserverGroup()).as("step 4: and no id stored, none adopted").isNull();
+            String refusedRead = admin.call("vpn_read", Map.of("about", "connection")).text();
+            assertThat(refusedRead).as("step 4: " + refusedRead)
+                .contains("A name server group in the VPN is already called Hohenheim private names and sends exactly"
+                    + " the questions Hohenheim's would: most likely Hohenheim made it and lost track of it. Delete it"
+                    + " in the VPN, or rename it if it is your own; Hohenheim then makes its own.")
+                .doesNotContain("Hohenheim keeps its rule there as");
+            vpn.remove("/dns/nameservers", lost);
             String operators = "cs1nsg00000000000001";
             Map<String, Object> operatorsGroup = object("id", operators, "name", "Hohenheim private names",
                 "description", "an operator's own", "nameservers", List.of(server("100.92.0.2", 5354)), "enabled", true,
                 "groups", List.of(FakeNetbird.GROUP_ALL), "primary", false, "domains", List.of("old.example"),
                 "search_domains_enabled", false);
             vpn.hold("/dns/nameservers", operatorsGroup);
-            VpnDeviceNames.poll();
-            assertThat(writes(vpn)).as("step 4: the label, the switch off: only reads").isZero();
-            McpHttpSession.Answer saved = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
-                "send_private_names", true));
-            assertThat(saved.error()).as("step 4: " + saved.text()).isFalse();
             VpnDeviceNames.poll();
             assertThat(PrivateNamesWorld.deviceNames()).as("step 4: the devices' names")
                 .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
@@ -206,7 +227,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             assertThat(vpn.held("/dns/nameservers", operators)).as("step 4: the operator's group, untouched")
                 .isEqualTo(operatorsGroup);
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("name", "Hohenheim private names");
+            body.put("name", "Hohenheim private names (Kumulus)");
             body.put("description", "Kept by Hohenheim: questions for " + ending + " go to the servers answering them");
             body.put("nameservers", List.of(server("127.0.0.1", port)));
             body.put("enabled", true);
@@ -228,7 +249,10 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             String read = admin.call("vpn_read", Map.of("about", "connection")).text();
             assertThat(read).as("step 4: " + read)
                 .contains("The devices are named under " + ending + ", answered on 127.0.0.1:" + port + ".")
-                .contains("The VPN sends questions for " + ending + " to 127.0.0.1:" + port + ".");
+                .contains("The VPN sends questions for " + ending + " to 127.0.0.1:" + port + ".")
+                .contains("A name server group in the VPN is already called Hohenheim private names, and the"
+                    + " VPN allows a name only once: Hohenheim keeps its rule there as Hohenheim private names"
+                    + " (Kumulus).");
             //    The private zone's page lists each name with what made it: the app's network, or the VPN.
             String names = adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DNS_ZONES,
                 privateZone.get(DnsZoneModel.ID), HohenheimSlugs.Tab.RECORDS).toUrl()).body();
@@ -393,7 +417,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             assertThat(VpnConnections.nameserverGroup()).as("step 10: no id kept").isNull();
             assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 10: the read")
                 .contains("Private-name questions are not sent to Hohenheim")
-                .doesNotContain("The VPN sends questions for");
+                .doesNotContain("The VPN sends questions for").doesNotContain("keeps its rule there as");
 
             // 11. The VPN goes silent: the last names stay answered.
             vpn.close();
@@ -405,6 +429,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             VpnDnsListener.stop();
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, interfaceWas);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, portWas);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, nameWas);
             PrivateNamesWorld.removeNetwork(lab);
             PrivateNamesWorld.forgetDeviceNames();
             HardDeletes.byId(Models.get(VpnConnectionModel.class), VpnConnectionModel.SINGLETON_ID);

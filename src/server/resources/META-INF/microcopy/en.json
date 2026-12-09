@@ -25856,5 +25856,7 @@
   "vpn_group_refused_unsaid": {"text": "the VPN did not say why.", "scope": "vpn"},
   "vpn_names_trouble": {"text": "The VPN's rule for the private names could not be kept in step on {$at :datetime}: {$words} It is tried again every minute.", "scope": "vpn"},
   "vpn_sites_sent_before": {"text": ".match {$count :integer}\none {{As last sent on {$at :datetime}, the VPN sends questions for 1 site to {$servers}: {$names}.}}\n* {{As last sent on {$at :datetime}, the VPN sends questions for {$count :integer} sites to {$servers}: {$names}.}}", "scope": "vpn"},
-  "vpn_sites_left_out": {"text": "{$site} is not sent to Hohenheim: your own name server group {$group} in the VPN already takes questions for {$domain}.", "scope": "vpn"}
+  "vpn_sites_left_out": {"text": "{$site} is not sent to Hohenheim: your own name server group {$group} in the VPN already takes questions for {$domain}.", "scope": "vpn"},
+  "vpn_group_renamed": {"text": "A name server group in the VPN is already called {$name}, and the VPN allows a name only once: Hohenheim keeps its rule there as {$kept}.", "scope": "vpn"},
+  "vpn_group_lost": {"text": "A name server group in the VPN is already called {$name} and sends exactly the questions Hohenheim's would: most likely Hohenheim made it and lost track of it. Delete it in the VPN, or rename it if it is your own; Hohenheim then makes its own.", "scope": "vpn"}
 }

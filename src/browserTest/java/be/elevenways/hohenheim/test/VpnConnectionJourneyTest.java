@@ -810,12 +810,14 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             String interfaceWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.VPN_INTERFACE);
             Integer portWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
             Integer proxyPortWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTP_PORT);
+            String nameWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Cluster.NAME);
             ProxyServer proxyWas = ServerMain.getProxyServer();
             cleanUp.add(() -> {
                 VpnDnsListener.stop();
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, interfaceWas);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, portWas);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, proxyPortWas);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, nameWas);
             });
             LocalNetworkWorld world = LocalNetworkWorld.open();
             cleanUp.add(world::close);
@@ -857,6 +859,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             }
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Cluster.NAME, "Kumulus");
             assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "token",
                 FakeNetbird.TOKEN)).error()).as("step 0: connected").isFalse();
             assertThat(VpnConnections.sendsSiteNames()).as("step 0: off, as on every stored connection").isFalse();
@@ -922,8 +925,9 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
 
             // 3. The route reaches it: one poll makes exactly Hohenheim's own group for the site's name alone (the
             //    pattern is no DNS name), at the listener, in the group All; the operator's group of the same name is
-            //    left alone. The listener answers the site with the server's address on the local network; a steady
-            //    poll writes nothing; the page says what the VPN is told.
+            //    left alone and, as NetBird takes a name once, Hohenheim's is made under its name and this server's.
+            //    The listener answers the site with the server's address on the local network; a steady poll writes
+            //    nothing; the page says what the VPN is told, and under which name.
             Models.get(VpnConnectionModel.class).find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
                 .assign(VpnConnectionModel.LAN_SCOPED, "127.0.0.0/30").updateAll();
             asked = vpn.requests().size();
@@ -941,7 +945,9 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             VpnDeviceNames.poll();
             assertThat(writes(vpn, asked)).as("step 3: in step, nothing sent again").isEmpty();
             assertThat(adminGet(vpnPage).body()).as("step 3: the page")
-                .contains("The VPN sends questions for 1 site to v1-kumulus: " + shop + ".");
+                .contains("The VPN sends questions for 1 site to v1-kumulus: " + shop + ".")
+                .contains("A name server group in the VPN is already called Hohenheim sites, and the VPN allows"
+                    + " a name only once: Hohenheim keeps its rule there as Hohenheim sites (Kumulus).");
             //    NetBird keeps a match domain as it was sent and matches it folded, without its trailing dot (its
             //    nameserver.go): the same group answered that way is still in step, nothing written.
             Map<String, Object> asStored = new LinkedHashMap<>(vpn.held("/dns/nameservers", group));
@@ -1140,7 +1146,8 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(vpn.held("/dns/nameservers", operators)).as("step 7: the operator's group stays")
                 .isEqualTo(operatorsGroup);
             assertThat(adminGet(vpnPage).body()).as("step 7: the page")
-                .contains("Questions for your sites are not sent to Hohenheim");
+                .contains("Questions for your sites are not sent to Hohenheim")
+                .doesNotContain("keeps its rule there as");
         } catch (Throwable failed) {
             try {
                 cleanUp.runReversed();
@@ -1155,7 +1162,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
     /** @return the group Hohenheim makes for these sites, answered on the listener at 127.0.0.1:{@code port} */
     private static Map<String, Object> sitesGroup(List<String> sites, int port) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("name", "Hohenheim sites");
+        body.put("name", "Hohenheim sites (Kumulus)");
         body.put("description", "Kept by Hohenheim: questions for the sites on its local networks go to Hohenheim");
         body.put("nameservers", List.of(object("ip", "127.0.0.1", "ns_type", "udp", "port", port)));
         body.put("enabled", true);

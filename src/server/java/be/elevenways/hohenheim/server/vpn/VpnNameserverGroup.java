@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.vpn;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -17,6 +18,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -64,6 +66,12 @@ final class VpnNameserverGroup {
     /** How many servers one nameserver group takes (NetBird's API). */
     static final int MOST_SERVERS = 3;
 
+    /**
+     * The longest name NetBird gives a nameserver group (nbdns.MaxGroupNameChar, dns/nameserver.go:20), counted in
+     * runes as management/server/nameserver.go:254 does (utf8.RuneCountInString; netbird 1e9708730, 2026-12-09).
+     */
+    static final int LONGEST_NAME = 40;
+
     /** Held by every write of a group and by the connection's save, so the switches and the groups stay in step. */
     static final Object WRITES = new Object();
 
@@ -101,6 +109,7 @@ final class VpnNameserverGroup {
         private volatile @Nullable Microcopy trouble;
         private volatile @Nullable Instant troubleAt;
         private volatile @Nullable String logged;
+        private volatile @Nullable String renamedTo;
 
         /** @param troubleKey the microcopy saying a refused round, given {@code at} and {@code words} */
         private Kept(@NonNull StringField column, @NonNull String name, @NonNull String troubleKey) {
@@ -128,6 +137,7 @@ final class VpnNameserverGroup {
             }
             this.trouble = words;
             this.troubleAt = Now.instant();
+            this.renamedTo = null;
         }
 
         /** Forgets a refusal: a round kept the group in step, or its switch is off. */
@@ -135,6 +145,12 @@ final class VpnNameserverGroup {
             this.trouble = null;
             this.troubleAt = null;
             this.logged = null;
+        }
+
+        /** Forgets the refusal and the name the group stood under: its switch is off, so Hohenheim keeps no group. */
+        void off() {
+            inStep();
+            this.renamedTo = null;
         }
 
         /** @return when the last round was refused, null when it was not */
@@ -149,12 +165,28 @@ final class VpnNameserverGroup {
             return words == null || at == null ? null
                 : HohenheimMicrocopy.VPN.of(this.troubleKey).withArg("at", at).withArg("words", words);
         }
+
+        /**
+         * @return the page's line saying that another group holds the group's name, so Hohenheim's stands in the VPN
+         *         under another; null when none held it at the last round that kept one, or the last was refused
+         */
+        @Nullable Microcopy renamedLine() {
+            String shown = this.renamedTo;
+            return shown == null ? null : HohenheimMicrocopy.VPN.of("vpn_group_renamed").withArg("name", this.name)
+                .withArg("kept", shown);
+        }
     }
 
     /**
      * Makes or changes a group Hohenheim keeps so questions for these match domains go to these servers, or deletes it
      * when there is no domain or no server; a stored id the list lacks is first asked by its id, and only NetBird's 404
      * lets the group be made again.
+     *
+     * AIDEV-NOTE: NetBird refuses a second nameserver group of one name (management's validateNSGroupName, 422), on a
+     * change as on a make, so a group of the operator's under Hohenheim's name refused Hohenheim's every round for
+     * ever. The group is then sent under the first name no operator's group holds ({@link #freeName}); which group is
+     * Hohenheim's is still told by the id alone, never by a name. Without a group of its id, a group of its name sending
+     * exactly its domains refuses the round instead ({@link #refuseLostOwn}).
      *
      * @param description   the group's description, for the operator's eyes
      * @param domainsBeside the match domains, in the order they are sent, given the groups of the same trusted list
@@ -177,20 +209,23 @@ final class VpnNameserverGroup {
         }
         Map<?, ?> ours = null;
         List<Map<?, ?>> operators = new ArrayList<>();
+        Set<Object> taken = new HashSet<>();
         for (Object each : api.getList("/dns/nameservers")) {
             if (!(each instanceof Map<?, ?> group)) {
                 continue;
             }
             if (id != null && id.equals(group.get("id"))) {
                 ours = group;
-            } else if (!hohenheims.contains(group.get("id"))) {
+                continue;
+            }
+            taken.add(group.get("name"));
+            if (!hohenheims.contains(group.get("id"))) {
                 operators.add(group);
             }
         }
         if (ours == null && NetbirdApi.isId(id)) {
             api.requireGone("/dns/nameservers", "/dns/nameservers/" + id);
         }
-        List<String> domains = domainsBeside.apply(List.copyOf(operators));
         List<Map<String, Object>> servers = new ArrayList<>();
         for (String each : new LinkedHashSet<>(answering)) {
             int colon = each.lastIndexOf(':');
@@ -199,15 +234,29 @@ final class VpnNameserverGroup {
                 servers.add(server(each.substring(0, colon), port));
             }
         }
+        if (ours == null && !servers.isEmpty()) {
+            List<Map<?, ?>> others = new ArrayList<>();
+            for (Map<?, ?> group : operators) {
+                if (!kept.name.equals(group.get("name"))) {
+                    others.add(group);
+                }
+            }
+            if (others.size() < operators.size()) {
+                refuseLostOwn(kept.name, operators, domainsBeside.apply(List.copyOf(others)));
+            }
+        }
+        List<String> domains = domainsBeside.apply(List.copyOf(operators));
         if (servers.isEmpty() || domains.isEmpty()) {
             if (ours != null && NetbirdApi.isId(id)) {
                 api.delete("/dns/nameservers/" + id);
             }
             VpnConnections.ownGroup(kept.column(), null);
+            kept.renamedTo = null;
             return List.of();
         }
+        String name = freeName(kept.name, LinkedServers.ownName(), taken);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("name", kept.name);
+        body.put("name", name);
         body.put("description", description);
         body.put("nameservers", servers);
         body.put("enabled", true);
@@ -216,12 +265,16 @@ final class VpnNameserverGroup {
         body.put("primary", false);
         body.put("domains", List.copyOf(domains));
         body.put("search_domains_enabled", false);
+        String standing = name;
         if (ours == null) {
             Object made = api.post("/dns/nameservers", body).get("id");
             VpnConnections.ownGroup(kept.column(), made instanceof String text && NetbirdApi.isId(text) ? text : null);
         } else if (!same(ours, body) && NetbirdApi.isId(id)) {
             api.put("/dns/nameservers/" + id, body);
+        } else {
+            standing = ours.get("name") instanceof String stands ? stands : name;
         }
+        kept.renamedTo = name.equals(kept.name) ? null : standing;
         List<String> named = new ArrayList<>();
         for (Map<String, Object> server : servers) {
             named.add(server.get("ip") + ":" + server.get("port"));
@@ -247,6 +300,60 @@ final class VpnNameserverGroup {
             }
         }
         return true;
+    }
+
+    /**
+     * Refuses a round that would make a group while a group of its base name sends exactly the match domains it would
+     * send: almost surely one Hohenheim made and lost the id of, beside which a second would only stand.
+     *
+     * AIDEV-NOTE: never adopted by its name (ruling 2026-12-09): which group is Hohenheim's is told by the stored id
+     * alone, so the words ask the operator to delete or rename it. A group of that name sending other domains is the
+     * operator's own, and Hohenheim's goes under a free name ({@link #freeName}).
+     *
+     * @param name      the group's base name, before {@link #freeName}
+     * @param others    the VPN's groups that are not the one whose id Hohenheim stored
+     * @param wouldSend the match domains Hohenheim would send if no group of that name stood
+     * @throws Violations naming that group; nothing is written then
+     */
+    static void refuseLostOwn(@NonNull String name, @NonNull Collection<? extends Map<?, ?>> others,
+                              @NonNull List<String> wouldSend) {
+        Set<String> sent = new HashSet<>(Objects.requireNonNull(domainsOf(wouldSend)));
+        if (sent.isEmpty()) {
+            return;
+        }
+        for (Map<?, ?> group : others) {
+            List<String> domains = domainsOf(group.get("domains"));
+            if (name.equals(group.get("name")) && domains != null && sent.equals(new HashSet<>(domains))) {
+                throw Violations.ofForm(HohenheimMicrocopy.VPN.of("vpn_group_lost").withArg("name", name));
+            }
+        }
+    }
+
+    /**
+     * THE name Hohenheim gives a nameserver group it keeps in the VPN, which takes a name once and at most
+     * {@link #LONGEST_NAME} characters long.
+     *
+     * @param server this server's own name, which tells a second Hohenheim's group of the same purpose apart
+     * @param taken  the names of every other group in the VPN
+     * @return the name cut to NetBird's longest when no other group holds it, else the first free of the name followed
+     *         by this server's name and, past the first, a number, the name cut so the whole fits
+     */
+    static @NonNull String freeName(@NonNull String name, @NonNull String server, @NonNull Set<?> taken) {
+        for (int round = 0; ; round++) {
+            String who = round == 0 ? "" : " (" + cut(server, LONGEST_NAME / 2 - " (".length());
+            String tail = round == 0 ? "" : round == 1 ? ")" : " " + round + ")";
+            String candidate = cut(name, LONGEST_NAME - who.codePointCount(0, who.length())
+                - tail.codePointCount(0, tail.length())) + who + tail;
+            if (!taken.contains(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
+    /** @return the text's first {@code most} characters, the whole text when it is no longer */
+    private static @NonNull String cut(@NonNull String text, int most) {
+        return text.codePointCount(0, text.length()) <= most ? text
+            : text.substring(0, text.offsetByCodePoints(0, Math.max(most, 0)));
     }
 
     private static @NonNull Map<String, Object> server(@NonNull String ip, int port) {
