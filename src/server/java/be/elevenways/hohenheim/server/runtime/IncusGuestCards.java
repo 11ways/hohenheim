@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.runtime;
 
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusSftp;
@@ -21,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * A system container's MANAGED extra cards on networks of one's own made usable from inside it: each card's address
@@ -57,6 +59,19 @@ import java.util.regex.Pattern;
  * the Incus NIC's driver. The live rename matches only a physical device (one with a {@code device} link) that no
  * bridge or bond enslaves, judged for every card before any card is taken down.
  *
+ * AIDEV-NOTE: an Alpine guest (OpenRC, ifupdown-ng 0.12.1) runs ifupdown too, read off its programs
+ * ({@link Ifupdown}). Measured on daystrom (images:alpine/3.22, 2026-12-09): ifupdown-ng cannot parse a glob
+ * ({@code source /etc/network/interfaces.d/hohenheim-*}), so the WHOLE file fails and after a restart the guest has no
+ * network at all; {@code source} of one missing file fails the same way; a relative path is read against its working
+ * folder, not /etc/network, so {@code source-directory interfaces.d} reads nothing; {@code source-directory
+ * /etc/network/interfaces.d} parses with the folder empty or absent, and with it the card came up, went down with
+ * {@code ifdown --force}, and came back after a restart with eth0 still on DHCP. Debian's own ifupdown reads every one
+ * of those forms (relative ones against /etc/network), so a Debian guest keeps its glob line; a guest whose systemd
+ * wants networking.service is judged as before, whatever its ifup, and busybox's ifup is refused only under OpenRC.
+ * On a running guest the written files are proven to parse and to name every card ({@code ifquery -L}) before any
+ * card is brought down or up, and put back when they do not, its live network untouched; a stopped guest cannot be
+ * asked, so it gets only the measured line and stanzas.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -88,6 +103,8 @@ final class IncusGuestCards {
         "/lib/udev/rules.d/80-net-setup-link.rules");
     /** A hardware address as the daemon writes it. */
     private static final Pattern HWADDR = Pattern.compile("^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$");
+    /** A name read off a guest's own file names that may be given to a shell, quoted. */
+    private static final Pattern SHELL_NAME = Pattern.compile("[A-Za-z0-9.-]+");
     /** How long the probe of a virtual machine's agent may take before the guest is judged out of reach. */
     private static final long AGENT_PROBE_MS = 5_000;
     /** What the live rename prints, and exits 3 with, when it refuses before taking any card down. */
@@ -101,6 +118,15 @@ final class IncusGuestCards {
     private static final String RESOLVED_OWN = RESOLVED_DROP_INS + "/" + OWN_PREFIX + "names.conf";
     /** How long a running guest's systemd-resolved may take to take its new name server. */
     private static final long RESOLVER_RESTART_MS = 30_000;
+    /** Where OpenRC starts its networking service, which brings ifupdown's cards up at boot. */
+    private static final List<String> OPENRC_NETWORKING = List.of("/etc/runlevels/boot/networking",
+        "/etc/runlevels/default/networking");
+    /** ifupdown-ng's one program (its ifup, ifdown and ifquery link to it), where a guest keeps it. */
+    private static final List<String> IFUPDOWN_NG = List.of("/sbin/ifupdown", "/usr/sbin/ifupdown");
+    /** Debian's or busybox's ifup, where a guest keeps it. */
+    private static final List<String> IFUP = List.of("/sbin/ifup", "/usr/sbin/ifup");
+    /** The folder ifupdown's card files lie in. */
+    private static final String IFUPDOWN_FOLDER = "/etc/network/interfaces.d";
 
     /**
      * What the guest's {@code /etc/resolv.conf} is: THE one reading of it, which both the cards' names
@@ -119,6 +145,75 @@ final class IncusGuestCards {
         ABSENT,
         /** Anything else: a folder, a device. */
         ODD
+    }
+
+    /** Which ifupdown a guest runs, read off its programs: each is told to read the card files its own way. */
+    private enum Ifupdown {
+        /** Debian's own: reads a glob, and a relative path against /etc/network. */
+        DEBIAN,
+        /** ifupdown-ng (Alpine): no glob, and a relative path against its working folder. */
+        NG;
+
+        /** @return the line added to the interfaces file so it reads the card files */
+        @NonNull String line() {
+            return switch (this) {
+                case DEBIAN -> "source " + IFUPDOWN_FOLDER + "/" + OWN_PREFIX + "*";
+                case NG -> "source-directory " + IFUPDOWN_FOLDER;
+            };
+        }
+
+        /** @return whether a line of the interfaces file, as its words, already has it read the card files */
+        boolean reads(@NonNull String[] words) {
+            if (words.length != 2) {
+                return false;
+            }
+            return switch (this) {
+                case DEBIAN -> words[0].equals("source") && (words[1].equals(IFUPDOWN_FOLDER + "/" + OWN_PREFIX + "*")
+                    || words[1].equals(IFUPDOWN_FOLDER + "/*") || words[1].equals("interfaces.d/*"))
+                    || words[0].equals("source-directory") && (words[1].equals(IFUPDOWN_FOLDER)
+                    || words[1].equals("interfaces.d"));
+                case NG -> words[0].equals("source-directory") && words[1].equals(IFUPDOWN_FOLDER);
+            };
+        }
+
+        /**
+         * @return shell lines that print what the guest reads and exit non-zero unless its files parse and name every
+         *         card; empty when nothing is asked
+         */
+        @NonNull String proof(@NonNull List<NetworkCard> cards) {
+            return switch (this) {
+                case DEBIAN -> "";
+                case NG -> "listed=$(ifquery -L 2>&1) || { echo \"$listed\"; exit 1; }\nfor n in "
+                    + String.join(" ", cards.stream().map(NetworkCard::guestName).toList()) + "; do\n"
+                    + "  printf '%s\\n' \"$listed\" | grep -qx \"$n\" || { echo \"$listed\"; exit 1; }\ndone\n";
+            };
+        }
+
+        /** @return ifupdown-ng where its program lies, else Debian's */
+        static @NonNull Ifupdown of(@NonNull GuestFiles guest) throws IOException {
+            return anyOf(guest, IFUPDOWN_NG, false) ? NG : DEBIAN;
+        }
+
+        /**
+         * @return whether an OpenRC guest holds an ifup Hohenheim writes for: ifupdown-ng's, or a Debian one; false for
+         *         busybox's (its link's target names busybox, busybox.static too) or none
+         */
+        static boolean underOpenRc(@NonNull GuestFiles guest) throws IOException {
+            if (of(guest) == NG) {
+                return true;
+            }
+            for (String path : IFUP) {
+                FilesystemNodeKind kind = guest.kindOf(path);
+                if (kind == FilesystemNodeKind.FILE) {
+                    return true;
+                }
+                if (kind == FilesystemNodeKind.SYMLINK) {
+                    String target = guest.sftp().readLink(path);
+                    return !target.substring(target.lastIndexOf('/') + 1).contains("busybox");
+                }
+            }
+            return false;
+        }
     }
 
 
@@ -148,6 +243,12 @@ final class IncusGuestCards {
 
         /** @return the shell lines bringing up the cards the shell variable {@code $up} names */
         @NonNull String up();
+
+        /**
+         * @return shell lines run in the running guest once the files are written, exiting non-zero (printing why)
+         *         unless the guest still reads its own files with the cards in them; empty for none
+         */
+        @NonNull String proof(@NonNull GuestFiles guest, @NonNull List<NetworkCard> cards) throws IOException;
     }
 
     /** systemd-networkd: one {@code .network} file per card, matched by its name. */
@@ -192,6 +293,11 @@ final class IncusGuestCards {
         }
 
         @Override
+        public @NonNull String proof(@NonNull GuestFiles guest, @NonNull List<NetworkCard> cards) {
+            return "";
+        }
+
+        @Override
         public @NonNull String down(@NonNull List<String> leaving) {
             return "";
         }
@@ -202,19 +308,21 @@ final class IncusGuestCards {
         }
     };
 
-    /** ifupdown under systemd (a Debian Proxmox container): one stanza per card in interfaces.d, sourced. */
+    /**
+     * ifupdown under systemd (a Debian Proxmox container) or OpenRC (Alpine, ifupdown-ng): one stanza per card in
+     * interfaces.d, sourced in the way the guest's ifupdown reads ({@link Ifupdown}).
+     */
     private static final Manager IFUPDOWN = new Manager() {
-
-        private static final String SOURCE = "source /etc/network/interfaces.d/hohenheim-*";
 
         @Override
         public boolean runs(@NonNull GuestFiles guest) throws IOException {
-            return guest.exists(WANTS + "networking.service") && guest.isFile(INTERFACES);
+            return guest.isFile(INTERFACES) && (guest.exists(WANTS + "networking.service")
+                || anyOf(guest, OPENRC_NETWORKING, false) && Ifupdown.underOpenRc(guest));
         }
 
         @Override
         public @NonNull String folder() {
-            return "/etc/network/interfaces.d";
+            return IFUPDOWN_FOLDER;
         }
 
         @Override
@@ -233,28 +341,31 @@ final class IncusGuestCards {
             return false;
         }
 
-        /** The line sourcing the card files appended, unless a line sources the whole folder or them already. */
+        /** The line sourcing the card files appended, unless a line already has the guest's ifupdown read them. */
         @Override
         public Map.@Nullable Entry<String, String> sourced(@NonNull GuestFiles guest) throws IOException {
+            Ifupdown ifupdown = Ifupdown.of(guest);
             String interfaces = guest.read(INTERFACES);
             for (String line : interfaces.split("\n")) {
-                String[] words = line.trim().split("\\s+");
-                if (words.length == 2 && (words[0].equals("source") && (words[1].equals(SOURCE.substring(7))
-                        || words[1].equals(this.folder() + "/*") || words[1].equals("interfaces.d/*"))
-                        || words[0].equals("source-directory") && (words[1].equals(this.folder())
-                        || words[1].equals("interfaces.d")))) {
+                if (ifupdown.reads(line.trim().split("\\s+"))) {
                     return null;
                 }
             }
             return Map.entry(INTERFACES, interfaces + (interfaces.isEmpty() || interfaces.endsWith("\n") ? "" : "\n")
-                + "\n# Added by Hohenheim: the cards it sets up on its networks.\n" + SOURCE + "\n");
+                + "\n# Added by Hohenheim: the cards it sets up on its networks.\n" + ifupdown.line() + "\n");
+        }
+
+        @Override
+        public @NonNull String proof(@NonNull GuestFiles guest, @NonNull List<NetworkCard> cards)
+                throws IOException {
+            return Ifupdown.of(guest).proof(cards);
         }
 
         @Override
         public @NonNull String down(@NonNull List<String> leaving) {
             StringBuilder lines = new StringBuilder();
             for (String name : leaving) {
-                lines.append("ifdown --force ").append(name).append(" >/dev/null 2>&1 || true\n");
+                lines.append("ifdown --force ").append(HostShell.quote(name)).append(" >/dev/null 2>&1 || true\n");
             }
             return lines.toString();
         }
@@ -268,6 +379,10 @@ final class IncusGuestCards {
     /** Every manager Hohenheim sets a card up for, in the order a guest is read. */
     private static final List<Manager> MANAGERS = List.of(NETWORKD, IFUPDOWN);
 
+    /** The folders whose every file the guest reads, so a file being written never sits in one before its rename. */
+    private static final List<String> READ_WHOLE = Stream.concat(MANAGERS.stream().map(Manager::folder),
+        Stream.of(LINK_FOLDER, RESOLVED_DROP_INS)).distinct().toList();
+
     /**
      * What one settle of a guest's cards writes, judged from its files before anything changes.
      *
@@ -278,11 +393,12 @@ final class IncusGuestCards {
      * @param changed  the guest's own file given a line so it reads the card files, null for none
      * @param links    a virtual machine's link files naming its cards by hardware address, each with its card;
      *                 written by the apply, whose caller reads the addresses once the devices exist
+     * @param proof    shell lines proving, once written in a running guest, that it still reads its own files
      */
     record Plan(@NonNull String handle, @NonNull List<NetworkCard> cards, @Nullable Manager manager,
                 @NonNull Map<String, String> writes, @NonNull List<String> removes,
                 @NonNull Map<String, String> before, @NonNull Map<Manager, List<String>> leaving,
-                @Nullable String changed, @NonNull Map<String, NetworkCard> links) {
+                @Nullable String changed, @NonNull Map<String, NetworkCard> links, @NonNull String proof) {
 
         /** @return whether applying it changes nothing in the guest and brings nothing up */
         boolean idle() {
@@ -325,8 +441,13 @@ final class IncusGuestCards {
                     if (!kept.contains(path)) {
                         removes.add(path);
                         before.put(path, own.getValue());
-                        leaving.computeIfAbsent(each, key -> new ArrayList<>()).add(own.getKey()
-                            .substring(OWN_PREFIX.length()).replaceFirst("\\.network$", ""));
+                        String name = own.getKey().substring(OWN_PREFIX.length()).replaceFirst("\\.network$", "");
+                        if (SHELL_NAME.matcher(name).matches()) {
+                            leaving.computeIfAbsent(each, key -> new ArrayList<>()).add(name);
+                        } else {
+                            Blast.log("GUEST CARDS:", handle, "removes", path, "without bringing down a card named",
+                                "by it: its name is not one a shell is given");
+                        }
                     }
                 }
             }
@@ -353,7 +474,7 @@ final class IncusGuestCards {
             }
             Map<String, NetworkCard> links = new LinkedHashMap<>();
             if (machine) {
-                if (!managed.isEmpty() && !anyFile(guest, NET_SETUP_LINK)) {
+                if (!managed.isEmpty() && !anyOf(guest, NET_SETUP_LINK, true)) {
                     throw refused("guest_card_no_udev", managed.getFirst().guestName(), "card",
                         managed.getFirst().guestName());
                 }
@@ -385,13 +506,14 @@ final class IncusGuestCards {
             } else if (!names.isEmpty()) {
                 throw refused("guest_card_no_hosts", HOSTS, "file", HOSTS);
             }
-            return new Plan(handle, managed, manager, writes, removes, before, leaving, changed, links);
+            return new Plan(handle, managed, manager, writes, removes, before, leaving, changed, links,
+                manager == null ? "" : manager.proof(guest, managed));
         }
     }
 
     /**
-     * Writes what {@code plan} judged and, on a running guest, brings the cards leaving down first and the managed ones
-     * up after; a failure puts back every file it changed before it is thrown.
+     * Writes what {@code plan} judged and, on a running guest, proves the written files, then brings the cards leaving
+     * down and the managed ones up; a failure puts back every file it changed before it is thrown.
      *
      * @param macs per device key, the hardware address the daemon gave it: a virtual machine's cards, whose link files
      *             name them, and its main card ({@link IncusNetworkPolicy#NIC}); empty for a container
@@ -417,6 +539,17 @@ final class IncusGuestCards {
         try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle))) {
             GuestFiles guest = new GuestFiles(sftp);
             try {
+                if (plan.manager() != null) {
+                    guest.folder(plan.manager().folder());
+                }
+                for (Map.Entry<String, String> write : plan.writes().entrySet()) {
+                    guest.replace(write.getKey(), write.getValue());
+                    done.add(write.getKey());
+                }
+                // Nothing live changes before the written files are proven: a failed proof leaves the network as it was.
+                if (running && !plan.writes().isEmpty() && !plan.proof().isEmpty()) {
+                    this.prove(handle, plan);
+                }
                 if (running) {
                     for (Map.Entry<Manager, List<String>> leaving : plan.leaving().entrySet()) {
                         this.run(handle, leaving.getKey().down(leaving.getValue()), leaving.getValue().getFirst());
@@ -425,13 +558,6 @@ final class IncusGuestCards {
                 for (String path : plan.removes()) {
                     sftp.remove(path);
                     done.add(path);
-                }
-                if (plan.manager() != null) {
-                    guest.folder(plan.manager().folder());
-                }
-                for (Map.Entry<String, String> write : plan.writes().entrySet()) {
-                    guest.replace(write.getKey(), write.getValue());
-                    done.add(write.getKey());
                 }
                 if (!plan.links().isEmpty()) {
                     guest.folder(LINK_FOLDER);
@@ -457,7 +583,14 @@ final class IncusGuestCards {
                 }
                 return new GuestCardOutcome(plan.changed(), missing);
             } catch (IOException | RuntimeException failed) {
-                undo(guest, plan, done);
+                Map<String, String> left = undo(guest, plan, done);
+                if (!left.isEmpty()) {
+                    throw new GuestCardRefused(GuestCardRefused.key("guest_card_not_put_back")
+                        .withArg("file", String.join(", ", left.keySet()))
+                        .withArg("error", String.join("; ", left.values())),
+                        "The cards inside '" + handle + "' failed (" + failed.getMessage() + ") and " + left.keySet()
+                        + " could not be put back: " + left.values(), failed);
+                }
                 if (failed instanceof GuestCardRefused || failed instanceof GuestUnreachable) {
                     throw failed;
                 }
@@ -469,8 +602,14 @@ final class IncusGuestCards {
         }
     }
 
-    /** Puts back what an apply changed, newest first; what cannot be put back is logged beside its cause. */
-    private static void undo(@NonNull GuestFiles guest, @NonNull Plan plan, @NonNull List<String> done) {
+    /**
+     * Puts back what an apply changed, newest first, and removes a file it left half written.
+     *
+     * @return per file that could not be put back or removed, why; empty when every one was
+     */
+    private static @NonNull Map<String, String> undo(@NonNull GuestFiles guest, @NonNull Plan plan,
+                                                     @NonNull List<String> done) {
+        Map<String, String> left = new LinkedHashMap<>();
         for (int index = done.size() - 1; index >= 0; index--) {
             String path = done.get(index);
             String held = plan.before().get(path);
@@ -482,8 +621,23 @@ final class IncusGuestCards {
                 }
             } catch (IOException | RuntimeException failed) {
                 Blast.log("GUEST CARDS:", plan.handle(), "could not put back", path, "-", failed.getMessage());
+                left.put(path, String.valueOf(failed.getMessage()));
             }
         }
+        Set<String> written = new LinkedHashSet<>(plan.writes().keySet());
+        written.addAll(plan.links().keySet());
+        for (String path : written) {
+            String temporary = GuestFiles.temporaryOf(path);
+            try {
+                if (guest.exists(temporary)) {
+                    guest.sftp().remove(temporary);
+                }
+            } catch (IOException | RuntimeException failed) {
+                Blast.log("GUEST CARDS:", plan.handle(), "could not remove", temporary, "-", failed.getMessage());
+                left.put(temporary, String.valueOf(failed.getMessage()));
+            }
+        }
+        return left;
     }
 
     /**
@@ -588,10 +742,11 @@ final class IncusGuestCards {
         return LINK_FOLDER + "/" + LINK_PREFIX + card.guestName() + ".link";
     }
 
-    /** @return whether the guest holds any of the files */
-    private static boolean anyFile(@NonNull GuestFiles guest, @NonNull List<String> paths) throws IOException {
+    /** @return whether the guest holds any of the paths: a file, or anything at all unless {@code fileOnly} */
+    private static boolean anyOf(@NonNull GuestFiles guest, @NonNull List<String> paths, boolean fileOnly)
+            throws IOException {
         for (String path : paths) {
-            if (guest.isFile(path)) {
+            if (fileOnly ? guest.isFile(path) : guest.exists(path)) {
                 return true;
             }
         }
@@ -894,14 +1049,30 @@ final class IncusGuestCards {
         if (lines.isBlank()) {
             return "";
         }
-        IncusClient.ExecResult result = GuestUnreachable.asking(handle, () -> this.incus.exec(handle,
-            List.of("sh", "-c", lines), Map.of(), APPLY_TIMEOUT_MS));
+        IncusClient.ExecResult result = this.inside(handle, lines);
         if (result.exitCode() != 0) {
             throw new GuestCardRefused(GuestCardRefused.key("guest_card_up_failed").withArg("card", card)
                 .withArg("output", result.output().trim()), "The cards inside '" + handle + "' could not be brought"
                 + " up or down (" + lines.trim().replace('\n', ';') + "): " + result.output().trim(), null);
         }
         return result.output();
+    }
+
+    /** Proves the written files still parse with every card in them; refused, naming what the guest read, if not. */
+    private void prove(@NonNull String handle, @NonNull Plan plan) throws IOException {
+        IncusClient.ExecResult result = this.inside(handle, plan.proof());
+        if (result.exitCode() != 0) {
+            String card = plan.cards().getFirst().guestName();
+            throw new GuestCardRefused(GuestCardRefused.key("guest_card_interfaces_unparsed")
+                .withArg("file", INTERFACES).withArg("card", card).withArg("output", result.output().trim()),
+                "REFUSED (guest_card_interfaces_unparsed) for '" + handle + "': " + result.output().trim(), null);
+        }
+    }
+
+    /** @return what shell lines did inside the running guest, within {@link #APPLY_TIMEOUT_MS} */
+    private IncusClient.@NonNull ExecResult inside(@NonNull String handle, @NonNull String lines) throws IOException {
+        return GuestUnreachable.asking(handle, () -> this.incus.exec(handle, List.of("sh", "-c", lines), Map.of(),
+            APPLY_TIMEOUT_MS));
     }
 
     /** @return a refusal in the words of {@code key}, its one argument given */
@@ -977,13 +1148,12 @@ final class IncusGuestCards {
         }
 
         /**
-         * Writes a file whole as a new file beside it, renamed over it: its owner and mode kept, a new one owned as its
-         * folder and readable by all.
+         * Writes a file whole as a new file renamed over it ({@link #temporaryOf}): its owner and mode kept, a new one
+         * owned as its folder and readable by all.
          */
         void replace(@NonNull String path, @NonNull String content) throws IOException {
-            int slash = path.lastIndexOf('/');
-            String folder = path.substring(0, slash);
-            String temporary = folder + "/.hohenheim-new-" + path.substring(slash + 1);
+            String folder = path.substring(0, path.lastIndexOf('/'));
+            String temporary = temporaryOf(path);
             IncusSftp.Attributes held = this.isFile(path) ? this.sftp.lstat(path) : null;
             IncusSftp.Attributes owner = held != null ? held : this.sftp.lstat(folder);
             int mode = held != null ? held.mode() & 07777 : 0644;
@@ -998,6 +1168,17 @@ final class IncusGuestCards {
                 this.sftp.remove(temporary);
                 throw failed;
             }
+        }
+
+        /**
+         * @return where a file is written before its rename: beside it, or beside its folder when the guest reads that
+         *         folder whole ({@link #READ_WHOLE}), so a half-written file is never read
+         */
+        static @NonNull String temporaryOf(@NonNull String path) {
+            int slash = path.lastIndexOf('/');
+            String folder = path.substring(0, slash);
+            String beside = READ_WHOLE.contains(folder) ? folder.substring(0, folder.lastIndexOf('/')) : folder;
+            return beside + "/.hohenheim-new-" + path.substring(slash + 1);
         }
     }
 }

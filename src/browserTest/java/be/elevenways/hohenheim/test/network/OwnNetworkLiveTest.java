@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.network;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
@@ -16,6 +17,7 @@ import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
@@ -228,19 +230,32 @@ class OwnNetworkLiveTest {
                 assertThat(reaches(outside, address)).as("step 2: the outsider reaches no member").isFalse();
             }
 
-            // 3. Way out through an app: a gateway that keeps its own way out forwards; stopped, nothing leaves.
+            // 3. Way out through an app: a gateway that keeps its own way out forwards; stopped, nothing leaves. It is
+            //    an Alpine container (OpenRC, ifupdown-ng): its deploy sets its card up inside, through a folder line
+            //    ifupdown-ng reads, so it comes up at its address with no hand set-up.
             int gw = app("f4-gw", SystemContainerKind.ID.toString(), incus, Map.of("image", "alpine/3.22"));
             join(network, gw, false);
             service.deploy(gw);
             String gwHandle = handle(gw);
-            String gwAddress = addressOf(OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network)), gw);
+            OwnNetworkState joined = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+            NetworkCard gwCard = joined.cardOf(Objects.requireNonNull(joined.memberOf(gw)));
+            String gwHeld = gwCard.address() + "/" + gwCard.prefixLength();
+            Poll.until("the gateway's card is up at its address", Duration.ofMinutes(1), STEP,
+                () -> quietly(gwHandle, "ip -o -4 addr show " + gwCard.guestName()).contains(gwHeld));
+            // The network's own address answers names alone (its input takes no ping), so a card is proven working by
+            // the member it reaches and the name that address answers over it.
+            String vmName = name(state, vm, "f4-vm");
+            assertThat(cardWorks(incusExec(gwHandle), gwCard, vmName, vmAddress))
+                .as("step 3: THE ASSERTION, over its card it reaches the VM and the network's address").isTrue();
+            assertThat(quietly(gwHandle, "grep -cx 'source-directory /etc/network/interfaces.d'"
+                + " /etc/network/interfaces; grep -c 'hohenheim-\\*' /etc/network/interfaces; true").trim())
+                .as("step 3: ifupdown-ng reads the card files through one folder line, never a glob")
+                .isEqualTo("1\n0");
             // Its own way out comes up after its start (its lease), before anything is fetched through it.
             Poll.until("the gateway leaves on its own", Duration.ofMinutes(1), STEP,
                 () -> reaches(incusExec(gwHandle), "1.1.1.1"));
             shell(gwHandle, "apk add -q --no-cache iptables && sysctl -w net.ipv4.ip_forward=1 >/dev/null"
-                + " && card=$(ip -o link | awk -F': ' '$2 !~ /^(lo|eth0)/ {print $2}' | cut -d@ -f1 | head -1)"
-                + " && ip link set \"$card\" up && ip addr replace " + gwAddress + "/" + state.block().prefixLength()
-                + " dev \"$card\" && iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE");
+                + " && iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE");
             Row row = Models.get(NetworkModel.class).findById(network);
             row.set(NetworkModel.WAY_OUT, NetworkWayOut.APP.token());
             row.set(NetworkModel.GATEWAY_INSTANCE_ID, gw);
@@ -248,6 +263,15 @@ class OwnNetworkLiveTest {
             Poll.until("the container leaves through the gateway", Duration.ofMinutes(1), STEP,
                 () -> reaches(incusExec(ctHandle), "1.1.1.1"));
             assertThat(reaches(dockerNet(dkHandle), "1.1.1.1")).as("step 3: the Docker app too").isTrue();
+
+            // 3a. Restarted, the gateway brings its card up again from its own files, and its eth0 still leaves.
+            service.restart(gw, DeployTrigger.MANUAL);
+            Poll.until("the restarted gateway's card is up at its address", Duration.ofMinutes(1), STEP,
+                () -> quietly(gwHandle, "ip -o -4 addr show " + gwCard.guestName()).contains(gwHeld));
+            Poll.until("the restarted gateway leaves on its own", Duration.ofMinutes(1), STEP,
+                () -> reaches(incusExec(gwHandle), "1.1.1.1"));
+            assertThat(cardWorks(incusExec(gwHandle), gwCard, vmName, vmAddress))
+                .as("step 3a: restarted, its card reaches the VM and the network's address").isTrue();
             service.stop(gw);
             assertThat(reaches(incusExec(ctHandle), "1.1.1.1")).as("step 3: the gateway stopped").isFalse();
             assertThat(reaches(dockerNet(dkHandle), "1.1.1.1")).as("step 3: for every engine").isFalse();
@@ -263,6 +287,20 @@ class OwnNetworkLiveTest {
             assertThat(reaches(dockerNet(dkHandle), vmAddress)).as("step 3b: nor the Docker app").isFalse();
             assertThat(host("incus config show " + HostShell.quote(ctHandle) + " --expanded"))
                 .as("step 3b: the card is gone from the container").doesNotContain(state.bridge());
+
+            // 3c. A RUNNING Alpine guest joining has its card set up at once: its files are proven to parse with the
+            //     card in them (ifquery) before it is brought up, and its own eth0 still leaves.
+            join(network, out, false);
+            OwnNetworkState later = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+            NetworkCard outCard = later.cardOf(Objects.requireNonNull(later.memberOf(out)));
+            assertThat(quietly(handle(out), "ip -o -4 addr show " + outCard.guestName()))
+                .as("step 3c: THE ASSERTION, its card is up at its address")
+                .contains(outCard.address() + "/" + outCard.prefixLength());
+            assertThat(cardWorks(outside, outCard, vmName, vmAddress))
+                .as("step 3c: over its card it reaches the VM and the network's address").isTrue();
+            assertThat(reaches(outside, "1.1.1.1")).as("step 3c: its own eth0 still leaves").isTrue();
+            assertThat(quietly(handle(out), "grep -cx 'source-directory /etc/network/interfaces.d'"
+                + " /etc/network/interfaces").trim()).as("step 3c: one folder line").isEqualTo("1");
 
             // 4. Taken down: the apps go, the network after them, and nothing of it stays on the machine.
             for (int each : List.of(ct, vm, dk, out, gw)) service.destroy(each);
@@ -418,6 +456,12 @@ class OwnNetworkLiveTest {
     private static boolean reaches(Exec from, String address) {
         return from.run("ping -c1 -W2 " + address + " >/dev/null 2>&1 && echo REACH || echo NOPE").trim()
             .endsWith("REACH");
+    }
+
+    /** @return whether a guest reaches {@code address} and the network's own address answers it {@code name} */
+    private static boolean cardWorks(Exec from, NetworkCard card, String name, String address) {
+        return reaches(from, address) && from.run("nslookup " + name + " " + card.gateway() + " 2>/dev/null; true")
+            .contains(address);
     }
 
     private static String resolved(Exec from, String name) {
