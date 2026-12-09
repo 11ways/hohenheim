@@ -2,13 +2,18 @@
     /* What a server's own screen shows, around the picture its page drew (ServerScreenPages, board FO157 screen 7):
        the page follows its live part, presenting the screen link's token, and draws itself again in place when the
        screen should show another of Hohenheim's pictures, or lets the browser open an outside address itself. Words
-       on the glass stand in the middle, the server's name in the corner under them. */
+       on the glass stand in the middle, the server's name in the corner under them.
+       A screen whose programme takes turns (board FO166) never leaves this page: it draws each turn's own picture
+       and loads itself again when the turn ends (a wait of at least a second). An outside address of a turn is
+       opened over it by the screen's unit, in a browser of its own: no outside page can reach this one, nor this
+       one an outside page. A plain switch, no animation (the board's third decision). */
     public required state: Live<ScreenGlassState>
     public required drawn: String
     public required here: String
     public credential: String = null
 
     private computed now: ScreenGlassState = state{:}.value
+    private timer: Integer = -1
 
     style {
         display: block;
@@ -50,11 +55,21 @@
     }
 
     function follow() {
-        if now.opens != null {
-            Browser.navigateTo(now.opens, true)
-        } else {
+        if now.turns {
             if now.drawn != drawn {
                 Browser.navigateTo(here, true)
+            }
+            Timer.clearTimeout(timer)
+            if now.waitMs != null {
+                timer = Timer.setTimeout(() => Browser.navigateTo(here, true), now.waitMs)
+            }
+        } else {
+            if now.opens != null {
+                Browser.navigateTo(now.opens, true)
+            } else {
+                if now.drawn != drawn {
+                    Browser.navigateTo(here, true)
+                }
             }
         }
     }

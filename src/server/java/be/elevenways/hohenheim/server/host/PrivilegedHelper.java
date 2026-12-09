@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 31;
+    public static final int VERSION = 32;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -521,7 +521,14 @@ public final class PrivilegedHelper {
          * for by that version, so an older helper refuses them in words and lacks nothing else; a container's root
          * limit since {@link #ROOT_LIMIT_SINCE}, asked by that version too.
          */
-        INCUS_QUOTA("incus-quota", 27, false, true);
+        INCUS_QUOTA("incus-quota", 27, false, true),
+
+        /**
+         * {@code <percent>}, a whole number 1 to 100: the backlight of the display the machine's screen draws on set
+         * to it, its power switched on first, read back; a display that cannot be dimmed is refused in words. Asked
+         * only once an operator set a brightness, so an older helper leaves the backlight as it is (since 32).
+         */
+        SCREEN_BRIGHT("screen-bright", 32, false, true);
 
         private final String token;
         private final int since;

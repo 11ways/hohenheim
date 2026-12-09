@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
+import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ScreenShows;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -16,6 +18,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -99,7 +102,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("31 aa7eca484c0570f8fba4f35477294706518debeb471ea6df86c1d39b116de364");
+            .isEqualTo("32 bceab2418abe45d7ff53fd32ec075a99fd05cd0a38fec7419014418612d23d06");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -439,12 +442,53 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION).as("step 23: the graphics facts are new in 31").isGreaterThanOrEqualTo(31);
         assertThat(PrivilegedHelper.needed()).as("step 23: no server is asked for 31").isLessThan(27);
         assertThat(body).as("step 23: the read arm prints them after what it printed before")
-            .contains("        screen_displays\n        screen_state\n        screen_graphics\n        ;;\n")
+            .contains("        screen_displays\n        screen_state\n        screen_graphics\n")
             .as("step 23: nomodeset as a whole word of the kernel's command line")
             .contains("    read -r cmdline < /proc/cmdline || true\n").contains("        *\" nomodeset \"*) printf"
                 + " 'graphics off\\n' ;;\n")
             .as("step 23: a display-class card with no driver bound")
             .contains("        case \"$class\" in 0x03*) ;; *) continue ;; esac\n")
             .contains("        [ -e \"$card/driver\" ] || printf 'undriven %s\\n' \"${card##*/}\"\n");
+
+        // 24. (SP1, 2026-12-09) A screen's brightness and its turns (board FO166), helper 32: the read says the
+        //     backlight of the display the screen draws on (or none), the machine's boot and the version of its unit's
+        //     files, after everything it said before; a new arm sets a whole percent 1 to 100 only, powering the
+        //     backlight on first (an iMac's gmux_backlight takes no level while bl_power is not 0) and never switching
+        //     it off (SP1d: a screen showing nothing switches its outputs off alone), asked only once an operator set a
+        //     brightness, so no server is asked for 32. The unit reads Hohenheim's headers with curl -D (SP1b:
+        //     %header{} needs curl 7.84), opens an outside address in a second browser, keeps Firefox's popup
+        //     blocking, ends both browsers and its wait at once when the unit stops, and its stop runs as the screen's
+        //     account (SP1d: root never signals a pid that account's file names).
+        assertThat(PrivilegedHelper.Verb.SCREEN_BRIGHT.since()).as("step 24: screen-bright is since 32").isEqualTo(32);
+        assertThat(PrivilegedHelper.Verb.SCREEN_BRIGHT.optional()).as("step 24: and optional").isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 24: no server is asked for 32").isLessThan(32);
+        assertThat(ServerScreens.GLASS_SINCE).as("step 24: a page's turns need the unit of this helper")
+            .isEqualTo(PrivilegedHelper.VERSION);
+        assertThat(body).as("step 24: the read arm prints the backlight and the boot last")
+            .contains("        screen_graphics\n        screen_backlight\n        screen_boot\n        ;;\n")
+            .as("step 24: a whole percent, 1 to 100, and nothing else")
+            .contains("        whole_percent='^([1-9][0-9]?|100)$'\n        [[ \"$1\" =~ $whole_percent ]] || usage\n")
+            .as("step 24: the backlight's power on before its level, never off")
+            .contains("                printf '0\\n' > \"$light/bl_power\"")
+            .doesNotContain("printf '4\\n'")
+            .as("step 24: the unit's files say their helper, and the unit follows Hohenheim's headers")
+            .contains("        devices_file \"$SCREEN_HOME/glass\" 0644 \"$HELPER_VERSION\"\n")
+            .contains("-o /dev/null -D - --max-time 20 -K")
+            .doesNotContain("%header{")
+            .contains("screen=\"$(header " + ServerScreenPages.SCREEN_HEADER.toLowerCase(Locale.ROOT) + ")\"")
+            .contains("opens=\"$(header " + ServerScreenPages.OPENS_HEADER.toLowerCase(Locale.ROOT) + ")\"")
+            .contains("wait=\"$(header " + ServerScreenPages.WAIT_HEADER.toLowerCase(Locale.ROOT) + ")\"")
+            .contains("[ \"$screen\" = " + ServerScreenPages.DARK + " ]")
+            .as("step 24: the browser has a home it can write (PAM sets the account's own over the unit's)")
+            .contains("\"        export HOME=/run/$SCREEN_UNIT\" \\\n")
+            .as("step 24: no popup is let through, no link opened over the page")
+            .doesNotContain("dom.disable_open_during_load").doesNotContain("browser.link.open_newwindow")
+            .as("step 24: a stop ends both browsers and the wait, its program's TERM unblocked and asked first")
+            .contains("trap '\"'\"'kill ${browser:-} ${other:-} ${pause:-} 2>/dev/null; rm -f \"$pidfile\"; exit 0'\"'\"'"
+                + " TERM INT")
+            .contains("--default-signal=TERM,INT $SCREEN_SCRIPT run")
+            .as("step 24: by the screen's account, never root")
+            .contains("\"ExecStop=$SCREEN_SCRIPT stop\"")
+            .doesNotContain("ExecStop=+");
     }
 }

@@ -53,8 +53,11 @@ import java.util.regex.Pattern;
 @BlastAutoLoad
 public final class ScreenShowsKinds {
 
-    /** The choice's entry naming the site a Traffic picture shows; left out, every site. */
-    public static final String SITE = "site";
+    /**
+     * The choice's entry naming the site (an address, in the board's words) a Traffic picture shows; left out, every
+     * site. Not "address": the web address kind's entry has that name in the same form.
+     */
+    public static final String TRAFFIC_ADDRESS = "traffic_address";
 
     /** The choice's entry naming the app whose screen shows. */
     public static final String APP = "app";
@@ -264,12 +267,20 @@ public final class ScreenShowsKinds {
         public @NonNull Microcopy words(@NonNull String server, @Nullable String value) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_shows_nothing");
         }
+
+        @Override
+        public @NonNull Picture picture(@NonNull Row server, @Nullable String value, @NonNull Drawn drawn,
+                                        @NonNull AccessContext holder, @NonNull String token) {
+            // Drawn only where it takes turns with pages: its unit switches every output off on the page's answer.
+            return glassWords(holder, server, HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_off_heading"),
+                HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_off_lead"));
+        }
     }
 
     /** Traffic, live, of every site or one: the TV page's picture. */
     private static final class Traffic implements ScreenShows {
 
-        private static final FormEntry SITE_ENTRY = OperationForms.recordChoice(SITE,
+        private static final FormEntry SITE_ENTRY = OperationForms.recordChoice(TRAFFIC_ADDRESS,
             HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_site"), HohenheimMicrocopy.HELP.of("screen_site"),
             SiteModel.MODEL_ID, OptionSource.dynamic(context -> TrafficTvLinks.sites()), false);
 
@@ -289,7 +300,7 @@ public final class ScreenShowsKinds {
 
         @Override
         public @Nullable String valueFrom(OperationInput.@NonNull Values values, @NonNull AccessContext caller) {
-            Integer site = RawValues.positiveInt(values.get(SITE));
+            Integer site = RawValues.positiveInt(values.get(TRAFFIC_ADDRESS));
             return site == null ? null : HohenheimTraffic.sourceOf(site);
         }
 

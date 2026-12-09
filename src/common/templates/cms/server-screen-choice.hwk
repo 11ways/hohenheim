@@ -1,5 +1,7 @@
-{#- A server's Screen tab (ServerScreenActions, board FO157 screen 6): its display, what its own screen shows now, and the
-    choice of what it shows; where it cannot be chosen (no display, a helper older than its arms), why, in its place. -#}
+{#- A server's Screen tab (ServerScreenActions, board FO157 screen 6, FO166 screen 1): its display with what it shows
+    now and what follows, its brightness with the hours of another one (or the one line saying it cannot be dimmed),
+    today in two strips, the rows of what it shows with Change and Remove, and "Add something to show"; where it cannot
+    be chosen (no display, a helper older than its arms), why, in place of the actions. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare card: ServerScreenCard %}
@@ -8,21 +10,88 @@
 {% block "main" %}
 <section class="cms-resource-list-page" data-hh-server-screen>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
-    <pl-card data-hh-server-screen-card>
-        <pl-card-header>
-            <pl-card-title>{{ card.title }}</pl-card-title>
-            {% if card.display != null %}<pl-card-description data-hh-screen-display>{{ card.display }}</pl-card-description>{% /if %}
-        </pl-card-header>
-        <pl-card-content>
-            <p data-hh-screen-now>{{ card.shows }}</p>
-            {% if card.waits != null %}
-            <p data-hh-screen-waits>{{ card.waits }}</p>
+    {#- The carrier form every line's Change and Remove submit through by form=, so its dialog and gate come with it. -#}
+    <form id="hh-screen-actions-form" method="post">
+        {% csrf() %}
+    </form>
+    <section class="mb-xl" data-hh-server-screen-card>
+        <pl-section-header>
+            <h2>{{ card.title }}</h2>
+        </pl-section-header>
+        {% if card.display != null %}<p class="text-muted" data-hh-screen-display>{{ card.display }}</p>{% /if %}
+        <p data-hh-screen-now>{{ card.shows }}</p>
+        {% if card.waits != null %}<p data-hh-screen-waits>{{ card.waits }}</p>{% /if %}
+    </section>
+    {% if card.brightnessLead != null %}
+    <section class="mb-xl" data-hh-screen-brightness>
+        <pl-section-header>
+            <h2>{{ t("screen_brightness", scope: "server_overview") }}</h2>
+            {% if card.addHours != null or card.clear != null %}
+            <pl-section-header-actions data-hh-screen-hours-add>
+                {% if card.clear != null %}<span data-hh-screen-bright-clear>{% render "zenitcms:action/invoke" var:action=card.clear %}</span>{% /if %}
+                {% if card.addHours != null %}{% render "zenitcms:action/invoke" var:action=card.addHours %}{% /if %}
+            </pl-section-header-actions>
             {% /if %}
-            {% if card.form != null %}
-            <div data-hh-screen-choose>{% render "zenitcms:form/page-action" var:page=card.form %}</div>
+        </pl-section-header>
+        {% if card.brightness != null %}<div data-hh-screen-usual>{% render "zenitcms:form/page-action" var:page=card.brightness var:inline=true %}</div>{% /if %}
+        <p class="text-muted" data-hh-screen-brightness-lead>{{ card.brightnessLead }}</p>
+        {% if card.refused != null %}<pl-alert variant="warning" data-hh-screen-bright-refused>{{ card.refused }}</pl-alert>{% /if %}
+        {% if card.lit %}
+        <pl-table variant="card" data-hh-screen-lit>
+            <pl-table-body>
+                {% each card.lit as index, line %}
+                <pl-table-row data-hh-screen-lit-line={% index %}>
+                    <pl-table-cell nowrap={% true %}>{{ line.shows }}</pl-table-cell>
+                    <pl-table-cell>{{ line.when }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if line.change != null %}{% render "zenitcms:action/invoke-button" var:action=line.change var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-screen-actions-form" %}{% /if %}{% if line.remove != null %}{% render "zenitcms:action/invoke-button" var:action=line.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-screen-actions-form" %}{% /if %}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% /if %}
+    </section>
+    {% /if %}
+    <section class="mb-xl" data-hh-screen-today>
+        <pl-schedule from={% card.day %} fromHour={% 0 %} toHour={% 24 %} rows={% card.strips %} fit={% true %}
+                     label={% card.today %} rowHeading={% card.today %} navigates={% false %}></pl-schedule>
+    </section>
+    <section class="mb-xl" data-hh-screen-rows>
+        <pl-section-header>
+            <h2>{{ t("screen_shows_head", scope: "server_overview") }}</h2>
+            {% if card.add != null %}
+            <pl-section-header-actions data-hh-screen-add>
+                {% render "zenitcms:action/invoke" var:action=card.add %}
+            </pl-section-header-actions>
             {% /if %}
-            <p class="text-muted" data-hh-screen-note>{{ card.note }}</p>
-        </pl-card-content>
-    </pl-card>
+        </pl-section-header>
+        {% if card.rows %}
+        <pl-table variant="card" data-hh-screen-list>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fill">{{ t("screen_column_shows", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("screen_column_when", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit">{{ t("screen_stays_for", scope: "server_overview") }}</pl-table-head>
+                <pl-table-head columnWidth="fit"></pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each card.rows as index, row %}
+                <pl-table-row data-hh-screen-row={% index %} current={% row.now %}>
+                    <pl-table-cell>{{ row.shows }} <span class="text-muted">{{ row.quiet }}</span>{% if row.now %} <pl-badge variant="success" data-hh-screen-on>{{ t("screen_on_now", scope: "server_overview") }}</pl-badge>{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ row.when }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ row.stays }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if row.change != null %}{% render "zenitcms:action/invoke-button" var:action=row.change var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-screen-actions-form" %}{% /if %}{% if row.remove != null %}{% render "zenitcms:action/invoke-button" var:action=row.remove var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-screen-actions-form" %}{% /if %}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% else %}
+        <pl-empty-state icon="display">
+            <pl-empty-state-title>{{ t("screen_no_rows", scope: "server_overview") }}</pl-empty-state-title>
+        </pl-empty-state>
+        {% /if %}
+        {% if card.form != null %}
+        <div data-hh-screen-choose>{% render "zenitcms:form/page-action" var:page=card.form %}</div>
+        {% /if %}
+        <p class="text-muted" data-hh-screen-note>{{ card.note }}</p>
+    </section>
 </section>
 {% /block %}

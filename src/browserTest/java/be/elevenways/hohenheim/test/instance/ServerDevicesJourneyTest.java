@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ScreenProgramme;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
@@ -48,6 +49,8 @@ import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
+import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -62,6 +65,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.ui.ThemeLook;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
@@ -73,6 +77,8 @@ import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
+import com.microsoft.playwright.options.BoundingBox;
+import com.microsoft.playwright.options.ColorScheme;
 import com.microsoft.playwright.options.WaitForSelectorState;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
@@ -81,6 +87,8 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -91,6 +99,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1736,9 +1746,293 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         }
     }
 
+    /**
+     * A machine's screen as a programme (board FO166): rows added by tool take turns on the open page without a helper
+     * call, a row with hours waits for them, the brightness is written once when set, again only after a restart of
+     * the machine, and refused in words where the display cannot be dimmed; the read numbers the rows and hours, a
+     * removal by place, and the Screen tab draws the list, the day strips and the dialog at the board's width.
+     */
+    @Test
+    void aScreensProgrammeTakesTurnsAndKeepsItsBrightness() throws Exception {
+        AccessContext operator = TenantConduits.operator();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        List<Integer> servers = new ArrayList<>();
+        try (FakeIncusSocket daemon = FakeIncusSocket.start()) {
+            daemon.daemon.resources = lambikResources();
+            int lambikId = socketHost(daemon, "programme");
+            elsewhere(lambikId);
+            servers.add(lambikId);
+            Machine lambik = Machine.lambik();
+            lambik.light = "gmux_backlight";
+            HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), lambikId)
+                ? lambik : real.of(server));
+            String code = McpCalls.code(HostModel.MODEL_ID, lambikId, operator);
+            // The office clock stands on Wednesday 2026-12-09 14:20 for the whole journey: every time below is derived
+            // from it, none from the wall's.
+            LocalDateTime standsAt = LocalDateTime.of(2026, 12, 9, 14, 20, 5);
+            standAt(standsAt.atZone(OfficeZone.office()).toInstant());
+            observe(lambikId);
+            ServerScreens.observe(server(lambikId));
+            ShowServerScreens minute = new ShowServerScreens();
+
+            // 1. A deploy changes nothing, read by a helper of 31 (no backlight, boot or unit-files lines): a screen
+            //    nobody gave a list reads as it did, a stored choice of nothing and one of a page keep their bytes, no
+            //    programme is written beside them, and the minute's task calls no helper arm and touches no backlight.
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 1: the read")
+                .contains("screen: Built-in display, 5120 x 2880. Shows: its console").doesNotContain("Rows:");
+            for (String stored : List.of("nothing", "itself:light dark")) {
+                Row before = server(lambikId);
+                before.set(HostModel.SCREEN, stored);
+                Models.get(HostModel.class).save(before);
+                lambik.shows = "nothing".equals(stored) ? "nothing" : "page";
+                ServerScreens.observe(server(lambikId));
+                Object capabilities = server(lambikId).get(HostModel.CAPABILITIES);
+                lambik.calls.clear();
+                minute.executor(new DefaultTaskContext(minute));
+                assertThat(lambik.calls).as("step 1: no helper arm called for " + stored).isEmpty();
+                assertThat((String) server(lambikId).get(HostModel.SCREEN)).as("step 1: its bytes").isEqualTo(stored);
+                assertThat(server(lambikId).get(HostModel.CAPABILITIES)).as("step 1: nothing written beside it")
+                    .isEqualTo(capabilities);
+            }
+            Row reset = server(lambikId);
+            reset.set(HostModel.SCREEN, null);
+            Models.get(HostModel.class).save(reset);
+            lambik.shows = "console";
+            lambik.lightSaid = true;
+            ServerScreens.observe(server(lambikId));
+
+            // 2. Lambik itself, then Traffic, added by tool: the first shows a page, the second takes turns with it on
+            //    the open page, which the helper is not asked for.
+            McpHttpSession.Answer itself = admin.call("server_screen_set", Map.of("code", code, "shows", "itself"));
+            assertThat(itself.error()).as("step 2: added: " + itself.text()).isFalse();
+            assertThat(shown(lambik)).as("step 2: a page, once").containsExactly("screen-show page");
+            ServerScreens.observe(server(lambikId));
+            lambik.calls.clear();
+            McpHttpSession.Answer traffic = admin.call("server_screen_set", Map.of("code", code, "shows", "traffic",
+                "minutes", 5));
+            assertThat(traffic.error()).as("step 2: added: " + traffic.text()).isFalse();
+            assertThat(shown(lambik)).as("step 2: no helper call, the page takes turns").isEmpty();
+            ScreenProgramme two = ServerScreens.programmeOf(server(lambikId));
+            assertThat(two.rows()).as("step 2: two rows, always").extracting(ScreenProgramme.Row::shows)
+                .hasSize(2).last().isEqualTo("traffic");
+            assertThat(two.turns()).as("step 2: they take turns").isTrue();
+
+            // 3. Nothing at hours that do not hold now: stored, read back numbered, the helper not asked.
+            LocalTime later = standsAt.toLocalTime().plusHours(2).withSecond(0);
+            McpHttpSession.Answer night = admin.call("server_screen_set", Map.of("code", code, "shows", "nothing",
+                "when", "hours", "days", List.of("1", "2", "3", "4", "5", "6", "7"), "from", later.toString(),
+                "until", later.plusHours(1).toString()));
+            assertThat(night.error()).as("step 3: added: " + night.text()).isFalse();
+            assertThat(shown(lambik)).as("step 3: no helper call").isEmpty();
+            String read = admin.call("read", Map.of("codes", List.of(code))).text();
+            assertThat(read).as("step 3: the read numbers the rows").contains("Rows: 1. ")
+                .contains("2. Traffic of every site, Always, ").contains("3. nothing: the screen is switched off,"
+                    + " Every day, ");
+
+            // 4. The usual brightness: written once, its power on first (the helper's own business), and read back.
+            lambik.calls.clear();
+            McpHttpSession.Answer usual = admin.call("server_brightness_set", Map.of("code", code, "part", "usual",
+                "action", "change", "percent", 70));
+            assertThat(usual.text()).as("step 4: set").contains("is at 70% now");
+            assertThat(lambik.calls).as("step 4: one write").containsExactly("screen-bright 70");
+            ServerScreens.observe(server(lambikId));
+            lambik.calls.clear();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(lambik.calls).as("step 4: the minute writes nothing again").doesNotContain("screen-bright 70");
+
+            // 5. Hours with another brightness that do not hold now: stored, nothing written; a restart of the
+            //    machine (another boot) has the minute write the usual brightness again, once.
+            McpHttpSession.Answer hours = admin.call("server_brightness_set", Map.of("code", code, "part", "hours",
+                "action", "add", "percent", 40, "days", List.of("1", "2", "3", "4", "5", "6", "7"), "from",
+                later.toString(), "until", later.plusHours(1).toString()));
+            assertThat(hours.error()).as("step 5: added: " + hours.text()).isFalse();
+            assertThat(lambik.calls).as("step 5: nothing written for hours to come").doesNotContain("screen-bright 40");
+            assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 5: read")
+                .contains("Brightness: 70%; at other hours: 1. 40%, Every day, ");
+            lambik.boot = "boot-2";
+            ServerScreens.observe(server(lambikId));
+            lambik.calls.clear();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(lambik.calls).as("step 5: written again after the restart").containsOnlyOnce("screen-bright 70");
+
+            // 5b. "Nothing" at its edge touches no backlight: half a minute before the edge the page's answer names it
+            //     (the unit asks again then and switches the outputs off itself), and at the edge the minute's task
+            //     writes only the brightness of the hours beginning there, as its first helper call, never the
+            //     backlight off; the page then answers dark.
+            Instant edge = LocalDateTime.of(standsAt.toLocalDate(), later).atZone(OfficeZone.office()).toInstant();
+            Duration standing = Now.offset();
+            standAt(edge.minusSeconds(30));
+            assertThat(ServerScreens.showingOf(server(lambikId)).turn().until()).as("step 5b: the answer names the edge")
+                .isEqualTo(edge);
+            standAt(edge.plusSeconds(1));
+            lambik.calls.clear();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(lambik.calls).as("step 5b: the hours' brightness first").filteredOn(call -> !call.equals(
+                "screen-read")).first().isEqualTo("screen-bright 40");
+            assertThat(lambik.calls).as("step 5b: and no other backlight write")
+                .filteredOn(call -> call.startsWith("screen-bright")).containsExactly("screen-bright 40");
+            assertThat(ServerScreens.showingOf(server(lambikId)).chosen().shows().helper()).as("step 5b: dark")
+                .isEqualTo(ScreenShows.Helper.NOTHING);
+            Now.setOffset(standing);
+
+            // 6. The Screen tab at the board's width: the list with what is on the screen now, the day strips, the
+            //    brightness with its hours, and the dialog of "Add something to show".
+            page.setViewportSize(1500, 1100);
+            navigateToApp("/admin/hosts/" + lambikId + "/page/screen");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-list] [data-hh-screen-row]").count()).as("step 6: three rows")
+                .isEqualTo(3);
+            assertThat(page.locator("[data-hh-screen-on]").count()).as("step 6: one on the screen now").isEqualTo(1);
+            assertThat(page.locator("[data-hh-screen-now]").textContent()).as("step 6: now, then").contains("then");
+            assertThat(page.locator("[data-hh-screen-today] pl-schedule").count()).as("step 6: the strips").isEqualTo(1);
+            assertThat(page.locator("[data-hh-screen-lit] [data-hh-screen-lit-line]").count()).as("step 6: hours")
+                .isEqualTo(1);
+            assertThat(page.locator("[data-hh-screen-choose]").count()).as("step 6: the list governs").isZero();
+            assertThat(page.locator("[data-hh-screen-today] .pl-schedule-period").count()).as("step 6: 24 hours")
+                .isEqualTo(24);
+            assertThat(todayFits()).as("step 6: all 24 hours inside the card at 1500 wide").isTrue();
+            assertThat(page.locator("[data-hh-screen-usual] pl-slider").count()).as("step 6: the slider").isEqualTo(1);
+            assertThat(page.locator("[data-hh-screen-usual] [data-cms-page-action-submit]").count())
+                .as("step 6: no Set it").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/sp1-screen.png")).setFullPage(true));
+            page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.DARK));
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/sp1-screen-dark.png"))
+                .setFullPage(true));
+            page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.LIGHT));
+            page.setViewportSize(1000, 1100);
+            assertThat(todayFits()).as("step 6: and at 1000 wide").isTrue();
+            page.setViewportSize(1500, 1100);
+
+            // 6b. The slider follows the drag: the first write leaves while it is dragged and is held there; the drag
+            //     goes on with no second write on its way; once the first answers, the value let go at is written
+            //     last, and that is all.
+            Locator range = page.locator("[data-hh-screen-usual] pl-slider input[type='range']");
+            BoundingBox track = Objects.requireNonNull(range.boundingBox());
+            double y = track.y + track.height / 2;
+            lambik.calls.clear();
+            lambik.brightGate = new CountDownLatch(1);
+            lambik.brightEntered = new CountDownLatch(1);
+            lambik.brightWritten = new CountDownLatch(2);
+            page.mouse().move(track.x + track.width * 0.70, y);
+            page.mouse().down();
+            page.mouse().move(track.x + track.width * 0.66, y);
+            ThreadWaits.await(lambik.brightEntered, Duration.ofSeconds(10), "step 6b: a write while dragged");
+            for (double at = 0.62; at > 0.29; at -= 0.04) {
+                page.mouse().move(track.x + track.width * at, y);
+            }
+            page.mouse().up();
+            String let = range.inputValue();
+            assertThat(lambik.calls.stream().filter(call -> call.startsWith("screen-bright")).count())
+                .as("step 6b: one write on its way while dragged").isEqualTo(1);
+            lambik.brightGate.countDown();
+            ThreadWaits.await(lambik.brightWritten, Duration.ofSeconds(10), "step 6b: the value let go at written");
+            List<String> written = lambik.calls.stream().filter(call -> call.startsWith("screen-bright")).toList();
+            assertThat(written).as("step 6b: the first write, then the value let go at").hasSize(2).last()
+                .isEqualTo("screen-bright " + let);
+            assertThat(lambik.brightMostInFlight.get()).as("step 6b: never two writes at once").isEqualTo(1);
+            lambik.brightGate = null;
+
+            // 6c. The display can no longer be dimmed (read after the tab was drawn): the next drag is refused beside
+            //     the slider, which returns to the brightness stored.
+            lambik.light = null;
+            ServerScreens.observe(server(lambikId));
+            Integer stored = ServerScreens.programmeOf(server(lambikId)).brightness();
+            page.mouse().move(track.x + track.width * 0.5, y);
+            page.mouse().down();
+            page.mouse().move(track.x + track.width * 0.6, y);
+            page.mouse().up();
+            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual]"))
+                .containsText("cannot be dimmed from Linux");
+            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual] pl-slider input[type='range']"))
+                .hasValue(String.valueOf(stored));
+            lambik.light = "gmux_backlight";
+            ServerScreens.observe(server(lambikId));
+
+            // 6d. A write that gets no answer at all (the network drops it): the slider returns to the brightness the
+            //     server last confirmed, and the tab says in words that the change was not saved. The refusal's words
+            //     above the slider moved it down, so the drag reads where it stands now.
+            String lane = "**/invoke/*set_server_screen_brightness*/input**";
+            AtomicInteger dropped = new AtomicInteger();
+            page.route(lane, route -> {
+                dropped.incrementAndGet();
+                route.abort();
+            });
+            BoundingBox moved = Objects.requireNonNull(range.boundingBox());
+            double movedY = moved.y + moved.height / 2;
+            page.mouse().move(moved.x + moved.width * 0.5, movedY);
+            page.mouse().down();
+            page.mouse().move(moved.x + moved.width * 0.4, movedY);
+            page.mouse().up();
+            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual]"))
+                .containsText("Your change was not saved, so it shows what is saved again.");
+            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual] pl-slider input[type='range']"))
+                .hasValue(String.valueOf(stored));
+            assertThat(dropped.get()).as("step 6d: the writes the network dropped").isPositive();
+            page.unroute(lane);
+            page.locator("[data-hh-screen-add] pl-button[data-action-id*='add_server_screen_row']").click();
+            page.waitForSelector(DIALOG + " [data-cms-confirm-ok]", new Page.WaitForSelectorOptions()
+                .setTimeout(10_000));
+            // The minutes' word beside the number is the catalog's, drawn once the browser has it.
+            BoundedAssertions.assertThat(page.locator(DIALOG)).containsText("minutes");
+            assertThat(page.locator(DIALOG).textContent()).as("step 6: the dialog that exists, plus when and how long")
+                .contains("Traffic, live").contains("Always").contains("Stays for").contains("minutes")
+                .contains("Only counts while something else is shown").doesNotContain("screen_stays_for");
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/sp1-add.png")).setFullPage(true));
+            page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.DARK));
+            page.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/sp1-add-dark.png")).setFullPage(true));
+            page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.LIGHT));
+
+            // 7. A row removed by its place: two rows are left, the helper not asked.
+            lambik.calls.clear();
+            assertThat(admin.call("server_screen_set", Map.of("code", code, "action", "remove", "row", 3)).error())
+                .as("step 7: removed").isFalse();
+            assertThat(ServerScreens.programmeOf(server(lambikId)).rows()).as("step 7: two left").hasSize(2);
+            assertThat(shown(lambik)).as("step 7: no helper call").isEmpty();
+
+            // 8. A display that cannot be dimmed: the brightness is refused in words, and the tab says so in one line.
+            lambik.light = null;
+            ServerScreens.observe(server(lambikId));
+            McpHttpSession.Answer dark = admin.call("server_brightness_set", Map.of("code", code, "part", "usual",
+                "action", "change", "percent", 50));
+            assertThat(dark.error()).as("step 8: refused").isTrue();
+            assertThat(dark.text()).as("step 8: in words").contains("cannot be dimmed from Linux");
+
+            // 9. The usual brightness is not cleared while hours stand against it, in words; a percent is required to
+            //    set it; and a caller still naming a Traffic site by its old entry is refused, never read as every site.
+            McpHttpSession.Answer clear = admin.call("server_brightness_set", Map.of("code", code, "part", "usual",
+                "action", "clear"));
+            assertThat(clear.error()).as("step 9: clearing refused").isTrue();
+            assertThat(clear.text()).as("step 9: in words").contains("Remove them first");
+            assertThat(admin.call("server_brightness_set", Map.of("code", code, "part", "usual", "action", "change"))
+                .error()).as("step 9: no percent, no change").isTrue();
+            McpHttpSession.Answer site = admin.call("server_screen_set", Map.of("code", code, "shows", "traffic",
+                "site", "1"));
+            assertThat(site.error()).as("step 9: the old entry is refused: " + site.text()).isTrue();
+            assertThat(site.text()).as("step 9: naming it").contains("site");
+        } finally {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            Now.setOffset(Duration.ZERO);
+            for (int server : servers) {
+                ServerScreenLinks.end(server(server), operator);
+                HardDeletes.byId(Models.get(HostModel.class), server);
+            }
+        }
+    }
+
     /** How long the screen's page may take to draw what it should. */
     private static final Page.WaitForSelectorOptions WAIT = new Page.WaitForSelectorOptions()
         .setState(WaitForSelectorState.ATTACHED).setTimeout(15_000);
+
+    /** @return whether the Screen tab's Today strips draw every hour inside their card, with nothing to scroll */
+    private boolean todayFits() {
+        return (Boolean) page.locator("[data-hh-screen-today] .pl-schedule-frame")
+            .evaluate("frame => frame.scrollWidth <= frame.clientWidth");
+    }
 
     /** @return what the server's screen is chosen to show, as a tool spells it: {@code itself:mochi light} */
     private static String chosenText(int serverId) {
@@ -1782,6 +2076,11 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         Models.get(InstanceModel.class).save(app);
     }
 
+    /** Moves the office clock (Now's offset) to stand at that moment. */
+    private static void standAt(Instant at) {
+        Now.setOffset(Now.offset().plus(Duration.between(Now.instant(), at)));
+    }
+
     /** @return the helper's screen-show calls, in order */
     private static List<String> shown(Machine machine) {
         return machine.calls.stream().filter(call -> call.startsWith("screen-show")).toList();
@@ -1810,7 +2109,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         final Map<String, String> drivers = new LinkedHashMap<>();
         final Map<String, String> aside = new LinkedHashMap<>();
         final Set<String> missing = new LinkedHashSet<>();
-        final List<String> calls = new ArrayList<>();
+        final List<String> calls = new CopyOnWriteArrayList<>();
         boolean grub = true;
         boolean written;
         boolean running;
@@ -1832,6 +2131,21 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         String kernel;
         /** Each input a helper arm was given on its stdin, in order. */
         final List<String> given = new ArrayList<>();
+        /** Whether its helper's screen read says its backlight, boot and unit files, as a helper of 32 does. */
+        boolean lightSaid;
+        /** The backlight of its screen's display, null for one that cannot be dimmed; its level in percent. */
+        String light;
+        int level;
+        /** Its boot id, which a restart of the machine changes; the version of its screen unit's files. */
+        String boot = "boot-1";
+        int glass;
+        /** Holds each backlight write until it opens, null for none held; the writes on their way now and at most. */
+        volatile CountDownLatch brightGate;
+        final AtomicInteger brightInFlight = new AtomicInteger();
+        final AtomicInteger brightMostInFlight = new AtomicInteger();
+        /** Counted down as a backlight write starts, and as one ends; null for none counted. */
+        volatile CountDownLatch brightEntered;
+        volatile CountDownLatch brightWritten;
 
         private Machine(List<String> pci, String route, List<String> drm, int groups) {
             this.pci = pci;
@@ -1942,11 +2256,43 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                         said.append("graphics ").append(this.nomodeset ? "off" : "on").append('\n');
                         this.undriven.forEach(card -> said.append("undriven ").append(card).append('\n'));
                     }
+                    if (this.lightSaid) {
+                        said.append(this.light == null ? "backlight none\n"
+                            : "backlight " + this.light + " " + this.level + "\n");
+                        said.append("boot ").append(this.boot).append("\nglass ").append(this.glass).append('\n');
+                    }
                     return new Result(0, said.toString());
                 }
                 case "screen-show" -> {
                     this.shows = args.get(0);
+                    this.glass = this.lightSaid ? PrivilegedHelper.VERSION : 0;
                     return new Result(0, "shows " + this.shows + "\n");
+                }
+                case "screen-bright" -> {
+                    if (this.light == null) {
+                        return new Result(77, "hohenheim-helper: refused: the display of this machine's screen cannot"
+                            + " be dimmed from Linux; nothing was done\n");
+                    }
+                    int now = this.brightInFlight.incrementAndGet();
+                    this.brightMostInFlight.accumulateAndGet(now, Math::max);
+                    try {
+                        CountDownLatch entered = this.brightEntered;
+                        if (entered != null) {
+                            entered.countDown();
+                        }
+                        CountDownLatch gate = this.brightGate;
+                        if (gate != null) {
+                            ThreadWaits.hold(gate);
+                        }
+                        this.level = Integer.parseInt(args.get(0));
+                        return new Result(0, "backlight " + this.light + " " + this.level + "\n");
+                    } finally {
+                        this.brightInFlight.decrementAndGet();
+                        CountDownLatch written = this.brightWritten;
+                        if (written != null) {
+                            written.countDown();
+                        }
+                    }
                 }
                 default -> {
                     return new Result(0, "restarting in 10 seconds\n");

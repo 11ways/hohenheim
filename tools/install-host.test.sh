@@ -562,6 +562,33 @@ status" no
     OUT="$(printf 'https://status.example.org/"board\n' | apart "$HELPER" screen-show page)"
     expect "a quote in a page's address is refused" "$OUT" "is no plain http or https address"
     expect "and the refusal never says the address" "$OUT" "status.example.org" no
+    # 2i'. screen-bright takes a whole percent, 1 to 100, and nothing else: 0 is no brightness, a level is never a
+    #      fraction or another word, and the backlight is never switched off (a screen showing nothing switches its
+    #      outputs off and leaves the backlight as it is).
+    for given in 0 101 07 50.5 half off OFF '' ; do
+        OUT="$(apart "$HELPER" screen-bright "$given")"
+        expect "screen-bright refuses '$given'" "$OUT" "status 64"
+    done
+    OUT="$(apart "$HELPER" screen-bright 40 60)"
+    expect "screen-bright takes one percent" "$OUT" "status 64"
+    # 2i''. The screen's unit reads Hohenheim's headers as every supported curl can (curl -D, never %header{}, which
+    #       needs 7.84), and its browsers keep Firefox's own popup blocking: an outside page opens no window.
+    HELPER_TEXT="$(cat "$HELPER")"
+    expect "the unit's ask needs no curl 7.84" "$HELPER_TEXT" "%header{" no
+    expect "the unit reads the answer's headers with -D" "$HELPER_TEXT" "-o /dev/null -D - --max-time 20"
+    expect "popups are never let through" "$HELPER_TEXT" "dom.disable_open_during_load" no
+    expect "nor links opened over the page" "$HELPER_TEXT" "browser.link.open_newwindow" no
+    # 2i'''. The unit stops clean: its program runs with TERM unblocked (cage blocks it, and every program it starts
+    #        kept that), and a stop asks the program, which pam_systemd moved out of the unit's cgroup, to end first;
+    #        that stop runs as the screen's account, never as root, since the pid it signals is read from that
+    #        account's own file, and only while that pid runs the screen's run arm.
+    expect "the program's TERM is unblocked" "$HELPER_TEXT" "--default-signal=TERM,INT \$SCREEN_SCRIPT run"
+    expect "a stop asks the program first, as the screen's account" "$HELPER_TEXT" "\"ExecStop=\$SCREEN_SCRIPT stop\""
+    expect "and never as root" "$HELPER_TEXT" "ExecStop=+" no
+    expect "it signals only the run arm it reads in the pid's command line" "$HELPER_TEXT" \
+        "case \\\"\\\$ran\\\" in *\\\" \$SCREEN_SCRIPT run \\\") ;; *) exit 0 ;; esac"
+    expect "the run arm removes its pid file when it ends" "$HELPER_TEXT" "trap '\"'\"'rm -f \"\$pidfile\"'\"'\"' EXIT"
+    expect "nothing writes a backlight's power off" "$HELPER_TEXT" "printf '4\\n'" no
     # 2j. staging-own makes a staging folder only at the mount point of a storage area of this server, and only for the
     #     account sudo names as its caller: anything else is refused in words before anything is made.
     OUT="$(apart "$HELPER" staging-own /etc)"

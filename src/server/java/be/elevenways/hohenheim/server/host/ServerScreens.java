@@ -9,14 +9,18 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.KeyedRegistry;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -67,10 +71,37 @@ public final class ServerScreens {
     /** The read line saying a server's display and what it shows. */
     public static final String READ_LINE = "screen";
 
+    /** The read line saying a screen's rows and brightness, where it has more than one row that shows always. */
+    public static final String PROGRAMME_LINE = "screen_programme";
+
     /** The keys of the helper's read, the address's last ask and the last apply on the server's row. */
     static final String READ_KEY = "screen";
     static final String ASK_KEY = "screen_ask";
     static final String APPLY_KEY = "screen_apply";
+
+    /**
+     * The key of the last brightness written: its percent and the boot of the machine it was written in, or the
+     * helper's words where it refused.
+     */
+    static final String BRIGHT_KEY = "screen_bright";
+
+    /**
+     * The key of the machine's programme (ScreenProgramme#document) on the record its screen is kept on: its rows,
+     * hours, minutes and brightness, beside the old single choice in {@link HostModel#SCREEN}.
+     *
+     * AIDEV-NOTE: ROLLBACK. The column always holds a valid old spelling (ScreenProgramme#singleChoice) an older
+     * build reads and shows; the programme lives here, where an older build neither reads nor rewrites it (every
+     * write of the capabilities merges by key). The document names the spelling it was written beside: a column that
+     * no longer says it was chosen by an older build meanwhile, and that choice wins (programmeOn).
+     */
+    static final String PROGRAMME_KEY = "screen_programme";
+
+    /**
+     * The helper whose unit's files follow the screen page's answer by themselves (screen-show's {@code glass} file):
+     * they ask again at the edge it names, switch the screen off while it says dark and show an outside address in a
+     * browser of its own; a programme that takes turns is shown again once on an older unit.
+     */
+    public static final int GLASS_SINCE = 32;
 
     /** The key of who chose what the screen shows: the account a later apply makes the page's link as. */
     static final String CHOSEN_KEY = "screen_chosen";
@@ -137,9 +168,14 @@ public final class ServerScreens {
      * @param readAt      when
      * @param graphicsOff whether its kernel was started with its graphics driver switched off ({@code nomodeset}); null
      *                    where its helper did not say (one older than version 31 of the helper)
+     * @param backlight   the backlight of the display it draws on; null where its helper did not say (older than 32)
+     * @param boot        the machine's boot id, which changes with every start of it; null where not said
+     * @param glass       the version of the helper whose files its screen's unit runs with, 0 for none said: one
+     *                    older than 32 opens no second tab and switches nothing off by itself (ScreenProgramme#turns)
      */
     public record Read(@NonNull List<Display> displays, @NonNull String shows, @NonNull String unit,
-                       @Nullable Instant readAt, @Nullable Boolean graphicsOff, @NonNull List<String> undriven) {
+                       @Nullable Instant readAt, @Nullable Boolean graphicsOff, @NonNull List<String> undriven,
+                       @Nullable Backlight backlight, @Nullable String boot, int glass) {
 
         /** @return the first connected display, null when none is connected */
         public @Nullable Display connected() {
@@ -165,6 +201,21 @@ public final class ServerScreens {
             String key = Boolean.TRUE.equals(this.graphicsOff) ? "screen_graphics_off"
                 : !this.undriven.isEmpty() ? "screen_card_undriven" : "screen_no_display";
             return HohenheimMicrocopy.SERVER_OVERVIEW.of(key).withArg("server", server);
+        }
+    }
+
+    /**
+     * The backlight of the display a machine's screen draws on, as its helper read it (since helper 32).
+     *
+     * @param device  the kernel's name of it ({@code gmux_backlight}, {@code intel_backlight}), null where the display
+     *                cannot be dimmed from Linux
+     * @param percent its level now, in percent of its maximum; null where it cannot be dimmed
+     */
+    public record Backlight(@Nullable String device, @Nullable Integer percent) {
+
+        /** @return whether the display can be dimmed from Linux */
+        public boolean dimmable() {
+            return this.device != null && this.percent != null;
         }
     }
 
@@ -321,11 +372,14 @@ public final class ServerScreens {
         Instant newest = null;
         List<String> choices = new ArrayList<>();
         for (Row record : records) {
-            String spelled = chosenOn(record).spelled();
-            if (spelled == null) {
+            String spelled = record.get(HostModel.SCREEN);
+            boolean holds = spelled != null && !spelled.isBlank();
+            if (!holds && stored(record, PROGRAMME_KEY) == null) {
                 continue;
             }
-            choices.add(record.get(HostModel.NAME) + "=" + spelled);
+            if (holds) {
+                choices.add(record.get(HostModel.NAME) + "=" + spelled);
+            }
             Instant at = HostPreflight.factMeasuredAt(record, CHOSEN_KEY);
             if (keeper == null || at != null && (newest == null || at.isAfter(newest))) {
                 keeper = record;
@@ -345,39 +399,131 @@ public final class ServerScreens {
     }
 
     /**
-     * @return what an operator chose for the screen of the server's machine: its console when nothing was chosen, or
-     *         where no shell reaches the machine (a choice stored there before is ignored); a spelling of a kind this
-     *         build does not know fails closed, to the console
+     * @return what the screen of the server's machine shows now by its programme: its console when nothing was
+     *         chosen, no row applies now, or no shell reaches the machine (a choice stored there before is ignored);
+     *         a row of a kind this build does not know is left out (fail closed)
      */
     public static @NonNull Chosen chosen(@NonNull Row server) {
-        return chosenFor(machineOf(server));
+        return showingOn(programmeFor(machineOf(server)), Now.instant()).chosen();
     }
 
     /** @return {@link #chosen(Row)}, the server records read once by the caller */
     public static @NonNull Chosen chosen(@NonNull Row server, @NonNull Collection<Row> all) {
-        return chosenFor(machineOf(server, all));
+        return showingOn(programmeFor(machineOf(server, all)), Now.instant()).chosen();
     }
 
-    private static @NonNull Chosen chosenFor(@NonNull Machine machine) {
-        return chosenOn(machine.keeper(), machine.reachable());
+    /** @return the programme of the screen of the server's machine; none where no shell reaches the machine */
+    public static @NonNull ScreenProgramme programmeOf(@NonNull Row server) {
+        return programmeFor(machineOf(server));
     }
 
-    /** @return what the record itself holds as chosen, the console for nothing or a kind this build does not know */
-    private static @NonNull Chosen chosenOn(@NonNull Row record) {
-        return chosenOn(record, true);
+    private static @NonNull ScreenProgramme programmeFor(@NonNull Machine machine) {
+        return machine.reachable() ? programmeOn(machine.keeper()) : ScreenProgramme.NONE;
     }
 
-    /** @param read whether the record's stored choice is read at all; the console where it is not */
-    private static @NonNull Chosen chosenOn(@NonNull Row record, boolean read) {
-        String spelled = read ? record.get(HostModel.SCREEN) : null;
-        ScreenShows console = Objects.requireNonNull(KINDS.get(CONSOLE), "the console is a kind of what shows");
-        if (spelled == null || spelled.isBlank()) {
-            return new Chosen(console, null);
+    /**
+     * @return the programme the record itself holds: its document where it has one, else its old single choice as the
+     *         list of one row always. A row of a kind this build does not know is kept as one that cannot be read; a
+     *         list of none it can read shows what the column says beside them; a column an older build changed after
+     *         the document was written wins, its choice the list of one row, said once in the log.
+     */
+    static @NonNull ScreenProgramme programmeOn(@NonNull Row record) {
+        String spelled = record.get(HostModel.SCREEN);
+        String column = spelled == null || spelled.isBlank() ? null : spelled;
+        Map<?, ?> document = stored(record, PROGRAMME_KEY);
+        if (document == null) {
+            return ScreenProgramme.ofChoice(column);
         }
+        ScreenProgramme stored = ScreenProgramme.read(document);
+        if (!Objects.equals(column, ScreenProgramme.spelledIn(document))) {
+            if (SAID.add("rolled:" + record.get(HostModel.ID) + ":" + column)) {
+                Blast.log("SCREEN:", record.get(HostModel.NAME), "shows", column == null ? CONSOLE : column,
+                    "chosen by an older build; its list of", stored.rows().size(), "rows is replaced by that choice");
+            }
+            ScreenProgramme chosen = ScreenProgramme.ofChoice(column);
+            return new ScreenProgramme(chosen.rows(), stored.brightness(), stored.brightnessHours());
+        }
+        List<?> listed = document.get("rows") instanceof List<?> entries ? entries : List.of();
+        List<ScreenProgramme.Row> rows = new ArrayList<>();
+        for (int index = 0; index < stored.rows().size(); index++) {
+            ScreenProgramme.Row row = stored.rows().get(index);
+            Chosen chosen = row.readable() ? choiceOf(row.shows()) : null;
+            rows.add(row.readable() && (chosen == null || CONSOLE.equals(chosen.shows().token()))
+                ? ScreenProgramme.Row.unreadable(Objects.requireNonNull(listed.get(index))) : row);
+        }
+        if (!rows.isEmpty() && rows.stream().noneMatch(ScreenProgramme.Row::readable) && column != null) {
+            // AIDEV-NOTE: nothing it can read never leaves the screen to its console by itself: the old single
+            // choice shows, listed as a row of its own beside those that cannot be read.
+            rows.add(new ScreenProgramme.Row(column, null, ScreenProgramme.DEFAULT_MINUTES));
+        }
+        return new ScreenProgramme(rows, stored.brightness(), stored.brightnessHours());
+    }
+
+    /** @return the choice a stored spelling names ({@code token} or {@code token:value}), null for an unknown kind */
+    public static @Nullable Chosen choiceOf(@NonNull String spelled) {
         int at = spelled.indexOf(SEPARATOR);
         ScreenShows shows = KINDS.get(at < 0 ? spelled : spelled.substring(0, at));
-        return shows == null ? new Chosen(console, null)
-            : new Chosen(shows, at < 0 ? null : spelled.substring(at + 1));
+        return shows == null ? null : new Chosen(shows, at < 0 ? null : spelled.substring(at + 1));
+    }
+
+    /** @return the console, what a screen shows where no row applies */
+    public static @NonNull Chosen console() {
+        return new Chosen(Objects.requireNonNull(KINDS.get(CONSOLE), "the console is a kind of what shows"), null);
+    }
+
+    /**
+     * What a screen's programme shows at a moment (ScreenProgramme#turnAt, by the office clock).
+     *
+     * @param chosen    the row's choice, the console for none
+     * @param turn      the turn, with when it ends and what follows it
+     * @param programme the programme it was read from
+     */
+    public record Showing(@NonNull Chosen chosen, ScreenProgramme.@NonNull Turn turn,
+                          @NonNull ScreenProgramme programme) {
+
+        /** @return what follows it, the console for none */
+        public @NonNull Chosen next() {
+            return this.turn.next() < 0 ? console()
+                : Objects.requireNonNull(choiceOf(this.programme.rows().get(this.turn.next()).shows()));
+        }
+
+        /**
+         * @return what the helper is asked to show for the programme now: the console where no row applies; a
+         *         programme that cannot change by the clock its one row's word, as before there were rows; one whose
+         *         rows all show nothing, nothing; any other a page, whose screen's page draws each row in turn and
+         *         has its "nothing" switched off by the unit itself (the screen page's answer)
+         */
+        public ScreenShows.@NonNull Helper helper() {
+            ScreenShows.Helper now = this.chosen.shows().helper();
+            if (now == ScreenShows.Helper.CONSOLE || !this.programme.turns()) {
+                return now;
+            }
+            for (ScreenProgramme.Row row : this.programme.readableRows()) {
+                Chosen each = Objects.requireNonNull(choiceOf(row.shows()));
+                if (each.shows().helper() != ScreenShows.Helper.NOTHING) {
+                    return ScreenShows.Helper.PAGE;
+                }
+            }
+            return ScreenShows.Helper.NOTHING;
+        }
+    }
+
+    /** @return what the screen of the server's machine shows now, with its turn */
+    public static @NonNull Showing showingOf(@NonNull Row server) {
+        return showingOn(programmeOf(server), Now.instant());
+    }
+
+    /** @return what a programme shows at that moment */
+    public static @NonNull Showing showingOn(@NonNull ScreenProgramme programme, @NonNull Instant at) {
+        ScreenProgramme.Turn turn = programme.turnAt(at, OfficeZone.office());
+        Chosen chosen = turn.row() < 0 ? console()
+            : Objects.requireNonNull(choiceOf(programme.rows().get(turn.row()).shows()));
+        return new Showing(chosen, turn, programme);
+    }
+
+    /** @return what the record itself shows now, the console for nothing or a kind this build does not know */
+    private static @NonNull Chosen chosenOn(@NonNull Row record) {
+        return showingOn(programmeOn(record), Now.instant()).chosen();
     }
 
     /**
@@ -404,28 +550,45 @@ public final class ServerScreens {
     }
 
     /**
-     * Stores the choice for the server's machine, with the account that chose it, on the record its screen is kept on;
-     * every other record of the machine that held a choice holds none after it.
+     * Stores the choice for the server's machine as what its screen shows always, its rows before it replaced by that
+     * one (none for the console) and its brightness kept; see {@link #store(Row, ScreenProgramme, UUID)}.
+     */
+    public static @NonNull Row store(@NonNull Row server, @NonNull Chosen chosen, @Nullable UUID by) {
+        return store(server, programmeOf(server).showingAlways(chosen.spelled()), by);
+    }
+
+    /**
+     * Stores the programme for the server's machine, with the account that chose it, on the record its screen is kept
+     * on; every other record of the machine that held one holds none after it.
      *
      * @param by the account a later apply makes a page's link as, null for a chooser that is no account
      * @return the record the machine's screen is kept on after it
      */
-    public static @NonNull Row store(@NonNull Row server, @NonNull Chosen chosen, @Nullable UUID by) {
+    public static @NonNull Row store(@NonNull Row server, @NonNull ScreenProgramme programme, @Nullable UUID by) {
         Machine machine = machineOf(server);
         HostModel servers = Models.get(HostModel.class);
+        boolean readable = programme.rows().isEmpty() || programme.rows().stream()
+            .anyMatch(ScreenProgramme.Row::readable);
+        // A list of nothing this build reads keeps the old single choice it showed (programmeOn).
+        String spelled = readable ? programme.singleChoice()
+            : machine.keeper().get(HostModel.SCREEN);
         for (Row record : machine.records()) {
             boolean keeps = machine.keeps(record);
-            if (!keeps && record.get(HostModel.SCREEN) == null) {
+            if (!keeps && record.get(HostModel.SCREEN) == null && stored(record, PROGRAMME_KEY) == null) {
                 continue;
             }
             Row fresh = Objects.requireNonNull(servers.findById(record.get(HostModel.ID)),
                 "a server chosen for is stored");
-            fresh.set(HostModel.SCREEN, keeps ? chosen.spelled() : null);
+            fresh.set(HostModel.SCREEN, keeps ? spelled : null);
+            Map<String, Object> keyed = new LinkedHashMap<>();
+            keyed.put(PROGRAMME_KEY, keeps && !ScreenProgramme.NONE.equals(programme)
+                ? programme.document(spelled) : null);
             if (keeps) {
                 Map<String, Object> kept = new LinkedHashMap<>();
                 kept.put("by", by == null ? null : by.toString());
-                HostPreflight.recordKeyed(fresh, Map.of(CHOSEN_KEY, kept), Now.instant());
+                keyed.put(CHOSEN_KEY, kept);
             }
+            HostPreflight.recordKeyed(fresh, keyed, Now.instant());
             servers.save(fresh);
             if (Objects.equals(record.get(HostModel.ID), server.get(HostModel.ID))) {
                 server.set(HostModel.SCREEN, fresh.get(HostModel.SCREEN));
@@ -492,6 +655,9 @@ public final class ServerScreens {
         String unit = "inactive";
         Boolean graphicsOff = null;
         List<String> undriven = new ArrayList<>();
+        Backlight backlight = null;
+        String boot = null;
+        int glass = 0;
         for (String line : said.split("\n")) {
             String[] words = line.trim().split(" ");
             if (words.length == 4 && "display".equals(words[0])) {
@@ -505,10 +671,20 @@ public final class ServerScreens {
                 graphicsOff = "off".equals(words[1]);
             } else if (words.length == 2 && "undriven".equals(words[0])) {
                 undriven.add(words[1]);
+            } else if (words.length == 2 && "backlight".equals(words[0]) && "none".equals(words[1])) {
+                backlight = new Backlight(null, null);
+            } else if (words.length == 3 && "backlight".equals(words[0])) {
+                Integer percent = RawValues.parsedInt(words[2]);
+                backlight = new Backlight(percent == null ? null : words[1], percent);
+            } else if (words.length == 2 && "boot".equals(words[0])) {
+                boot = words[1];
+            } else if (words.length == 2 && "glass".equals(words[0])) {
+                Integer version = RawValues.parsedInt(words[1]);
+                glass = version == null ? 0 : version;
             }
         }
-        return shows == null ? null
-            : new Read(List.copyOf(displays), shows, unit, at, graphicsOff, List.copyOf(undriven));
+        return shows == null ? null : new Read(List.copyOf(displays), shows, unit, at, graphicsOff,
+            List.copyOf(undriven), backlight, boot, glass);
     }
 
     /**
@@ -538,9 +714,15 @@ public final class ServerScreens {
         if (kept.get("undriven") instanceof List<?> cards) {
             cards.forEach(card -> undriven.add(String.valueOf(card)));
         }
+        Backlight backlight = kept.get("backlight") instanceof Map<?, ?> light
+            ? new Backlight(light.get("device") instanceof String device ? device : null,
+                light.get("percent") instanceof Number percent ? percent.intValue() : null)
+            : null;
         return new Read(List.copyOf(displays), Objects.toString(kept.get("shows"), CONSOLE),
             Objects.toString(kept.get("unit"), "inactive"), HostPreflight.factMeasuredAt(keeper, READ_KEY),
-            kept.get("graphics_off") instanceof Boolean off ? off : null, List.copyOf(undriven));
+            kept.get("graphics_off") instanceof Boolean off ? off : null, List.copyOf(undriven), backlight,
+            kept.get("boot") instanceof String boot ? boot : null,
+            kept.get("glass") instanceof Number glass ? glass.intValue() : 0);
     }
 
     private static @NonNull Map<String, Object> toMap(@NonNull Read read) {
@@ -558,6 +740,14 @@ public final class ServerScreens {
         kept.put("unit", read.unit());
         kept.put("graphics_off", read.graphicsOff());
         kept.put("undriven", read.undriven());
+        if (read.backlight() != null) {
+            Map<String, Object> light = new LinkedHashMap<>();
+            light.put("device", read.backlight().device());
+            light.put("percent", read.backlight().percent());
+            kept.put("backlight", light);
+        }
+        kept.put("boot", read.boot());
+        kept.put("glass", read.glass());
         return kept;
     }
 
@@ -580,7 +770,7 @@ public final class ServerScreens {
             return null;
         }
         String name = machine.name();
-        ScreenShows.Helper helper = chosenOn(keeper).shows().helper();
+        ScreenShows.Helper helper = showingOn(programmeOn(keeper), Now.instant()).helper();
         ServerScreenLinks.Made made = helper == ScreenShows.Helper.PAGE && !ServerScreenLinks.live(keeper)
             ? ServerScreenLinks.make(keeper) : null;
         if (made != null && made.unmade() != null) {
@@ -642,8 +832,9 @@ public final class ServerScreens {
                 continue;
             }
             Read read = readOn(server);
-            ScreenShows.Helper wanted = chosenOn(server).shows().helper();
-            if (read == null || read.showing(wanted)) {
+            Showing showing = showingOn(programmeOn(server), Now.instant());
+            ScreenShows.Helper wanted = showing.helper();
+            if (read == null || read.showing(wanted) && !owesGlass(showing, read)) {
                 continue;
             }
             Instant tried = appliedOn(server).at();
@@ -654,6 +845,113 @@ public final class ServerScreens {
             applied++;
         }
         return applied;
+    }
+
+    /**
+     * @return whether a page that takes turns runs on files older than the second tab and the switch-off it needs: once
+     *         its helper says its boot (32 and later), its unit is written again by one apply
+     */
+    private static boolean owesGlass(@NonNull Showing showing, @NonNull Read read) {
+        return showing.helper() == ScreenShows.Helper.PAGE && showing.programme().turns() && read.boot() != null
+            && read.glass() < GLASS_SINCE;
+    }
+
+    // -- brightness ------------------------------------------------------------------------------------------------
+
+    /**
+     * Sets each machine's backlight to the brightness its programme holds now, once when it changes: at the edges of
+     * its hours, after a restart of the machine (its boot id changed) and after a change by an operator. A programme
+     * with no brightness, a display that cannot be dimmed, a helper older than its arm or an app holding the screen's
+     * card is passed over: the backlight is never written then. Asked first in the minute's task, so an edge on the
+     * minute reaches the backlight within seconds.
+     * @return how many machines were set
+     */
+    public static int applyBrightness() {
+        int set = 0;
+        List<Row> all = Models.get(HostModel.class).find().all();
+        for (Row server : all) {
+            Machine machine = machineOf(server, all);
+            if (machine.keeps(server) && brightenOn(machine, false) == null && brightened(machine)) {
+                set++;
+            }
+        }
+        return set;
+    }
+
+    /** @return whether the last brightness apply of the machine was this minute's */
+    private static boolean brightened(@NonNull Machine machine) {
+        Instant at = HostPreflight.factMeasuredAt(machine.keeper(), BRIGHT_KEY);
+        return at != null && !at.isBefore(Now.instant().minusSeconds(5));
+    }
+
+    /**
+     * Sets the backlight of the server's machine to the brightness its programme holds now, at once.
+     *
+     * @return why it was not set, in words: the display cannot be dimmed, or the helper's words; null when it was set
+     *         or nothing was to be set
+     */
+    public static @Nullable Microcopy brighten(@NonNull Row server) {
+        return brightenOn(machineOf(server), true);
+    }
+
+    /**
+     * @return the brightness the programme holds now, null where no brightness was ever set (Hohenheim never writes
+     *         the backlight then)
+     *
+     * AIDEV-NOTE: a row of nothing never touches the backlight (SP1d): it switches the display's outputs off alone, so a
+     * rollback to a build that knows no brightness never finds a backlight switched off that it would not switch on,
+     * and a backlight at its floor (Lambik's) goes no darker anyway.
+     */
+    static @Nullable Integer backlightWanted(@NonNull ScreenProgramme programme, @NonNull Instant at) {
+        return programme.brightnessSet() ? programme.brightnessAt(LocalDateTime.ofInstant(at, OfficeZone.office()))
+            : null;
+    }
+
+    /** @param again whether it is written even where the last write was of the same brightness in this boot */
+    private static @Nullable Microcopy brightenOn(@NonNull Machine machine, boolean again) {
+        Row keeper = machine.keeper();
+        HostShell shell = machine.shell();
+        Read read = machine.reachable() ? readOn(keeper) : null;
+        Integer wanted = backlightWanted(programmeFor(machine), Now.instant());
+        if (shell == null || read == null || wanted == null || machine.taken()) {
+            return null;
+        }
+        if (read.backlight() == null || !read.backlight().dimmable()) {
+            return read.backlight() == null ? null
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_not_dimmable").withArg("server", machine.name());
+        }
+        Map<?, ?> kept = stored(keeper, BRIGHT_KEY);
+        if (!again && kept != null && Objects.equals(whole(kept.get("percent")), wanted)
+                && Objects.equals(kept.get("boot"), read.boot())) {
+            return null;
+        }
+        HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.SCREEN_BRIGHT,
+            String.valueOf(wanted)), ASK_SECONDS);
+        String said = result.ok() ? null : PrivilegedHelper.saidBy(result.text());
+        if (said != null && SAID.add("bright:" + keeper.get(HostModel.ID) + ":" + said)) {
+            Blast.log("SCREEN:", machine.name(), "brightness not set -", said);
+        }
+        Row fresh = Models.get(HostModel.class).findById(keeper.get(HostModel.ID));
+        if (fresh != null) {
+            Map<String, Object> bright = new LinkedHashMap<>();
+            bright.put("percent", said == null ? wanted : null);
+            bright.put("boot", read.boot());
+            bright.put("refused", said);
+            HostPreflight.recordKeyed(fresh, Map.of(BRIGHT_KEY, bright), Now.instant());
+            Models.get(HostModel.class).save(fresh);
+            keeper.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
+        }
+        return said == null ? null : Microcopy.literal(said);
+    }
+
+    /** @return the helper's words of the last refused write of the backlight of the server's machine, null for none */
+    public static @Nullable String brightnessRefused(@NonNull Row server) {
+        Map<?, ?> kept = stored(machineOf(server).keeper(), BRIGHT_KEY);
+        return kept != null && kept.get("refused") instanceof String said ? said : null;
+    }
+
+    private static @Nullable Integer whole(@Nullable Object value) {
+        return value instanceof Number number ? number.intValue() : null;
     }
 
     // -- an outside address ----------------------------------------------------------------------------------------
@@ -710,7 +1008,10 @@ public final class ServerScreens {
             HostPreflight.recordKeyed(fresh, Map.of(ASK_KEY, kept), now);
             Models.get(HostModel.class).save(fresh);
             keeper.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
-            if (before.answer() == Answer.PAGE && answer != Answer.PAGE && address.equals(before.address())) {
+            // A browser that left for the address itself (a screen that takes no turns) is started on the screen's
+            // page anew; one taking turns shows the address in a tab of its own, which the page closes itself.
+            if (before.answer() == Answer.PAGE && answer != Answer.PAGE && address.equals(before.address())
+                    && !programmeOn(fresh).turns()) {
                 applyOn(new Machine(fresh, machine.records(), machine.name()));
             }
         }
@@ -802,6 +1103,28 @@ public final class ServerScreens {
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_no_shell").withArg("server", machine.name());
     }
 
+    /**
+     * @return why the backlight of the server's machine cannot be set, null where it can (or where its helper never
+     *         read it): no shell reaches the machine, a helper older than its arm, or a display its helper read as one
+     *         that cannot be dimmed from Linux
+     */
+    public static @Nullable Microcopy notDimmable(@NonNull Row server) {
+        Machine machine = machineOf(server);
+        Microcopy unreached = unreached(machine);
+        if (unreached != null) {
+            return unreached;
+        }
+        Row through = machine.through();
+        Microcopy older = PrivilegedHelperCheck.verbRefusal(through == null ? machine.keeper() : through,
+            PrivilegedHelper.Verb.SCREEN_BRIGHT);
+        if (older != null) {
+            return older;
+        }
+        Read read = readOn(machine.keeper());
+        return read != null && read.backlight() != null && !read.backlight().dimmable()
+            ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_not_dimmable").withArg("server", machine.name()) : null;
+    }
+
     /** @return the display of the server's machine in words, null when its helper never read it or none is connected */
     public static @Nullable Microcopy displayWords(@NonNull Row server) {
         Read read = readOf(server);
@@ -859,9 +1182,10 @@ public final class ServerScreens {
             }
             String name = machine.name();
             Display display = read.connected();
-            Chosen chosen = chosenOn(keeper);
+            Showing now = showingOn(programmeOn(keeper), Now.instant());
+            Chosen chosen = now.chosen();
             List<String> apps = takenOn(machine, takenBy);
-            boolean showing = read.showing(chosen.shows().helper());
+            boolean showing = read.showing(now.helper());
             Unmade unmade = showing ? null : appliedOn(keeper).unmade();
             Microcopy line = !apps.isEmpty()
                 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_held").withArg("server", name)
@@ -874,10 +1198,69 @@ public final class ServerScreens {
                     .withArg("shows", chosen.words(name)).withArg("why", unmade.words(name))
                 : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_line").withArg("display", display.words())
                     .withArg("shows", chosen.words(name)).withArg("showing", showing ? "yes" : "no");
-            lines.put(String.valueOf((Object) server.get(HostModel.ID)),
-                List.of(new RecordReadLines.Line(READ_LINE, access.text(line))));
+            List<RecordReadLines.Line> said = new ArrayList<>();
+            said.add(new RecordReadLines.Line(READ_LINE, access.text(line)));
+            Microcopy programme = programmeWords(now.programme(), name);
+            if (programme != null) {
+                said.add(new RecordReadLines.Line(PROGRAMME_LINE, access.text(programme)));
+            }
+            lines.put(String.valueOf((Object) server.get(HostModel.ID)), List.copyOf(said));
         }
         return lines;
+    }
+
+    /**
+     * @return a programme's rows and brightness in words, numbered as a tool names them, null for a programme of at
+     *         most one row that shows always and no brightness (the read line before there were rows says it whole)
+     */
+    static @Nullable Microcopy programmeWords(@NonNull ScreenProgramme programme, @NonNull String name) {
+        if (!programme.turns() && programme.brightness() == null && programme.brightnessHours().isEmpty()
+                && programme.rows().stream().allMatch(ScreenProgramme.Row::readable)) {
+            return null;
+        }
+        List<Microcopy> rows = new ArrayList<>();
+        for (int index = 0; index < programme.rows().size(); index++) {
+            ScreenProgramme.Row row = programme.rows().get(index);
+            if (!row.readable()) {
+                rows.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_row_unread").withArg("number", index + 1));
+                continue;
+            }
+            rows.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_row").withArg("number", index + 1)
+                .withArg("shows", Objects.requireNonNull(choiceOf(row.shows())).words(name))
+                .withArg("when", whenWords(row.hours())).withArg("stays", staysWords(row)));
+        }
+        List<Microcopy> hours = new ArrayList<>();
+        for (int index = 0; index < programme.brightnessHours().size(); index++) {
+            ScreenProgramme.Brightness each = programme.brightnessHours().get(index);
+            if (!each.readable()) {
+                hours.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_row_unread")
+                    .withArg("number", index + 1));
+                continue;
+            }
+            hours.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_bright_hours").withArg("number", index + 1)
+                .withArg("percent", Percent.of(each.percent()))
+                .withArg("when", Objects.requireNonNull(each.hours()).words()));
+        }
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_programme")
+            .withArg("rows", rows.isEmpty() ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_no_rows")
+                : Microcopy.list(rows))
+            .withArg("brightness", programme.brightness() == null
+                ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_unset")
+                : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_percent")
+                    .withArg("percent", Percent.of(programme.brightness())))
+            .withArg("hours", hours.isEmpty() ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_read_no_hours")
+                : Microcopy.list(hours));
+    }
+
+    /** @return when a row shows, in words: "Always", or its hours */
+    public static @NonNull Microcopy whenWords(@Nullable ScreenHours hours) {
+        return hours == null ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_when_always") : hours.words();
+    }
+
+    /** @return how long a row stays, in words: its minutes */
+    public static @NonNull Microcopy staysWords(ScreenProgramme.@NonNull Row row) {
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_stays").withArg("length",
+            Duration.ofMinutes(row.minutes()));
     }
 
     private static @Nullable Map<?, ?> stored(@NonNull Row server, @NonNull String key) {

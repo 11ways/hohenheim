@@ -241,6 +241,8 @@ public final class ServerPrograms {
         server("usermod", "passwd", InstallerStep.DEBIAN);
         server("getent", "libc-bin", InstallerStep.DEBIAN);
         server("install", "coreutils", InstallerStep.DEBIAN);
+        // The screen's unit starts its program through env --default-signal, unblocking the TERM cage blocks.
+        server("env", "coreutils", InstallerStep.DEBIAN);
         server("awk", "mawk", InstallerStep.DEBIAN);
         server("grep", "grep", InstallerStep.DEBIAN);
         server("sed", "sed", InstallerStep.DEBIAN);

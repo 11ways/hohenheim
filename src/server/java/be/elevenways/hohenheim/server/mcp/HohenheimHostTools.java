@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.cms.ProjectAddressParts;
 import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.HostingRecordWrites;
 import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
+import be.elevenways.hohenheim.server.cms.ServerScreenActions;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -54,6 +55,11 @@ final class HohenheimHostTools {
     private static final String REPLACE = "replace";
     private static final String TAKE_APART = "take_apart";
     private static final String ADD = "add";
+    private static final String CHANGE = "change";
+    private static final String PART = "part";
+    private static final String USUAL = "usual";
+    private static final String HOURS = "hours";
+    private static final String CLEAR = "clear";
     private static final String RESERVE = "reserve";
 
     private HohenheimHostTools() {
@@ -211,9 +217,35 @@ final class HohenheimHostTools {
                 HohenheimTools.words("stack_service_thing"))
             .route(HostingRecordWrites.SERVICES.change(), HohenheimMcpAnswers::changed)
             .build();
+        // A server's own screen (board FO166): a row of what it shows added, changed or removed by its place from 1;
+        // the server's read lists the rows numbered. server_set's screen still makes it show exactly one thing, always.
+        McpHostTool screenSet = McpCodeTool.builder("server_screen_set",
+                HohenheimTools.words("mcp_tool_host_screen_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .choice(ACTION, HohenheimTools.words("mcp_screen_action"), List.of(ADD, CHANGE, REMOVE), ADD)
+            .route(ServerScreenActions.ADD_ROW, HohenheimMcpAnswers::said, ACTION, ADD)
+            .route(ServerScreenActions.CHANGE_ROW, HohenheimMcpAnswers::said, ACTION, CHANGE)
+            .route(ServerScreenActions.REMOVE_ROW, HohenheimMcpAnswers::said, ACTION, REMOVE)
+            .build();
+        // Its brightness: the usual one set (a percent is required), cleared by the explicit action clear (Hohenheim
+        // then leaves the backlight where it is; refused while hours stand), or hours with another one added, changed
+        // or removed by their place from 1. Its own tool: an hour's days are always asked, a row's only for set hours.
+        McpHostTool brightnessSet = McpCodeTool.builder("server_brightness_set",
+                HohenheimTools.words("mcp_tool_host_brightness_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .choice(PART, HohenheimTools.words("mcp_screen_part"), List.of(USUAL, HOURS), USUAL)
+            .choice(ACTION, HohenheimTools.words("mcp_screen_action"), List.of(ADD, CHANGE, REMOVE, CLEAR), CHANGE)
+            .route(ServerScreenActions.SET_BRIGHTNESS, HohenheimMcpAnswers::said, PART, USUAL, ACTION, CHANGE)
+            .route(ServerScreenActions.CLEAR_BRIGHTNESS, HohenheimMcpAnswers::said, PART, USUAL, ACTION, CLEAR)
+            .route(ServerScreenActions.ADD_BRIGHTNESS_HOURS, HohenheimMcpAnswers::said, PART, HOURS, ACTION, ADD)
+            .route(ServerScreenActions.CHANGE_BRIGHTNESS_HOURS, HohenheimMcpAnswers::said, PART, HOURS, ACTION,
+                CHANGE)
+            .route(ServerScreenActions.REMOVE_BRIGHTNESS_HOURS, HohenheimMcpAnswers::said, PART, HOURS, ACTION,
+                REMOVE)
+            .build();
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
             media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
-            purge);
+            purge, screenSet, brightnessSet);
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

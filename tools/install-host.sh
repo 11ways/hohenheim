@@ -1996,7 +1996,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=31
+HELPER_VERSION=32
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2843,6 +2843,7 @@ usage() {
     printf '       hohenheim-helper server-restart\n' >&2
     printf '       hohenheim-helper screen-read\n' >&2
     printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
+    printf '       hohenheim-helper screen-bright <percent, 1 to 100>\n' >&2
     printf '       hohenheim-helper staging-own <area root>\n' >&2
     printf '       hohenheim-helper network-route <bridge> <table> <gateway>|none\n' >&2
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
@@ -3738,10 +3739,90 @@ screen_graphics() {
     done )
 }
 
+# The backlight of the display this machine's screen draws on, by its device name, nothing for none: one registered
+# under its first connected connector (a panel's own, as i915 and amdgpu register it); else, where that display is a
+# built-in panel (eDP, LVDS, DSI), the machine's first backlight of the first kind the kernel says to prefer (firmware,
+# then platform, then raw: an iMac's gmux_backlight is platform); else none (an outside monitor is not dimmed from
+# here).
+screen_backlight_device() {
+    ( set +f
+    local connector="" each device kind status
+    for each in /sys/class/drm/card*-*; do
+        [ -r "$each/status" ] || continue
+        read -r status < "$each/status" || continue
+        if [ "$status" = connected ]; then
+            connector="$each"
+            break
+        fi
+    done
+    [ -n "$connector" ] || exit 0
+    for device in "$connector"/*/max_brightness; do
+        device="${device%/max_brightness}"
+        if [ -e "/sys/class/backlight/${device##*/}/brightness" ]; then
+            printf '%s\n' "${device##*/}"
+            exit 0
+        fi
+    done
+    case "${connector##*/}" in
+        card*-eDP-*|card*-LVDS-*|card*-DSI-*) ;;
+        *) exit 0 ;;
+    esac
+    for kind in firmware platform raw; do
+        for device in /sys/class/backlight/*; do
+            [ -r "$device/type" ] || continue
+            read -r each < "$device/type" || continue
+            if [ "$each" = "$kind" ]; then
+                printf '%s\n' "${device##*/}"
+                exit 0
+            fi
+        done
+    done )
+}
+
+# "backlight <device> <percent>" of the display this machine's screen draws on, its level now in whole percent of its
+# maximum; "backlight none" where it cannot be dimmed from Linux.
+screen_backlight() {
+    local device max level
+    device="$(screen_backlight_device)"
+    if [ -z "$device" ] || ! read -r max < "/sys/class/backlight/$device/max_brightness" \
+            || ! read -r level < "/sys/class/backlight/$device/brightness" || [ "${max:-0}" -le 0 ]; then
+        printf 'backlight none\n'
+        return 0
+    fi
+    printf 'backlight %s %s\n' "$device" "$(( (level * 100 + max / 2) / max ))"
+}
+
+# "boot <id>", the id of this start of the machine, and "glass <version>", the helper whose files the screen's unit
+# runs with (0 for none or one older than 32).
+screen_boot() {
+    local boot="" glass=0
+    read -r boot < /proc/sys/kernel/random/boot_id || true
+    [ -n "$boot" ] && printf 'boot %s\n' "$boot"
+    if [ -r "$SCREEN_HOME/glass" ]; then
+        read -r glass < "$SCREEN_HOME/glass" || glass=0
+    fi
+    printf 'glass %s\n' "${glass:-0}"
+}
+
 # The script the screen's unit runs, its programs by the paths found now: as root before the compositor starts (the
 # key that restarts the machine switched off; for a page, Hohenheim asked first and an empty profile made), inside the
-# compositor as the screen's account (a page: the browser in kiosk mode, Hohenheim asked again every minute and the
-# unit ended when it does not answer; nothing: every output switched off), and as root after it stopped.
+# compositor as the screen's account (a page: the browser in kiosk mode on Hohenheim's page; nothing: every output
+# switched off, never the backlight), and as root after it stopped. Since 32 a page asks Hohenheim again when its
+# answer says (at most a minute, at least a second; the unit ended when it does not answer) and follows the answer's
+# headers, read with curl -D (never curl's header variable of -w, which needs curl 7.84): X-Hohenheim-Screen dark
+# switches every output off until it says otherwise, X-Hohenheim-Opens has an outside address shown over Hohenheim's
+# page by a SECOND browser with an empty profile of its own (no outside page shares a browser with the page that drives
+# the turns, so none can navigate it or open anything over it; popups stay blocked), started before the one it
+# replaces is stopped, whose profile goes only once it has ended. A stop of the unit ends both browsers and the wait at
+# once (the TERM trap), so the unit stops clean: the script starts through env --default-signal, since cage blocks TERM
+# and INT for itself and every program it starts inherits that mask (a blocked TERM never reached the script, its
+# sleep or a browser, and cage waits for its program: 30 s for a page, 90 s and a SIGKILL for nothing, measured on
+# Daystrom 2026-12-09).
+#
+# AIDEV-NOTE: the stop arm runs AS THE SCREEN'S ACCOUNT, never as root: the pid it signals comes from a file that
+# account owns (and a page that broke out of its browser could write), so root signalling it could end any process of
+# the machine. As that account it reaches only that account's processes, and it signals the pid only while it is alive
+# and runs this script's run arm; the run arm removes the file when it ends.
 screen_script() {
     local curl="$1" firefox="$2" wlr="$3" chvt="$4"
     printf '%s\n' '#!/bin/sh' \
@@ -3750,6 +3831,13 @@ screen_script() {
         "home=$SCREEN_HOME" \
         "profile=/run/$SCREEN_UNIT/profile" \
         'shows="$(cat "$home/shows" 2>/dev/null || echo console)"' \
+        'outputs() {' \
+        "    for output in \$($wlr | awk '/^[^ ]/ { print \$1 }'); do $wlr --output \"\$output\" \"--\$1\"; done" \
+        '}' \
+        '# The last value of the header named $1 (lower case) in the answer said, nothing for none.' \
+        'header() {' \
+        '    printf '"'"'%s\n'"'"' "$said" | awk -v name="$1" '"'"'{ i = index($0, ":"); if (i > 0 && tolower(substr($0, 1, i - 1)) == name) { v = substr($0, i + 1); sub(/^[ \t]+/, "", v); last = v } } END { print last }'"'"'' \
+        '}' \
         'case "${1:-}" in' \
         '    prepare)' \
         '        systemctl mask --runtime --quiet ctrl-alt-del.target' \
@@ -3759,17 +3847,91 @@ screen_script() {
         "        exec install -o $SCREEN_USER -g $SCREEN_USER -m 0600 \"\$home/user.js\" \"\$profile/user.js\"" \
         '        ;;' \
         '    run)' \
+        '        # Its pid for the unit'"'"'s stop, removed when it ends: pam_systemd moves this script into the session'"'"'s' \
+        '        # scope, where the stop'"'"'s TERM to the unit'"'"'s cgroup never reaches it.' \
+        "        pidfile=/run/$SCREEN_UNIT/run.pid" \
+        '        echo $$ > "$pidfile"' \
+        '        trap '"'"'rm -f "$pidfile"'"'"' EXIT' \
+        '        trap '"'"'kill ${browser:-} ${other:-} ${pause:-} 2>/dev/null; rm -f "$pidfile"; exit 0'"'"' TERM INT' \
         '        if [ "$shows" = nothing ]; then' \
         '            sleep 1' \
-        "            for output in \$($wlr | awk '/^[^ ]/ { print \$1 }'); do $wlr --output \"\$output\" --off; done" \
-        '            exec sleep infinity' \
+        '            outputs off' \
+        '            sleep infinity &' \
+        '            pause=$!' \
+        '            wait' \
+        '            exit 0' \
         '        fi' \
+        '        # Firefox writes its own folder under HOME even with a profile given, and opens no page where it cannot' \
+        '        # (Firefox 161, measured on Daystrom 2026-12-09); the unit'"'"'s Environment=HOME does not reach it: its PAM' \
+        '        # session sets the account'"'"'s own, /nonexistent. The unit'"'"'s runtime folder, the account'"'"'s alone.' \
+        "        export HOME=/run/$SCREEN_UNIT" \
+        '        away=""' \
+        '        turn=0' \
         "        $firefox --kiosk --no-remote --profile \"\$profile\" >/dev/null 2>&1 &" \
         '        browser=$!' \
-        '        while sleep 60; do' \
+        '        dark=no' \
+        '        outside=""' \
+        '        other=""' \
+        '        # The first ask a second after the browser starts: the answer that let the unit start named no edge.' \
+        '        wait=1' \
+        '        while :; do' \
+        '            sleep "$wait" &' \
+        '            pause=$!' \
+        '            wait $pause' \
         '            kill -0 "$browser" 2>/dev/null || exit 1' \
-        "            $curl -fsS -o /dev/null --max-time 20 -K \"\$home/answer\" >/dev/null 2>&1 || { kill \"\$browser\"; exit 1; }" \
+        "            said=\"\$($curl -fsS -o /dev/null -D - --max-time 20 -K \"\$home/answer\" 2>/dev/null)\" || { kill \"\$browser\" \$other 2>/dev/null; exit 1; }" \
+        '            said="$(printf '"'"'%s\n'"'"' "$said" | tr -d '"'"'\r'"'"')"' \
+        '            screen="$(header x-hohenheim-screen)"' \
+        '            opens="$(header x-hohenheim-opens)"' \
+        '            wait="$(header x-hohenheim-wait)"' \
+        '            case "$wait" in ""|*[!0-9]*) wait=60 ;; esac' \
+        '            [ "$wait" -ge 1 ] || wait=1' \
+        '            [ "$wait" -le 60 ] || wait=60' \
+        '            if [ "$screen" = dark ] && [ "$dark" = no ]; then' \
+        '                outputs off' \
+        '                dark=yes' \
+        '            elif [ "$screen" != dark ] && [ "$dark" = yes ]; then' \
+        '                outputs on' \
+        '                dark=no' \
+        '            fi' \
+        '            printf '"'"'%s'"'"' "$opens" | grep -Eq '"'"'^https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]{1,4080}$'"'"' || opens=""' \
+        '            if [ "$opens" != "$outside" ]; then' \
+        '                replaced="$other"' \
+        '                gone="$away"' \
+        '                other=""' \
+        '                if [ -n "$opens" ]; then' \
+        '                    # A folder of its own per outside browser: the one it replaces still runs on the last.' \
+        '                    turn=$(( turn + 1 ))' \
+        "                    away=/run/$SCREEN_UNIT/away-\$turn" \
+        '                    rm -rf "$away"' \
+        '                    mkdir -m 0700 "$away" "$away/profile"' \
+        '                    { cat "$home/away.js"; printf '"'"'user_pref("browser.startup.homepage", "%s");\n'"'"' "$opens"; } > "$away/profile/user.js"' \
+        "                    HOME=\"\$away\" $firefox --kiosk --no-remote --profile \"\$away/profile\" >/dev/null 2>&1 &" \
+        '                    other=$!' \
+        '                    # Its page painted before the one it replaces goes; those seconds come off the wait.' \
+        '                    sleep 3 &' \
+        '                    pause=$!' \
+        '                    wait $pause' \
+        '                    wait=$(( wait > 3 ? wait - 3 : 1 ))' \
+        '                fi' \
+        '                if [ -n "$replaced" ]; then' \
+        '                    # Its profile goes only once it has ended; a stop of the unit meanwhile still ends it all.' \
+        '                    kill "$replaced" 2>/dev/null' \
+        '                    wait "$replaced" 2>/dev/null' \
+        '                    rm -rf "$gone"' \
+        '                fi' \
+        '                outside="$opens"' \
+        '            fi' \
         '        done' \
+        '        ;;' \
+        '    stop)' \
+        '        # As the screen'"'"'s account, never root: only its own run arm, alive and named so in its command line.' \
+        "        pid=\"\$(cat /run/$SCREEN_UNIT/run.pid 2>/dev/null || true)\"" \
+        '        case "$pid" in ""|*[!0-9]*) exit 0 ;; esac' \
+        '        ran="$(tr '"'"'\0'"'"' '"'"' '"'"' < "/proc/$pid/cmdline" 2>/dev/null || true)"' \
+        "        case \"\$ran\" in *\" $SCREEN_SCRIPT run \") ;; *) exit 0 ;; esac" \
+        '        kill -TERM "$pid" 2>/dev/null || exit 0' \
+        '        for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || exit 0; sleep 0.5; done' \
         '        ;;' \
         '    after)' \
         '        systemctl unmask --runtime --quiet ctrl-alt-del.target' \
@@ -3780,9 +3942,12 @@ screen_script() {
 
 # The screen's unit: one compositor on a terminal of its own, through a login session of the screen's account (PAM),
 # the getty there replaced, reading no input device, so no key or pointer reaches what it shows; started again a
-# minute after it ended (Hohenheim not answering), and at every start of the machine while it is enabled.
+# minute after it ended (Hohenheim not answering), and at every start of the machine while it is enabled. Its program
+# runs with TERM and INT unblocked again (env --default-signal): cage blocks both, and a program keeps that mask. A
+# stop asks the program to end first (the script's stop, as the screen's account: see screen_script): it runs in the
+# login session's scope, which the unit's own TERM does not reach, and cage ends once its program has.
 screen_unit() {
-    local cage="$1" chvt="$2"
+    local cage="$1" chvt="$2" env="$3"
     printf '%s\n' '# Written by hohenheim-helper screen-show; do not edit: what this machine shows on its own screen.' \
         '[Unit]' \
         'Description=Hohenheim: what this machine shows on its own screen' \
@@ -3813,7 +3978,8 @@ screen_unit() {
         "Environment=HOME=/run/$SCREEN_UNIT" \
         "ExecStartPre=+$SCREEN_SCRIPT prepare" \
         "ExecStartPost=+$chvt ${SCREEN_TTY#tty}" \
-        "ExecStart=$cage -d -- $SCREEN_SCRIPT run" \
+        "ExecStart=$cage -d -- $env --default-signal=TERM,INT $SCREEN_SCRIPT run" \
+        "ExecStop=$SCREEN_SCRIPT stop" \
         "ExecStopPost=+$SCREEN_SCRIPT after" \
         'Restart=always' \
         'RestartSec=60' \
@@ -3823,7 +3989,7 @@ screen_unit() {
 }
 
 # The empty profile's settings a page opens with: its address as the start page (so it is on no command line), no
-# sound, nothing asked or shown at a first start, nothing restored, no updates.
+# sound, nothing asked or shown at a first start, nothing restored, no updates. Popups keep Firefox's own blocking.
 screen_profile() {
     printf '%s\n' '// Written by hohenheim-helper screen-show; do not edit.' \
         "user_pref(\"browser.startup.homepage\", \"$1\");" \
@@ -5267,6 +5433,8 @@ case "$verb" in
         screen_displays
         screen_state
         screen_graphics
+        screen_backlight
+        screen_boot
         ;;
     screen-show)
         # What this machine's own screen shows: its console (the unit stops and is disabled, the page's address
@@ -5296,7 +5464,7 @@ case "$verb" in
                 systemctl disable --now --quiet "$SCREEN_UNIT.service" \
                     || refuse "the unit that draws on this machine's screen could not be stopped"
             fi
-            rm -f "$SCREEN_HOME/user.js" "$SCREEN_HOME/answer"
+            rm -f "$SCREEN_HOME/user.js" "$SCREEN_HOME/answer" "$SCREEN_HOME/away.js"
             screen_state
             exit 0
         fi
@@ -5309,6 +5477,8 @@ case "$verb" in
         [ -n "$cage" ] || refuse "cage is not installed, so nothing can draw on this machine's screen; nothing was done"
         chvt="$(command -v chvt || true)"
         [ -n "$chvt" ] || refuse "chvt is not installed, so this machine's screen cannot be switched; nothing was done"
+        env="$(command -v env || true)"
+        [ -n "$env" ] || refuse "env is not installed, so this machine's screen cannot be stopped cleanly; nothing was done"
         curl="$(command -v curl || true)"
         [ -n "$curl" ] || refuse "curl is not installed, so a page cannot ask its address; nothing was done"
         firefox="$(command -v firefox-esr || true)"
@@ -5327,11 +5497,20 @@ case "$verb" in
             fi
         done
         install -d -o "$SCREEN_USER" -g "$SCREEN_USER" -m 0700 "$SCREEN_HOME"
+        if [ -z "$address" ] && [ "$shows" = page ]; then
+            # The address given before, from the answer its unit asks: the profile is written again with it, so a page
+            # shown again by a newer helper opens with that helper's settings.
+            address="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$SCREEN_HOME/answer")"
+        fi
         if [ -n "$address" ]; then
             screen_file "$SCREEN_HOME/user.js" 0600 "$SCREEN_USER:$SCREEN_USER" "$(screen_profile "$address")"
             screen_file "$SCREEN_HOME/answer" 0600 "$SCREEN_USER:$SCREEN_USER" "url = \"$address\""
         fi
+        # The settings an outside address of a turn opens with, in a second browser: the same, its start page given
+        # by the unit after them.
+        screen_file "$SCREEN_HOME/away.js" 0600 "$SCREEN_USER:$SCREEN_USER" "$(screen_profile about:blank)"
         devices_file "$SCREEN_HOME/shows" 0644 "$shows"
+        devices_file "$SCREEN_HOME/glass" 0644 "$HELPER_VERSION"
         devices_file "$SCREEN_PAM" 0644 "$(printf '%s\n' \
             '# Written by hohenheim-helper screen-show; do not edit: the session of the screen account, opened by its unit.' \
             'auth     required pam_deny.so' \
@@ -5339,7 +5518,7 @@ case "$verb" in
             'session  required pam_unix.so' \
             'session  required pam_systemd.so')"
         devices_file "$SCREEN_SCRIPT" 0755 "$(screen_script "$curl" "${firefox:-firefox-esr}" "${wlr:-wlr-randr}" "$chvt")"
-        devices_file "/etc/systemd/system/$SCREEN_UNIT.service" 0644 "$(screen_unit "$cage" "$chvt")"
+        devices_file "/etc/systemd/system/$SCREEN_UNIT.service" 0644 "$(screen_unit "$cage" "$chvt" "$env")"
         systemctl daemon-reload
         systemctl enable --quiet "$SCREEN_UNIT.service" || refuse "the screen's unit could not be enabled"
         if ! systemctl restart "$SCREEN_UNIT.service" >/dev/null 2>&1; then
@@ -5348,6 +5527,31 @@ case "$verb" in
         fi
         [ "$(cat "$SCREEN_HOME/shows")" = "$shows" ] || refuse "$SCREEN_HOME/shows does not read back as written"
         screen_state
+        ;;
+    screen-bright)
+        # The backlight of the display this machine's screen draws on (screen_backlight_device) set to a whole percent,
+        # 1 to 100, at least its lowest step above nothing; its power switched on first, since a backlight powered down
+        # (bl_power other than 0) takes no level (an iMac's gmux_backlight, measured 2026-12-09). Never switched off
+        # here: a screen showing nothing switches its outputs off and leaves the backlight as it is. Read back (since
+        # 32).
+        [ $# -eq 1 ] || usage
+        whole_percent='^([1-9][0-9]?|100)$'
+        [[ "$1" =~ $whole_percent ]] || usage
+        device="$(screen_backlight_device)"
+        [ -n "$device" ] || refuse "the display of this machine's screen cannot be dimmed from Linux; nothing was done"
+        light="/sys/class/backlight/$device"
+        read -r max < "$light/max_brightness" && [ "${max:-0}" -gt 0 ] \
+            || refuse "the backlight $device says no maximum; nothing was done"
+        level=$(( ($1 * max + 50) / 100 ))
+        [ "$level" -ge 1 ] || level=1
+        if [ -e "$light/bl_power" ]; then
+            read -r power < "$light/bl_power" || power=0
+            if [ "$power" != 0 ]; then
+                printf '0\n' > "$light/bl_power" || refuse "the backlight $device could not be powered on; nothing was done"
+            fi
+        fi
+        printf '%s\n' "$level" > "$light/brightness" || refuse "the backlight $device did not take its level"
+        screen_backlight
         ;;
     staging-own)
         # The staging folder of one storage area, made when missing and given to the account sudo runs this for (the

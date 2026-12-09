@@ -57,10 +57,12 @@
 # 2026-11-29 raised: game pages, play, live console, game cards and player menu; the widget arrange element.
 # 2026-12-04 raised: plumage's pl-mark-row (the checks from outside's row of marks) joins the chart bundle.
 # 2026-12-05 raised: a server's own screen (its page's pictures, the choice, pl-video in the media bundle for a looping video).
-cms.zenitforms.js.raw=593627 measured=565359
-cms.zenitforms.js.gzip=159948 measured=152331
-cms.plumage.js.raw=2438079 measured=2321980
-cms.plumage.js.gzip=658610 measured=627247
+# 2026-12-09 raised: a server's Screen tab draws today as pl-schedule's hours of one day (board FO166), so plumage's
+# lazy calendar chunk cms.plumage-calendar.js is budgeted (raw 187878, gzip 56764); the other bundles re-measured.
+cms.zenitforms.js.raw=604397 measured=575616
+cms.zenitforms.js.gzip=163122 measured=155354
+cms.plumage.js.raw=2444745 measured=2328328
+cms.plumage.js.gzip=660431 measured=628981
 cms.plumage-media.js.raw=135108 measured=128674
 cms.plumage-media.js.gzip=42101 measured=40096
 cms.zenitkvm.js.raw=9681 measured=9220
@@ -71,19 +73,21 @@ cms.zenitauth.js.raw=397161 measured=378248
 cms.zenitauth.js.gzip=112735 measured=107366
 cms.zenitmedia.js.raw=34242 measured=32611
 cms.zenitmedia.js.gzip=12047 measured=11473
-cms.app.js.raw=1557077 measured=1482930
-cms.app.js.gzip=487167 measured=463968
-cms.zenitcms.js.raw=1118127 measured=1064882
-cms.zenitcms.js.gzip=298897 measured=284663
-cms.js.raw=2692922 measured=2564687
-cms.js.gzip=916445 measured=872804
-cms.zenitwidget.js.raw=108568 measured=103398
-cms.zenitwidget.js.gzip=33665 measured=32061
+cms.app.js.raw=1615301 measured=1538381
+cms.app.js.gzip=504675 measured=480642
+cms.zenitcms.js.raw=1118178 measured=1064931
+cms.zenitcms.js.gzip=298853 measured=284621
+cms.js.raw=2697123 measured=2568688
+cms.js.gzip=917863 measured=874155
+cms.plumage-calendar.js.raw=197272 measured=187878
+cms.plumage-calendar.js.gzip=59603 measured=56764
+cms.zenitwidget.js.raw=108705 measured=103528
+cms.zenitwidget.js.gzip=33695 measured=32090
 cms.plumage-nav-menu-editor.js.raw=68794 measured=65518
 cms.plumage-nav-menu-editor.js.gzip=19794 measured=18851
 cms.plumage-chart.js.raw=101597 measured=96759
 cms.plumage-chart.js.gzip=33212 measured=31630
 cms.zenitnotifications.js.raw=93870 measured=89400
 cms.zenitnotifications.js.gzip=28380 measured=27028
-cms.hohenheim.js.raw=977363 measured=930821
-cms.hohenheim.js.gzip=267234 measured=254508
+cms.hohenheim.js.raw=1017103 measured=968669
+cms.hohenheim.js.gzip=277578 measured=264360

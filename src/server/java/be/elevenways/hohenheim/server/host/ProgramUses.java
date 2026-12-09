@@ -33,6 +33,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -196,13 +197,27 @@ public final class ProgramUses {
         () -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.FIREFOX, ServerPrograms.WLR_RANDR),
         ProgramUses::screenPrograms));
 
-    /** @return the programs what the server's screen is chosen to show runs there */
+    /**
+     * @return the programs what the server's screen is chosen to show runs there, over all its rows (one showing at
+     *         another hour needs them too): the compositor and its switch for any row, the browser for a page, the
+     *         switch of every output for nothing
+     */
     private static @NonNull List<ServerProgram> screenPrograms(@NonNull Row server) {
-        return switch (ServerScreens.chosen(server).shows().helper()) {
-            case CONSOLE -> List.of();
-            case PAGE -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.FIREFOX);
-            case NOTHING -> List.of(ServerPrograms.CAGE, ServerPrograms.CHVT, ServerPrograms.WLR_RANDR);
-        };
+        Set<ScreenShows.Helper> helpers = EnumSet.noneOf(ScreenShows.Helper.class);
+        for (ScreenProgramme.Row row : ServerScreens.programmeOf(server).readableRows()) {
+            helpers.add(Objects.requireNonNull(ServerScreens.choiceOf(row.shows())).shows().helper());
+        }
+        List<ServerProgram> programs = new ArrayList<>();
+        if (!helpers.isEmpty()) {
+            programs.addAll(List.of(ServerPrograms.CAGE, ServerPrograms.CHVT));
+        }
+        if (helpers.contains(ScreenShows.Helper.PAGE)) {
+            programs.add(ServerPrograms.FIREFOX);
+        }
+        if (helpers.contains(ScreenShows.Helper.NOTHING)) {
+            programs.add(ServerPrograms.WLR_RANDR);
+        }
+        return programs;
     }
 
     /**
