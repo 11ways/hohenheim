@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.util.StreamRead;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.operation.OperationTold;
@@ -940,16 +941,27 @@ public final class IncusInstanceRuntime
 
     /**
      * Where the guest asks for names, read from its own files: a container running or stopped, a virtual machine only
-     * while it runs with its agent answering and Linux inside ({@link #reachedInside}), else
-     * {@link GuestResolver#UNREAD}.
+     * while it runs with its agent answering and Linux inside (as {@link #reachedInside} judges it), else
+     * {@link GuestResolver#UNREAD}; its state, its agent's probe and its files each asked within what is left of
+     * {@code within}.
      */
     @Override
-    public @NonNull NameServer nameServer(@NonNull String handle) throws IOException {
-        ContainerState state = status(handle).state();
-        if (state == ContainerState.ABSENT || !this.reachedInside(handle)) {
+    public @NonNull NameServer nameServer(@NonNull String handle, Now.@NonNull Deadline within) throws IOException {
+        Map<String, Object> state;
+        try {
+            state = this.incus.until(within).instanceState(handle);
+        } catch (IncusClient.ApiException refused) {
+            if (refused.isNotFound()) {
+                return new NameServer(GuestResolver.UNREAD, List.of());
+            }
+            throw refused;
+        }
+        boolean running = IncusPublishedPorts.runs(state);
+        if (this.type != IncusWorkloadType.CONTAINER && !(running && state.get("os_info") instanceof Map<?, ?>
+                && this.guestCards.linuxInside(handle, within))) {
             return new NameServer(GuestResolver.UNREAD, List.of());
         }
-        return this.guestCards.nameServer(handle, state == ContainerState.RUNNING);
+        return this.guestCards.nameServer(handle, running, within);
     }
 
     /** Writes the guest's name server through {@link IncusGuestCards#setNameServer}; never restarts the guest. */

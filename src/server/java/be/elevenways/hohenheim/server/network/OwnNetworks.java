@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.model.UniqueKey;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
@@ -1235,23 +1236,29 @@ public final class OwnNetworks {
         }
     }
 
+    /** The unique index of a network's members' addresses (M023_KeptDatabases). */
+    private static final UniqueKey MEMBER_ADDRESS = UniqueKey.of(NetworkMemberModel.class, "network_members_address",
+        "network_id", "address");
+
+    /** The unique index of a network's members' names (M023_KeptDatabases). */
+    private static final UniqueKey MEMBER_LABEL = UniqueKey.of(NetworkMemberModel.class, "network_members_label",
+        "network_id", "label");
+
     /**
-     * The refusal of a join that lost a race on PostgreSQL: another join committed the same address or name on the
-     * network between this one's judging ({@link #addressFor}, {@link #memberLabelFor}) and its insert, which the
-     * network's unique index then refused; said in the words a judged one gets.
+     * The refusal of a join that lost a race: another join committed the same address or name on the network between
+     * this one's judging ({@link #addressFor}, {@link #memberLabelFor}) and its insert, which the network's unique
+     * index then refused; said in the words a judged one gets.
      *
      * @param member the row whose insert was refused, its address and name as the member hook gave them
      * @return the "taken" refusal, null for a duplicate of another index
      */
     public static @Nullable Violations takenRefusal(@NonNull DuplicateKeyException lost, @NonNull Row member) {
-        String index = lost.getConstraintName();
-        String said = String.valueOf(lost.getMessage());
-        if ("network_members_address".equals(index) || index == null && said.contains("network_members.address")) {
+        if (MEMBER_ADDRESS.refused(lost)) {
             String address = member.get(NetworkMemberModel.ADDRESS);
             return Violations.ofField(NetworkMemberModel.ADDRESS.getName(), address,
                 HohenheimMicrocopy.VIOLATIONS.of("network_member_address_taken").withArg("address", address));
         }
-        if ("network_members_label".equals(index) || index == null && said.contains("network_members.label")) {
+        if (MEMBER_LABEL.refused(lost)) {
             String label = member.get(NetworkMemberModel.LABEL);
             return Violations.ofField(NetworkMemberModel.LABEL.getName(), label,
                 HohenheimMicrocopy.VIOLATIONS.of("network_member_label_taken").withArg("name", label));

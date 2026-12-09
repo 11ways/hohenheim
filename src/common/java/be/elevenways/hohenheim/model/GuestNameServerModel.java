@@ -45,7 +45,13 @@ public class GuestNameServerModel extends Model {
     /** The address written into the guest as its name server. */
     public static final StringField SET_TO = SCHEMA.addField(StringField.builder().name("set_to").required().build());
 
-    /** The addresses the guest asked before, in its order, separated by commas; null when it named none. */
+    /** The longest list of addresses {@link #ASKED_BEFORE} keeps, its column's length (M026_GuestAndNetworkNames). */
+    public static final int ASKED_BEFORE_LONGEST = 255;
+
+    /**
+     * The addresses the guest asked before, in its order, separated by commas; null when it named none. A longer list
+     * is refused in words before anything is written (GuestNameServers.set).
+     */
     public static final StringField ASKED_BEFORE = SCHEMA.addField(StringField.builder().name("asked_before")
         .nullable(true).build());
 

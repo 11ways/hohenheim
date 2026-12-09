@@ -25839,5 +25839,8 @@
   "glass_manage": {"text": "Open {$address} to manage this server", "scope": "server_overview"},
   "glass_manage_panel": {"text": "Open Hohenheim's panel to manage this server", "scope": "server_overview"},
   "glass_disk": {"text": "Disk", "scope": "server_overview"},
-  "glass_disk_numbered": {"text": "Disk {$number :integer}", "scope": "server_overview"}
+  "glass_disk_numbered": {"text": "Disk {$number :integer}", "scope": "server_overview"},
+  "guest_name_server_asked_too_many": {"text": "{$app} asks {$count :integer} name servers, more than Hohenheim can keep to say where it asked before, so its name server was not set; set it in the guest itself", "scope": "violations"},
+  "ln_still_asks_unread": {"text": "Which guests still ask this server for names could not be read; the local network's page says where each guest asks.", "scope": "local_network"},
+  "ln_set_unread": {"text": "{$app} was set to ask {$address} for names, but its files could not be read back after it; the page reads it again when it is next opened.", "scope": "local_network"}
 }

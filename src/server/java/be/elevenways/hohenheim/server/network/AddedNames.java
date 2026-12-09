@@ -1,13 +1,17 @@
 package be.elevenways.hohenheim.server.network;
 
+import be.elevenways.hohenheim.ControlPlaneFences;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.UniqueKey;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.DuplicateKeyException;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -27,28 +31,46 @@ import java.util.Objects;
  * AIDEV-NOTE: a lost race on PostgreSQL aborts its transaction, so {@link #lostRace} reads nothing: its words come from
  * the whole name the writer already holds, as the check that would have refused it says them.
  *
+ * AIDEV-NOTE: the two kinds' unique indexes cannot see each other (a local network's name against a network of one's
+ * own's), so the check itself is the guarantee across them: it runs under ONE lease every added name's write takes
+ * until its transaction ends ({@link #NAMES}, ControlPlaneFences), inside the save's own transaction
+ * (NetworkNameModel saves atomically). A rival write of any kind waits for it, then reads the committed name.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public final class AddedNames {
 
-    /** The unique index of a local network's added names. */
-    static final String LOCAL_INDEX = "network_names_local_network_name";
+    /** The unique index of a local network's added names (M025_SandboxesAndComputers). */
+    static final UniqueKey LOCAL_KEY = UniqueKey.of(NetworkNameModel.class, "network_names_local_network_name",
+        "local_network_id", "name");
 
-    /** The unique index of a network of one's own's added names. */
-    static final String OWN_INDEX = "network_names_network_name";
+    /** The unique index of a network of one's own's added names (M026_GuestAndNetworkNames). */
+    static final UniqueKey OWN_KEY = UniqueKey.of(NetworkNameModel.class, "network_names_network_name", "network_id",
+        "name");
+
+    /** THE space every added name's taken-check and write serializes on, of either kind. */
+    private static final LeaseKeys.Singleton NAMES = LeaseKeys.singleton(HohenheimIds.id("added_names"),
+        "hohenheim_added_names");
 
     private AddedNames() {
     }
 
+    /** @return the lease key every added name's write holds, which a journey racing two writers names */
+    public static @NonNull String namesKey() {
+        return NAMES.key();
+    }
+
     /**
-     * Refuses an added name whose whole name another added name already answers, on its own network or any other.
+     * Refuses an added name whose whole name another added name already answers, on its own network or any other,
+     * holding the added names' lease until the write's transaction ends.
      *
      * @param row   the row being written, its owner and name as its judge made them
      * @param whole the whole name it answers
      * @throws Violations on the name, in words naming where the other one was added
      */
     static void requireFree(@NonNull Row row, @NonNull String whole) {
+        ControlPlaneFences.hold(Models.get(NetworkNameModel.class), NAMES.key());
         Object id = row.get(NetworkNameModel.ID);
         List<Row> others = new ArrayList<>();
         for (Row other : Models.get(NetworkNameModel.class).find().noCache().all()) {
@@ -75,26 +97,11 @@ public final class AddedNames {
      */
     public static @Nullable Violations lostRace(@NonNull DuplicateKeyException lost, boolean local,
                                                 @NonNull String whole) {
-        String index = lost.getConstraintName();
-        // SQLite names no index, only the columns, and its driver's words are in the cause: the translated message
-        // names the first column alone ("Duplicate value in table network_names (column: network_id)").
-        boolean named = index == null ? causesSay(lost, "network_names.name")
-            : index.equals(local ? LOCAL_INDEX : OWN_INDEX);
-        if (!named) {
+        if (!(local ? LOCAL_KEY : OWN_KEY).refused(lost)) {
             return null;
         }
         return Violations.ofField(NetworkNameModel.NAME.getName(), whole,
             HohenheimMicrocopy.VIOLATIONS.of(local ? "local_name_taken" : "added_name_taken").withArg("name", whole));
-    }
-
-    /** @return whether the failure or one of its causes says these words */
-    private static boolean causesSay(@NonNull Throwable failure, @NonNull String words) {
-        for (Throwable each = failure; each != null; each = each.getCause() == each ? null : each.getCause()) {
-            if (String.valueOf(each.getMessage()).contains(words)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** @return the whole name a stored added name answers, by the labels of the networks of one's own named */

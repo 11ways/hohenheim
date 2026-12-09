@@ -85,6 +85,9 @@ public class NetworkNameModel extends Model {
     static {
         AssistantNoun.declare(MODEL_ID, NetworkNameModel.class, "local_network_name");
         SCHEMA.setDisplayFields(NAME);
+        // AIDEV-NOTE: every save is ONE write transaction, so the one taken-check across every added name
+        // (AddedNames.requireFree, under its lease) and the row's write commit together; see AddedNames.
+        SCHEMA.saveAtomically();
     }
 
     /** @return the names added to these local networks, oldest first */

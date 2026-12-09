@@ -157,6 +157,10 @@ public final class LocalNetworks {
      * Reads a network for its page or its dialog when the stored read is absent or older than {@code freshFor}, as
      * the backoff of a refused read allows; a failure is kept for the page ({@link #readFailureOf}).
      *
+     * AIDEV-NOTE: the one write a view of the page makes: the network's range, address and gateway, past the hooks
+     * ({@link #read}), at most once per {@code freshFor}; the page and its guests' column are judged by them. Its
+     * host read has its own timeout, outside the bound of the guests' reads (GuestNameServers#VIEW_READS_WITHIN).
+     *
      * @return the network as stored after it
      */
     public static @NonNull Row readOnDemand(@NonNull Row network, @NonNull Duration freshFor) {

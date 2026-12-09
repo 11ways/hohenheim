@@ -236,13 +236,21 @@ name answers differently on a local network says so in one line on its zone's Re
 The page's list of apps says where each app's guest asks for names ("Asks for names at"), read from inside the
 guest through its driver (`GuestNameServerSupport`, Incus: `IncusGuestCards`, the same file lane and the same
 reading of `/etc/resolv.conf` the cards on a network of one's own use) when an operator opens the page and no read
-of that guest is held, never by the clock. A read is held in memory for five minutes, never written: a page view
-writes no row, reads at most a bounded number of guests in a bounded time, and logs a guest it cannot read once per
-cause. Whether anything answers names at an address is one bounded question from this machine, asked only of this
-server's own address or one on a network it manages (its local network, its networks of one's own); any other
-address reads "not checked from here". "Set it to" writes the server's address there: for systemd-resolved a
-drop-in `hohenheim-names.conf` with `DNS=` and `Domains=~.` (its resolver restarted, the guest never), for a plain
-resolv.conf its nameserver lines; a guest whose DHCP client rewrites resolv.conf, or that runs NetworkManager or
-resolvconf, is told to change it by hand. It is the one writer of `guest_name_servers`: the address it set and
-where the guest asked before, so switching names off or the network going tells the caller each guest that still
-asks the server, with what it asked before (nothing is refused or put back).
+of that guest is held, never by the clock. A read is held in memory for five minutes, never written: the guests'
+reads write no row, a view reads at most 24 guests within eight seconds (each read's daemon state, a virtual
+machine's agent probe and its file calls end by what is left of them), and logs a guest it cannot read once per
+cause. The eight seconds cover those reads only: the questions whether an address answers (below, each within the
+forwarding timeout), the network's own read and the apps' addresses (up to three seconds per running app) come on top
+of them. The one write a view may make is the network's own: its range, address and gateway, read from the server and
+written past the hooks (no history) when the stored read is older than an hour, because the page and the guests'
+column are judged by them. Whether anything answers names at an address is one bounded question from this machine,
+asked only of this server's own address or one on a network it manages (its local network, its networks of one's
+own); any other address reads "not checked from here". "Set it to" writes the server's address there: for
+systemd-resolved a drop-in `hohenheim-names.conf` with `DNS=` and `Domains=~.` (its resolver restarted, the guest
+never), for a plain resolv.conf its nameserver lines; a guest whose DHCP client rewrites resolv.conf, or that runs
+NetworkManager or resolvconf, is told to change it by hand. It is the one writer of `guest_name_servers`: the address
+it set and where the guest asked before, written before the guest (a list too long for its column is refused in words,
+the guest untouched; a guest write that fails puts the row back; a write that took whose read after it fails keeps
+the row and tells the operator the guest is set but could not be read back), so switching names off or the network
+going tells the caller each guest that still asks the server, with what it asked before (nothing is refused or put
+back; a failure of that telling is a warning beside the write, never its refusal).

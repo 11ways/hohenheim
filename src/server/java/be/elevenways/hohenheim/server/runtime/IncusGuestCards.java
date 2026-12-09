@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
 import be.elevenways.hohenheim.server.incus.IncusSftp;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -14,6 +15,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -107,6 +109,9 @@ final class IncusGuestCards {
     private static final Pattern SHELL_NAME = Pattern.compile("[A-Za-z0-9.-]+");
     /** How long the probe of a virtual machine's agent may take before the guest is judged out of reach. */
     private static final long AGENT_PROBE_MS = 5_000;
+
+    /** {@link #AGENT_PROBE_MS} as the bound of one probe. */
+    private static final Duration AGENT_PROBE = Duration.ofMillis(AGENT_PROBE_MS);
     /** What the live rename prints, and exits 3 with, when it refuses before taking any card down. */
     private static final String RENAME_REFUSED = "REFUSED:";
     /** systemd-resolved's own list of the servers it asks, which a resolv.conf may link to instead of its stub. */
@@ -646,8 +651,13 @@ final class IncusGuestCards {
      *         time, said to its operator to set by hand, so a slow agent never stalls a join
      */
     boolean linuxInside(@NonNull String handle) {
-        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle,
-                AGENT_PROBE_MS))) {
+        return linuxInside(handle, Now.deadline(AGENT_PROBE));
+    }
+
+    /** {@link #linuxInside(String)} ending by {@code within}, never later than {@link #AGENT_PROBE_MS} from now. */
+    boolean linuxInside(@NonNull String handle, Now.@NonNull Deadline within) {
+        Now.Deadline probe = within.remaining().compareTo(AGENT_PROBE) < 0 ? within : Now.deadline(AGENT_PROBE);
+        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle, probe))) {
             // Debian's is a link into /usr/lib, so its presence is asked, never its kind.
             return new GuestFiles(sftp).exists(OS_RELEASE);
         } catch (IOException | RuntimeException unread) {
@@ -845,13 +855,17 @@ final class IncusGuestCards {
     }
 
     /**
-     * Reads where the guest asks for names, through the same files {@link #judge} reads.
+     * Reads where the guest asks for names, through the same files {@link #judge} reads, ending by {@code within}.
+     *
+     * AIDEV-NOTE: the session's switch, its INIT and its every request each wait at most what is left of
+     * {@code within} when they start (IncusSftp#open with a deadline), so a read of several files ends by the bound
+     * its caller holds.
      *
      * @param running whether it runs, so systemd-resolved's live list of servers can be read
      */
-    GuestNameServerSupport.@NonNull NameServer nameServer(@NonNull String handle, boolean running)
-            throws IOException {
-        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle))) {
+    GuestNameServerSupport.@NonNull NameServer nameServer(@NonNull String handle, boolean running,
+                                                         Now.@NonNull Deadline within) throws IOException {
+        try (IncusSftp sftp = GuestUnreachable.asking(handle, () -> IncusSftp.open(this.incus, handle, within))) {
             return readNameServer(new GuestFiles(sftp), running);
         }
     }
@@ -867,7 +881,8 @@ final class IncusGuestCards {
      *
      * @return the read after it
      * @throws GuestCardRefused naming what printed, when the running resolver did not restart; the file is then put
-     *                          back as it was
+     *                          back as it was, as it is when the restart cannot be asked at all
+     * @throws GuestNameServerSupport.WrittenUnread when the write took and only the read after it failed
      */
     GuestNameServerSupport.@NonNull NameServer setNameServer(@NonNull String handle, @NonNull String address,
                                                              boolean running) throws IOException {
@@ -884,15 +899,17 @@ final class IncusGuestCards {
                     guest.replace(RESOLVED_OWN, MARKER + ": the name server set from its local network's page.\n"
                         + "[Resolve]\nDNS=" + address + "\nDomains=~.\n");
                     if (running) {
-                        IncusClient.ExecResult result = GuestUnreachable.asking(handle, () -> this.incus.exec(handle,
-                            List.of("systemctl", "try-restart", "systemd-resolved.service"), Map.of(),
-                            RESOLVER_RESTART_MS));
+                        IncusClient.ExecResult result;
+                        try {
+                            result = GuestUnreachable.asking(handle, () -> this.incus.exec(handle,
+                                List.of("systemctl", "try-restart", "systemd-resolved.service"), Map.of(),
+                                RESOLVER_RESTART_MS));
+                        } catch (IOException | RuntimeException unasked) {
+                            putBack(guest, held);
+                            throw unasked;
+                        }
                         if (result.exitCode() != 0) {
-                            if (held == null) {
-                                sftp.remove(RESOLVED_OWN);
-                            } else {
-                                guest.replace(RESOLVED_OWN, held);
-                            }
+                            putBack(guest, held);
                             throw new GuestCardRefused(GuestCardRefused.key("guest_name_server_not_taken")
                                 .withArg("output", result.output().trim()), "The name server inside '" + handle
                                 + "' was not taken: " + result.output().trim(), null);
@@ -905,7 +922,23 @@ final class IncusGuestCards {
                     // Its operator's to change: nothing is written.
                 }
             }
-            return readNameServer(guest, running);
+            try {
+                return readNameServer(guest, running);
+            } catch (IOException | RuntimeException unread) {
+                if (!resolver.written()) {
+                    throw unread;
+                }
+                throw new GuestNameServerSupport.WrittenUnread(unread);
+            }
+        }
+    }
+
+    /** Puts Hohenheim's resolved drop-in back as it was before a name server was written: removed when it had none. */
+    private static void putBack(@NonNull GuestFiles guest, @Nullable String held) throws IOException {
+        if (held == null) {
+            guest.sftp().remove(RESOLVED_OWN);
+        } else {
+            guest.replace(RESOLVED_OWN, held);
         }
     }
 

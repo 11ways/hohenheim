@@ -48,13 +48,18 @@ import java.util.Objects;
  * names at"), read from inside each guest through its driver ({@link GuestNameServerSupport}) and held in memory, and
  * the one writer of a guest's name server.
  *
- * AIDEV-NOTE: a page view writes nothing: each guest's read is held {@link #READ_STANDS} in a bounded cache, a view
- * reads at most {@link #MOST_READ_PER_VIEW} guests within {@link #VIEW_READS_WITHIN}, and one guest failing for one
- * cause is logged once, never per view. Only the operator's Set it to writes a row (GuestNameServerModel), keeping
- * where the guest asked before. Nothing here runs by the clock. Whether anything answers names at an address is ONE
- * question from this machine ({@link #answers}), asked only of this server's own address or one on a network it
- * manages (its local network, its networks of one's own); any other address is not checked from here, so no question
- * leaves for a resolver of the world, and a linked server's guests are read, never asked about.
+ * AIDEV-NOTE: a guest's read writes nothing: each guest's read is held {@link #READ_STANDS} in a bounded cache, a view
+ * reads at most {@link #MOST_READ_PER_VIEW} guests within {@link #VIEW_READS_WITHIN} (each read, its daemon's state, a
+ * virtual machine's agent probe and its files' calls included, ending by what is left of that bound), and one guest
+ * failing for one cause is logged once, never per view. That bound covers those reads ONLY: the questions whether an
+ * address answers ({@link #answers}, each within the forwarding timeout), the network's own read
+ * (LocalNetworks.readOnDemand) and the guests' addresses (GuestAddresses.ofAll, up to three seconds per running app)
+ * come on top of it. The one write a view of the page may make is its network's own read.
+ * Only the operator's Set it to writes a row here (GuestNameServerModel), keeping where the guest asked before. Nothing
+ * here runs by the clock. Whether anything answers names at an address is ONE question from this machine
+ * ({@link #answers}), asked only of this server's own address or one on a network it manages (its local network, its
+ * networks of one's own); any other address is not checked from here, so no question leaves for a resolver of the
+ * world, and a linked server's guests are read, never asked about.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -67,7 +72,7 @@ public final class GuestNameServers {
     /** The most guests one view of the page reads; the others say they were not read yet. */
     public static final int MOST_READ_PER_VIEW = 24;
 
-    /** How long one view of the page goes on starting reads of guests. */
+    /** How long one view of the page goes on starting reads of guests: the bound their daemon and file calls end by. */
     public static final Duration VIEW_READS_WITHIN = Duration.ofSeconds(8);
 
     /** The most addresses of one guest asked whether they answer. */
@@ -82,7 +87,15 @@ public final class GuestNameServers {
     /** The (guest, cause) pairs already logged. */
     private static final Cache<String, Boolean> LOGGED = new Cache<>(MOST_HELD, 0);
 
+    /** The driver a test gives every guest in place of its kind's own, null for none. */
+    private static volatile @Nullable GuestNameServerSupport testDriver;
+
     private GuestNameServers() {
+    }
+
+    /** Gives every guest this driver in place of its kind's own, for a journey; null puts the real ones back. */
+    public static void overrideForTest(@Nullable GuestNameServerSupport driver) {
+        testDriver = driver;
     }
 
     /**
@@ -112,16 +125,16 @@ public final class GuestNameServers {
     public static @NonNull Map<Integer, Reading> readAll(@NonNull Row network, @NonNull List<Row> apps) {
         Row server = serverOf(network);
         Checked checked = server == null ? null : Checked.of(network, server);
-        Instant until = Now.instant().plus(VIEW_READS_WITHIN);
+        Now.Deadline within = Now.deadline(VIEW_READS_WITHIN);
         int read = 0;
         Map<String, Object> drivers = new HashMap<>();
         Map<Integer, Reading> readings = new HashMap<>();
         for (Row app : apps) {
             Integer id = app.get(InstanceModel.ID);
             Reading held = READS.get(id);
-            if (held == null && server != null && read < MOST_READ_PER_VIEW && Now.instant().isBefore(until)) {
+            if (held == null && server != null && read < MOST_READ_PER_VIEW && !within.passed()) {
                 read++;
-                held = read(network, server, app, supportOf(app, server, drivers), checked);
+                held = read(network, server, app, supportOf(app, server, drivers), checked, within);
                 hold(id, held);
             }
             if (held != null) {
@@ -135,7 +148,11 @@ public final class GuestNameServers {
      * Writes the server's address on its local network into the app's guest as its name server, keeping where the
      * guest asked before on the app's row, then reads it again.
      *
-     * @return the read after it
+     * AIDEV-NOTE: the row is written BEFORE the guest, so a refused row (a list of addresses past its column) leaves the
+     * guest as it was; a guest write that fails then puts the row back as it was before. A write that took whose read
+     * after it failed keeps the row (the guest asks the server now) and tells the operator the guest is set but unread.
+     *
+     * @return the read after it, {@link GuestResolver#UNREAD} when the guest was set but could not be read back
      * @throws Violations in words when names are not answered there, the app is no guest on it, its files cannot be
      *         read, or its resolver is one its operator changes by hand; nothing was written then
      */
@@ -172,48 +189,100 @@ public final class GuestNameServers {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("guest_name_server_by_hand")
                 .withArg("app", appName).withArg("address", address));
         }
+        Kept was = keepBefore(appId, address, before, appName);
         GuestNameServerSupport.NameServer after;
         try {
             after = support.setNameServer(handleOf(app), address);
+        } catch (GuestNameServerSupport.WrittenUnread unread) {
+            READS.remove(appId);
+            Blast.log("LOCAL NETWORK: the name server of", appName, "was set, but not read back:", unread.getMessage());
+            OperationTold.tell(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_set_unread").withArg("app", appName)
+                .withArg("address", address));
+            return new Reading(GuestResolver.UNREAD, List.of(), null);
         } catch (Exception failed) {
+            putBack(appId, was);
             Blast.log("LOCAL NETWORK: the name server of", appName, "could not be set:", failed.getMessage());
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("guest_name_server_failed")
                 .withArg("app", appName).withArg("output", GuestCardRefused.reasonOf(failed)));
         }
-        keepBefore(appId, address, before);
         Reading reading = readingOf(after, network, server, Checked.of(network, server));
         hold(appId, reading);
         return reading;
     }
 
+    /** An app's row as it stood before a Set it to wrote it. */
+    private record Kept(@NonNull String setTo, @Nullable String askedBefore, @NonNull String resolverBefore,
+                        @Nullable Instant setAt) {
+    }
+
     /**
      * Keeps what the guest asked before on the app's row; a guest still asking what an earlier Set it to wrote keeps
      * that one's before.
+     *
+     * @return the row as it stood before, null for none
+     * @throws Violations in words when where it asked before is longer than its column keeps
      */
-    private static void keepBefore(int appId, @NonNull String address,
-                                   GuestNameServerSupport.@NonNull NameServer before) {
+    private static @Nullable Kept keepBefore(int appId, @NonNull String address,
+                                             GuestNameServerSupport.@NonNull NameServer before,
+                                             @NonNull String appName) {
         GuestNameServerModel model = Models.get(GuestNameServerModel.class);
         Row held = model.find().noCache().where(GuestNameServerModel.INSTANCE_ID.eq(appId)).first();
+        Kept was = held == null ? null : new Kept(held.get(GuestNameServerModel.SET_TO),
+            held.get(GuestNameServerModel.ASKED_BEFORE), held.get(GuestNameServerModel.RESOLVER_BEFORE),
+            held.get(GuestNameServerModel.SET_AT));
         boolean earlier = held != null && !before.asks().isEmpty()
             && before.asks().getFirst().equals(held.get(GuestNameServerModel.SET_TO));
         Row row = held != null ? held : model.createEmptyRow();
         row.set(GuestNameServerModel.INSTANCE_ID, appId);
         row.set(GuestNameServerModel.SET_TO, address);
         if (!earlier) {
-            row.set(GuestNameServerModel.ASKED_BEFORE, before.asks().isEmpty() ? null : String.join(", ",
-                before.asks()));
+            String asked = before.asks().isEmpty() ? null : String.join(", ", before.asks());
+            if (asked != null && asked.length() > GuestNameServerModel.ASKED_BEFORE_LONGEST) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("guest_name_server_asked_too_many")
+                    .withArg("app", appName).withArg("count", before.asks().size()));
+            }
+            row.set(GuestNameServerModel.ASKED_BEFORE, asked);
             row.set(GuestNameServerModel.RESOLVER_BEFORE, before.resolver().key());
         }
         row.set(GuestNameServerModel.SET_AT, Now.instant());
         model.save(row);
+        return was;
+    }
+
+    /** Puts an app's row back as it stood before a Set it to whose guest write failed: removed when it had none. */
+    private static void putBack(int appId, @Nullable Kept was) {
+        GuestNameServerModel model = Models.get(GuestNameServerModel.class);
+        if (was == null) {
+            model.find().where(GuestNameServerModel.INSTANCE_ID.eq(appId)).delete();
+            return;
+        }
+        model.find().where(GuestNameServerModel.INSTANCE_ID.eq(appId))
+            .assign(GuestNameServerModel.SET_TO, was.setTo())
+            .assign(GuestNameServerModel.ASKED_BEFORE, was.askedBefore())
+            .assign(GuestNameServerModel.RESOLVER_BEFORE, was.resolverBefore())
+            .assign(GuestNameServerModel.SET_AT, was.setAt())
+            .updateAll();
     }
 
     /**
      * Tells the caller of a write taking names away from this network (names switched off, the network gone) each
      * app whose guest an operator set to ask this server, and still asks it as far as its held read says, with where
      * it asked before. Nothing is refused and nothing in a guest changes.
+     *
+     * AIDEV-NOTE: a warning beside the write, never part of it: a failure here is logged and said as a line of its own,
+     * and the switch-off or the removal goes on.
      */
     static void tellStillAsking(@NonNull Row network) {
+        try {
+            tellEachStillAsking(network);
+        } catch (RuntimeException failed) {
+            Blast.log("LOCAL NETWORK: the guests still asking network", network.get(LocalNetworkModel.ID),
+                "for names could not be read:", failed.getMessage());
+            OperationTold.tell(HohenheimMicrocopy.LOCAL_NETWORK.of("ln_still_asks_unread"));
+        }
+    }
+
+    private static void tellEachStillAsking(@NonNull Row network) {
         Integer serverId = network.get(LocalNetworkModel.SERVER_ID);
         String address = network.get(LocalNetworkModel.ADDRESS);
         if (serverId == null) {
@@ -242,16 +311,17 @@ public final class GuestNameServers {
     }
 
     /**
-     * Reads one guest, a guest whose files cannot be read as {@link GuestResolver#UNREAD}.
+     * Reads one guest within {@code within}, a guest whose files cannot be read as {@link GuestResolver#UNREAD}.
      *
      * @param support the driver of its kind, null for a kind that reads no guest
      */
     private static @NonNull Reading read(@NonNull Row network, @NonNull Row server, @NonNull Row app,
-                                         @Nullable GuestNameServerSupport support, @Nullable Checked checked) {
+                                         @Nullable GuestNameServerSupport support, @Nullable Checked checked,
+                                         Now.@NonNull Deadline within) {
         GuestNameServerSupport.NameServer found;
         try {
             found = support == null ? new GuestNameServerSupport.NameServer(GuestResolver.UNREAD, List.of())
-                : support.nameServer(handleOf(app));
+                : support.nameServer(handleOf(app), within);
         } catch (Exception unread) {
             logOnce(app, unread);
             found = new GuestNameServerSupport.NameServer(GuestResolver.UNREAD, List.of());
@@ -480,6 +550,10 @@ public final class GuestNameServers {
     /** @return the driver capability of an app's kind on its server, null for a kind that reads no guest */
     private static @Nullable GuestNameServerSupport supportOf(@NonNull Row app, @NonNull Row server,
                                                               @NonNull Map<String, Object> drivers) {
+        GuestNameServerSupport given = testDriver;
+        if (given != null) {
+            return given;
+        }
         InstanceKindHandler handler = InstanceKinds.handlerOf(app);
         if (handler == null) {
             return null;

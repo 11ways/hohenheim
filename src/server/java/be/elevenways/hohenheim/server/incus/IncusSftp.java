@@ -91,6 +91,8 @@ public final class IncusSftp implements AutoCloseable {
     private final @NonNull OutputStream out;
     private final @NonNull String instance;
     private final long requestTimeoutMs;
+    /** The bound the whole session ends by, null for none beyond each request's own. */
+    private final Now.@Nullable Deadline within;
     private int nextId = 1;
 
     /**
@@ -145,12 +147,14 @@ public final class IncusSftp implements AutoCloseable {
         }
     }
 
-    private IncusSftp(IncusTransport.@NonNull RawStream stream, @NonNull String instance, long requestTimeoutMs) {
+    private IncusSftp(IncusTransport.@NonNull RawStream stream, @NonNull String instance, long requestTimeoutMs,
+                      Now.@Nullable Deadline within) {
         this.stream = stream;
         this.in = new DataInputStream(stream.in());
         this.out = stream.out();
         this.instance = instance;
         this.requestTimeoutMs = requestTimeoutMs;
+        this.within = within;
     }
 
     /**
@@ -167,8 +171,25 @@ public final class IncusSftp implements AutoCloseable {
      */
     public static @NonNull IncusSftp open(@NonNull IncusClient incus, @NonNull String instance, long requestTimeoutMs)
             throws IOException {
-        IncusSftp session = new IncusSftp(incus.openSftp(instance, Math.min(requestTimeoutMs,
-            IncusClient.DEFAULT_TIMEOUT_MS)), instance, requestTimeoutMs);
+        return open(incus, instance, requestTimeoutMs, null);
+    }
+
+    /**
+     * {@link #open(IncusClient, String)} ending by {@code within}: its switch, its INIT and every later request each
+     * wait at most what is left of it when they start, so the whole session ends by it.
+     */
+    public static @NonNull IncusSftp open(@NonNull IncusClient incus, @NonNull String instance,
+                                          Now.@NonNull Deadline within) throws IOException {
+        return open(incus, instance, REQUEST_TIMEOUT_MS, within);
+    }
+
+    private static @NonNull IncusSftp open(@NonNull IncusClient incus, @NonNull String instance,
+                                           long requestTimeoutMs, Now.@Nullable Deadline within) throws IOException {
+        long switchMs = Math.min(requestTimeoutMs, IncusClient.DEFAULT_TIMEOUT_MS);
+        if (within != null) {
+            switchMs = Math.min(switchMs, within.callBudget().toMillis());
+        }
+        IncusSftp session = new IncusSftp(incus.openSftp(instance, switchMs), instance, requestTimeoutMs, within);
         try {
             session.init();
         } catch (IOException | RuntimeException failed) {
@@ -176,6 +197,12 @@ public final class IncusSftp implements AutoCloseable {
             throw failed;
         }
         return session;
+    }
+
+    /** @return how long a request starting now may wait: its own bound, or what is left of the session's */
+    private long waitMs() {
+        return this.within == null ? this.requestTimeoutMs
+            : Math.min(this.requestTimeoutMs, this.within.callBudget().toMillis());
     }
 
     private void init() throws IOException {
@@ -346,7 +373,8 @@ public final class IncusSftp implements AutoCloseable {
              * come, for as long as one request may wait: a server answering empty forever is a refusal, never a spin.
              */
             private boolean fill() throws IOException {
-                Now.Deadline answered = Now.deadline(Duration.ofMillis(IncusSftp.this.requestTimeoutMs));
+                long waiting = IncusSftp.this.waitMs();
+                Now.Deadline answered = Now.deadline(Duration.ofMillis(waiting));
                 while (true) {
                     long from = this.offset;
                     Buffer answer = IncusSftp.this.request(SSH_FXP_READ, request -> {
@@ -376,7 +404,7 @@ public final class IncusSftp implements AutoCloseable {
                     }
                     if (answered.passed()) {
                         throw new IOException("The sftp server of '" + IncusSftp.this.instance + "' answered READ of "
-                            + path + " with no bytes for " + IncusSftp.this.requestTimeoutMs + "ms");
+                            + path + " with no bytes for " + waiting + "ms");
                     }
                 }
             }
@@ -554,7 +582,8 @@ public final class IncusSftp implements AutoCloseable {
         bytes[1] = (byte) (length >>> 16);
         bytes[2] = (byte) (length >>> 8);
         bytes[3] = (byte) length;
-        Watchdog.Deadline deadline = Watchdog.schedule(this.stream::close, this.requestTimeoutMs);
+        long waiting = this.waitMs();
+        Watchdog.Deadline deadline = Watchdog.schedule(this.stream::close, waiting);
         try {
             this.out.write(bytes, 0, packet.wpos());
             this.out.flush();
@@ -572,7 +601,7 @@ public final class IncusSftp implements AutoCloseable {
         } catch (IOException failed) {
             if (deadline.expired()) {
                 throw new IOException("The sftp server of '" + this.instance + "' did not answer within "
-                    + this.requestTimeoutMs + "ms" + (path == null ? "" : " at " + path), failed);
+                    + waiting + "ms" + (path == null ? "" : " at " + path), failed);
             }
             throw failed;
         } finally {

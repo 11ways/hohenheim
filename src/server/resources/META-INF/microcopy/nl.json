@@ -25839,5 +25839,8 @@
   "glass_manage": {"text": "Open {$address} om deze server te beheren", "scope": "server_overview"},
   "glass_manage_panel": {"text": "Open het paneel van Hohenheim om deze server te beheren", "scope": "server_overview"},
   "glass_disk": {"text": "Schijf", "scope": "server_overview"},
-  "glass_disk_numbered": {"text": "Schijf {$number :integer}", "scope": "server_overview"}
+  "glass_disk_numbered": {"text": "Schijf {$number :integer}", "scope": "server_overview"},
+  "guest_name_server_asked_too_many": {"text": "{$app} vraagt {$count :integer} naamservers, meer dan Hohenheim kan bijhouden om te zeggen waar het eerder vroeg, dus de naamserver is niet ingesteld; stel hem in de gast zelf in", "scope": "violations"},
+  "ln_still_asks_unread": {"text": "Welke gasten deze server nog om namen vragen, kon niet worden gelezen; de pagina van het netwerk zegt waar elke gast vraagt.", "scope": "local_network"},
+  "ln_set_unread": {"text": "{$app} is ingesteld om namen aan {$address} te vragen, maar de bestanden ervan konden daarna niet worden gelezen; de pagina leest het opnieuw wanneer u ze weer opent.", "scope": "local_network"}
 }

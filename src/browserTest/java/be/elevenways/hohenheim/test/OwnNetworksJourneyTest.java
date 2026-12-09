@@ -78,6 +78,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -294,22 +295,27 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat((Object) webMember.get(NetworkMemberModel.GUEST_FILE_CHANGED)).as("step 3: the file, kept")
                 .isEqualTo("/etc/network/interfaces");
             // A join that loses a race for an address or a name to another that committed first is refused by the
-            // network's unique index; it is said in the words a judged one gets, as PostgreSQL (the index named) and
-            // SQLite (only its columns in the message) refuse it, and another duplicate is left as it came.
-            for (List<Object> race : List.<List<Object>>of(
-                    List.of(new DuplicateKeyException("duplicate key value violates unique constraint"
-                        + " \"network_members_address\"", null, null, "network_members_address"), webAddress),
-                    List.of(new DuplicateKeyException("UNIQUE constraint failed: network_members.network_id,"
-                        + " network_members.address", null, "network_id", null), webAddress),
-                    List.of(new DuplicateKeyException("UNIQUE constraint failed: network_members.network_id,"
-                        + " network_members.label", null, "network_id", null), "web"))) {
-                Violations lost = OwnNetworks.takenRefusal((DuplicateKeyException) race.get(0), webMember);
+            // network's unique index; it is said in the words a judged one gets, as the framework classifies each
+            // engine's driver words (PostgreSQL names the index, SQLite only its columns, the first of which used to be
+            // read as the whole key), and another duplicate is left as it came.
+            for (List<String> race : List.of(
+                    List.of("ERROR: duplicate key value violates unique constraint \"network_members_address\"\n"
+                        + "  Detail: Key (network_id, address)=(1, " + webAddress + ") already exists.", webAddress),
+                    List.of("[SQLITE_CONSTRAINT_UNIQUE] A UNIQUE constraint failed (UNIQUE constraint failed:"
+                        + " network_members.network_id, network_members.address)", webAddress),
+                    List.of("[SQLITE_CONSTRAINT_UNIQUE] A UNIQUE constraint failed (UNIQUE constraint failed:"
+                        + " network_members.network_id, network_members.label)", "web"))) {
+                DuplicateKeyException refused = Objects.requireNonNull(DuplicateKeyException.from("network_members",
+                    null, new SQLException(race.get(0))), race.get(0));
+                Violations lost = OwnNetworks.takenRefusal(refused, webMember);
                 assertThat(lost == null ? null : operator.text(lost.all().getFirst().message()))
                     .as("step 3: THE ASSERTION, a lost race said as taken: %s", race.get(0))
-                    .contains((String) race.get(1));
+                    .contains(race.get(1));
             }
-            assertThat((Object) OwnNetworks.takenRefusal(new DuplicateKeyException("duplicate key value violates"
-                + " unique constraint \"network_members_pkey\"", null, null, "network_members_pkey"), webMember))
+            assertThat((Object) OwnNetworks.takenRefusal(Objects.requireNonNull(DuplicateKeyException.from(
+                    "network_members", null, new SQLException("[SQLITE_CONSTRAINT_UNIQUE] A UNIQUE constraint failed"
+                        + " (UNIQUE constraint failed: network_members.network_id, network_members.instance_id)"))),
+                    webMember))
                 .as("step 3: another index's duplicate is no taken refusal").isNull();
             Row zone = Objects.requireNonNull(Models.get(DnsZoneModel.class).findByOrigin(OwnNetworks.ending()),
                 "step 3: the inside zone");

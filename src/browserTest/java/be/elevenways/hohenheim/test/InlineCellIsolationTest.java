@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.source.GithubProviderKind;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.instance.ReadinessKind;
 import be.elevenways.hohenheim.server.instance.variable.StringVariableType;
+import be.elevenways.hohenheim.test.network.LocalNetworkWorld;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
@@ -105,10 +106,21 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
     /** One row per model, created on first use and reused by every panel that reaches it. */
     private static final Map<Identifier, Integer> ROWS = new LinkedHashMap<>();
 
+    /** The server whose local network the names cell switches on, made with the local network's row. */
+    private static LocalNetworkWorld lan;
+
     @AfterAll
     static void forgetRows() {
         ROWS.clear();
-        PrivateNamesWorld.removeNetwork(PREFIX + "network");
+        LocalNetworkWorld world = lan;
+        lan = null;
+        try {
+            PrivateNamesWorld.removeNetwork(PREFIX + "network");
+        } finally {
+            if (world != null) {
+                world.close();
+            }
+        }
     }
 
     /**
@@ -304,7 +316,17 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
         Map.entry(NotificationChannelModel.MODEL_ID, InlineCellIsolationTest::notificationChannel),
         Map.entry(DnsPeerModel.MODEL_ID, InlineCellIsolationTest::dnsPeer),
         Map.entry(DnsRecordModel.MODEL_ID, InlineCellIsolationTest::dnsRecord),
-        Map.entry(NetworkModel.MODEL_ID, InlineCellIsolationTest::network));
+        Map.entry(NetworkModel.MODEL_ID, InlineCellIsolationTest::network),
+        Map.entry(LocalNetworkModel.MODEL_ID, InlineCellIsolationTest::localNetwork));
+
+    /**
+     * A local network with names off: its names cell switches the name service on, which listens on the world's
+     * free port until the world closes after the walk.
+     */
+    private static int localNetwork() {
+        lan = LocalNetworkWorld.open();
+        return lan.network(PREFIX + "lan", "192.0.2.53");
+    }
 
     private static int instance() {
         Model instances = Models.get(InstanceModel.class);
