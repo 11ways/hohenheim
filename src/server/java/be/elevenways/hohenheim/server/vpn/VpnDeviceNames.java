@@ -62,8 +62,9 @@ public final class VpnDeviceNames {
     }
 
     /**
-     * One poll: the listener on the VPN address follows the interface, the devices' names follow the VPN's list, and
-     * the VPN's rule for the ending follows the servers answering it. Nothing is asked while no connection is set.
+     * One poll: the listener on the VPN address follows the interface, the devices' names follow the VPN's list, the
+     * VPN's rule for the ending follows the servers answering it, and the rule for the sites follows the sites a
+     * reached local network answers ({@link VpnSiteNames#tellVpn}). Nothing is asked while no connection is set.
      */
     public static void poll() {
         VpnDnsListener.follow();
@@ -78,6 +79,7 @@ public final class VpnDeviceNames {
         publish(named.names());
         unnamed = named.unnamed();
         tellVpn();
+        VpnSiteNames.tellVpn();
     }
 
     /**
@@ -99,6 +101,7 @@ public final class VpnDeviceNames {
         String ending = PrivateNames.labelledEnding();
         if (!VpnConnections.sendsPrivateNames() || ending == null || LinkedServers.master() != null) {
             asked = List.of();
+            VpnNameserverGroup.PRIVATE_NAMES.inStep();
             return;
         }
         List<String> answering = new ArrayList<>();
@@ -116,8 +119,9 @@ public final class VpnDeviceNames {
         }
         try {
             asked = VpnConnections.call(api -> VpnNameserverGroup.keepInStep(api, ending, answering));
+            VpnNameserverGroup.PRIVATE_NAMES.inStep();
         } catch (Violations refused) {
-            Blast.log("VPN: the rule for", ending, "could not be kept in step:", refused.getMessage());
+            VpnNameserverGroup.PRIVATE_NAMES.refused(refused);
         }
     }
 
@@ -230,6 +234,10 @@ public final class VpnDeviceNames {
         } else {
             lines.add(HohenheimMicrocopy.VPN.of("vpn_device_names_asked").withArg("ending", labelled)
                 .withArg("servers", String.join(", ", asked)));
+        }
+        Microcopy trouble = VpnNameserverGroup.PRIVATE_NAMES.troubleLine();
+        if (trouble != null) {
+            lines.add(trouble);
         }
         for (Unnamed each : unnamed) {
             lines.add(HohenheimMicrocopy.VPN.of(each.reason()).withArg("device", each.device())

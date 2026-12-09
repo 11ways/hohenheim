@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.vpn;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -385,6 +386,30 @@ public final class VpnLanRoute {
         Row connection = VpnConnections.stored();
         return connection != null
             && Objects.equals(connection.get(VpnConnectionModel.LAN_SERVER), server.get(HostModel.ID));
+    }
+
+    /**
+     * @return whether the route stands for a server's local network: its server chosen and enrolled as a device of the
+     *     VPN, and the server's own address there inside a range its forwarding is scoped to
+     */
+    public static boolean reaches(@NonNull Row localNetwork) {
+        Row connection = VpnConnections.stored();
+        Integer server = localNetwork.get(LocalNetworkModel.SERVER_ID);
+        String own = localNetwork.get(LocalNetworkModel.ADDRESS);
+        byte[] address = own == null ? null : IpRanges.parseLiteral(own);
+        if (connection == null || server == null || address == null
+                || !server.equals(connection.get(VpnConnectionModel.LAN_SERVER))
+                || !server.equals(connection.get(VpnConnectionModel.LAN_HOST))
+                || connection.get(VpnConnectionModel.LAN_PEER) == null) {
+            return false;
+        }
+        for (String scoped : words(connection.get(VpnConnectionModel.LAN_SCOPED), ",")) {
+            IpRanges.Range range = NetworkSubnets.rangeOf(scoped);
+            if (range != null && range.matches(address)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

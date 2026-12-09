@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.vpn.NetbirdSubject;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
+import be.elevenways.hohenheim.server.vpn.VpnSiteNames;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
@@ -87,6 +88,11 @@ public final class VpnOperations {
         .label(HohenheimMicrocopy.VPN.of("vpn_open_networks"))
         .help(HohenheimMicrocopy.VPN.of("vpn_open_networks_help")).build();
 
+    /** The switch sending the devices to Hohenheim for the sites' names; left out, it keeps its value. */
+    public static final BooleanField SEND_SITE_NAMES = BooleanField.builder("send_site_names")
+        .label(HohenheimMicrocopy.VPN.of("vpn_send_site_names"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_send_site_names_help")).build();
+
     /** The switch routing a server's local network into the VPN; left out, it keeps its value. */
     public static final BooleanField LAN_ROUTE = BooleanField.builder("lan_route")
         .label(HohenheimMicrocopy.VPN.of("vpn_lan_route"))
@@ -118,11 +124,12 @@ public final class VpnOperations {
      * @param lanServer        the server routing its local network into the VPN by name, or null to keep it
      * @param lanRanges        the ranges it routes, null to keep them (or, with a server given, its own network)
      * @param lanGroups        the VPN's groups that may reach them, null to keep them (or, with a server given, none)
+     * @param sendSiteNames    the switch sending the sites' names given, null to keep it
      */
     public record ConnectionInput(@Nullable String address, @Nullable Secret token,
                                   @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
                                   @Nullable Boolean lanRoute, @Nullable String lanServer, @Nullable String lanRanges,
-                                  @Nullable String lanGroups) {
+                                  @Nullable String lanGroups, @Nullable Boolean sendSiteNames) {
 
         /** @return the routing server's choice, null when none of its four was given */
         public VpnLanRoute.@Nullable Choice lan() {
@@ -156,7 +163,8 @@ public final class VpnOperations {
             .noun(VpnConnectionModel.REF)
             .gate(HohenheimSources.OPERATOR)
             .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN))
-                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS)).add(Plain.of(LAN_ROUTE))
+                    .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS)).add(Plain.of(SEND_SITE_NAMES))
+                    .add(Plain.of(LAN_ROUTE))
                     .add(Select.of(LAN_SERVER).options(OptionSource.supplied(VpnLanRoute::serverOptions))
                         .clearable(false).build())
                     .add(Plain.of(LAN_RANGES)).add(Plain.of(LAN_GROUPS)).build(),
@@ -171,7 +179,8 @@ public final class VpnOperations {
                         values.get(LAN_SERVER.getName()) instanceof String server && !server.isBlank() ? server
                             : null,
                         values.get(LAN_RANGES.getName()) instanceof String ranges ? ranges : null,
-                        values.get(LAN_GROUPS.getName()) instanceof String groups ? groups : null))
+                        values.get(LAN_GROUPS.getName()) instanceof String groups ? groups : null,
+                        values.get(SEND_SITE_NAMES.getName()) instanceof Boolean sites ? sites : null))
                 .component(ADDRESS.getName(), "address")
                 .component(TOKEN.getName(), "token")
                 .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames")
@@ -179,7 +188,8 @@ public final class VpnOperations {
                 .component(LAN_ROUTE.getName(), "lanRoute")
                 .component(LAN_SERVER.getName(), "lanServer")
                 .component(LAN_RANGES.getName(), "lanRanges")
-                .component(LAN_GROUPS.getName(), "lanGroups"))
+                .component(LAN_GROUPS.getName(), "lanGroups")
+                .component(SEND_SITE_NAMES.getName(), "sendSiteNames"))
             .result(Microcopy.class)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
@@ -233,7 +243,7 @@ public final class VpnOperations {
                 ConnectionInput input = call.input();
                 return input == null ? VpnConnections.save(null, null, null, null)
                     : VpnConnections.save(input.address(), input.token(), input.sendPrivateNames(),
-                        input.openNetworks(), input.lan());
+                        input.openNetworks(), input.lan(), input.sendSiteNames());
             });
         OperationHandlers.attach(CONNECTION_TEST).handle(call -> VpnConnections.test());
         OperationHandlers.attach(CONNECTION_READ).handle(call -> connection());
@@ -286,6 +296,7 @@ public final class VpnOperations {
         Instant silent = row.get(VpnConnectionModel.UNANSWERED_SINCE);
         if (silent != null) lines.add(HohenheimMicrocopy.VPN.of("vpn_unanswered_line").withArg("since", silent));
         lines.addAll(VpnDeviceNames.lines());
+        lines.addAll(VpnSiteNames.lines());
         lines.addAll(VpnWayIns.pageLines());
         lines.addAll(VpnLanRoute.pageLines());
         return lines;

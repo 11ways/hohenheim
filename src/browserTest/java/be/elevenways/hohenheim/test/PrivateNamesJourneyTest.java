@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
+import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -44,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.FakeNetbird.object;
@@ -337,7 +339,8 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             publisher.cleanup(proof);
 
             // 9. The VPN answers something that is no list, of its devices or of its groups, or goes silent: a poll
-            //    changes nothing, the last names stay answered, the group stays as it was.
+            //    changes nothing, the last names stay answered, the group stays as it was. Its list of groups refused
+            //    two minutes running is logged once and said on the read with its time; a true list takes it back.
             long before = writes(vpn);
             for (Object instead : new Object[] {object("message", "maintenance"), null}) {
                 vpn.answerInstead("/peers", instead);
@@ -346,12 +349,32 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
                     .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
             }
             vpn.answerTruly("/peers");
-            vpn.answerInstead("/dns/nameservers", object("message", "maintenance"));
-            VpnDeviceNames.poll();
+            List<String> said = new CopyOnWriteArrayList<>();
+            BlastLog.LogSink sinkBefore = BlastLog.getLogSink();
+            BlastLog.setLogSink(args -> {
+                said.add(args.length > 0 ? String.valueOf(args[0]) : "");
+                if (sinkBefore != null) {
+                    sinkBefore.log(args);
+                }
+            });
+            try {
+                vpn.answerInstead("/dns/nameservers", object("message", "maintenance"));
+                VpnDeviceNames.poll();
+                VpnDeviceNames.poll();
+            } finally {
+                BlastLog.setLogSink(sinkBefore);
+            }
             assertThat(writes(vpn))
                 .as("step 9: nothing made, changed or deleted").isEqualTo(before);
             assertThat(vpn.held("/dns/nameservers", group)).as("step 9: the group stays").isNotNull();
+            assertThat(said).as("step 9: the refused rounds logged once").filteredOn(line -> line.startsWith("VPN"))
+                .containsExactly("VPN: the rule");
+            assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 9: the read")
+                .contains("The VPN's rule for the private names could not be kept in step on");
             vpn.answerTruly("/dns/nameservers");
+            VpnDeviceNames.poll();
+            assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 9: in step again")
+                .doesNotContain("could not be kept in step");
 
             // 10. Switched off: Hohenheim's group is deleted once, by its id, and the save says so; the operator's
             //     group stays; polls then write nothing, and the read says nothing is sent.

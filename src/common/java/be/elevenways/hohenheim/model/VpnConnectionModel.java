@@ -200,6 +200,23 @@ public class VpnConnectionModel extends Model {
     public static final StringField LAN_PEER_NAME = SCHEMA.addField(StringField.builder().name("lan_peer_name")
         .build());
 
+    /**
+     * Whether the VPN's devices are sent to Hohenheim for the names of the sites served on a local network the VPN
+     * reaches (board FO162 screen 4): off, nothing is written to the VPN for them.
+     *
+     * AIDEV-NOTE: off by default and on every connection stored before it existed, as SEND_PRIVATE_NAMES: the rule it
+     * writes changes DNS on every device of the VPN, so it is written only once an operator switched this on.
+     */
+    public static final BooleanField SEND_SITE_NAMES = SCHEMA.addField(BooleanField.builder("send_site_names")
+        .defaultValue(false)
+        .label(HohenheimMicrocopy.VPN.of("vpn_send_site_names"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_send_site_names_help"))
+        .build());
+
+    /** The id NetBird gave the nameserver group Hohenheim made for the sites' names: what finds it, never its name. */
+    public static final StringField SITE_NAMESERVER_GROUP = SCHEMA.addField(StringField.builder()
+        .name("site_nameserver_group").build());
+
     /** @return the columns holding an id of what Hohenheim made in the VPN for the routing server */
     public static @NonNull List<StringField> lanMade() {
         return List.of(LAN_GROUP, LAN_SETUP_KEY, LAN_NETWORK, LAN_ROUTER, LAN_RESOURCES, LAN_POLICIES);
@@ -228,5 +245,6 @@ public class VpnConnectionModel extends Model {
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes()
         .except(ANSWERED_AT, DEVICES, REFUSED_SINCE, UNANSWERED_SINCE, NAMESERVER_GROUP, LAN_HOST, LAN_LEFT, LAN_PEER,
             LAN_SCOPED, LAN_GROUP, LAN_SETUP_KEY, LAN_NETWORK, LAN_ROUTER, LAN_RESOURCES, LAN_POLICIES, LAN_TROUBLE,
-            LAN_TROUBLE_DETAIL, LAN_TROUBLE_AT, LAN_FAILURES, LAN_LEFT_TROUBLE, LAN_LEFT_TROUBLE_AT, LAN_PEER_NAME));
+            LAN_TROUBLE_DETAIL, LAN_TROUBLE_AT, LAN_FAILURES, LAN_LEFT_TROUBLE, LAN_LEFT_TROUBLE_AT, LAN_PEER_NAME,
+            SITE_NAMESERVER_GROUP));
 }

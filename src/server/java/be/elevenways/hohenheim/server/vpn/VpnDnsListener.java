@@ -14,9 +14,9 @@ import java.net.SocketException;
 import java.util.Objects;
 
 /**
- * The listener on the server's own VPN address, answering the VPN devices' names alone (design section 6, point 2):
- * bound where the interface of the host's VPN client holds an address, moved when that address changes, gone when it
- * goes.
+ * The listener on the server's own VPN address, answering the VPN devices' names (design section 6, point 2) and,
+ * while that switch is on, the sites the VPN is told to send here ({@link VpnSiteNames}): bound where the interface of
+ * the host's VPN client holds an address, moved when that address changes, gone when it goes.
  *
  * AIDEV-NOTE: it binds the INSIDE port ({@link HohenheimSettings.Networks#INSIDE_DNS_PORT}), never 53. Measured on
  * Daystrom 2026-12-06 with the very binds DnsServer makes: while the public listener holds 0.0.0.0:53 (its default),
@@ -76,7 +76,7 @@ public final class VpnDnsListener {
         if (address == null) {
             return null;
         }
-        DnsServer listener = DnsServer.devices();
+        DnsServer listener = DnsServer.devices(VpnSiteNames::before);
         if (listener.startAt("the listener on the VPN address", address, port, null,
                 HohenheimSettings.Networks.INSIDE_DNS_PORT)) {
             running = listener;

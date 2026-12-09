@@ -1,39 +1,82 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
+import be.elevenways.hohenheim.server.dns.DnsAudience;
+import be.elevenways.hohenheim.server.dns.DnsForwarder;
+import be.elevenways.hohenheim.server.dns.DnsResponder;
+import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.network.LocalNetworkListener;
+import be.elevenways.hohenheim.server.network.LocalNetworks;
+import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
+import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.server.vpn.VpnConnections;
+import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
+import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.network.LocalNetworkWorld;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastLog;
+import be.elevenways.protoblast.common.util.Cleanups;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.history.ActionModel;
+import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.xbill.DNS.ARecord;
+import org.xbill.DNS.DClass;
+import org.xbill.DNS.Flags;
+import org.xbill.DNS.Message;
+import org.xbill.DNS.Name;
+import org.xbill.DNS.Rcode;
+import org.xbill.DNS.Record;
+import org.xbill.DNS.Section;
+import org.xbill.DNS.SimpleResolver;
+import org.xbill.DNS.Type;
 
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,7 +91,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * into the VPN through its helper, fail and retry only after its wait, move to another server while the first cannot
  * be reached, and be taken back, also while the VPN refuses the token, writing nothing while it is off; then move to
  * the install's own server (row "local", as on every install) while another install holds the range, through a
- * resource name another network holds and the null NetBird answers for a network without resources, to the end.
+ * resource name another network holds and the null NetBird answers for a network without resources, to the end. A third
+ * journey switches on sending questions for the sites to Hohenheim (board FO162 screen 4): off it reads, writes and
+ * says nothing new over five minutes of tasks; on, one group of Hohenheim's names exactly the sites of a reached local
+ * network an operator's own group does not take, passes on the names under them it does not hold without a circle,
+ * follows a site added and removed, writes nothing from a list it cannot trust, is made again only after its id
+ * answers 404, and is deleted by its id when switched off, on the master alone.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -744,6 +792,395 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
+    @Test
+    void theVpnSendsQuestionsForTheSitesToHohenheimOnlyOnceSwitchedOn() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(server, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        String vpnPage = CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl();
+        String shop = "shop.v1-sites.test";
+        String wiki = "wiki.v1-sites.test";
+        Cleanups cleanUp = new Cleanups();
+        try (FakeNetbird vpn = FakeNetbird.start()) {
+            // The world: v1-kumulus on this machine, its local network 127.0.0.0/30 (LocalNetworkWorld's fake kernel)
+            // answering names, one static site its proxy serves, this server a device of the VPN on loopback, and the
+            // route of that local network into the VPN standing (its own journey above proves how the route comes to
+            // be; its columns are written here, as no route may lead to loopback).
+            String interfaceWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.VPN_INTERFACE);
+            Integer portWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
+            Integer proxyPortWas = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Proxy.HTTP_PORT);
+            ProxyServer proxyWas = ServerMain.getProxyServer();
+            cleanUp.add(() -> {
+                VpnDnsListener.stop();
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, interfaceWas);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, portWas);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, proxyPortWas);
+            });
+            LocalNetworkWorld world = LocalNetworkWorld.open();
+            cleanUp.add(world::close);
+            List<String> said = new CopyOnWriteArrayList<>();
+            BlastLog.LogSink sinkBefore = BlastLog.getLogSink();
+            BlastLog.setLogSink(args -> {
+                String first = args.length > 0 ? String.valueOf(args[0]) : "";
+                if (first.startsWith("VPN") || first.startsWith("LOCAL NETWORK") || first.startsWith("DNS")) {
+                    said.add(first);
+                }
+                if (sinkBefore != null) {
+                    sinkBefore.log(args);
+                } else {
+                    System.out.println(BlastLog.createArgString(args));
+                }
+            });
+            cleanUp.add(() -> BlastLog.setLogSink(sinkBefore));
+            int localId = world.network("v1-kumulus", "192.0.2.53");
+            Row local = Objects.requireNonNull(Models.get(LocalNetworkModel.class).findById(localId));
+            int serverId = local.get(LocalNetworkModel.SERVER_ID);
+            OperationPipeline.invoke(OperationRequest.of(LocalNetworkParts.ANSWER, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).subjects(List.of(local)).form(Map.of("resolvers", "192.0.2.53")));
+            Row site = ProxyTestSupport.setupSite("hohenheim:static", "v1-shop", "v1-shop", Map.of("root_path", "/tmp"));
+            cleanUp.add(() -> HardDeletes.row(Models.get(SiteModel.class), site));
+            ProxyTestSupport.addDomain(site, shop, SiteDomainModel.MATCH_EXACT, null, false);
+            ProxyTestSupport.addDomain(site, "^v1re[0-9]+\\.v1-sites\\.test$", SiteDomainModel.MATCH_REGEX, null, false);
+            ProxyServer proxy = ProxyTestSupport.startProxy();
+            ServerMain.adoptProxyServer(proxy);
+            // As ServerMain's boot does: a site written reaches the routing table through the model hooks.
+            ProxyReloadHooks.install();
+            cleanUp.add(() -> {
+                ServerMain.adoptProxyServer(proxyWas);
+                proxy.stop();
+            });
+            LocalNetworks.keep();
+            int port;
+            try (DatagramSocket probe = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+                port = probe.getLocalPort();
+            }
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.VPN_INTERFACE, "lo");
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "token",
+                FakeNetbird.TOKEN)).error()).as("step 0: connected").isFalse();
+            assertThat(VpnConnections.sendsSiteNames()).as("step 0: off, as on every stored connection").isFalse();
+            Models.get(VpnConnectionModel.class).find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.LAN_SERVER, serverId).assign(VpnConnectionModel.LAN_HOST, serverId)
+                .assign(VpnConnectionModel.LAN_PEER, "cs1peerv1kumulus0001")
+                .assign(VpnConnectionModel.LAN_SCOPED, "127.0.0.0/30").updateAll();
+            String operators = "cs1nsgv1operator0001";
+            Map<String, Object> operatorsGroup = object("id", operators, "name", "Hohenheim sites",
+                "description", "an operator's own", "nameservers", List.of(object("ip", "100.92.0.2", "ns_type", "udp",
+                    "port", 53)), "enabled", true, "groups", List.of(FakeNetbird.GROUP_ALL), "primary", false,
+                "domains", List.of("v1-other.test"), "search_domains_enabled", false);
+            vpn.hold("/dns/nameservers", operatorsGroup);
+            VpnDeviceNames.poll();
+            assertThat(VpnDnsListener.answersOn()).as("step 0: the listener on the VPN address")
+                .isEqualTo("127.0.0.1:" + port);
+
+            // 1. THE PRINCIPLE: switched off, five minutes of tasks (the VPN's poll and the local networks' keep) do
+            //    exactly what they did before the switch existed: the VPN asked for the devices alone, the server's
+            //    kernel read once a minute for its local network with names on (that switch's own read) and nothing
+            //    more, no write, no log line; the devices' listener refuses the site's name, and the page says off.
+            int asked = vpn.requests().size();
+            int readsBefore = world.hostReads();
+            int saidBefore = said.size();
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(VpnConnectionModel.class)
+                .getResolvedDatasource());
+            DatasourceProbe.Statements minutes;
+            try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+                minutes = probe.statementsOf(() -> {
+                    for (int minute = 0; minute < 5; minute++) {
+                        VpnDeviceNames.poll();
+                        LocalNetworks.keep();
+                    }
+                });
+            }
+            assertThat(requestsSince(vpn, asked)).as("step 1: the VPN asked for the devices alone")
+                .containsExactly("GET /peers", "GET /peers", "GET /peers", "GET /peers", "GET /peers");
+            assertThat(world.hostReads() - readsBefore).as("step 1: the local network's own read a minute, no other")
+                .isEqualTo(5);
+            assertThat(minutes.executed()).as("step 1: no write").noneMatch(sql -> {
+                String verb = sql.strip().toUpperCase(Locale.ROOT);
+                return verb.startsWith("INSERT") || verb.startsWith("UPDATE") || verb.startsWith("DELETE");
+            });
+            assertThat(said.subList(saidBefore, said.size())).as("step 1: no log line").isEmpty();
+            assertThat(udp(port, shop)).as("step 1: the listener refuses the site, as before").isEqualTo("REFUSED -");
+            String offPage = adminGet(vpnPage).body();
+            assertThat(offPage).as("step 1: the switch, off").contains("Send questions for your sites to Hohenheim")
+                .contains("Questions for your sites are not sent to Hohenheim: nothing is written to the VPN for them.");
+
+            // 2. Switched on by the tool, while no route reaches the network: the save writes nothing, a poll only
+            //    reads, and the page says no site is served on a reached local network.
+            Models.get(VpnConnectionModel.class).find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.LAN_SCOPED, "10.47.0.0/16").updateAll();
+            asked = vpn.requests().size();
+            McpHttpSession.Answer on = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
+                "send_site_names", true));
+            assertThat(on.error()).as("step 2: " + on.text()).isFalse();
+            assertThat(VpnConnections.sendsSiteNames()).as("step 2: on").isTrue();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 2: nothing written while no route reaches it").isEmpty();
+            assertThat(adminGet(vpnPage).body()).as("step 2: the page").contains("no site is served on a local network"
+                + " that answers names here and that the VPN reaches");
+
+            // 3. The route reaches it: one poll makes exactly Hohenheim's own group for the site's name alone (the
+            //    pattern is no DNS name), at the listener, in the group All; the operator's group of the same name is
+            //    left alone. The listener answers the site with the server's address on the local network; a steady
+            //    poll writes nothing; the page says what the VPN is told.
+            Models.get(VpnConnectionModel.class).find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.LAN_SCOPED, "127.0.0.0/30").updateAll();
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 3: one group made").containsExactly("POST /dns/nameservers");
+            String group = Objects.requireNonNull(VpnConnections.siteNameserverGroup(), "step 3: the id NetBird gave");
+            assertThat(group).as("step 3: its own").isNotEqualTo(operators);
+            assertThat(Json.stringify(vpn.last("POST", "/dns/nameservers").body())).as("step 3: the group NetBird gets")
+                .isEqualTo(Json.stringify(sitesGroup(List.of(shop), port)));
+            assertThat(vpn.held("/dns/nameservers", operators)).as("step 3: the operator's group untouched")
+                .isEqualTo(operatorsGroup);
+            assertThat(udp(port, shop)).as("step 3: the site, with its server's local address")
+                .isEqualTo("NOERROR A:127.0.0.1");
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 3: in step, nothing sent again").isEmpty();
+            assertThat(adminGet(vpnPage).body()).as("step 3: the page")
+                .contains("The VPN sends questions for 1 site to v1-kumulus: " + shop + ".");
+            //    NetBird keeps a match domain as it was sent and matches it folded, without its trailing dot (its
+            //    nameserver.go): the same group answered that way is still in step, nothing written.
+            Map<String, Object> asStored = new LinkedHashMap<>(vpn.held("/dns/nameservers", group));
+            asStored.put("domains", List.of("SHOP.V1-Sites.Test."));
+            vpn.hold("/dns/nameservers", asStored);
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 3: folded, with a trailing dot, still in step").isEmpty();
+
+            // 3b. A name under the site, or any type of it, is NOT the listener's to refuse: what the local network
+            //     holds is answered here, everything else passed on to that network's own name server (a fake one
+            //     at 127.0.0.3). That name server being a device of the VPN itself, it sends a name back here: the
+            //     question coming back while the first waits is passed on no further (SERVFAIL), asked there once.
+            AtomicInteger upstreamAsked = new AtomicInteger();
+            AtomicInteger loopAsked = new AtomicInteger();
+            int vpnPort = port;
+            InetAddress far = InetAddress.getByAddress(new byte[] {(byte) 198, 51, 100, 7});
+            DnsServer upstream = DnsServer.answering(List.of(new DnsAudience.Side(
+                Objects.requireNonNull(NetworkSubnets.rangeOf("127.0.0.0/8")), query -> {
+                    upstreamAsked.incrementAndGet();
+                    Message reply = new Message(query.getHeader().getID());
+                    reply.getHeader().setFlag(Flags.QR);
+                    reply.addRecord(query.getQuestion(), Section.QUESTION);
+                    Name name = query.getQuestion().getName();
+                    if (name.toString().startsWith("loop.")) {
+                        loopAsked.incrementAndGet();
+                        try {
+                            reply.getHeader().setRcode(Rcode.value(udp(vpnPort, name.toString(true))
+                                .split(" ")[0]));
+                        } catch (Exception silent) {
+                            reply.getHeader().setRcode(Rcode.REFUSED);
+                        }
+                    } else {
+                        reply.addRecord(new ARecord(name, DClass.IN, 300, far), Section.ANSWER);
+                    }
+                    return new DnsResponder.Answer(reply, null);
+                })));
+            assertThat(upstream.startAt("the fake upstream", "127.0.0.3", 0, null, HohenheimSettings.Dns.PORT))
+                .as("step 3b: the fake upstream listens").isTrue();
+            cleanUp.add(upstream::stop);
+            cleanUp.add(() -> LocalNetworkListener.setForwarding(DnsForwarder.TIMEOUT_PER_SERVER, 53,
+                LocalNetworkListener.FORWARDS_IN_FLIGHT));
+            LocalNetworkListener.setForwarding(Duration.ofSeconds(2), upstream.getUdpPort(),
+                LocalNetworkListener.FORWARDS_IN_FLIGHT);
+            // Past the loop rule, which refuses the loopback address every fake upstream lives on.
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.ID.eq(localId))
+                .assign(LocalNetworkModel.RESOLVERS, "127.0.0.3").updateAll();
+            LocalNetworkListener.follow();
+            assertThat(udp(port, "deep." + shop)).as("step 3b: a name under the site, passed on")
+                .isEqualTo("NOERROR A:198.51.100.7");
+            assertThat(udp(port, shop)).as("step 3b: the site itself, still answered here")
+                .isEqualTo("NOERROR A:127.0.0.1");
+            assertThat(upstreamAsked.get()).as("step 3b: only the name under it went on").isEqualTo(1);
+            assertThat(udp(port, "loop." + shop)).as("step 3b: the name sent back here, passed on no further")
+                .isEqualTo("SERVFAIL -");
+            assertThat(loopAsked.get()).as("step 3b: the name server asked once, no circle").isEqualTo(1);
+
+            // 4. A site added changes the group's names at the next round, and its removal changes them back.
+            Row added = ProxyTestSupport.setupSite("hohenheim:static", "v1-wiki", "v1-wiki", Map.of("root_path", "/tmp"));
+            cleanUp.add(() -> HardDeletes.row(Models.get(SiteModel.class), added));
+            ProxyTestSupport.addDomain(added, wiki, SiteDomainModel.MATCH_EXACT, null, false);
+            LocalNetworks.keep();
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 4: changed by its id").containsExactly("PUT /dns/nameservers/"
+                + group);
+            assertThat(vpn.held("/dns/nameservers", group).get("domains")).as("step 4: both sites")
+                .isEqualTo(List.of(shop, wiki));
+            assertThat(adminGet(vpnPage).body()).as("step 4: the page, as drawn")
+                .contains("The VPN sends questions for 2 sites to v1-kumulus: " + shop + ", " + wiki + ".");
+            HardDeletes.row(Models.get(SiteModel.class), added);
+            LocalNetworks.keep();
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 4: removed").containsExactly("PUT /dns/nameservers/" + group);
+            assertThat(vpn.held("/dns/nameservers", group).get("domains")).as("step 4: the one site")
+                .isEqualTo(List.of(shop));
+
+            // 4b. An operator's own group in the same list takes lab.v1-sites.test (written as NetBird keeps it): a
+            //     site of that name, or under it, is left out of Hohenheim's group, and the page names each and why.
+            //     That group gone, the next round sends them too; the site gone, it sends them no more.
+            String labs = "cs1nsgv1operator0002";
+            vpn.hold("/dns/nameservers", object("id", labs, "name", "Lab names", "description", "an operator's own",
+                "nameservers", List.of(object("ip", "100.92.0.3", "ns_type", "udp", "port", 53)), "enabled", true,
+                "groups", List.of(FakeNetbird.GROUP_ALL), "primary", false, "domains", List.of("Lab.V1-Sites.test."),
+                "search_domains_enabled", false));
+            String lab = "lab.v1-sites.test";
+            String app = "app.lab.v1-sites.test";
+            Row labSite = ProxyTestSupport.setupSite("hohenheim:static", "v1-lab", "v1-lab", Map.of("root_path", "/tmp"));
+            cleanUp.add(() -> HardDeletes.row(Models.get(SiteModel.class), labSite));
+            ProxyTestSupport.addDomain(labSite, lab, SiteDomainModel.MATCH_EXACT, null, false);
+            ProxyTestSupport.addDomain(labSite, app, SiteDomainModel.MATCH_EXACT, null, false);
+            LocalNetworks.keep();
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 4b: both left out, nothing changed").isEmpty();
+            assertThat(adminGet(vpnPage).body()).as("step 4b: the page names each left out and why")
+                .contains(app + " is not sent to Hohenheim: your own name server group Lab names in the VPN already"
+                    + " takes questions for " + lab + ".")
+                .contains(lab + " is not sent to Hohenheim: your own name server group Lab names in the VPN already"
+                    + " takes questions for " + lab + ".")
+                .contains("The VPN sends questions for 1 site to v1-kumulus: " + shop + ".");
+            vpn.remove("/dns/nameservers", labs);
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 4b: that group gone").containsExactly("PUT /dns/nameservers/"
+                + group);
+            assertThat(vpn.held("/dns/nameservers", group).get("domains")).as("step 4b: now sent")
+                .isEqualTo(List.of(app, lab, shop));
+            assertThat(adminGet(vpnPage).body()).as("step 4b: nothing left out").doesNotContain("is not sent to");
+            HardDeletes.row(Models.get(SiteModel.class), labSite);
+            LocalNetworks.keep();
+            VpnDeviceNames.poll();
+            assertThat(vpn.held("/dns/nameservers", group).get("domains")).as("step 4b: the one site again")
+                .isEqualTo(List.of(shop));
+
+            // 5. A list that cannot be trusted, one row per shape: a list lacking the group that still answers by its
+            //    id, and an answer that is no list. Two rounds each: nothing is written, the id stays, the log says
+            //    each cause once, the page says why and what the VPN holds as last sent, never that names were sent
+            //    now; the next true list writes nothing and the line goes.
+            int saidBeforeRefusals = said.size();
+            for (Object wrong : List.<Object>of(List.of(), object("message", "not a list"))) {
+                vpn.answerInstead("/dns/nameservers", wrong);
+                asked = vpn.requests().size();
+                VpnDeviceNames.poll();
+                VpnDeviceNames.poll();
+                vpn.answerTruly("/dns/nameservers");
+                String row = "step 5 (" + wrong + "): ";
+                assertThat(writes(vpn, asked)).as(row + "nothing written").isEmpty();
+                assertThat(VpnConnections.siteNameserverGroup()).as(row + "the id stays").isEqualTo(group);
+                assertThat(adminGet(vpnPage).body()).as(row + "the page")
+                    .contains("The VPN's rule for your sites could not be kept in step on")
+                    .contains("As last sent on ")
+                    .contains(", the VPN sends questions for 1 site to v1-kumulus: " + shop + ".")
+                    .doesNotContain("The VPN sends questions for");
+            }
+            assertThat(said.subList(saidBeforeRefusals, said.size())).as("step 5: each cause logged once")
+                .containsExactly("VPN: the rule", "VPN: the rule");
+            assertThat(requestsSince(vpn, 0)).as("step 5: the group asked by its id")
+                .contains("GET /dns/nameservers/" + group);
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(writes(vpn, asked)).as("step 5: a true list, nothing written").isEmpty();
+            assertThat(adminGet(vpnPage).body()).as("step 5: the line goes").doesNotContain("could not be kept in step")
+                .contains("The VPN sends questions for 1 site to v1-kumulus: " + shop + ".");
+
+            // 6. The group deleted by hand in NetBird's panel: the round asks for it by its id, hears 404, and makes it
+            //    again, keeping the new id.
+            vpn.remove("/dns/nameservers", group);
+            asked = vpn.requests().size();
+            VpnDeviceNames.poll();
+            assertThat(requestsSince(vpn, asked)).as("step 6: asked by its id, then made again")
+                .containsSubsequence("GET /dns/nameservers", "GET /dns/nameservers/" + group, "POST /dns/nameservers");
+            String remade = Objects.requireNonNull(VpnConnections.siteNameserverGroup(), "step 6: the new id");
+            assertThat(remade).as("step 6: a new group").isNotEqualTo(group);
+            assertThat(vpn.held("/dns/nameservers", remade).get("domains")).as("step 6: the site")
+                .isEqualTo(List.of(shop));
+
+            // 7a. On a server another manages, switching off stores the choice and deletes nothing: only the master
+            //     writes the VPN's groups.
+            Row master = Models.get(LinkedServerModel.class).createEmptyRow();
+            master.set(LinkedServerModel.ID, Uuids.v7());
+            master.set(LinkedServerModel.NAME, "v1-master");
+            master.set(LinkedServerModel.ROLE, LinkRole.MANAGED_BY.token());
+            master.set(LinkedServerModel.BASE_URL, "https://v1-master.example.test");
+            master.set(LinkedServerModel.LINK_KEY, SecureTokens.randomToken(32));
+            master.set(LinkedServerModel.REMOTE_TOKEN, "v1-master-token");
+            master.set(LinkedServerModel.CONFIRMED_AT, Now.instant());
+            Models.get(LinkedServerModel.class).insert(master, Change.PLAIN);
+            cleanUp.add(() -> HardDeletes.row(Models.get(LinkedServerModel.class), master));
+            asked = vpn.requests().size();
+            VpnConnections.save(FakeNetbird.ADDRESS, null, null, null, null, false);
+            assertThat(writes(vpn, asked)).as("step 7a: a linked server deletes nothing").isEmpty();
+            assertThat(VpnConnections.sendsSiteNames()).as("step 7a: the choice stored").isFalse();
+            assertThat(VpnConnections.siteNameserverGroup()).as("step 7a: the id kept").isEqualTo(remade);
+            HardDeletes.row(Models.get(LinkedServerModel.class), master);
+
+            // 7. Switched off by the tool on the master: exactly Hohenheim's group is deleted by its id and said; the
+            //    listener refuses the site again; five more minutes ask the devices alone; the operator's group stays.
+            asked = vpn.requests().size();
+            McpHttpSession.Answer off = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
+                "send_site_names", false));
+            assertThat(off.text()).as("step 7: said").contains("Hohenheim's rule for your sites was deleted from the "
+                + "VPN");
+            assertThat(writes(vpn, asked)).as("step 7: its group deleted").containsExactly("DELETE /dns/nameservers/"
+                + remade);
+            assertThat(VpnConnections.siteNameserverGroup()).as("step 7: no id kept").isNull();
+            assertThat(udp(port, shop)).as("step 7: the site refused again").isEqualTo("REFUSED -");
+            asked = vpn.requests().size();
+            for (int minute = 0; minute < 5; minute++) {
+                VpnDeviceNames.poll();
+                LocalNetworks.keep();
+            }
+            assertThat(requestsSince(vpn, asked)).as("step 7: off again, the devices alone")
+                .containsOnly("GET /peers").hasSize(5);
+            assertThat(vpn.held("/dns/nameservers", operators)).as("step 7: the operator's group stays")
+                .isEqualTo(operatorsGroup);
+            assertThat(adminGet(vpnPage).body()).as("step 7: the page")
+                .contains("Questions for your sites are not sent to Hohenheim");
+        } catch (Throwable failed) {
+            try {
+                cleanUp.runReversed();
+            } catch (RuntimeException alsoFailed) {
+                failed.addSuppressed(alsoFailed);
+            }
+            throw failed;
+        }
+        cleanUp.runReversed();
+    }
+
+    /** @return the group Hohenheim makes for these sites, answered on the listener at 127.0.0.1:{@code port} */
+    private static Map<String, Object> sitesGroup(List<String> sites, int port) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", "Hohenheim sites");
+        body.put("description", "Kept by Hohenheim: questions for the sites on its local networks go to Hohenheim");
+        body.put("nameservers", List.of(object("ip", "127.0.0.1", "ns_type", "udp", "port", port)));
+        body.put("enabled", true);
+        body.put("groups", List.of(FakeNetbird.GROUP_ALL));
+        body.put("primary", false);
+        body.put("domains", sites);
+        body.put("search_domains_enabled", false);
+        return body;
+    }
+
+    /** @return every request sent to the VPN since request {@code from}, as "METHOD path" */
+    private static List<String> requestsSince(FakeNetbird vpn, int from) {
+        return vpn.requests().subList(from, vpn.requests().size()).stream()
+            .map(request -> request.method() + " " + request.path()).toList();
+    }
+
+    /** @return the answer of the listener on 127.0.0.1:{@code port} over UDP, as PrivateNamesWorld words it */
+    private static String udp(int port, String name) throws Exception {
+        SimpleResolver resolver = new SimpleResolver(InetAddress.getLoopbackAddress());
+        resolver.setPort(port);
+        resolver.setTimeout(Duration.ofSeconds(3));
+        Message query = Message.newQuery(Record.newRecord(Name.fromString(name + "."), Type.A, DClass.IN));
+        return PrivateNamesWorld.answerOf(resolver.send(query));
+    }
+
     /** Waits for the round a save asked. */
     private static void settle() {
         assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(30))).as("the round settled").isTrue();
@@ -766,11 +1203,6 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
         return Objects.requireNonNull(Models.get(VpnConnectionModel.class).findById(VpnConnectionModel.SINGLETON_ID));
     }
 
-    /**
-     * A server's shell answering as its helper would: the probe, the client's install, its routes (10.47.0.0/16 on
-     * eth0, the way its default leaves) and vpn-route; an up that succeeds puts its device in the group its key names,
-     * as NetBird does. It can be made unreachable, or its up or down refused as the helper refuses them.
-     */
     /**
      * A server's shell answering as its helper would: the probe, the client's install, its routes (10.47.0.0/16 on
      * eth0, the way its default leaves) and vpn-route; an up that succeeds puts its device in the group its key names,

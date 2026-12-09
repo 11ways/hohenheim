@@ -18,6 +18,9 @@ import java.util.List;
  * A name added to a network of one's own unique on it (lane hh-n2, 2026-12-09): network_names gains the unique index
  * network_names_network_name (network_id, name), as a local network's names have; no stored row holds a network_id
  * yet, so no row is refused; down() drops the index first.
+ * The VPN told the sites' names only when switched on (lane hh-v1, 2026-12-09): vpn_connections.send_site_names,
+ * false on every stored connection, and site_nameserver_group, the id of the group Hohenheim made for them, null on
+ * every stored row; down() drops both first.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -45,10 +48,22 @@ public final class M026_GuestAndNetworkNames extends HohenheimMigration {
         // A name added to a network of one's own unique on it (lane hh-n2, 2026-12-09).
         builder.alterTable("network_names", table ->
             table.unique("network_names_network_name", List.of("network_id", "name")));
+        // The VPN told the sites' names only when switched on (lane hh-v1, 2026-12-09).
+        builder.alterTable("vpn_connections", table -> {
+            table.addColumn("send_site_names", ColumnType.BOOLEAN,
+                column -> column.nullable(false).defaultValue(false));
+            table.addColumn("site_nameserver_group", ColumnType.STRING,
+                column -> column.nullable(true).maxLength(100));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The VPN told the sites' names only when switched on (lane hh-v1, 2026-12-09).
+        builder.alterTable("vpn_connections", table -> {
+            table.dropColumn("site_nameserver_group");
+            table.dropColumn("send_site_names");
+        });
         // A name added to a network of one's own unique on it (lane hh-n2, 2026-12-09).
         builder.alterTable("network_names", table -> table.dropIndex("network_names_network_name"));
         // The name server an operator set in an app's guest (lane hh-n2, 2026-12-08).

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.vpn;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -87,6 +88,23 @@ public final class VpnConnections {
     public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token,
                                           @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
                                           VpnLanRoute.@Nullable Choice lan) {
+        return save(address, token, sendPrivateNames, openNetworks, lan, null);
+    }
+
+    /**
+     * Saves the connection as {@link #save(String, Secret, Boolean, Boolean, VpnLanRoute.Choice)} does, with the
+     * switch sending the sites' names to Hohenheim.
+     *
+     * AIDEV-NOTE: off with a group of Hohenheim's stored for the sites, that group is deleted by its stored id before
+     * anything is stored, as the private names' switch does, and the devices' listener stops answering the sites; on,
+     * the next poll writes the group ({@link VpnSiteNames#tellVpn}). Only the master deletes either group, as only it
+     * polls them: on a linked server the switch is stored and nothing is asked of the VPN for it.
+     *
+     * @param sendSiteNames whether the devices are sent to Hohenheim for the sites' names, null to keep it
+     */
+    public static @NonNull Microcopy save(@Nullable String address, @Nullable Secret token,
+                                          @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
+                                          VpnLanRoute.@Nullable Choice lan, @Nullable Boolean sendSiteNames) {
         if (address == null || address.isBlank()) {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VPN.of("vpn_address_required"));
         }
@@ -116,6 +134,7 @@ public final class VpnConnections {
             devices = api.devices();
         } catch (NetbirdApi.Refused refused) {
             if (lan != null && lan.off() && sameAddress && token == null && sendPrivateNames == null
+                    && sendSiteNames == null
                     && openNetworks == null) {
                 return saveOffUnanswered(lan);
             }
@@ -137,20 +156,34 @@ public final class VpnConnections {
             }
             Instant now = Now.instant();
             if (!normalized.equals(row.get(VpnConnectionModel.ADDRESS))) {
-                // Another VPN: the nameserver group and the networks' objects Hohenheim made live in the one it leaves
+                // Another VPN: the nameserver groups and the networks' objects Hohenheim made live in the one it leaves
                 // (the route's cannot: such a change is refused while it holds any).
-                row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+                for (VpnNameserverGroup.Kept kept : VpnNameserverGroup.KEPT) {
+                    row.set(kept.column(), null);
+                }
                 VpnWayIns.forgetAll();
             }
+            // Only the master writes the VPN's groups, as only it polls them: a linked server never deletes one.
+            boolean writesGroups = LinkedServers.master() == null;
             String made = row.get(VpnConnectionModel.NAMESERVER_GROUP);
             boolean removed = false;
-            if (Boolean.FALSE.equals(sendPrivateNames) && made != null) {
+            if (Boolean.FALSE.equals(sendPrivateNames) && made != null && writesGroups) {
                 try {
                     removed = VpnNameserverGroup.remove(api, made);
                 } catch (NetbirdApi.Refused refused) {
                     throw Violations.ofForm(refused.words());
                 }
                 row.set(VpnConnectionModel.NAMESERVER_GROUP, null);
+            }
+            String sitesMade = row.get(VpnConnectionModel.SITE_NAMESERVER_GROUP);
+            boolean sitesRemoved = false;
+            if (Boolean.FALSE.equals(sendSiteNames) && sitesMade != null && writesGroups) {
+                try {
+                    sitesRemoved = VpnNameserverGroup.remove(api, sitesMade);
+                } catch (NetbirdApi.Refused refused) {
+                    throw Violations.ofForm(refused.words());
+                }
+                row.set(VpnConnectionModel.SITE_NAMESERVER_GROUP, null);
             }
             int closed = 0;
             if (Boolean.FALSE.equals(openNetworks) && opensNetworks(row)) {
@@ -166,6 +199,9 @@ public final class VpnConnections {
             if (sendPrivateNames != null) {
                 row.set(VpnConnectionModel.SEND_PRIVATE_NAMES, sendPrivateNames);
             }
+            if (sendSiteNames != null) {
+                row.set(VpnConnectionModel.SEND_SITE_NAMES, sendSiteNames);
+            }
             row.set(VpnConnectionModel.ADDRESS, normalized);
             boolean routeChanged = chosen != null && chosen.applyTo(row);
             if (newToken) {
@@ -177,10 +213,14 @@ public final class VpnConnections {
             row.set(VpnConnectionModel.REFUSED_SINCE, null);
             row.set(VpnConnectionModel.UNANSWERED_SINCE, null);
             model().save(row);
+            if (!Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_SITE_NAMES))) {
+                VpnSiteNames.forget();
+            }
             if (Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS)) || routeChanged) {
                 VpnWayIns.requestAfterCommit();
             }
-            String said = closed > 0 ? "vpn_saved_networks_closed" : removed ? "vpn_saved_rule_removed" : "vpn_saved";
+            String said = closed > 0 ? "vpn_saved_networks_closed" : removed ? "vpn_saved_rule_removed"
+                : sitesRemoved ? "vpn_saved_sites_rule_removed" : "vpn_saved";
             return HohenheimMicrocopy.VPN.of(said).withArg("host", hostOf(normalized)).withArg("devices", devices)
                 .withArg("closed", closed);
         }
@@ -232,8 +272,18 @@ public final class VpnConnections {
 
     /** @return the id NetBird gave the nameserver group Hohenheim made for the ending, null while it made none */
     public static @Nullable String nameserverGroup() {
+        return storedGroup(VpnConnectionModel.NAMESERVER_GROUP);
+    }
+
+    /** @return the id NetBird gave the nameserver group Hohenheim made for the sites, null while it made none */
+    public static @Nullable String siteNameserverGroup() {
+        return storedGroup(VpnConnectionModel.SITE_NAMESERVER_GROUP);
+    }
+
+    /** @return the id a column of the stored connection holds of a nameserver group Hohenheim made, null for none */
+    private static @Nullable String storedGroup(@NonNull StringField column) {
         Row row = stored();
-        return row == null ? null : row.get(VpnConnectionModel.NAMESERVER_GROUP);
+        return row == null ? null : row.get(column);
     }
 
     /** @return whether the stored connection sends the devices to Hohenheim for the private names; false while none */
@@ -242,16 +292,25 @@ public final class VpnConnections {
         return row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_PRIVATE_NAMES));
     }
 
+    /** @return whether the stored connection sends the devices to Hohenheim for the sites' names; false while none */
+    public static boolean sendsSiteNames() {
+        Row row = stored();
+        return row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_SITE_NAMES));
+    }
+
     /** @return whether a connection row opens ticked networks to the VPN */
     private static boolean opensNetworks(@NonNull Row row) {
         return Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS));
     }
 
-    /** Remembers the nameserver group Hohenheim made (null: it is gone), while the connection asked is still stored. */
-    static void ownNameserverGroup(@Nullable String id) {
+    /**
+     * Remembers a nameserver group Hohenheim made in that column (null: it is gone), while the connection asked is
+     * still stored.
+     */
+    static void ownGroup(@NonNull StringField column, @Nullable String id) {
         Row asked = stored();
-        if (asked != null && !Objects.equals(asked.get(VpnConnectionModel.NAMESERVER_GROUP), id)) {
-            observed(asked, columns -> columns.assign(VpnConnectionModel.NAMESERVER_GROUP, id));
+        if (asked != null && !Objects.equals(asked.get(column), id)) {
+            observed(asked, columns -> columns.assign(column, id));
         }
     }
 

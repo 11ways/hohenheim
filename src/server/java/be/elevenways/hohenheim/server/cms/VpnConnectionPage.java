@@ -89,6 +89,7 @@ public final class VpnConnectionPage extends PanelPage {
         if (address != null) presets.put(VpnOperations.ADDRESS.getName(), address);
         presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(), VpnConnections.sendsPrivateNames());
         presets.put(VpnOperations.OPEN_NETWORKS.getName(), VpnWayIns.opensNetworks());
+        presets.put(VpnOperations.SEND_SITE_NAMES.getName(), VpnConnections.sendsSiteNames());
         presets.put(VpnOperations.LAN_ROUTE.getName(), row != null && row.get(VpnConnectionModel.LAN_SERVER) != null);
         if (row != null) {
             Integer routing = row.get(VpnConnectionModel.LAN_SERVER);

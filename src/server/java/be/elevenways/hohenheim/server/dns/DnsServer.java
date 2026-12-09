@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
+import java.util.function.UnaryOperator;
 
 import org.xbill.DNS.Flags;
 import org.xbill.DNS.Message;
@@ -235,7 +236,17 @@ public final class DnsServer {
      *         started; it answers no network's name and no public zone, and transfers no zone, not even keyed
      */
     public static @NonNull DnsServer devices() {
-        return new DnsServer(new DnsResponder(DnsZoneStore.INSTANCE::findDeviceZoneFor), null);
+        return devices(UnaryOperator.identity());
+    }
+
+    /**
+     * @param around the view asked instead of the devices' names, given them to fall back on (the sites the VPN is
+     *               told to send here)
+     * @return {@link #devices()} with its view wrapped
+     */
+    public static @NonNull DnsServer devices(@NonNull UnaryOperator<DnsView> around) {
+        DnsResponder responder = new DnsResponder(DnsZoneStore.INSTANCE::findDeviceZoneFor);
+        return new DnsServer(responder, null, DnsAudience.everyone(around.apply(responder)));
     }
 
     public synchronized void start(@NonNull String bindAddress, int port) throws IOException {
