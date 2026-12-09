@@ -77,7 +77,7 @@ public class HohenheimDatabase {
     public static SqlDatasource openDatasource() {
         String fallback = fallbackUrl();
         DatasourceFactory.Resolution resolved = resolution(fallback);
-        requireProvenEngine(DatabaseEngine.forUrl(resolved.url()), resolved.url());
+        requireProvenEngine(DatabaseEngine.forUrl(resolved.url()), resolved);
         requireDurableFile(resolved.url(), ServerZenitRuntime.SETTINGS_ROOT);
         // Make this the framework's default datasource so model singletons resolve it. Done here
         // (not just at boot) so test classes that re-init with a fresh DB stay in sync. The
@@ -336,7 +336,7 @@ public class HohenheimDatabase {
     }
 
     /**
-     * Refuses any engine but SQLite and PostgreSQL before a datasource exists.
+     * Refuses any engine but SQLite and PostgreSQL before a datasource exists, naming the url only in its log form.
      *
      * @throws IllegalStateException when the resolved engine is neither
      */
@@ -346,14 +346,14 @@ public class HohenheimDatabase {
     // transaction ends (RouteClaims.serializeClaims), which holds with concurrent writers too, and the migration
     // chain applies on PostgreSQL (zenit's CreationOrder), so PostgreSQL is a supported engine; both are what the
     // suites prove. Every other engine stays refused until a suite proves it: fail closed, never a config flag.
-    private static void requireProvenEngine(DatabaseEngine engine, String url) {
+    private static void requireProvenEngine(DatabaseEngine engine, DatasourceFactory.@NonNull Resolution resolved) {
         if (engine == DatabaseEngine.SQLITE || engine == DatabaseEngine.POSTGRES) {
             return;
         }
         throw new IllegalStateException(
             "Hohenheim's own database must be SQLite or PostgreSQL, but database.url resolved to "
-            + engine + " (" + url + "). Only those two engines are proven to keep the control plane's"
-            + " guarantees, the route-claim registry's overlap refusal among them."
+            + engine + " (" + resolved.loggableUrl() + "). Only those two engines are proven to keep the control"
+            + " plane's guarantees, the route-claim registry's overlap refusal among them."
             + " Point database.url at a jdbc:sqlite: file or a jdbc:postgresql: database instead.");
     }
 }

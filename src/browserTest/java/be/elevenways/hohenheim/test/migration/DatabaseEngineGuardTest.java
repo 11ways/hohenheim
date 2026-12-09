@@ -54,13 +54,28 @@ class DatabaseEngineGuardTest {
         try {
             // The served class database's address (zenit's database.url) is put back below; step 1 names none.
             ServerSettings.VALUES.setValue(ServerSettings.Database.URL, null);
-            // 1. A MySQL URL in the deprecated hohenheim key is refused, naming the engines that are proven.
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL, "jdbc:mysql://localhost/hohenheim");
+            // 1. A MySQL URL in the deprecated hohenheim key is refused, naming the engines that are proven. The url
+            //    carries a password twice (user info and a parameter): the refusal names it in its log form alone.
+            String secret = "guard-s3cret-pw";
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL,
+                "jdbc:mysql://hohenheim:" + secret + "@localhost/hohenheim?password=" + secret);
             assertThatThrownBy(HohenheimDatabase::init)
                 .as("step 1: a mysql fallback url must be refused at boot")
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("MYSQL")
-                .hasMessageContaining("SQLite or PostgreSQL");
+                .hasMessageContaining("SQLite or PostgreSQL")
+                .hasMessageContaining("(jdbc:mysql://localhost/hohenheim?...)")
+                .hasMessageNotContaining(secret);
+
+            // 1b. A url of a driver no engine knows, carrying a password, is refused by the framework before any
+            //     engine is judged; that refusal names the driver prefix alone, as nothing knows where its password sits.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL,
+                "jdbc:oracle:thin:hohenheim/" + secret + "@localhost:1521/hohenheim");
+            assertThatThrownBy(HohenheimDatabase::init)
+                .as("step 1b: an unknown driver's url is refused without its password")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("No database engine recognizes the JDBC URL scheme: jdbc:oracle:...")
+                .hasMessageNotContaining(secret);
 
             // 2. zenit's own database.url is guarded just the same -- it WINS over the hohenheim fallback, so a guard
             //    reading only the hohenheim key would be bypassed by the key that actually decides.
@@ -138,6 +153,14 @@ class DatabaseEngineGuardTest {
                 .hasMessageContaining("no database FILE on this engine");
             ServerSettings.VALUES.setValue(ServerSettings.Database.USERNAME, previousUsername);
             ServerSettings.VALUES.setValue(ServerSettings.Database.PASSWORD, previousPassword);
+            //    A PostgreSQL url carrying a password: the file lanes name it in its log form alone.
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL,
+                "jdbc:postgresql://hohenheim:" + secret + "@db.example.test/hohenheim?password=" + secret);
+            assertThatThrownBy(ControlPlaneBackups::databaseFile)
+                .as("step 4: the file lane's refusal holds no password")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("database.url is 'jdbc:postgresql://db.example.test/hohenheim?...'")
+                .hasMessageNotContaining(secret);
 
             // 5. Precedence, and ONE resolution: a SQLite database.url wins over the hohenheim path, and the restore
             //    lane names exactly that file.
