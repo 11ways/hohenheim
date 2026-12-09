@@ -1,17 +1,21 @@
 package be.elevenways.hohenheim.server.database;
 
 import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.runtime.WorkloadNetworks;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.OperatorIdentity;
 import be.elevenways.hohenheim.test.docker.TestImages;
@@ -22,6 +26,7 @@ import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -60,6 +65,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * AIDEV-NOTE: the source is the controller's local Docker, the destination the live ssh lane's host (daystrom),
  * enrolled through the product's own ssh ceremony and declared a Docker host as WorkspaceDockerLiveTest does. The
  * database is ephemeral (tmpfs) so neither host keeps a data folder: what is proven is the copy, not the storage.
+ * Each host isolates its workloads in its own kernel: the controller's in a private netns standing for it (its nft
+ * needs a password here), the live host's through its ssh lane, so the app on the live host is judged where it runs.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -85,6 +92,7 @@ class AppMoveWithDatabasesLiveTest {
     private static SqlDatasource datasource;
     private static LiveIncusHost remote;
     private static PrivateNetns netns;
+    private static Boolean savedNftables;
     private static HostShell shell;
     private static final List<String> pulledThere = new ArrayList<>();
 
@@ -96,9 +104,12 @@ class AppMoveWithDatabasesLiveTest {
         DockerClient local = new DockerClient();
         LiveLane.requireImage(local, MONGO_IMAGE);
         LiveLane.requireImage(local, TestImages.ALPINE);
-        netns = PrivateNetns.installEnforcing();
+        // The controller's kernel is the netns; the live host's own kernel takes its workloads' rules (enforcement on).
+        netns = PrivateNetns.installEnforcingOnController();
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
             "no private netns: the instance tier refuses to deploy unprotected");
+        savedNftables = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Security.NFTABLES_ENABLED);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, true);
         datasource = APP.database();
         Db.run(datasource, () -> {
             HostFixtures.admitLocal();
@@ -124,6 +135,7 @@ class AppMoveWithDatabasesLiveTest {
     static void tearDown() {
         PrivateNetns.uninstall(netns);
         netns = null;
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.NFTABLES_ENABLED, savedNftables);
         if (shell != null) {
             for (String image : pulledThere) {
                 shell.run("docker rmi " + HostShell.quote(image) + " >/dev/null 2>&1; true", 120);
@@ -155,7 +167,8 @@ class AppMoveWithDatabasesLiveTest {
         String password = "pxh-pw-" + stamp;
         Integer app = null;
         try (DumpTargetFixture backups = DumpTargetFixture.install("pxh-dbmove-backups-" + stamp)) {
-            // 1. A running app on the local host uses a real Mongo holding three documents.
+            // 1. A running app on the local host uses a real Mongo holding three documents; its network's forward
+            //    chain is in the controller's kernel (the netns standing for it).
             databases.create(name, ManagedDatabase.Engine.MONGO, MONGO_IMAGE, "appuser", password, "appdb", true,
                 HostService.LOCAL_HOST_NAME);
             int databaseId = Models.get(DatabaseModel.class).findByName(name).get(DatabaseModel.ID);
@@ -167,6 +180,11 @@ class AppMoveWithDatabasesLiveTest {
             int appId = app;
             assertThat(statusOf(appId)).as("step 1: the app runs on the local host")
                 .isEqualTo(InstanceModel.STATUS_RUNNING);
+            String forward = forwardChainOf(appId);
+            String here = netns.inHost("nft", "list", "chain", "inet", WorkloadNetworkPolicy.table(), forward).stdout();
+            System.out.println("=== step 1: the controller's kernel\n" + here);
+            assertThat(here.lines().map(String::strip).toList()).as("step 1: the app's forward chain, hooked, here")
+                .contains("chain " + forward + " {", "type filter hook forward priority filter - 10; policy accept;");
 
             // 2. A dump holding the database's content lease refuses the move before the app stops.
             CountDownLatch holding = new CountDownLatch(1);
@@ -242,6 +260,13 @@ class AppMoveWithDatabasesLiveTest {
             assertThat(readThere).as("step 4: the three documents are on the remote host").isEqualTo("1,2,3");
             assertThat(DatabaseInstances.ownedOn(EngineHost.dedicated(moved).onServer(local)))
                 .as("step 4: the local engine was retired").isNull();
+            //    THE ASSERTION of the isolation: the app's forward chain is in the live host's OWN kernel, read there
+            //    through its ssh lane, where the app now runs.
+            String kernel = remote.hostCommand("nft", "list", "chain", "inet", WorkloadNetworkPolicy.table(), forward);
+            System.out.println("=== step 4: " + HOST + "'s kernel\n" + kernel);
+            assertThat(kernel.lines().map(String::strip).toList())
+                .as("step 4: the app's forward chain, hooked, in the live host's kernel")
+                .contains("chain " + forward + " {", "type filter hook forward priority filter - 10; policy accept;");
 
             // 5. A document written there comes back with the app.
             mongo(there, databaseId, password, "db.getSiblingDB('appdb').things.insertOne({ n: 4 })");
@@ -274,6 +299,12 @@ class AppMoveWithDatabasesLiveTest {
         } catch (IOException failed) {
             throw new AssertionError("mongosh could not run on server " + serverId, failed);
         }
+    }
+
+    /** @return the name of the forward chain of the app's own network, the same on every host */
+    private static String forwardChainOf(int appId) {
+        String network = WorkloadNetworks.networkName(ControllerScope.handle(ControllerScope.KIND_INSTANCE, appId));
+        return WorkloadNetworkPolicy.forwardChain(WorkloadNetworkPolicy.chainKey(network));
     }
 
     private static int appRecord(String name, int serverId) {

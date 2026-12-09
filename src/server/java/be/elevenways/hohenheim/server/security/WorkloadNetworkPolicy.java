@@ -84,9 +84,15 @@ public final class WorkloadNetworkPolicy {
      * {@link #overrideForTest}; it exists because the alternative is that every test that
      * deploys an instance SKIPS on a machine without passwordless root nft, and a skipped
      * test is a green test. The override is what lets a test point the production applier
-     * at a real nftables instance in a private network namespace.
+     * at a real nftables instance in a private network namespace. It stands for every host, or
+     * ({@link #overrideControllerForTest}) for the controller's own kernel alone, so a live class
+     * whose workloads also run on a real remote host isolates those in that host's kernel.
      */
-    private static volatile @Nullable WorkloadNetworkPolicy override;
+    private static volatile @Nullable TestApplier override;
+
+    /** A test's applier, and whether it stands for every host or for the controller's own kernel alone. */
+    private record TestApplier(@NonNull WorkloadNetworkPolicy policy, boolean everyHost) {
+    }
 
     /** The fleet-wide enforcement switch; per-host CAPABILITY is the preflight's job. */
     private static final BooleanSupplier ENABLED_SETTING =
@@ -168,9 +174,9 @@ public final class WorkloadNetworkPolicy {
      * policy does not get built.
      */
     public static @NonNull WorkloadNetworkPolicy forHost(@NonNull String serverName) {
-        WorkloadNetworkPolicy installed = override;
-        if (installed != null) {
-            return installed;
+        TestApplier installed = override;
+        if (installed != null && installed.everyHost()) {
+            return installed.policy();
         }
         Row server;
         try {
@@ -180,10 +186,10 @@ public final class WorkloadNetworkPolicy {
             // remote host, e.g. a SHARED_BRIDGE test): there is only the local daemon,
             // whose applier is the local sudo one. A real remote deploy always has the
             // model registered, so this fallback can never silently mis-target a host.
-            return PRODUCTION;
+            return controller();
         }
         if (!HostMode.SSH.declaredBy(server)) {
-            return PRODUCTION;
+            return controller();
         }
         return new WorkloadNetworkPolicy(NftRunner.forHost(server), ENABLED_SETTING, PublicPorts::web,
             HostShell.forHost(server));
@@ -195,20 +201,34 @@ public final class WorkloadNetworkPolicy {
      * lane (an https Incus row without one has no kernel this can reach).
      */
     public static @NonNull WorkloadNetworkPolicy forMachineOf(@NonNull Row server) {
-        WorkloadNetworkPolicy installed = override;
-        if (installed != null) {
-            return installed;
+        TestApplier installed = override;
+        if (installed != null && installed.everyHost()) {
+            return installed.policy();
         }
         if (!HostModel.hasSshLane(server)) {
-            return PRODUCTION;
+            return controller();
         }
         return new WorkloadNetworkPolicy(NftRunner.forHost(server), ENABLED_SETTING, PublicPorts::web,
             HostShell.forHost(server));
     }
 
-    /** @param policy the applier {@link #current()} returns, or null to restore production */
+    /** @return the applier for the controller's own kernel: the test override when one is installed */
+    private static @NonNull WorkloadNetworkPolicy controller() {
+        TestApplier installed = override;
+        return installed != null ? installed.policy() : PRODUCTION;
+    }
+
+    /** @param policy the applier every host's {@link #forHost} returns, or null to restore production */
     public static void overrideForTest(@Nullable WorkloadNetworkPolicy policy) {
-        override = policy;
+        override = policy == null ? null : new TestApplier(policy, true);
+    }
+
+    /**
+     * @param policy the applier the controller's own kernel gets, or null to restore production; a host with an ssh
+     *               lane keeps its own kernel's applier
+     */
+    public static void overrideControllerForTest(@Nullable WorkloadNetworkPolicy policy) {
+        override = policy == null ? null : new TestApplier(policy, false);
     }
 
     /** @return whether kernel enforcement is switched on for this host */

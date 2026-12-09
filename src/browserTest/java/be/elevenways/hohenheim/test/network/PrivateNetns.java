@@ -48,6 +48,19 @@ public final class PrivateNetns implements AutoCloseable {
         return netns;
     }
 
+    /**
+     * {@link #installEnforcing} for the controller's own kernel alone: a host with an ssh lane keeps its own kernel's
+     * applier, so a live class whose workloads also run on a real remote host isolates those where they run.
+     */
+    public static PrivateNetns installEnforcingOnController() throws IOException {
+        if (!available()) {
+            return null;
+        }
+        PrivateNetns netns = new PrivateNetns();
+        WorkloadNetworkPolicy.overrideControllerForTest(netns.enforcingPolicy());
+        return netns;
+    }
+
     /** Undo {@link #installEnforcing}; a null fixture is a no-op. */
     public static void uninstall(PrivateNetns netns) {
         WorkloadNetworkPolicy.overrideForTest(null);
