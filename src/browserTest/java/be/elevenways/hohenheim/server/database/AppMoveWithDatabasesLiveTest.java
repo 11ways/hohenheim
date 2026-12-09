@@ -7,9 +7,11 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
@@ -60,7 +62,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * An app that uses a real MongoDB moves to a real remote Docker host with its database and back: the documents written
  * on one side are read on the other through the same name, user and password, each move takes a backup of the
  * database first, a database busy with a dump refuses the move before the app stops, and a move failing half-way
- * leaves the app running on its old host with its old database and nothing on the other.
+ * leaves the app running on its old host with its old database and nothing on the other; the copies a move retires wait
+ * in the trash there until their delete for good removes them with what their engine's image keeps.
  *
  * AIDEV-NOTE: the source is the controller's local Docker, the destination the live ssh lane's host (daystrom),
  * enrolled through the product's own ssh ceremony and declared a Docker host as WorkspaceDockerLiveTest does. The
@@ -281,8 +284,24 @@ class AppMoveWithDatabasesLiveTest {
             assertThat(readHere).as("step 5: with the document written there").isEqualTo("1,2,3,4");
             assertThat(DatabaseInstances.ownedOn(EngineHost.dedicated(back).onServer(there)))
                 .as("step 5: and nothing of it is left on the remote host").isNull();
+
+            // 6. The copies the moves retired there wait in its trash with what their engine's image keeps (a volume
+            //    labelled their own); their delete for good through the Trash removes those volumes there too.
+            List<Integer> retired = new ArrayList<>();
+            for (Row engine : Models.get(InstanceModel.class).find().onlyTrashed().noCache()
+                    .where(InstanceModel.GENERATED_FOR_MODEL.eq(DatabaseModel.MODEL_ID.toString()))
+                    .where(InstanceModel.GENERATED_FOR_ID.eq(databaseId))
+                    .where(InstanceModel.HOST_ID.eq(there)).all()) {
+                retired.add(engine.get(InstanceModel.ID));
+            }
+            String kept = labelledVolumes(retired);
+            System.out.println("=== step 6: the retired copies " + retired + " keep on " + HOST + ": " + kept);
+            assertThat(kept).as("step 6: a retired copy keeps its image's volume there, labelled its own")
+                .isNotBlank();
+            HostFixtures.purgeTrash(there);
+            assertThat(labelledVolumes(retired)).as("step 6: their delete for good removes it there").isBlank();
         } finally {
-            cleanUp(databases, instances, app, name);
+            cleanUp(databases, instances, app, name, there);
         }
     }
 
@@ -299,6 +318,18 @@ class AppMoveWithDatabasesLiveTest {
         } catch (IOException failed) {
             throw new AssertionError("mongosh could not run on server " + serverId, failed);
         }
+    }
+
+    /** @return the names of the volumes on the remote host labelled as these engine instances' of this controller */
+    private static String labelledVolumes(List<Integer> engines) {
+        StringBuilder found = new StringBuilder();
+        for (Integer engine : engines) {
+            found.append(shell.run("docker volume ls -q --filter " + HostShell.quote("label=" + OwnerLabels.CONTROLLER
+                + "=" + ControllerIdentity.token()) + " --filter " + HostShell.quote("label=" + OwnerLabels.MODEL + "="
+                + InstanceModel.MODEL_ID) + " --filter " + HostShell.quote("label=" + OwnerLabels.ID + "=" + engine))
+                .text().trim());
+        }
+        return found.toString();
     }
 
     /** @return the name of the forward chain of the app's own network, the same on every host */
@@ -336,7 +367,8 @@ class AppMoveWithDatabasesLiveTest {
         return Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS);
     }
 
-    private static void cleanUp(DatabaseService databases, InstanceService instances, Integer app, String name) {
+    private static void cleanUp(DatabaseService databases, InstanceService instances, Integer app, String name,
+                                int there) {
         if (app != null) {
             try {
                 instances.destroyWithData(app);
@@ -348,6 +380,12 @@ class AppMoveWithDatabasesLiveTest {
             databases.destroy(name, true);
         } catch (IOException | RuntimeException alreadyGone) {
             System.out.println("=== cleanup: database " + name + " -> " + alreadyGone.getMessage());
+        }
+        // What the moves retired on the remote host waits in its trash: deleted for good, or its volumes stay there.
+        try {
+            HostFixtures.purgeTrash(there);
+        } catch (RuntimeException kept) {
+            System.out.println("=== cleanup: the trash of " + HOST + " -> " + kept.getMessage());
         }
     }
 }
