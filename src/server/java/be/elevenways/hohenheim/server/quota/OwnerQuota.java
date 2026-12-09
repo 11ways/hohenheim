@@ -214,9 +214,56 @@ public final class OwnerQuota {
         try {
             Quotas.reserve(bucket, amount, limit == null ? Long.MAX_VALUE : limit);
         } catch (QuotaExceeded full) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(budget.violationKey())
-                .withArg("used", budget.worded(full.getUsed()))
-                .withArg("limit", budget.worded(full.getLimit())));
+            throw refusal(budget, full.getUsed(), full.getLimit());
         }
+    }
+
+    /**
+     * What an owner's cap holds where an amount does not fit it.
+     *
+     * @param used  what the bucket has spent
+     * @param limit the cap
+     */
+    public record Shortfall(long used, long limit) {
+
+        /** @return what is left of the cap, never below zero */
+        public long left() {
+            return Math.max(0, this.limit - this.used);
+        }
+    }
+
+    /**
+     * THE judgement {@link Quotas#reserve} makes, asked before anything is spent: whether {@code amount} would take
+     * the bucket past its cap now.
+     *
+     * @return what the cap holds where it cannot take {@code amount}, null where it can (nothing, or an uncapped
+     *         owner, always can)
+     */
+    public static @Nullable Shortfall shortOf(@NonNull String bucket, long amount, @Nullable Integer limit) {
+        if (amount <= 0 || limit == null) {
+            return null;
+        }
+        long used = Quotas.usedOf(bucket);
+        return used + amount > limit ? new Shortfall(used, limit) : null;
+    }
+
+    /**
+     * Refuses, as {@link #reserve} would now, {@code amount} that the bucket's cap cannot take ({@link #shortOf});
+     * nothing is spent, and the reservation stays the judge.
+     *
+     * @throws Violations the budget's violation key, in the words {@link #reserve} refuses with
+     */
+    public static void requireRoom(@NonNull String bucket, long amount, @Nullable Integer limit,
+                                   @NonNull OwnerBudget budget) {
+        Shortfall full = shortOf(bucket, amount, limit);
+        if (full != null) {
+            throw refusal(budget, full.used(), full.limit());
+        }
+    }
+
+    private static @NonNull Violations refusal(@NonNull OwnerBudget budget, long used, long limit) {
+        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(budget.violationKey())
+            .withArg("used", budget.worded(used))
+            .withArg("limit", budget.worded(limit)));
     }
 }

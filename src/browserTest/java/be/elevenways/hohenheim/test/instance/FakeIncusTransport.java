@@ -293,6 +293,9 @@ public final class FakeIncusTransport implements IncusTransport {
      */
     public volatile long slowNextEditMs;
 
+    /** Run on the daemon's own thread while the next slow definition write keeps its caller waiting. */
+    public volatile @Nullable Runnable whileSlowEdit;
+
     /**
      * Makes the next wait for an operation take this long before the daemon answers: one past the call's own timeout
      * fails it as a real socket does, the operation's work already done.
@@ -644,6 +647,11 @@ public final class FakeIncusTransport implements IncusTransport {
             long slow = this.slowNextEditMs;
             if (slow > 0) {
                 this.slowNextEditMs = 0;
+                Runnable meanwhile = this.whileSlowEdit;
+                if (meanwhile != null) {
+                    this.whileSlowEdit = null;
+                    meanwhile.run();
+                }
                 // A socket that does not answer blocks its caller, holding whatever it holds: a latch nothing opens,
                 // never a pace, which refuses inside a write transaction as a real read never does.
                 ThreadWaits.opened(new CountDownLatch(1), Duration.ofMillis(Math.min(slow, timeoutMs)));

@@ -25714,6 +25714,7 @@
   "root_disk_grows_at_deploy": {"text": "haar volgende deploy terwijl ze gestopt is vergroot ze", "scope": "violations"},
   "root_disk_unread_unverified": {"text": ".match {$what :string}\nrestore {{Wat teruggezet is, werd niet vergeleken met de hoofdschijf van deze app van {$size :bytes}, omdat de pool {$pool} niet gelezen kon worden, dus is niet nagekeken of het binnen haar limiet past.}}\n* {{De hoofdschijf van deze app kreeg {$size :bytes}, en omdat de pool {$pool} niet gelezen kon worden, is niet nagekeken of de limiet houdt wat de hoofdschijf bevat.}}", "scope": "instance"},
   "root_disk_grew_past": {"text": "Terwijl haar grootte veranderd werd, ging de hoofdschijf van deze app {$used :bytes} bevatten, meer dan de {$size :bytes} die ze kreeg", "scope": "violations"},
+  "root_disk_not_put_back": {"text": "Ook het terugzetten van de grootte van de hoofdschijf mislukte ({$failed}): ze blijft op de server op {$incus} terwijl de instellingen van deze app {$record} houden, en als u de grootte opnieuw bewaart, wordt ze toegepast", "scope": "violations"},
   "ln_asks_for_names": {"text": "Vraagt namen aan", "scope": "local_network"},
   "ln_guest_silent": {"text": "{$servers}, dat niet antwoordt.", "scope": "local_network"},
   "ln_guest_nobody": {"text": "Er staat geen naamserver in ingesteld.", "scope": "local_network"},

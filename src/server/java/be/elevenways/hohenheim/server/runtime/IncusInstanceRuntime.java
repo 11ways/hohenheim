@@ -531,9 +531,10 @@ public final class IncusInstanceRuntime
     }
 
     @Override
-    public void changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb,
-                               @NonNull Duration bound) throws IOException {
-        this.devices.changeRootDisk(spec, sizeGb, keptGb, bound);
+    public RootDiskSizeSupport.@NonNull Undo changeRootDisk(@NonNull InstanceSpec spec, int sizeGb,
+                                                            @Nullable Integer keptGb, @NonNull Duration bound)
+            throws IOException {
+        return this.devices.changeRootDisk(spec, sizeGb, keptGb, bound);
     }
 
     // -- ceilings ---------------------------------------------------------------

@@ -258,7 +258,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // those credentials authenticated ended in the same write, on every lane.
         SshMasters.install();
         // A root disk size saved on an existing system container reaches it in the same save, verified on its pool,
-        // or the save is refused; a lowering is judged against what its root holds (RootDiskChanges).
+        // or the save is refused; a lowering is judged against what its root holds (RootDiskChanges). A save through
+        // the instance resource does it before its transaction opens (InstanceParts' wrapped update); this hook
+        // brings a direct model save there.
         RootDiskChanges.install();
     }
 }

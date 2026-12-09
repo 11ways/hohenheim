@@ -2,6 +2,9 @@ package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
+import be.elevenways.hohenheim.server.api.ApiConduits;
+import be.elevenways.hohenheim.server.cms.CmsSupport;
+import be.elevenways.hohenheim.server.cms.KindSettingsWrites;
 import be.elevenways.hohenheim.server.quota.OwnerBudget;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
@@ -23,6 +26,7 @@ import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.instance.RootDisk;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
@@ -31,20 +35,25 @@ import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.server.runtime.RootDiskSizeSupport;
 import be.elevenways.protoblast.common.thread.ExecutionContext;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.thread.ThreadWaits;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.Consumer;
@@ -54,16 +63,27 @@ import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.async.ForwardingProgressSink;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.panel.Panel;
+import be.elevenways.zenit.cms.common.resource.PanelResource;
+import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.quota.Quotas;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -75,9 +95,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -870,7 +892,10 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
     /**
      * (G2, G2b) THE SAVE: a root size saved on a system container of an Incus server reaches it in that save, running
      * or stopped, or the save is refused with nothing stored; an accepted lowering hands the owner exactly the
-     * difference, so the record, the ledger and the pool agree after every save.
+     * difference, so the record, the ledger and the pool agree after every save. (F2) Through the instance resource
+     * (the panel, the assistant's tool) the root is changed before the save's transaction opens; (review of F2) one
+     * app's resource saves go one at a time, an undo that failed is said in the refusal, and a save that changes the
+     * kind with the size goes the after-save hook's way.
      */
     @Test
     void aRootSizeSavedOnAContainerIsAppliedOrRefusedInTheSave() throws Exception {
@@ -1004,6 +1029,175 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
                     HardDeletes.byId(Models.get(InstanceSnapshotModel.class), snapshotId);
                     HardDeletes.byId(Models.get(InstanceSnapshotModel.class), smallerId);
                 }
+
+                // 7. (F2) THROUGH THE RESOURCE, the writer the panel's form, its cells and ResourceWrites.update share:
+                //    the root is changed BEFORE the save's transaction opens. While a slow daemon is being asked, a
+                //    write of another thread to the database is not blocked AT ALL (the daemon's own thread makes it
+                //    and the save goes on only once the daemon answers), and no transaction is open on the saving
+                //    thread; the row is written after, charged the difference.
+                Model instances = Models.get(InstanceModel.class);
+                Panel panel = ApiConduits.adminPanel();
+                PanelResource<Row> resource = Objects.requireNonNull(CmsSupport.declaredRowEntry(panel,
+                    HohenheimSlugs.INSTANCES));
+                AccessContext operator = TenantConduits.operator();
+                Row other = instanceRow(PREFIX + "other", SystemContainerKind.ID.toString(), null);
+                instances.save(other);
+                List<Boolean> transactionOpen = new CopyOnWriteArrayList<>();
+                pool.onRead = reads -> transactionOpen.add(instances.getResolvedDatasource().hasActiveTransaction());
+                long[] otherMillis = {-1};
+                socket.daemon.slowNextEditMs = 1_000;
+                socket.daemon.whileSlowEdit = ExecutionContext.wrap(() -> {
+                    Now.Stopwatch took = Now.stopwatch();
+                    instances.find().where(InstanceModel.ID.eq(other.get(InstanceModel.ID)))
+                        .assign(InstanceModel.DESCRIPTION, "not waiting").updateAll();
+                    otherMillis[0] = took.elapsedNanos() / 1_000_000;
+                });
+                long chargedBefore = Quotas.usedOf(DISK_BUCKET);
+                updateRootGb(panel, resource, id, 4, operator);
+                pool.onRead = null;
+                assertThat(otherMillis[0]).as("step 7: THE ASSERTION, another thread's write while the daemon was"
+                    + " asked was not blocked at all").isBetween(0L, 999L);
+                assertThat(List.of(String.valueOf((Object) instances.findById(other.get(InstanceModel.ID))
+                        .get(InstanceModel.DESCRIPTION)), transactionOpen.isEmpty(), transactionOpen.contains(true)))
+                    .as("step 7: that write stands, and the pool was read with no transaction open")
+                    .containsExactly("not waiting", false, false);
+                assertThat(List.of(rootSize(socket.daemon, handle), RootDisk.declaredGb(InstanceModel.settingsOf(
+                        instances.findById(id))), Quotas.usedOf(DISK_BUCKET) - chargedBefore))
+                    .as("step 7: raised on Incus, then the record written and charged").containsExactly("4GiB", 4, 1L);
+
+                // 8. A save landing during that outside work on an entry this save posts as stored (its name, as the
+                //    form posts its whole snapshot) refuses this one STALE inside the write, after the root was
+                //    changed: Incus is given back what it held before, the other save stays, nothing is charged.
+                String elsewhere = PREFIX + "saved-elsewhere";
+                socket.daemon.slowNextEditMs = 1;
+                socket.daemon.whileSlowEdit = ExecutionContext.wrap(() -> instances.find()
+                    .where(InstanceModel.ID.eq(id)).assign(InstanceModel.NAME, elsewhere).updateAll());
+                int writes = socket.daemon.rootSizesWritten.size();
+                chargedBefore = Quotas.usedOf(DISK_BUCKET);
+                Throwable raced = catchThrowable(() -> updateRootGb(panel, resource, id, 5, operator));
+                assertThat(raced).as("step 8: THE ASSERTION, refused as stale").isInstanceOf(DomainRefusal.class);
+                assertThat(((DomainRefusal) raced).is(ZenitRefusalReason.STALE)).as("step 8: STALE").isTrue();
+                assertThat(List.of(socket.daemon.rootSizesWritten.subList(writes,
+                        socket.daemon.rootSizesWritten.size()), rootSize(socket.daemon, handle),
+                        InstanceModel.nameOf(instances.findById(id)),
+                        RootDisk.declaredGb(InstanceModel.settingsOf(instances.findById(id))),
+                        Quotas.usedOf(DISK_BUCKET) - chargedBefore))
+                    .as("step 8: written, then put back; the other save stays; nothing charged")
+                    .containsExactly(List.of(handle + " 5GiB", handle + " 4GiB"), "4GiB", elsewhere, 4, 0L);
+
+                // 9. A save through the assistant's tool takes the same path: the pool is read with no transaction
+                //    open on the server's thread, the root raised, the record written.
+                McpHttpSession admin = McpCalls.presetSession(
+                    Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+                    URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                    TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+                transactionOpen.clear();
+                pool.onRead = reads -> transactionOpen.add(instances.getResolvedDatasource().hasActiveTransaction());
+                McpHttpSession.Answer told = admin.call("app_system_container_set", Map.of("code",
+                    McpCalls.code(InstanceModel.MODEL_ID, id, operator), RootDisk.SETTING, 5));
+                pool.onRead = null;
+                assertThat(told.error()).as("step 9: saved: " + told.text()).isFalse();
+                assertThat(List.of(rootSize(socket.daemon, handle), RootDisk.declaredGb(InstanceModel.settingsOf(
+                        instances.findById(id))), transactionOpen.isEmpty(), transactionOpen.contains(true)))
+                    .as("step 9: THE ASSERTION, raised before the write, with no transaction open")
+                    .containsExactly("5GiB", 5, false, false);
+
+                // 10. (review of F2) TWO OVERLAPPING SAVES of one app through the resource, both drawn from the
+                //     record at 5 GB: A raises it to 10 GB, B to 20 GB, B arriving while the daemon is being asked
+                //     for A. B waits at the app's lock until A's row is written, then judges the record as A left it:
+                //     Incus is given 10 then 20 GB and nothing is put back, the record and Incus end equal, and the
+                //     owner is charged the 15 GB between 5 and 20.
+                Row drawn = instances.findById(id);
+                AtomicReference<Thread> second = new AtomicReference<>();
+                AtomicReference<CompletableFuture<Object>> secondSave = new AtomicReference<>();
+                boolean[] waitedItsTurn = {false};
+                socket.daemon.slowNextEditMs = 1;
+                socket.daemon.whileSlowEdit = ExecutionContext.wrap(() -> {
+                    Runnable saveB = ExecutionContext.wrap(() -> updateRootGb(panel, resource, drawn, 20, operator));
+                    secondSave.set(ThreadWaits.started("root-disk-second-save", second, () -> {
+                        saveB.run();
+                        return null;
+                    }));
+                    waitedItsTurn[0] = ThreadWaits.blocked(second.get(), Duration.ofSeconds(10), thread -> Arrays
+                        .stream(thread.getStackTrace())
+                        .anyMatch(frame -> frame.getClassName().equals(KeyedLocks.class.getName())));
+                });
+                writes = socket.daemon.rootSizesWritten.size();
+                chargedBefore = Quotas.usedOf(DISK_BUCKET);
+                updateRootGb(panel, resource, drawn, 10, operator);
+                secondSave.get().get(30, TimeUnit.SECONDS);
+                assertThat(waitedItsTurn[0]).as("step 10: B waited at the app's lock while the daemon was asked for A")
+                    .isTrue();
+                assertThat(List.of(socket.daemon.rootSizesWritten.subList(writes,
+                        socket.daemon.rootSizesWritten.size()), rootSize(socket.daemon, handle),
+                        RootDisk.declaredGb(InstanceModel.settingsOf(instances.findById(id))),
+                        Quotas.usedOf(DISK_BUCKET) - chargedBefore))
+                    .as("step 10: THE ASSERTION, one save after the other: the record and Incus equal, charged once")
+                    .containsExactly(List.of(handle + " 10GiB", handle + " 20GiB"), "20GiB", 20, 15L);
+
+                // 11. (review of F2) AN UNDO THAT FAILS is said in the refusal the operator reads: a raise to 25 GB is
+                //     refused STALE after Incus took it (a rename landed meanwhile), and the daemon refuses putting
+                //     20 GB back. The refusal keeps its reason and says that the root stays at 25 GB on the server
+                //     and that saving the size again applies it; nothing is charged. Saving 25 GB again does apply
+                //     it: the record and Incus agree, charged the 5 GB.
+                AtomicBoolean armed = new AtomicBoolean();
+                socket.daemon.slowNextEditMs = 1;
+                socket.daemon.whileSlowEdit = ExecutionContext.wrap(() -> {
+                    instances.find().where(InstanceModel.ID.eq(id)).assign(InstanceModel.NAME, PREFIX + "renamed")
+                        .updateAll();
+                    // The next pool read is this save's read-back, after its write: the next write is its undo's.
+                    pool.onRead = reads -> {
+                        if (armed.compareAndSet(false, true)) {
+                            socket.daemon.refusedInstanceEdits.add("Failed to update the root device");
+                        }
+                    };
+                });
+                chargedBefore = Quotas.usedOf(DISK_BUCKET);
+                Throwable unput = catchThrowable(() -> updateRootGb(panel, resource, id, 25, operator));
+                pool.onRead = null;
+                assertThat(unput).as("step 11: refused").isInstanceOf(DomainRefusal.class);
+                assertThat(((DomainRefusal) unput).is(ZenitRefusalReason.STALE)).as("step 11: still as stale").isTrue();
+                assertThat(say(((DomainRefusal) unput).shown()))
+                    .as("step 11: THE ASSERTION, the refusal says where the root stays and how to apply it")
+                    .contains(" Putting the root disk's size back failed too (Incus did not do it: ")
+                    .endsWith("): it stays at a size of 25 GB on the server while this app's settings keep a size of"
+                        + " 20 GB, and saving the size again applies it");
+                assertThat(List.of(rootSize(socket.daemon, handle), RootDisk.declaredGb(InstanceModel.settingsOf(
+                        instances.findById(id))), Quotas.usedOf(DISK_BUCKET) - chargedBefore))
+                    .as("step 11: Incus above the record, nothing charged").containsExactly("25GiB", 20, 0L);
+                updateRootGb(panel, resource, id, 25, operator);
+                assertThat(List.of(rootSize(socket.daemon, handle), RootDisk.declaredGb(InstanceModel.settingsOf(
+                        instances.findById(id))), Quotas.usedOf(DISK_BUCKET) - chargedBefore))
+                    .as("step 11: saved again, applied and charged").containsExactly("25GiB", 25, 5L);
+
+                // 12. (review of F2) A save that CHANGES THE KIND with the size does no outside work before its
+                //     transaction, as what Incus is asked is resolved from the record, which still names the old kind.
+                //     An app stored as a virtual machine, not deployed as one (its container stands for the one its
+                //     first deploy as a system container makes), is turned into a system container with a root size
+                //     by the assistant's tool (AppKindWrites.changed): the after-save hook brings the size to the
+                //     container inside the save's transaction, as on origin, so the record and Incus agree.
+                Row turned = instanceRow(PREFIX + "turned", SystemContainerKind.ID.toString(), null);
+                turned.set(InstanceModel.SETTINGS, new LinkedHashMap<>(settings));
+                turned.set(InstanceModel.HOST_ID, server);
+                instances.save(turned);
+                int turnedId = turned.get(InstanceModel.ID);
+                InstanceService.Resolved asContainer = new InstanceService().resolve(turnedId);
+                String turnedHandle = asContainer.runtime().create(asContainer.spec());
+                instances.find().where(InstanceModel.ID.eq(turnedId)).assign(InstanceModel.KIND, VmKind.ID.toString())
+                    .updateAll();
+                transactionOpen.clear();
+                pool.onRead = reads -> transactionOpen.add(instances.getResolvedDatasource().hasActiveTransaction());
+                McpHttpSession.Answer turnedTold = admin.call("app_system_container_set", Map.of("code",
+                    McpCalls.code(InstanceModel.MODEL_ID, turnedId, operator), KindSettingsWrites.CHANGE_KIND, true,
+                    RootDisk.SETTING, 3));
+                pool.onRead = null;
+                assertThat(turnedTold.error()).as("step 12: turned: " + turnedTold.text()).isFalse();
+                Row nowTurned = instances.findById(turnedId);
+                assertThat(List.of(String.valueOf((Object) nowTurned.get(InstanceModel.KIND)),
+                        RootDisk.declaredGb(InstanceModel.settingsOf(nowTurned)), rootSize(socket.daemon, turnedHandle),
+                        transactionOpen.contains(true)))
+                    .as("step 12: THE ASSERTION, the size reached the container inside the save's transaction")
+                    .containsExactly(SystemContainerKind.ID.toString(), 3, "3GiB", true);
             } finally {
                 Model instances = Models.get(InstanceModel.class);
                 for (Row row : instances.find().withTrashed().where(InstanceModel.NAME.startsWith(PREFIX)).all()) {
@@ -1521,7 +1715,7 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
         return snapshot.get(InstanceSnapshotModel.ID);
     }
 
-    /** Saves the container's settings with this root size, the way every writer does: through the model. */
+    /** Saves the container's settings with this root size through the model directly, as a save outside the panel. */
     private static void saveRootGb(int id, Map<String, Object> settings, Integer rootGb) {
         Map<String, Object> sized = new LinkedHashMap<>(settings);
         if (rootGb == null) {
@@ -1532,6 +1726,25 @@ class RootDiskSizeTest extends HohenheimHttpTestBase {
         Row row = Models.get(InstanceModel.class).findById(id);
         row.set(InstanceModel.SETTINGS, sized);
         Models.get(InstanceModel.class).save(row);
+    }
+
+    /**
+     * Saves the container's root size through the instance resource, as the panel's form and the API write it, its
+     * name posted as stored as the form posts its whole snapshot.
+     */
+    private static void updateRootGb(Panel panel, PanelResource<Row> resource, int id, int rootGb,
+                                     AccessContext access) {
+        updateRootGb(panel, resource, Models.get(InstanceModel.class).findById(id), rootGb, access);
+    }
+
+    /** {@link #updateRootGb(Panel, PanelResource, int, int, AccessContext)} from the record as it was drawn. */
+    private static void updateRootGb(Panel panel, PanelResource<Row> resource, Row drawn, int rootGb,
+                                     AccessContext access) {
+        Map<String, Object> sized = new LinkedHashMap<>(InstanceModel.settingsOf(drawn));
+        sized.put(RootDisk.SETTING, rootGb);
+        ResourceWrites.update(panel, resource, Objects.requireNonNull(drawn.get(InstanceModel.ID)), drawn,
+            Map.of(InstanceModel.SETTINGS.getName(), sized, InstanceModel.NAME.getInputName(),
+                InstanceModel.nameOf(drawn)), access);
     }
 
     private static InstanceSpec pooled(String handle, String pool, Integer rootDiskGb) {

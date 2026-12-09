@@ -25714,6 +25714,7 @@
   "root_disk_grows_at_deploy": {"text": "its next deploy while it is stopped grows it", "scope": "violations"},
   "root_disk_unread_unverified": {"text": ".match {$what :string}\nrestore {{What was put back was not weighed against this app's root disk of {$size :bytes}, as the pool {$pool} could not be read, so that it fits within its limit was not verified.}}\n* {{This app's root disk was given {$size :bytes}, and as the pool {$pool} could not be read, that the limit holds what the root holds was not verified.}}", "scope": "instance"},
   "root_disk_grew_past": {"text": "While its size was being changed, this app's root disk came to hold {$used :bytes}, more than the {$size :bytes} it was given", "scope": "violations"},
+  "root_disk_not_put_back": {"text": "Putting the root disk's size back failed too ({$failed}): it stays at {$incus} on the server while this app's settings keep {$record}, and saving the size again applies it", "scope": "violations"},
   "ln_asks_for_names": {"text": "Asks for names at", "scope": "local_network"},
   "ln_guest_silent": {"text": "{$servers}, which does not answer.", "scope": "local_network"},
   "ln_guest_nobody": {"text": "No name server is set in it.", "scope": "local_network"},

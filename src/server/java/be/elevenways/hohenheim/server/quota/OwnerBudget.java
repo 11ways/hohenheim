@@ -144,12 +144,11 @@ public enum OwnerBudget {
     }
 
     /**
-     * @return what is left of the cap of the owner behind {@code bucket}, judged as {@link #reserve} judges, never
-     *         below zero; null where it is uncapped
+     * @return what the cap of the owner behind {@code bucket} holds where it cannot take {@code amount} now, null where
+     *         it can ({@link OwnerQuota#shortOf})
      */
-    public @Nullable Long leftIn(@NonNull String bucket) {
-        Integer limit = this.limitIn(bucket);
-        return limit == null ? null : Math.max(0, limit - Quotas.usedOf(bucket));
+    public OwnerQuota.@Nullable Shortfall shortIn(@NonNull String bucket, long amount) {
+        return OwnerQuota.shortOf(bucket, amount, this.limitIn(bucket));
     }
 
     /**
@@ -159,5 +158,15 @@ public enum OwnerBudget {
      */
     public void reserve(@NonNull String bucket, long amount) {
         OwnerQuota.reserve(bucket, amount, this.limitIn(bucket), this);
+    }
+
+    /**
+     * Refuses {@code amount} that the cap of the owner behind {@code bucket} cannot take now, in {@link #reserve}'s
+     * words; nothing is spent.
+     *
+     * @throws Violations this budget's violation key
+     */
+    public void requireRoom(@NonNull String bucket, long amount) {
+        OwnerQuota.requireRoom(bucket, amount, this.limitIn(bucket), this);
     }
 }

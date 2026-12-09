@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
@@ -107,6 +108,7 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
     @AfterAll
     static void forgetRows() {
         ROWS.clear();
+        PrivateNamesWorld.removeNetwork(PREFIX + "network");
     }
 
     /**
@@ -301,7 +303,8 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
         Map.entry(GitProviderModel.MODEL_ID, InlineCellIsolationTest::gitProvider),
         Map.entry(NotificationChannelModel.MODEL_ID, InlineCellIsolationTest::notificationChannel),
         Map.entry(DnsPeerModel.MODEL_ID, InlineCellIsolationTest::dnsPeer),
-        Map.entry(DnsRecordModel.MODEL_ID, InlineCellIsolationTest::dnsRecord));
+        Map.entry(DnsRecordModel.MODEL_ID, InlineCellIsolationTest::dnsRecord),
+        Map.entry(NetworkModel.MODEL_ID, InlineCellIsolationTest::network));
 
     private static int instance() {
         Model instances = Models.get(InstanceModel.class);
@@ -539,5 +542,15 @@ class InlineCellIsolationTest extends HohenheimHttpTestBase {
         row.set(DnsRecordModel.ENABLED, true);
         records.save(row);
         return row.get(DnsRecordModel.ID);
+    }
+
+    /**
+     * A network of one's own with one app on it, on an Incus server of its own, its machine quiet (PrivateNamesWorld):
+     * its VPN tick is the cell (NetworkParts).
+     */
+    private static int network() {
+        PrivateNamesWorld.network(PREFIX + "network", "member");
+        Row row = Models.get(NetworkModel.class).find().where(NetworkModel.NAME.eq(PREFIX + "network")).first();
+        return Objects.requireNonNull(row, "the network was made").get(NetworkModel.ID);
     }
 }

@@ -37,8 +37,8 @@ public interface RootDiskSizeSupport {
     @Nullable Integer rootDiskGb(@NonNull InstanceSpec spec) throws IOException;
 
     /**
-     * The longest a saved root size's change on the daemon takes, its read, write and read-back together: a save holds
-     * its write transaction across it ({@link #changeRootDisk}).
+     * The longest a saved root size's change on the daemon takes, its read, write and read-back together: a resource
+     * save does it before its write transaction opens, a direct model save inside it ({@link #changeRootDisk}).
      */
     Duration SAVE_BOUND = Duration.ofSeconds(20);
 
@@ -60,11 +60,32 @@ public interface RootDiskSizeSupport {
      *
      * @param keptGb the size the record keeps should the save be refused, null for none
      * @param bound  the longest the change may take; an undo of a change that failed takes one more
+     * @return how to put back what the daemon held before, for a save whose row is then not written
      * @throws be.elevenways.zenit.common.validation.Violations the refusal, the root as it was or what it holds said
      * @throws IOException when the daemon cannot be asked; an {@link #interrupted} one only for a real interrupt
      */
-    void changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb, @NonNull Duration bound)
-        throws IOException;
+    @NonNull Undo changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb,
+                                 @NonNull Duration bound) throws IOException;
+
+    /**
+     * Puts back what the daemon held before a {@link #changeRootDisk} whose save then wrote no row, through the same
+     * gate as an undo (a lowering back needs a pool that can be read), within one further bound, and only from the
+     * size that save wrote: a daemon holding another size is left as it is, logged.
+     */
+    @FunctionalInterface
+    interface Undo {
+
+        /** A change that wrote nothing: nothing to put back. */
+        Undo NOTHING = () -> null;
+
+        /**
+         * @return null once the daemon holds what it held before, or was left holding another writer's size; else
+         *         words saying why not, what the daemon and the record now hold, and that saving the size again
+         *         applies it
+         * @throws InterruptedIOException when the thread is interrupted
+         */
+        @Nullable Microcopy undo() throws InterruptedIOException;
+    }
 
     /**
      * @return whether {@code failure} is an interrupt of the thread, which a caller passes on with the thread's flag

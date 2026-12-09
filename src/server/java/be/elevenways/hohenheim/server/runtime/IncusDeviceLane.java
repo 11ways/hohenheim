@@ -225,23 +225,24 @@ final class IncusDeviceLane {
      * @param keptGb the size the record keeps should the save be refused, for the words of an undo that failed
      * @param bound  the longest the change may take ({@link IncusRootLimit#BOUND}), its one deadline made here as the
      *               save's host work starts; an undo takes one more
+     * @return how to put back what Incus held before, nothing where nothing was written
      * @throws Violations the refusal in words, the root as it was or what it holds said
      * @throws IOException when the daemon cannot be asked
      */
-    void changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb, @NonNull Duration bound)
-            throws IOException {
+    RootDiskSizeSupport.@NonNull Undo changeRootDisk(@NonNull InstanceSpec spec, int sizeGb, @Nullable Integer keptGb,
+                                                     @NonNull Duration bound) throws IOException {
         Now.Deadline within = Now.deadline(bound);
         Map<String, Object> instance;
         try {
             instance = this.incus.until(within).instance(spec.handle());
         } catch (IncusClient.ApiException e) {
             if (e.isNotFound()) {
-                return;
+                return RootDiskSizeSupport.Undo.NOTHING;
             }
             throw e;
         }
         if (this.type != IncusWorkloadType.CONTAINER) {
-            return;
+            return RootDiskSizeSupport.Undo.NOTHING;
         }
         String pool = poolOf(instance, spec);
         IncusRootLimit.Change change = limit(spec, pool, this.incus, bound, ProgressSink.SILENT,
@@ -249,6 +250,7 @@ final class IncusDeviceLane {
         if (change.refused() != null) {
             throw refusal(sizeGb, change.refused());
         }
+        return change.undo();
     }
 
     /**

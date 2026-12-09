@@ -42,6 +42,7 @@ import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
 import be.elevenways.hohenheim.server.instance.InstanceTemplateHandlers;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.RootDiskChanges;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.project.Projects;
@@ -391,13 +392,17 @@ public final class InstanceParts {
      * own "instance_not_permitted", to a reader without {@code destroy}, so the button, a panel POST and the API's
      * delete (which runs through the admin entry) answer with one decision and one text; a hiding authority answered
      * the API with a bare 403 instead (InstanceApiTest).
+     *
+     * AIDEV-NOTE: the update is wrapped (RootDiskChanges.aroundUpdate): a saved root size reaches Incus before the
+     * write's transaction opens, so every writer of this resource (form, cell, the assistant's app tools) must call it
+     * outside a transaction and outside a transactional command, which the seam refuses.
      */
     private static @NonNull ResourceMutations<Row> writes(boolean creates) {
         ResourceMutations.RowBuilder rows = ResourceMutations.rows();
         if (creates) {
             rows.createAround(InstanceParts::createIntoProject);
         }
-        return rows.update()
+        return rows.updateAround(RootDiskChanges::aroundUpdate)
             .delete(InstanceOperations.DELETE)
             // The verified destroy reaches the host daemon and takes the host lease, which refuses to wait inside a
             // write transaction; a rollback could not undo a removed container anyway.

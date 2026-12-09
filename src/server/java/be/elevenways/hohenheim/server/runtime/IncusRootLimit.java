@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static be.elevenways.hohenheim.server.runtime.IncusDefinitions.ROOT_DEVICE;
 
@@ -136,8 +137,26 @@ final class IncusRootLimit {
      *
      * @param written whether Incus took the size (a refusal before the write says false)
      * @param refused why the size does not hold now, in words, null when it holds on the pool
+     * @param undo    how a save that holds puts back what Incus held before, should its row not be written
      */
-    record Change(boolean written, @Nullable Microcopy refused) {
+    record Change(boolean written, @Nullable Microcopy refused, RootDiskSizeSupport.@NonNull Undo undo) {
+
+        Change(boolean written, @Nullable Microcopy refused) {
+            this(written, refused, RootDiskSizeSupport.Undo.NOTHING);
+        }
+    }
+
+    /**
+     * What putting back the size Incus held before a save's write did.
+     *
+     * @param unchanged whether Incus held that size already, so nothing was written
+     * @param failed    why it could not be put back, in words, null once it was
+     * @param holds     the size Incus holds, as last read
+     * @param read      whether {@code holds} was read
+     * @param left      whether Incus held a size the put back may not start from, so it was left as it was
+     */
+    private record PutBack(boolean unchanged, @Nullable Microcopy failed, @Nullable Integer holds, boolean read,
+                           boolean left) {
     }
 
     private final @NonNull IncusDeviceLane lane;
@@ -237,7 +256,8 @@ final class IncusRootLimit {
             unheld = failed(within, taken);
         }
         if (unheld == null) {
-            return new Change(true, null);
+            return purpose == Purpose.SAVE ? new Change(true, null, () -> this.undoSave(current, target, kept))
+                : new Change(true, null);
         }
         return afterWrite(purpose, current, target, kept, unheld);
     }
@@ -341,11 +361,10 @@ final class IncusRootLimit {
     private @NonNull Change afterWrite(@NonNull Purpose purpose, @Nullable Integer previous, int target,
                                        @Nullable Integer kept, @NonNull Microcopy reason)
             throws InterruptedIOException {
-        Now.Deadline again = Now.deadline(this.bound);
         if (purpose != Purpose.SAVE) {
             Integer holds;
             try {
-                holds = IncusDeviceLane.rootSizeOf(client(again).instance(this.spec.handle()));
+                holds = IncusDeviceLane.rootSizeOf(client(Now.deadline(this.bound)).instance(this.spec.handle()));
             } catch (IOException | RuntimeException unread) {
                 if (unread instanceof IOException io) {
                     rethrowIfInterrupted(io);
@@ -357,20 +376,69 @@ final class IncusRootLimit {
                 .withArg("incus", RootDiskSizeSupport.sizeOf(holds, true))
                 .withArg("record", RootDiskSizeSupport.sizeOf(target, true)));
         }
+        PutBack back = this.putBackTo(previous, holds -> true);
+        if (back.failed() != null) {
+            return new Change(true, undoFailed(reason, back.failed(), back.holds(), back.read(), kept));
+        }
+        // Incus holding what it held before, a save of what it held already changed nothing to put back.
+        return new Change(false, back.unchanged() && Objects.equals(previous, target) ? reason
+            : putBack(reason, previous));
+    }
+
+    /**
+     * Puts back what Incus held before a save whose size held, after its row was not written: the save's change is
+     * undone through the gate as any undo is, but only from the size this save wrote.
+     *
+     * AIDEV-NOTE: Incus holding another size than this save wrote means another writer changed it since (a direct
+     * model save, a deploy): putting {@code previous} back would undo THEIR change, so Incus is left as it is and the
+     * log says so (review of F2, 2026-12-09); the instance resource's own saves of one app go one at a time
+     * (RootDiskChanges' per-app lock), so this is never another save through it.
+     *
+     * @param wrote the size this save wrote
+     * @param kept  the size the app's record keeps
+     * @return null once Incus holds {@code previous} again or was left as another writer left it, else why not and
+     *         what Incus and the record now hold, and that saving the size again applies it
+     */
+    private @Nullable Microcopy undoSave(@Nullable Integer previous, int wrote, @Nullable Integer kept)
+            throws InterruptedIOException {
+        PutBack back = this.putBackTo(previous, holds -> Objects.equals(holds, wrote));
+        if (back.left()) {
+            Blast.log("INCUS ROOT DISK:", this.spec.handle(), "- not put back to",
+                HohenheimViolations.textOf(RootDiskSizeSupport.sizeOf(previous, true)), "after its save failed: Incus"
+                + " holds", HohenheimViolations.textOf(RootDiskSizeSupport.sizeOf(back.holds(), true)), "instead of",
+                HohenheimViolations.textOf(RootDiskSizeSupport.sizeOf(wrote, true)), "this save wrote, so another"
+                + " change is left as it is");
+            return null;
+        }
+        if (back.failed() == null) {
+            return null;
+        }
+        return HohenheimMicrocopy.VIOLATIONS.of("root_disk_not_put_back").withArg("failed", back.failed())
+            .withArg("incus", RootDiskSizeSupport.sizeOf(back.holds(), back.read()))
+            .withArg("record", RootDiskSizeSupport.sizeOf(kept, true));
+    }
+
+    /**
+     * Writes {@code previous} back on the root, judged as an undo, under one further deadline of the bound.
+     *
+     * @param from whether the size Incus holds now may be put back from; one it may not is left as it is
+     */
+    private @NonNull PutBack putBackTo(@Nullable Integer previous, @NonNull Predicate<@Nullable Integer> from)
+            throws InterruptedIOException {
+        Now.Deadline again = Now.deadline(this.bound);
         Integer holds = null;
         boolean read = false;
         try {
             holds = IncusDeviceLane.rootSizeOf(client(again).instance(this.spec.handle()));
             read = true;
             if (Objects.equals(holds, previous)) {
-                // Incus holds what it held before: a save of what it held already changed nothing to put back.
-                return new Change(false, Objects.equals(previous, target) ? reason : putBack(reason, previous));
+                return new PutBack(true, null, holds, true, false);
             }
-            Microcopy refused = write(Purpose.UNDO, holds, previous, read(this.spec.handle(), again), again);
-            if (refused == null) {
-                return new Change(false, putBack(reason, previous));
+            if (!from.test(holds)) {
+                return new PutBack(false, null, holds, true, true);
             }
-            return new Change(true, undoFailed(reason, refused, holds, true, kept));
+            return new PutBack(false, write(Purpose.UNDO, holds, previous, read(this.spec.handle(), again), again),
+                holds, true, false);
         } catch (IOException | RuntimeException undone) {
             if (undone instanceof IOException io) {
                 rethrowIfInterrupted(io);
@@ -383,10 +451,10 @@ final class IncusRootLimit {
                     if (unread instanceof IOException io) {
                         rethrowIfInterrupted(io);
                     }
-                    return new Change(true, undoFailed(reason, failed, null, false, kept));
+                    return new PutBack(false, failed, null, false, false);
                 }
             }
-            return new Change(true, undoFailed(reason, failed, holds, read, kept));
+            return new PutBack(false, failed, holds, read, false);
         }
     }
 
