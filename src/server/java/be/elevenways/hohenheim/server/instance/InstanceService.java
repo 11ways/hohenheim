@@ -775,6 +775,10 @@ public final class InstanceService {
         String reason = HohenheimViolations.reasonOf(refused);
         stampGuardedError(resolved, InstanceOperationGuard.startFailureOf(failure),
             hostLines == null ? reason : reason + "\n" + hostLines);
+        if (DeployFailure.of(failure) == DeployFailure.MACHINE_DID_NOT_START) {
+            // Its own log says why it is down in the refusal's words: the emulator printed nothing its owner sees.
+            InstanceConsoles.keepRefusal(resolved, instanceId, reason);
+        }
         PortLedger.releaseOwner(InstanceModel.MODEL_ID, instanceId);
         return refused;
     }

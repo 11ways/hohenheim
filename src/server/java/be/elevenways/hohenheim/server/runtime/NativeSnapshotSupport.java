@@ -159,6 +159,24 @@ public interface NativeSnapshotSupport extends WorkloadAttribution, ImageIdentit
     }
 
     /**
+     * One device a row can name as the workload's definition holds it.
+     *
+     * @param written the definition's entry under the device's name and each of its further functions' entries
+     * @param holds   what of its server a device of the server holds (each card address, a USB device's identity, a
+     *                file's path), empty for the app's own devices
+     */
+    record HeldDevice(@NonNull ImportedDevice device, @NonNull Map<String, Object> written,
+                      @NonNull List<String> holds) {
+    }
+
+    /**
+     * @return by name, in definition order, the devices of the workload's definition a device row can name, each
+     *         exactly as a deploy writes it for its row
+     * @throws IOException when the daemon cannot be asked or holds no such workload
+     */
+    @NonNull Map<String, HeldDevice> rowDevices(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
      * Keep the STOPPED workload's way back under {@code name}: a snapshot of the machine and one of each data disk
      * its definition attaches, all at the daemon in their own pools.
      *

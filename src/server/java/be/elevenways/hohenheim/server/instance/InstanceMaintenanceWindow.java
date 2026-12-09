@@ -96,6 +96,12 @@ public final class InstanceMaintenanceWindow {
         void run() throws IOException;
     }
 
+    /** Work that decides whether the plan's redeploy still starts the workload after it: false keeps it stopped. */
+    @FunctionalInterface
+    interface DecidingWork {
+        boolean run() throws IOException;
+    }
+
     /** What the record becomes when the work fails. */
     enum Failure {
 
@@ -138,6 +144,20 @@ public final class InstanceMaintenanceWindow {
      */
     static void run(@NonNull InstanceService instances, @NonNull Resolved resolved,
                     @NonNull Plan plan, @NonNull Work work) throws IOException {
+        runDeciding(instances, resolved, plan, () -> {
+            work.run();
+            return true;
+        });
+    }
+
+    /**
+     * {@link #run}, where the work decides whether the plan's redeploy starts the workload: one it keeps stopped
+     * settles exactly as a plan without a redeploy does.
+     *
+     * @throws IOException whatever the work threw, after the window ended
+     */
+    static void runDeciding(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                            @NonNull Plan plan, @NonNull DecidingWork work) throws IOException {
         // The window holds the record's own claim for its whole span (re-entered when the caller already holds it):
         // an application's backup opens it over the serving RELEASE, a record its own claim does not cover, so it
         // waits out a reconciler's glance at that release instead of failing the backup.
@@ -158,7 +178,7 @@ public final class InstanceMaintenanceWindow {
     }
 
     private static void window(@NonNull InstanceService instances, @NonNull Resolved resolved,
-                               @NonNull Plan plan, @NonNull Work work) throws IOException {
+                               @NonNull Plan plan, @NonNull DecidingWork work) throws IOException {
         int instanceId = resolved.row().get(InstanceModel.ID);
         String name = resolved.row().get(InstanceModel.NAME);
         if (plan.stopFirst()) {
@@ -167,15 +187,16 @@ public final class InstanceMaintenanceWindow {
         instances.leases().requireFence(resolved.serverId());
         InstanceOperationGuard.stamp(instances.leases(), instanceId, resolved.serverId(),
             plan.protectedStatus(), name);
+        boolean mayStart;
         try {
-            work.run();
+            mayStart = work.run();
         } catch (IOException | RuntimeException | Error failure) {
             endAfterFailure(instances, resolved, plan, failure);
             throw failure;
         }
         InstanceOperationGuard.stampSettled(instances.leases(), instanceId, resolved.serverId(),
             plan.settledStatus(), name);
-        if (plan.redeploy()) {
+        if (plan.redeploy() && mayStart) {
             TenantWrites.inAuthorizedOperation(() -> instances.deploy(instanceId));
         }
     }

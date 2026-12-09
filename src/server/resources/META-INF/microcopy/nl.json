@@ -9807,7 +9807,7 @@
     "scope": "violations"
   },
   "device_name_invalid": {
-    "text": "'{$name}' is geen geldige apparaatnaam (kleine letters, cijfers en streepjes; root en eth0 zijn voorbehouden)",
+    "text": "'{$name}' is geen geldige apparaatnaam (kleine letters, cijfers en streepjes, nooit twee streepjes na elkaar; root en eth0 zijn voorbehouden)",
     "scope": "violations"
   },
   "device_size_invalid": {
@@ -21005,7 +21005,7 @@
   "device_thing": {"text": "een apparaat", "scope": "hohenheim"},
   "device_app": {"text": "De app (AP12) waaraan het apparaat gekoppeld is: een virtuele machine of een systeemcontainer, of voor een apparaat van de server ook een Docker-containerapp.", "scope": "help"},
   "instance_device_kind": {"text": "Een schijf, of een netwerkkaart (nic); installatiemedia steekt een eigen actie in het station van een machine.", "scope": "help"},
-  "instance_device_name": {"text": "Een kleine letter, dan kleine letters, cijfers en streepjes, 1 tot 31 tekens; root en eth0 zijn voorbehouden.", "scope": "help"},
+  "instance_device_name": {"text": "Een kleine letter, dan kleine letters, cijfers en streepjes, nooit twee streepjes na elkaar, 1 tot 31 tekens; root en eth0 zijn voorbehouden.", "scope": "help"},
   "instance_device_size": {"text": "De grootte van een schijf in GB, minstens 1; een schijf groeit alleen. Ze telt mee in het schijfquotum van de eigenaar.", "scope": "help"},
   "mcp_tool_app_device_set": {"text": "Koppelt een schijf of een netwerkkaart aan een virtuele machine of systeemcontainer, of vergroot een schijf; of geeft, voor een beheerder, de app een apparaat van haar server: kind gpu, card, usb, drive of device_file met device zoals de lezing van de server het schrijft (read SR3), een apparaatbestand bij zijn pad. Een virtuele machine neemt een apparaat helemaal; een container deelt de grafische kaart en neemt USB-apparaten en apparaatbestanden; een Docker-containerapp neemt de grafische kaart en apparaatbestanden bij haar volgende herstart. Een apparaat heeft een houder. Het antwoord zegt wanneer het de app bereikt. De naam en soort van een apparaat veranderen nooit, dus een wijziging kan alleen de grootte van een schijf zetten. De grootte van de schijf en de extra netwerkkaart tellen mee in het quotum van de eigenaar. Ontkoppelen is delete DV3, wat de gegevens van een schijf verwijdert. Installatiemedia (een ISO) is hier geen apparaat: app_install_media_set. Antwoordt de code van het apparaat (DV3).", "scope": "hohenheim"},
   "mcp_code_app_device_set": {"text": "De code van het apparaat (DV3); laat weg om er een te koppelen.", "scope": "hohenheim"},
@@ -25867,5 +25867,10 @@
   "name_server_choice_server_at": {"text": "{$address}. Hij beantwoordt namen op het lokale netwerk.", "scope": "instance"},
   "name_server_choice_router_at": {"text": "{$address}. Sites op {$server} zijn dan vanuit deze gast niet op naam bereikbaar.", "scope": "instance"},
   "name_server_choice_leave_keeps": {"text": "De gast houdt {$servers}.", "scope": "instance"},
-  "name_server_choice_leave_keeps_silent": {"text": "De gast houdt {$servers} en lost geen namen op tot u dat wijzigt.", "scope": "instance"}
+  "name_server_choice_leave_keeps_silent": {"text": "De gast houdt {$servers} en lost geen namen op tot u dat wijzigt.", "scope": "instance"},
+  "restore_device_taken_off": {"text": "Snapshot {$snapshot} bevatte nog apparaat {$device} ({$kind}) van {$app}, dat {$app} niet meer heeft: het is eraf gehaald, dus {$app} start zonder.", "scope": "instance"},
+  "restore_device_check_unfinished": {"text": "Snapshot {$snapshot} is teruggezet, maar Hohenheim kon de apparaten van {$app} niet vergelijken met wat {$app} heeft: een apparaat dat de snapshot nog bevatte, kan er nog op zitten. Zet snapshot {$snapshot} opnieuw terug om ze opnieuw te controleren.", "scope": "instance"},
+  "restore_device_not_taken_off": {"text": "Snapshot {$snapshot} bevatte nog apparaat {$device} ({$kind}) van {$app}, dat {$app} niet meer heeft, en Hohenheim kon het er niet af halen: het zit nog op {$app}. Zet snapshot {$snapshot} opnieuw terug om het eraf te halen.", "scope": "instance"},
+  "restore_device_held_elsewhere": {"text": "Snapshot {$snapshot} bevatte nog apparaat {$device} ({$kind}) van {$app}, dat {$other} nu heeft, en Hohenheim kon het er niet af halen: {$app} blijft gestopt, zodat het apparaat nooit op twee machines draait. Zet snapshot {$snapshot} opnieuw terug zodra de server weer antwoordt: die terugzetting haalt het apparaat eraf.", "scope": "instance"},
+  "deploy_failed_machine_start_device": {"text": "de server kon haar virtuele machine niet starten: de emulator stopte meteen bij haar apparaat {$device}", "scope": "violations"}
 }

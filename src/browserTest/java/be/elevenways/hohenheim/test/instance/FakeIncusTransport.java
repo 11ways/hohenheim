@@ -290,6 +290,12 @@ public final class FakeIncusTransport implements IncusTransport {
     /** Makes the next graceful stop fail, as the daemon fails one whose guest did not power off within its timeout. */
     public volatile boolean refuseNextGracefulStop;
 
+    /** Makes the next start fail its operation with this error, as Incus 7.3 fails a machine whose emulator exited. */
+    public volatile String refuseNextStart;
+
+    /** The instances' own log files, as {@code "<instance>/<file>"} to their text ({@code qemu.log}). */
+    public final Map<String, String> instanceLogs = new LinkedHashMap<>();
+
     /** Every root size a create or a definition write gave an instance, as {@code "<name> <size>"}, in order. */
     public final List<String> rootSizesWritten = new ArrayList<>();
 
@@ -325,6 +331,15 @@ public final class FakeIncusTransport implements IncusTransport {
 
     /** Makes the next read of a snapshot after this many more fail as a daemon error; -1 for none. */
     public volatile int failSnapshotReadAfter = -1;
+
+    /** How many reads of an instance's definition after the next snapshot restore fail, as a daemon failing mid-call. */
+    public volatile int unreadAfterNextRestore;
+
+    /** Run as a read of a definition fails by {@link #unreadAfterNextRestore}, after the failure is answered. */
+    public volatile @Nullable Runnable onUnreadDefinition;
+
+    /** The reads of a definition still to fail since the last restore. */
+    private int unreadDefinitions;
 
     /** How many addresses this daemon minted for a NIC whose definition made it forget its own. */
     private int mintedMacs;
@@ -648,6 +663,11 @@ public final class FakeIncusTransport implements IncusTransport {
                     + " in time");
             }
             String refused = "start".equals(body.get("action")) ? natRefusal(this.instances.get(name)) : null;
+            String emulator = "start".equals(body.get("action")) ? this.refuseNextStart : null;
+            if (emulator != null) {
+                this.refuseNextStart = null;
+                return failedAsync(emulator);
+            }
             return refused == null ? async() : error(400, refused);
         }
         if ("DELETE".equals(method) && path.startsWith("/1.0/instances/")
@@ -695,6 +715,8 @@ public final class FakeIncusTransport implements IncusTransport {
                         + " \"stop\" operation");
                 }
                 this.restoresTaken.add(name + "@" + body.get("restore"));
+                this.unreadDefinitions = this.unreadAfterNextRestore;
+                this.unreadAfterNextRestore = 0;
                 Map<String, Object> snapshot = this.snapshotDefinitions.get(name + "/" + body.get("restore"));
                 if (snapshot != null && this.instances.get(name) != null) {
                     Map<String, Object> restored = new LinkedHashMap<>(this.instances.get(name));
@@ -723,6 +745,10 @@ public final class FakeIncusTransport implements IncusTransport {
                 throw new InterruptedIOException("the wait for the daemon's answer was interrupted");
             }
             return async();
+        }
+        if ("GET".equals(method) && path.matches("/1\\.0/instances/[^/]+/logs/[^/]+")) {
+            String log = this.instanceLogs.get(path.substring("/1.0/instances/".length()).replace("/logs/", "/"));
+            return log == null ? notFound("Log file not found") : raw(200, log);
         }
         if ("GET".equals(method) && path.startsWith("/1.0/instances/")
                 && path.endsWith("/state")) {
@@ -756,6 +782,13 @@ public final class FakeIncusTransport implements IncusTransport {
             Map<String, Object> instance = this.instances.get(name);
             if (instance != null && this.definitionsUnreadable) {
                 return error(500, "the definition of " + name + " could not be read");
+            }
+            if (instance != null && this.unreadDefinitions > 0) {
+                this.unreadDefinitions--;
+                Http11.Raw failed = error(500, "the definition of " + name + " could not be read");
+                Runnable then = this.onUnreadDefinition;
+                if (then != null) then.run();
+                return failed;
             }
             return instance == null ? notFound("Instance not found") : sync(instance);
         }

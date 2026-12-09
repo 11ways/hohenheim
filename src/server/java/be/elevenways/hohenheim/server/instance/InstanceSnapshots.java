@@ -1260,9 +1260,13 @@ public final class InstanceSnapshots {
         }
 
         // -- the point of no return --------------------------------------------
+        // The devices come back to the record's rows after the daemon's restore and before the window starts the
+        // app again, each one taken off said as it goes: a snapshot holds the devices its machine had, never a grant.
         try {
-            InstanceMaintenanceWindow.run(this.instances, resolved, restoreWindow(wasRunning),
-                () -> support.restoreSnapshot(resolved.spec(), nativeName));
+            InstanceMaintenanceWindow.runDeciding(this.instances, resolved, restoreWindow(wasRunning), () -> {
+                support.restoreSnapshot(resolved.spec(), nativeName);
+                return InstanceDevices.checkRestored(resolved, support, nativeName, OperationTold::tell);
+            });
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", resolved.row(), error);
         }

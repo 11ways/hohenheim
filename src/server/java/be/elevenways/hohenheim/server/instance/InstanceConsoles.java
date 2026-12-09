@@ -591,6 +591,23 @@ public final class InstanceConsoles {
     }
 
     /**
+     * Keeps the words a virtual machine's start was refused in as a console episode of its own, so the app's log says
+     * why it is down where its emulator left nothing a reader may see; the emulator's own lines never go there.
+     *
+     * AIDEV-NOTE: a machine whose emulator stopped at once printed nothing on its console, so its log read empty
+     * (lambik 2026-12-09); best effort as {@link #keepReplacedOutput} is: a write that fails is logged, never thrown.
+     */
+    static void keepRefusal(InstanceService.@NonNull Resolved resolved, int workloadId, @NonNull String words) {
+        try {
+            InstanceConsoleLogs.sinkFor(workloadId, resolved.spec().handle(), Db.currentOrDefault())
+                .flush(ConsoleRedaction.redactWhole(words, workloadId).strip());
+        } catch (RuntimeException unkept) {
+            Blast.log("CONSOLE: the refused start of", resolved.spec().handle(), "could not be kept -",
+                unkept.getMessage());
+        }
+    }
+
+    /**
      * The newest console episode the workload kept, whichever run or session wrote it.
      *
      * @return its last {@code lines} lines; null when it kept none

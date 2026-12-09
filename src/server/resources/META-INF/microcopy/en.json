@@ -9807,7 +9807,7 @@
     "scope": "violations"
   },
   "device_name_invalid": {
-    "text": "'{$name}' is not a valid device name (lowercase letters, digits and dashes; root and eth0 are reserved)",
+    "text": "'{$name}' is not a valid device name (lowercase letters, digits and dashes, never two dashes in a row; root and eth0 are reserved)",
     "scope": "violations"
   },
   "device_size_invalid": {
@@ -21005,7 +21005,7 @@
   "device_thing": {"text": "a device", "scope": "hohenheim"},
   "device_app": {"text": "The app (AP12) the device is attached to: a virtual machine or a system container, or for a device of the server also a Docker container app.", "scope": "help"},
   "instance_device_kind": {"text": "A disk, or a network card (nic); install media is put in a machine's drive by its own action.", "scope": "help"},
-  "instance_device_name": {"text": "Lowercase letter, then lowercase letters, digits and dashes, 1 to 31 characters; root and eth0 are reserved.", "scope": "help"},
+  "instance_device_name": {"text": "Lowercase letter, then lowercase letters, digits and dashes, never two dashes in a row, 1 to 31 characters; root and eth0 are reserved.", "scope": "help"},
   "instance_device_size": {"text": "A disk's size in GB, at least 1; a disk only grows. It counts against the owner's disk quota.", "scope": "help"},
   "mcp_tool_app_device_set": {"text": "Attaches a disk or a network card to a virtual machine or system container, or grows a disk; or, for an administrator, gives the app a device of its server: kind gpu, card, usb, drive or device_file with device as the server's read prints it (read SR3), a device file by its path. A virtual machine takes a device whole; a container shares the graphics card and takes USB devices and device files; a Docker container app takes the graphics card and device files at its next restart. One device has one holder. The answer says when it reaches the app. A device's name and kind never change, so a change can only set a disk's size. The disk's size and the extra network card count against the owner's quota. Detaching is delete DV3, which deletes a disk's data. Install media (an ISO) is not a device here: app_install_media_set. Answers the device's code (DV3).", "scope": "hohenheim"},
   "mcp_code_app_device_set": {"text": "The device's code (DV3); leave out to attach one.", "scope": "hohenheim"},
@@ -25867,5 +25867,10 @@
   "name_server_choice_server_at": {"text": "{$address}. It answers names on the local network.", "scope": "instance"},
   "name_server_choice_router_at": {"text": "{$address}. Sites on {$server} are then not reachable by name from this guest.", "scope": "instance"},
   "name_server_choice_leave_keeps": {"text": "The guest keeps {$servers}.", "scope": "instance"},
-  "name_server_choice_leave_keeps_silent": {"text": "The guest keeps {$servers} and resolves no names until you change it.", "scope": "instance"}
+  "name_server_choice_leave_keeps_silent": {"text": "The guest keeps {$servers} and resolves no names until you change it.", "scope": "instance"},
+  "restore_device_taken_off": {"text": "Snapshot {$snapshot} still held {$app}'s device {$device} ({$kind}), which {$app} no longer has: it was taken off, so {$app} starts without it.", "scope": "instance"},
+  "restore_device_check_unfinished": {"text": "Snapshot {$snapshot} was restored, but Hohenheim could not check {$app}'s devices against what {$app} holds: a device the snapshot still held may still be on it. Restore snapshot {$snapshot} again to check them again.", "scope": "instance"},
+  "restore_device_not_taken_off": {"text": "Snapshot {$snapshot} still held {$app}'s device {$device} ({$kind}), which {$app} no longer has, and Hohenheim could not take it off: it is still on {$app}. Restore snapshot {$snapshot} again to take it off.", "scope": "instance"},
+  "restore_device_held_elsewhere": {"text": "Snapshot {$snapshot} still held {$app}'s device {$device} ({$kind}), which {$other} holds now, and Hohenheim could not take it off: {$app} stays stopped, so the device never runs on two machines. Restore snapshot {$snapshot} again once its server answers: that restore takes the device off.", "scope": "instance"},
+  "deploy_failed_machine_start_device": {"text": "the server could not start its virtual machine: the emulator stopped at once on its device {$device}", "scope": "violations"}
 }

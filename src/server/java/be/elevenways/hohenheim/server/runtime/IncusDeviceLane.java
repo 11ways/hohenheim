@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.runtime;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
@@ -13,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -607,7 +609,7 @@ final class IncusDeviceLane {
     }
 
     /** What separates a card row's further functions from the row's own device name: {@code gpu--1}. */
-    static final String FUNCTION_SEPARATOR = "--";
+    static final String FUNCTION_SEPARATOR = InstanceDeviceModel.FUNCTION_SEPARATOR;
 
     /**
      * AIDEV-NOTE: a card's functions are ONE row. A {@code pci} device hands a virtual machine exactly the one
@@ -711,37 +713,118 @@ final class IncusDeviceLane {
 
     /**
      * The modelled devices of an instance definition, read back by the import: an extra NIC (any NIC but the managed
-     * {@link IncusNetworkPolicy#NIC}), install media (the shape {@link #ensureCdrom} writes: a disk with a source
-     * volume, no mount path and the media boot priority) and a data disk (the shape {@link #ensureDisk} writes: the
-     * same disk without that priority). The root disk and mounted volumes carry a path and are no device rows.
+     * {@link IncusNetworkPolicy#NIC} and a card on a network of one's own, which the spec's network cards write),
+     * install media (the shape {@link #ensureCdrom} writes: a disk with a source volume, no mount path and the media
+     * boot priority) and a data disk (the shape {@link #ensureDisk} writes: the same disk without that priority). The
+     * root disk and mounted volumes carry a path and are no device rows.
      *
      * @return the devices in definition order
      */
     static @NonNull List<NativeSnapshotSupport.ImportedDevice> importedDevices(@NonNull Map<String, Object> instance) {
-        List<NativeSnapshotSupport.ImportedDevice> imported = new ArrayList<>();
-        if (instance.get("devices") instanceof Map<?, ?> devices) {
-            devices.forEach((key, value) -> {
-                String name = String.valueOf(key);
-                if (!(value instanceof Map<?, ?> device)) {
-                    return;
-                }
-                if ("nic".equals(device.get("type"))) {
-                    if (!IncusNetworkPolicy.NIC.equals(name)) {
-                        imported.add(new NativeSnapshotSupport.ImportedDevice(name, DeviceType.NIC, null));
+        return rowDevicesOf(instance).values().stream().map(NativeSnapshotSupport.HeldDevice::device).toList();
+    }
+
+    /**
+     * THE reading of which devices of a definition a device row can name ({@link #importedDevices} says which), each
+     * with its entry, its further functions' entries and what of its server it holds.
+     *
+     * @return by device name, in definition order
+     */
+    static @NonNull Map<String, NativeSnapshotSupport.HeldDevice> rowDevicesOf(@NonNull Map<String, Object> instance) {
+        Map<String, NativeSnapshotSupport.HeldDevice> held = new LinkedHashMap<>();
+        if (!(instance.get("devices") instanceof Map<?, ?> devices)) {
+            return held;
+        }
+        devices.forEach((key, value) -> {
+            String name = String.valueOf(key);
+            NativeSnapshotSupport.ImportedDevice device = value instanceof Map<?, ?> keys ? rowDeviceOf(name, keys)
+                : null;
+            if (device == null) {
+                return;
+            }
+            Map<String, Object> written = new LinkedHashMap<>();
+            List<String> holds = new ArrayList<>();
+            devices.forEach((other, entry) -> {
+                String otherName = String.valueOf(other);
+                if (otherName.equals(name) || otherName.startsWith(name + FUNCTION_SEPARATOR)) {
+                    written.put(otherName, entry);
+                    if (device.type().fromServer() && entry instanceof Map<?, ?> keys
+                            && serverPartOf(keys) instanceof String part) {
+                        holds.add(part);
                     }
-                } else if (givenTypeOf(name, device) instanceof DeviceType given) {
-                    imported.add(new NativeSnapshotSupport.ImportedDevice(name, given,
-                        given == DeviceType.DRIVE || given == DeviceType.DEVICE_FILE
-                            ? Texts.stringOrNull(device.get("source")) : null));
-                } else if ("disk".equals(device.get("type")) && device.get("path") == null
-                        && device.get("source") instanceof String source && !source.isBlank()) {
-                    imported.add(new NativeSnapshotSupport.ImportedDevice(name,
-                        CDROM_BOOT_PRIORITY.equals(String.valueOf(device.get("boot.priority")))
-                            ? DeviceType.CDROM : DeviceType.DISK, source));
                 }
             });
+            held.put(name, new NativeSnapshotSupport.HeldDevice(device, written, holds));
+        });
+        return held;
+    }
+
+    /**
+     * {@link #rowDevicesOf}, keeping only a device exactly as a deploy writes it for its row: a data disk as
+     * {@link #ensureDisk} writes it (a pool, this app's own volume of its name, no path) and install media as
+     * {@link #ensureCdrom} writes it (a pool, a volume, the media boot priority, no path).
+     *
+     * AIDEV-NOTE: a disk an operator or a profile wrote otherwise is no row's, so a restore never takes it off: Incus
+     * adds no device of its own to a machine's definition (measured on daystrom 2026-12-09, Incus 7.3: a new VM holds
+     * no local device, its agent and config drives live in its emulator only), but a hand-added
+     * {@code source: cloud-init:config} or {@code source: agent:config} disk has no path and no pool.
+     *
+     * @return by device name, in definition order
+     */
+    static @NonNull Map<String, NativeSnapshotSupport.HeldDevice> ownRowDevicesOf(
+            @NonNull Map<String, Object> instance) {
+        String handle = String.valueOf(instance.get("name"));
+        Map<String, NativeSnapshotSupport.HeldDevice> own = new LinkedHashMap<>();
+        rowDevicesOf(instance).forEach((name, held) -> {
+            Map<?, ?> entry = held.written().get(name) instanceof Map<?, ?> keys ? keys : Map.of();
+            boolean written = switch (held.device().type()) {
+                case DISK -> entry.get("pool") != null
+                    && IncusInstanceRuntime.volumeNameOf(handle, name).equals(entry.get("source"));
+                case CDROM -> entry.get("pool") != null;
+                case NIC, GPU, CARD, USB, DRIVE, DEVICE_FILE -> true;
+            };
+            if (written) {
+                own.put(name, held);
+            }
+        });
+        return own;
+    }
+
+    /**
+     * @return what of its server one entry {@link #ensureServerDevice} writes holds: a card's address, a USB device's
+     *         identity, a file's path; null for none
+     */
+    private static @Nullable String serverPartOf(@NonNull Map<?, ?> entry) {
+        return switch (String.valueOf(entry.get("type"))) {
+            case "gpu" -> Texts.stringOrNull(entry.get("pci"));
+            case "pci" -> Texts.stringOrNull(entry.get("address"));
+            case "usb" -> entry.get("vendorid") instanceof String vendor
+                    && entry.get("productid") instanceof String product
+                ? HostDevices.usbIdentity(vendor, product, Texts.stringOrNull(entry.get("serial"))) : null;
+            case "unix-char", "disk" -> Texts.stringOrNull(entry.get("source"));
+            default -> null;
+        };
+    }
+
+    /** @return the device a row can name that the definition holds under {@code name}, null for any other */
+    private static NativeSnapshotSupport.@Nullable ImportedDevice rowDeviceOf(@NonNull String name,
+                                                                            @NonNull Map<?, ?> device) {
+        if ("nic".equals(device.get("type"))) {
+            return IncusNetworkPolicy.NIC.equals(name) || NetworkCard.isOwnCard(device) ? null
+                : new NativeSnapshotSupport.ImportedDevice(name, DeviceType.NIC, null);
         }
-        return imported;
+        if (givenTypeOf(name, device) instanceof DeviceType given) {
+            return new NativeSnapshotSupport.ImportedDevice(name, given,
+                given == DeviceType.DRIVE || given == DeviceType.DEVICE_FILE
+                    ? Texts.stringOrNull(device.get("source")) : null);
+        }
+        if ("disk".equals(device.get("type")) && device.get("path") == null
+                && device.get("source") instanceof String source && !source.isBlank()) {
+            return new NativeSnapshotSupport.ImportedDevice(name,
+                CDROM_BOOT_PRIORITY.equals(String.valueOf(device.get("boot.priority")))
+                    ? DeviceType.CDROM : DeviceType.DISK, source);
+        }
+        return null;
     }
 
     /** @return the pool a device of the definition names, or null when it names none */

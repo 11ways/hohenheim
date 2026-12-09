@@ -90,6 +90,12 @@ public class InstanceDeviceModel extends Model {
     /** Device names become daemon device/volume names; keep them tight and portable. */
     private static final String NAME_PATTERN = "[a-z][a-z0-9-]{0,30}";
 
+    /**
+     * What separates a card row's further functions from the row's own name in its daemon's definition
+     * ({@code gpu--1}): never part of a row's own name, so no row can be read as another's function.
+     */
+    public static final String FUNCTION_SEPARATOR = "--";
+
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
 
     /** The app the device is attached to, which an assistant names by its code ({@code list kind=app_device of=AP}). */
@@ -168,8 +174,9 @@ public class InstanceDeviceModel extends Model {
             }
             if (row.has(NAME.getName())) {
                 String name = row.get(NAME);
+                // A NEW row's name never holds the function separator; an older row keeps the name it has.
                 if (name == null || !name.matches(NAME_PATTERN) || "root".equals(name)
-                        || "eth0".equals(name)) {
+                        || "eth0".equals(name) || row.get(ID) == null && name.contains(FUNCTION_SEPARATOR)) {
                     // root and eth0 are the driver-owned devices; a row claiming either
                     // would collide with the create body's own overrides.
                     throw Violations.ofField("name", name,

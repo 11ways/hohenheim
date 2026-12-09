@@ -95,7 +95,8 @@ public enum DeployFailure {
 
     /**
      * The daemon could not start a virtual machine because its emulator exited. Its last lines say why, but are the
-     * host's own: only its stored detail carries them ({@link #hostLinesOf}), which an operator alone reads.
+     * host's own: only its stored detail carries them ({@link #hostLinesOf}), which an operator alone reads; a device
+     * of the machine's definition they name is said by its name ({@link #reasonOf}).
      */
     MACHINE_DID_NOT_START("deploy_failed_machine_start",
         failure -> failure instanceof IncusInstanceRuntime.MachineDidNotStart),
@@ -257,6 +258,11 @@ public enum DeployFailure {
             if (link instanceof DockerClient.ContainerExitedException exited) {
                 return words.withArg("exit", exited.exitCode()).withArg("lines", exited.lastLines());
             }
+            if (link instanceof IncusInstanceRuntime.MachineDidNotStart machine && machine.device() != null) {
+                // The device its emulator named is the app's own, said to whoever reads the refusal; its lines are not.
+                return HohenheimMicrocopy.VIOLATIONS.of("deploy_failed_machine_start_device")
+                    .withArg("device", machine.device());
+            }
             if (link instanceof ContainerHardening.CapabilityRefused refused) {
                 return words.withArg("capability", refused.capability())
                     .withArg("capabilities", String.join(", ", ContainerHardening.DECLARABLE.keySet()));
@@ -377,6 +383,17 @@ public enum DeployFailure {
             deploy.run();
         } catch (Violations refused) {
             Throwable cause = refused.getCause();
+            if (cause != null && of(cause) == MACHINE_DID_NOT_START && !refused.all().isEmpty()) {
+                // A machine that did not start leaves its run's deploy step undone in the refusal's words, so the
+                // run's step log says why (RUN513, lambik 2026-12-09, showed the outcome alone); never its host lines.
+                // Best effort: a step log that cannot be written never replaces the refusal.
+                try {
+                    call.reportStepUndone(refused.all().getFirst().message());
+                } catch (RuntimeException unreported) {
+                    Blast.log("INSTANCE: the undone deploy step of", app.get(InstanceModel.NAME),
+                        "could not be reported -", unreported.getMessage());
+                }
+            }
             throw cause == null || of(cause) != UNKNOWN ? HohenheimViolations.runRefusal("deploy", refused)
                 : unknownInRun(call, app, cause);
         } catch (DomainRefusal refused) {

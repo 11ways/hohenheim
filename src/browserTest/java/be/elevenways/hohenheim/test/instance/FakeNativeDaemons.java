@@ -360,6 +360,12 @@ public final class FakeNativeDaemons {
     static final AtomicReference<Runnable> DURING_RESTORE = new AtomicReference<>();
 
     /**
+     * Consumed by the next {@code rowDevices}: whatever fails while a restore's device check reads the definition, on
+     * the caller's thread (an unforeseen RuntimeException, which the check takes as doubt).
+     */
+    static final AtomicReference<Runnable> DURING_DEVICE_READ = new AtomicReference<>();
+
+    /**
      * Consumed by the next {@code start}: whatever arrives while the daemon starts the workload, on the caller's
      * thread and inside the operation that started it (a rival asking for the same record).
      */
@@ -970,6 +976,21 @@ public final class FakeNativeDaemons {
             workload.nics.forEach(name -> devices.add(new ImportedDevice(name, DeviceType.NIC, null)));
             workload.disks.forEach((name, volume) -> devices.add(new ImportedDevice(name, DeviceType.DISK, volume)));
             return devices;
+        }
+
+        /** The definition's devices a row can name, each held as its own kind and source (no other key is kept). */
+        @Override
+        public @NonNull Map<String, HeldDevice> rowDevices(@NonNull InstanceSpec spec) throws IOException {
+            FakeWorkload workload = require(spec.handle());
+            Runnable during = DURING_DEVICE_READ.getAndSet(null);
+            if (during != null) {
+                during.run();
+            }
+            Map<String, HeldDevice> held = new LinkedHashMap<>();
+            for (ImportedDevice device : devicesOf(workload)) {
+                held.put(device.name(), new HeldDevice(device, Map.of(device.name(), device), List.of()));
+            }
+            return held;
         }
 
         /** Reads an exported disk's size and contents into {@code volume}. */

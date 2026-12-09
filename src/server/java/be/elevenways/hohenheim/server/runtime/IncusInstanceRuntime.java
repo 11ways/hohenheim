@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongConsumer;
+import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -1309,17 +1310,31 @@ public final class IncusInstanceRuntime
     public static final class MachineDidNotStart extends IOException {
 
         private final @NonNull String lastLines;
+        private final @Nullable String device;
 
-        MachineDidNotStart(@NonNull String handle, @NonNull String lastLines, @NonNull IOException cause) {
+        MachineDidNotStart(@NonNull String handle, @NonNull String lastLines, @Nullable String device,
+                           @NonNull IOException cause) {
             super("virtual machine '" + handle + "' did not start: " + lastLines, cause);
             this.lastLines = lastLines;
+            this.device = device;
         }
 
         /** @return the emulator's last non-blank log lines, each cut to a bounded length, never empty: the host's own */
         public @NonNull String lastLines() {
             return this.lastLines;
         }
+
+        /**
+         * @return the name of the device of the machine's definition those lines name (a card's further function by
+         *         its row's name), which its owner may read; null where they name none
+         */
+        public @Nullable String device() {
+            return this.device;
+        }
     }
+
+    /** The prefix of the id Incus gives a device of a machine's definition in its emulator ({@code dev-incus_gpu}). */
+    private static final String EMULATOR_DEVICE_ID = "dev-incus_";
 
     /**
      * A refused start of a virtual machine whose emulator exited, carrying the last lines of its {@code qemu.log}.
@@ -1349,7 +1364,44 @@ public final class IncusInstanceRuntime
             return refused;
         }
         String last = String.join("\n", lines.subList(Math.max(0, lines.size() - EMULATOR_LINES), lines.size()));
-        return new MachineDidNotStart(handle, last, refused);
+        String device;
+        try {
+            device = deviceNamed(lines.subList(Math.max(0, lines.size() - EMULATOR_LINES), lines.size()),
+                this.incus.instance(handle));
+        } catch (IOException unread) {
+            if (RootDiskSizeSupport.interrupted(unread)) {
+                Thread.currentThread().interrupt();
+            }
+            Blast.log("INCUS: the definition of", handle, "could not be read after its failed start -",
+                unread.getMessage());
+            device = null;
+        }
+        return new MachineDidNotStart(handle, last, device, refused);
+    }
+
+    /**
+     * @return the device a row can name of the machine's definition the emulator's lines name, by its id there or, on
+     *         a vfio line, by the PCI address it hands the machine; the newest line naming one decides, and a card's
+     *         further function is named by its row; null for none (measured on lambik 2026-12-09: "vfio 0000:03:00.0:
+     *         invalid PCI interrupt pin 255")
+     */
+    static @Nullable String deviceNamed(@NonNull List<String> lines, @NonNull Map<String, Object> instance) {
+        Map<String, HeldDevice> devices = IncusDeviceLane.ownRowDevicesOf(instance);
+        for (String line : lines.reversed()) {
+            for (Map.Entry<String, HeldDevice> device : devices.entrySet()) {
+                for (Map.Entry<String, Object> entry : device.getValue().written().entrySet()) {
+                    Map<?, ?> keys = entry.getValue() instanceof Map<?, ?> map ? map : Map.of();
+                    Object address = keys.get("pci") != null ? keys.get("pci") : keys.get("address");
+                    Pattern id = Pattern.compile(Pattern.quote(EMULATOR_DEVICE_ID + entry.getKey())
+                        + "(?![A-Za-z0-9_-])");
+                    if (id.matcher(line).find() || address instanceof String pci && !pci.isBlank()
+                            && line.contains("vfio") && line.contains(pci)) {
+                        return device.getKey();
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -1772,6 +1824,11 @@ public final class IncusInstanceRuntime
     }
 
     @Override
+    public @NonNull Map<String, HeldDevice> rowDevices(@NonNull InstanceSpec spec) throws IOException {
+        return IncusDeviceLane.ownRowDevicesOf(this.incus.instance(spec.handle()));
+    }
+
+    @Override
     public @Nullable Integer snapshotRootDiskGb(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
         return this.archive.snapshotRootDiskGb(spec, snapshotName);
@@ -1903,7 +1960,12 @@ public final class IncusInstanceRuntime
     /** The daemon-side custom-volume name of one device (handle-scoped, collision-free). */
     public static @NonNull String volumeNameOf(@NonNull InstanceSpec spec,
                                                @NonNull String deviceName) {
-        return spec.handle() + "-" + deviceName;
+        return volumeNameOf(spec.handle(), deviceName);
+    }
+
+    /** {@link #volumeNameOf(InstanceSpec, String)} by the workload's handle. */
+    static @NonNull String volumeNameOf(@NonNull String handle, @NonNull String deviceName) {
+        return handle + "-" + deviceName;
     }
 
     @Override

@@ -19,8 +19,12 @@ import be.elevenways.hohenheim.server.runtime.DeviceAttachSupport;
 import be.elevenways.hohenheim.server.runtime.GivenDevice;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.RootDiskSizeSupport;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Backoff;
+import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.protoblast.common.time.Retry;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -32,6 +36,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -41,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Attach, resize and detach instance devices (extra disks and NICs) as DESIRED-STATE
@@ -344,34 +350,15 @@ public final class InstanceDevices {
         // A group leaves the server together or not at all: every other card of its group goes with a whole one, and a
         // card of its group held whole elsewhere holds this one too.
         List<String> addresses = new ArrayList<>(listed.addresses());
-        Set<String> together = new HashSet<>(List.of(listed.identity()));
-        for (HostDevices.Listed mate : reading.mates(listed)) {
-            together.add(mate.identity());
-            if (!shared) {
-                addresses.addAll(mate.addresses());
-            }
+        Set<String> together = togetherWith(reading, listed);
+        if (!shared) {
+            reading.mates(listed).forEach(mate -> addresses.addAll(mate.addresses()));
         }
-        // One device, one holder: a whole holding beside any other of the same cards, a shared one beside a whole
-        // one, or the same device twice in one app is refused.
-        int appId = resolved.row().get(InstanceModel.ID);
-        for (Row other : HostDevices.givenRowsOn(List.of(resolved.serverId()))) {
-            Object named = other.get(InstanceDeviceModel.HOST_DEVICE);
-            if (!together.contains(named)) {
-                continue;
-            }
-            Row holderApp = Models.get(InstanceModel.class).findById(other.get(InstanceDeviceModel.INSTANCE_ID));
-            InstanceKindHandler handler = holderApp == null ? null : InstanceKinds.handlerOf(holderApp);
-            DeviceHolder otherHolder = handler == null ? null : handler.deviceHolder();
-            DeviceType otherType = DeviceType.parse(other.get(InstanceDeviceModel.TYPE));
-            boolean otherShared = otherHolder != null && otherType != null
-                && otherType.holding(otherHolder) == DeviceType.Holding.SHARED;
-            boolean twice = appId == other.get(InstanceDeviceModel.INSTANCE_ID) && listed.identity().equals(named);
-            if (!shared || !otherShared || twice) {
-                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_app")
-                    .withArg("device", listed.modelWords())
-                    .withArg("holder", holderApp == null ? "-" : String.valueOf((Object) holderApp.get(
-                        InstanceModel.NAME))));
-            }
+        String heldBy = refusingHolder(resolved.serverId(), resolved.row().get(InstanceModel.ID), together,
+            listed.identity(), shared);
+        if (heldBy != null) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_app")
+                .withArg("device", listed.modelWords()).withArg("holder", heldBy));
         }
         Map<String, String> aside = new LinkedHashMap<>();
         if (whole) {
@@ -792,6 +779,216 @@ public final class InstanceDevices {
             };
             ensure.run();
         }
+    }
+
+    /** How long a restore's device check may take: its reads and writes are asked again within it. */
+    public static final Duration CONVERGE_WITHIN = Duration.ofSeconds(20);
+
+    /** The waits between a device check's attempts. */
+    private static final Backoff CONVERGE_PACE = Backoff.exponential(Duration.ofMillis(250), 2, Duration.ofSeconds(4));
+
+    /**
+     * Takes off the devices of a definition a native snapshot's restore put back in place that the record's rows do
+     * not name, once, after the daemon's restore and before its window starts it again: every device a row could
+     * name, exactly as a deploy writes it, that no row names (a card's further functions with it, a volume behind it
+     * kept), each said as it goes. It writes no device: a row the snapshot lacked is written by the redeploy's own
+     * {@link #reconcile}, as on origin. Reads and removals are asked again within {@link #CONVERGE_WITHIN}; any
+     * failure of the check is doubt, never the restore's: it says which devices it could not take off, or that it
+     * could not check them, and that restoring the snapshot again checks them again.
+     *
+     * AIDEV-NOTE: after a restore the RECORD decides which devices a guest holds (lambik 2026-12-09): Incus keeps a
+     * snapshot's devices and its restore replaces the whole definition, so a graphics card taken back since came back
+     * with no row and QEMU died on it at every start. So a device of a kind a row names that was made by hand on the
+     * guest (no row) is taken off by a restore too, and said. Only a restore does that: a deploy and a start are
+     * origin's and keep a device they do not know. Nothing of a check that could not finish is remembered.
+     * Hohenheim's own doubt (an unreadable definition, a refused removal, any other failure of the check) never keeps
+     * the guest stopped; only knowledge does: a device still on the definition that another app's row holds now by the
+     * give-time one-holder rule ({@link #refusingHolder}). Its words point at restoring the snapshot again, which
+     * checks again; a plain Start of that guest later is origin's start, which checks nothing.
+     *
+     * AIDEV-NOTE: a device carrying a row's name is left exactly as the restore brought it, whatever its shape (an
+     * older data disk without a pool): the redeploy's own reconcile treats it as origin does, never this check.
+     *
+     * @param say told each device taken off and what a check left unfinished, as they happen
+     * @return whether the window may start the workload again: false only for a device another app's row holds now
+     */
+    static boolean checkRestored(@NonNull Resolved resolved, @NonNull NativeSnapshotSupport restored,
+                                 @NonNull String snapshot, @NonNull Consumer<Microcopy> say) {
+        String app = String.valueOf((Object) resolved.row().get(InstanceModel.NAME));
+        List<NativeSnapshotSupport.HeldDevice> lastStale = new ArrayList<>();
+        try {
+            Retry.of(CONVERGE_PACE, Integer.MAX_VALUE).within(CONVERGE_WITHIN)
+                .judgedBy(failure -> failure instanceof IOException io && !RootDiskSizeSupport.interrupted(io)
+                    && !(failure instanceof Unchangeable) && Pace.heldClaim() == null
+                    ? Retry.Verdict.AGAIN : Retry.Verdict.FINAL)
+                .run(() -> {
+                    checkOnce(resolved, restored, snapshot, say, lastStale);
+                    return null;
+                });
+            return true;
+        } catch (IOException | RuntimeException unfinished) {
+            if (unfinished instanceof IOException io && RootDiskSizeSupport.interrupted(io)) {
+                Thread.currentThread().interrupt();
+            }
+            Blast.log("DEVICES: the devices", app, "holds after the restore of snapshot", snapshot,
+                "could not be checked against its rows -", unfinished.getMessage());
+            Map<String, String> holders = heldElsewhere(resolved, lastStale);
+            if (lastStale.isEmpty()) {
+                say.accept(HohenheimMicrocopy.INSTANCE.of("restore_device_check_unfinished")
+                    .withArg("snapshot", snapshot).withArg("app", app));
+            }
+            for (NativeSnapshotSupport.HeldDevice held : lastStale) {
+                NativeSnapshotSupport.ImportedDevice device = held.device();
+                String other = holders.get(device.name());
+                Microcopy words = other != null
+                    ? HohenheimMicrocopy.INSTANCE.of("restore_device_held_elsewhere").withArg("other", other)
+                    : HohenheimMicrocopy.INSTANCE.of("restore_device_not_taken_off");
+                say.accept(words.withArg("snapshot", snapshot).withArg("app", app)
+                    .withArg("device", device.name()).withArg("kind", device.type().words()));
+            }
+            return holders.isEmpty();
+        }
+    }
+
+    /** A check no attempt can finish: the runtime cannot change devices. */
+    private static final class Unchangeable extends IOException {
+        Unchangeable(@NonNull String message) {
+            super(message);
+        }
+    }
+
+    /** One attempt of {@link #checkRestored}; {@code stale} keeps what the last read found without a row. */
+    private static void checkOnce(@NonNull Resolved resolved, @NonNull NativeSnapshotSupport restored,
+                                  @NonNull String snapshot, @NonNull Consumer<Microcopy> say,
+                                  @NonNull List<NativeSnapshotSupport.HeldDevice> stale) throws IOException {
+        String app = String.valueOf((Object) resolved.row().get(InstanceModel.NAME));
+        Set<String> named = new HashSet<>();
+        devicesOf(resolved.row().get(InstanceModel.ID)).forEach(row -> named.add(row.get(InstanceDeviceModel.NAME)));
+        Map<String, NativeSnapshotSupport.HeldDevice> read = restored.rowDevices(resolved.spec());
+        stale.clear();
+        read.forEach((name, held) -> {
+            if (!named.contains(name)) {
+                stale.add(held);
+            }
+        });
+        if (stale.isEmpty()) {
+            return;
+        }
+        if (!(resolved.runtime() instanceof DeviceAttachSupport support)) {
+            throw new Unchangeable("The runtime of '" + resolved.spec().handle() + "' cannot change the devices"
+                + " its restore brought back");
+        }
+        for (NativeSnapshotSupport.HeldDevice held : List.copyOf(stale)) {
+            NativeSnapshotSupport.ImportedDevice device = held.device();
+            // Taken off the definition only: a volume behind it is the app's data, never deleted by a restore.
+            support.removeDevice(resolved.spec(), device.name(), false);
+            stale.remove(held);
+            say.accept(HohenheimMicrocopy.INSTANCE.of("restore_device_taken_off")
+                .withArg("snapshot", snapshot).withArg("app", app).withArg("kind", device.type().words())
+                .withArg("device", device.name()));
+        }
+    }
+
+    /**
+     * @return by device name, the app that holds now, by its row, a device of the server the definition still holds
+     *         without a row, where a give of it to this app would be refused ({@link #refusingHolder}); empty where
+     *         that cannot be read, which is doubt
+     */
+    private static @NonNull Map<String, String> heldElsewhere(@NonNull Resolved resolved,
+                                                              @NonNull List<NativeSnapshotSupport.HeldDevice> stale) {
+        Map<String, String> holders = new LinkedHashMap<>();
+        DeviceHolder holder = resolved.handler().deviceHolder();
+        if (holder == null || stale.stream().noneMatch(held -> held.device().type().fromServer())) {
+            return holders;
+        }
+        try {
+            Row server = Models.get(HostModel.class).findById(resolved.serverId());
+            HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+            int appId = resolved.row().get(InstanceModel.ID);
+            for (NativeSnapshotSupport.HeldDevice held : stale) {
+                DeviceType type = held.device().type();
+                // A device the read never listed could not have been given since; a device file is given to any.
+                HostDevices.Listed listed = reading == null || type == DeviceType.DEVICE_FILE ? null
+                    : listedOf(reading, held);
+                if (listed == null || type.holding(holder) == DeviceType.Holding.NONE) {
+                    continue;
+                }
+                String other = refusingHolder(resolved.serverId(), appId, togetherWith(reading, listed),
+                    listed.identity(), type.holding(holder) == DeviceType.Holding.SHARED);
+                if (other != null) {
+                    holders.put(held.device().name(), other);
+                }
+            }
+        } catch (RuntimeException unread) {
+            Blast.log("DEVICES: who holds the devices", resolved.spec().handle(), "still holds could not be read -",
+                unread.getMessage());
+            holders.clear();
+        }
+        return holders;
+    }
+
+    /**
+     * @return the device of the server, as the read lists it now or an earlier read listed it, whose identity, card
+     *         address or path a device of the definition holds as {@link HostDevices} keys it; null for none
+     */
+    private static HostDevices.@Nullable Listed listedOf(HostDevices.@NonNull Reading reading,
+                                                         NativeSnapshotSupport.@NonNull HeldDevice held) {
+        DeviceType type = held.device().type();
+        List<HostDevices.Listed> known = new ArrayList<>(reading.devices());
+        known.addAll(reading.lost());
+        for (HostDevices.Listed listed : known) {
+            if (listed.type() != type) {
+                continue;
+            }
+            boolean holds = switch (type) {
+                case GPU, CARD -> listed.addresses().stream().anyMatch(held.holds()::contains);
+                case USB -> held.holds().contains(listed.identity());
+                case DRIVE, DEVICE_FILE -> listed.path() != null && held.holds().contains(listed.path());
+                case DISK, NIC, CDROM -> false;
+            };
+            if (holds) {
+                return listed;
+            }
+        }
+        return null;
+    }
+
+    /** @return the identities a group leaves its server with: the device's own and each mate's */
+    private static @NonNull Set<String> togetherWith(HostDevices.@NonNull Reading reading,
+                                                     HostDevices.@NonNull Listed listed) {
+        Set<String> together = new HashSet<>(List.of(listed.identity()));
+        reading.mates(listed).forEach(mate -> together.add(mate.identity()));
+        return together;
+    }
+
+    /**
+     * THE one-holder rule of a device of a server: a whole holding beside any other of the same cards, a shared one
+     * beside a whole one, or the same device twice in one app is refused.
+     *
+     * @param together the identities of the device and its group's mates
+     * @param identity the device's own identity
+     * @param shared   whether this app would hold it shared
+     * @return the name of the app whose row refuses it ({@code -} for one gone), null where it may be given
+     */
+    private static @Nullable String refusingHolder(int serverId, int appId, @NonNull Set<String> together,
+                                                   @NonNull String identity, boolean shared) {
+        for (Row other : HostDevices.givenRowsOn(List.of(serverId))) {
+            Object named = other.get(InstanceDeviceModel.HOST_DEVICE);
+            if (!together.contains(named)) {
+                continue;
+            }
+            Row holderApp = Models.get(InstanceModel.class).findById(other.get(InstanceDeviceModel.INSTANCE_ID));
+            InstanceKindHandler handler = holderApp == null ? null : InstanceKinds.handlerOf(holderApp);
+            DeviceHolder otherHolder = handler == null ? null : handler.deviceHolder();
+            DeviceType otherType = DeviceType.parse(other.get(InstanceDeviceModel.TYPE));
+            boolean otherShared = otherHolder != null && otherType != null
+                && otherType.holding(otherHolder) == DeviceType.Holding.SHARED;
+            boolean twice = appId == other.get(InstanceDeviceModel.INSTANCE_ID) && identity.equals(named);
+            if (!shared || !otherShared || twice) {
+                return holderApp == null ? "-" : String.valueOf((Object) holderApp.get(InstanceModel.NAME));
+            }
+        }
+        return null;
     }
 
     /**

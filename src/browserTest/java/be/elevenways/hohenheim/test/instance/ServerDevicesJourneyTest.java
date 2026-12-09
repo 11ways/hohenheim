@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.ServerScreenLinks;
@@ -26,7 +27,9 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerRestart;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.incus.IncusClients;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
+import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
@@ -56,8 +59,10 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.DefaultTaskContext;
 import be.elevenways.zenit.common.ui.ThemeLook;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.BrowserContext;
@@ -65,6 +70,7 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
 import com.microsoft.playwright.options.WaitForSelectorState;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -94,7 +100,10 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * and a virtual machine (no groups) listed with each holder by tool and on the page; each kind given to the kind of
  * app that can hold it and seen in the daemon's definition (a Docker app's device files in its spec); each refusal in
  * its words; a USB device gone and back, a gone drive refusing the start; take back; the move's words; a copy without
- * devices; and the server read's queries flat as apps and devices grow. The screens of board FO157 (the server's
+ * devices; a restore that takes off what its snapshot still held and leaves a device under a row's name as brought,
+ * says what it could not check and keeps a device another app holds off two machines until it is restored again; a
+ * machine that did not start naming its device;
+ * and the server read's queries flat as apps and devices grow. The screens of board FO157 (the server's
  * devices, the Add a device dialog, the app's Devices tab, the move that meets a held device) are drawn in the
  * journey's own browser at the board's width and kept as screenshots under build/. The real daemon's half is
  * IncusServerDevicesLiveTest. A server's own screen (board screens 6 and 7) is the third journey: what it shows chosen
@@ -162,6 +171,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         HostShell.Shells real = HostShell.SHELLS.require();
         List<Integer> apps = new ArrayList<>();
         List<Integer> servers = new ArrayList<>();
+        List<Integer> snapshots = new ArrayList<>();
         try (FakeIncusSocket office = FakeIncusSocket.start(); FakeIncusSocket machine = FakeIncusSocket.start()) {
             office.daemon.resources = officeResources(true, true);
             machine.daemon.resources = machineResources();
@@ -272,6 +282,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 "meter", Map.of("type", "unix-char", "source", "/dev/ttyS0", "path", "/dev/ttyS0")));
             assertThat(definition(office, photosId)).as("step 3: the other container shares it")
                 .containsKey("screen");
+            // What a snapshot of the machine taken now holds (step 13), with a data disk and a network card of its own
+            // that it no longer has by then, and a cloud-init disk an operator added by hand, which is no row's.
+            String winVolume = new InstanceService().resolve(vmId).spec().handle() + "-scratch";
+            Map<String, Object> asTaken = new LinkedHashMap<>(definition(office, vmId));
+            asTaken.put("scratch", Map.of("type", "disk", "pool", "default-pool", "source", winVolume));
+            asTaken.put("lan2", Map.of("type", "nic", "network", "hhx-rd1"));
+            asTaken.put("cloud-init", Map.of("type", "disk", "source", "cloud-init:config"));
 
             // 4. A Docker container app takes a graphics card of its server and a device file, at its next restart:
             //    no daemon is asked now, its spec makes the container with their files.
@@ -400,6 +417,16 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 6: one app holds a device once")
                 .isEqualTo("UHD Graphics 630 is held by " + PREFIX + "films. A device has one holder: take it back"
                     + " there first");
+            // A new row's name never holds the separator a card's further functions are written under (gpu--1).
+            Row dashed = Models.get(InstanceDeviceModel.class).createEmptyRow();
+            dashed.set(InstanceDeviceModel.INSTANCE_ID, otherId);
+            dashed.set(InstanceDeviceModel.TYPE, InstanceDeviceModel.TYPE_NIC);
+            dashed.set(InstanceDeviceModel.NAME, "lan--2");
+            Throwable dashedRefused = catchThrowable(() -> Models.get(InstanceDeviceModel.class).save(dashed));
+            assertThat(dashedRefused).as("step 6: a name with two dashes in a row").isInstanceOf(Violations.class);
+            assertThat(operator.text(((Violations) dashedRefused).all().getFirst().message()))
+                .as("step 6: refused in words").isEqualTo("'lan--2' is not a valid device name (lowercase letters,"
+                    + " digits and dashes, never two dashes in a row; root and eth0 are reserved)");
             int guestId = app("guest", "hohenheim:vm", machineHostId, Map.of(ImageOrigin.SETTING,
                 ImageOrigin.INSTALL_MEDIA.key()), machine, "virtual-machine", apps);
             assertThat(words(() -> devices.give(guestId, DeviceType.CARD, "balloon", "pci:0000:00:03.0")))
@@ -537,8 +564,201 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             devices.detach(dockerAppId, "screen");
             assertThat(rows(dockerAppId)).as("step 12: the Docker app keeps its device file only")
                 .extracting(row -> (String) row.get(InstanceDeviceModel.NAME)).containsExactly("radio");
+
+            // 13. Restored from the snapshot taken at step 3, which still holds the card, the key, a data disk and a
+            //     network card the machine no longer has, the card meanwhile given to the other machine: each is taken
+            //     off before anything starts it and said, the disk's volume kept; the card stays with its one holder;
+            //     the hand-made cloud-init disk is no row's and stays. The keyboard given since is NOT written by the
+            //     restore: as on origin, only a deploy writes it (this world's server refuses a deploy before it
+            //     reaches the devices, so that half is origin's reconcile, unchanged). A restore brings back the
+            //     machine, never a device.
+            assertThat(devices.give(otherId, DeviceType.GPU, "gpu", "pci:0000:01:00.0"))
+                .as("step 13: the card goes to the other machine, stopped").isEqualTo(DeviceType.Arrival.NEXT_START);
+            String winHandle = new InstanceService().resolve(vmId).spec().handle();
+            office.daemon.customVolumes.put(winVolume, new LinkedHashMap<>(Map.of("name", winVolume)));
+            int takenId = nativeSnapshot(office, vmId, "hib-rd1-taken", asTaken, snapshots);
+            List<String> said = OperationTold.around(() -> {
+                new InstanceSnapshots().restore(takenId);
+                return null;
+            }).told().stream().map(operator::text).toList();
+            String winName = PREFIX + "win";
+            String takenOff = " no longer has: it was taken off, so " + winName + " starts without it.";
+            assertThat(said).as("step 13: THE ASSERTION, each device the record does not name, in words")
+                .containsExactly(
+                    "Snapshot hib-rd1-taken still held " + winName + "'s device gpu (Graphics card), which " + winName
+                        + takenOff,
+                    "Snapshot hib-rd1-taken still held " + winName + "'s device key (USB device), which " + winName
+                        + takenOff,
+                    "Snapshot hib-rd1-taken still held " + winName + "'s device scratch (Disk), which " + winName
+                        + takenOff,
+                    "Snapshot hib-rd1-taken still held " + winName + "'s device lan2 (NIC), which " + winName
+                        + takenOff);
+            assertThat(office.daemon.restoresTaken).as("step 13: restored").contains(winHandle + "@hib-rd1-taken");
+            assertThat(definition(office, vmId)).as("step 13: the machine holds no device its rows do not name, and"
+                + " the restore wrote none").doesNotContainKeys("gpu", "key", "scratch", "lan2", "usb")
+                .containsKeys("spare", "sata");
+            assertThat(definition(office, vmId)).as("step 13: a disk no row writes is no row's: kept")
+                .containsEntry("cloud-init", Map.of("type", "disk", "source", "cloud-init:config"));
+            assertThat(definition(office, otherId)).as("step 13: the card stays with its one holder")
+                .containsEntry("gpu", Map.of("type", "gpu", "gputype", "physical", "pci", "0000:01:00.0"));
+            assertThat(office.daemon.customVolumes).as("step 13: the data disk's volume is kept")
+                .containsKey(winVolume);
+            InstanceService.requireDeployAdmitted(vmId);
+
+            // 13a. A restore whose snapshot holds no device the rows do not name writes nothing beside the restore.
+            int sameId = nativeSnapshot(office, vmId, "hib-rd1-same", new LinkedHashMap<>(definition(office, vmId)),
+                snapshots);
+            office.daemon.refusedInstanceEdits.add("step 13a: a definition write");
+            List<String> quiet = OperationTold.around(() -> {
+                new InstanceSnapshots().restore(sameId);
+                return null;
+            }).told().stream().map(operator::text).toList();
+            assertThat(List.of(office.daemon.restoresTaken.contains(winHandle + "@hib-rd1-same"), quiet,
+                    List.copyOf(office.daemon.refusedInstanceEdits)))
+                .as("step 13a: restored, nothing said, no definition written")
+                .containsExactly(true, List.of(), List.of("step 13a: a definition write"));
+            office.daemon.refusedInstanceEdits.clear();
+
+            // 13b. The check cannot read the restored definition within its time (the clock moved past it by the
+            //      failed read): the restore stands and the record is not held; the key it brought back is still on
+            //      the definition, nothing is remembered of the check, and the words say restoring again checks again.
+            Duration offset = Now.offset();
+            Map<String, Object> withKey = new LinkedHashMap<>(definition(office, vmId));
+            withKey.put("key", Map.of("type", "usb", "vendorid", "096e", "productid", "0006", "serial", "KEY1",
+                "required", "false"));
+            int unreadId = nativeSnapshot(office, vmId, "hib-rd1-unread", withKey, snapshots);
+            Map<String, Object> configBefore = new LinkedHashMap<>(configOf(office, vmId));
+            office.daemon.unreadAfterNextRestore = 1;
+            office.daemon.onUnreadDefinition = () -> Now.setOffset(Now.offset().plus(InstanceDevices.CONVERGE_WITHIN));
+            List<String> unchecked;
+            try {
+                unchecked = OperationTold.around(() -> {
+                    new InstanceSnapshots().restore(unreadId);
+                    return null;
+                }).told().stream().map(operator::text).toList();
+            } finally {
+                office.daemon.onUnreadDefinition = null;
+                Now.setOffset(offset);
+            }
+            assertThat(unchecked).as("step 13b: THE ASSERTION, the unfinished check said").containsExactly("Snapshot"
+                + " hib-rd1-unread was restored, but Hohenheim could not check " + winName + "'s devices against what "
+                + winName + " holds: a device the snapshot still held may still be on it. Restore snapshot"
+                + " hib-rd1-unread again to check them again.");
+            assertThat(List.of(String.valueOf((Object) Models.get(InstanceModel.class).findById(vmId)
+                    .get(InstanceModel.STATUS)), definition(office, vmId).containsKey("key"),
+                    configOf(office, vmId).equals(configBefore)))
+                .as("step 13b: restored and not held, the key still on it, no key of its own left on the definition")
+                .containsExactly(InstanceModel.STATUS_STOPPED, true, true);
+
+            // 13c. A restore whose snapshot also holds the card the other machine holds now, the licence key (a USB
+            //      device known by its serial) given to the other machine since, and a card of two functions, while
+            //      its server refuses every write within the check's time: the card's and the key's other holder is
+            //      known by the rule a give is judged by, so the machine stays stopped, not in error, and that is said
+            //      naming each and its holder; the other device it could not take off is said too.
+            devices.give(otherId, DeviceType.USB, "key", "usb:096e:0006:KEY1");
+            Map<String, Object> withCard = new LinkedHashMap<>(definition(office, vmId));
+            withCard.put("gpu", Map.of("type", "gpu", "gputype", "physical", "pci", "0000:01:00.0"));
+            withCard.put("fw", Map.of("type", "pci", "address", "0000:07:00.0"));
+            withCard.put("fw--1", Map.of("type", "pci", "address", "0000:07:00.1"));
+            int heldId = nativeSnapshot(office, vmId, "hib-rd1-held", withCard, snapshots);
+            office.daemon.refusedInstanceEdits.add("step 13c: the server refuses the write");
+            office.daemon.onRefusedEdit = () -> Now.setOffset(Now.offset().plus(InstanceDevices.CONVERGE_WITHIN));
+            int startsBefore = office.daemon.stateChanges.size();
+            List<String> heldSaid;
+            try {
+                heldSaid = OperationTold.around(() -> {
+                    new InstanceSnapshots().restore(heldId);
+                    return null;
+                }).told().stream().map(operator::text).toList();
+            } finally {
+                office.daemon.onRefusedEdit = null;
+                office.daemon.refusedInstanceEdits.clear();
+                Now.setOffset(offset);
+            }
+            String notTakenOff = " no longer has, and Hohenheim could not take it off: it is still on " + winName
+                + ". Restore snapshot hib-rd1-held again to take it off.";
+            String heldOther = " holds now, and Hohenheim could not take it off: " + winName + " stays stopped, so the"
+                + " device never runs on two machines. Restore snapshot hib-rd1-held again once its server answers:"
+                + " that restore takes the device off.";
+            assertThat(heldSaid).as("step 13c: THE ASSERTION, the card, the key and their other holder named")
+                .containsExactly(
+                "Snapshot hib-rd1-held still held " + winName + "'s device key (USB device), which " + PREFIX
+                    + "other" + heldOther,
+                "Snapshot hib-rd1-held still held " + winName + "'s device gpu (Graphics card), which " + PREFIX
+                    + "other" + heldOther,
+                "Snapshot hib-rd1-held still held " + winName + "'s device fw (Controller or card), which " + winName
+                    + notTakenOff);
+            assertThat(List.of(String.valueOf((Object) Models.get(InstanceModel.class).findById(vmId)
+                    .get(InstanceModel.STATUS)), office.daemon.stateChanges.subList(startsBefore,
+                    office.daemon.stateChanges.size()).stream().noneMatch(change -> change.startsWith("start"))))
+                .as("step 13c: stopped, not in error, and nothing started").containsExactly(
+                    InstanceModel.STATUS_STOPPED, true);
+
+            // 13d. The one way out the words name: the same snapshot restored again while the server answers. The
+            //      check runs again, each device taken off and said (the key, the card, the card of two functions
+            //      with both); the machine ends clean and stopped, the other machine keeps its card.
+            List<String> finished = OperationTold.around(() -> {
+                new InstanceSnapshots().restore(heldId);
+                return null;
+            }).told().stream().map(operator::text).toList();
+            assertThat(finished).as("step 13d: THE ASSERTION, each device taken off once the server answers")
+                .containsExactly(
+                    "Snapshot hib-rd1-held still held " + winName + "'s device key (USB device), which " + winName
+                        + takenOff,
+                    "Snapshot hib-rd1-held still held " + winName + "'s device gpu (Graphics card), which " + winName
+                        + takenOff,
+                    "Snapshot hib-rd1-held still held " + winName + "'s device fw (Controller or card), which "
+                        + winName + takenOff);
+            assertThat(definition(office, vmId)).as("step 13d: the definition holds the rows' devices")
+                .doesNotContainKeys("key", "gpu", "fw", "fw--1").containsKeys("spare", "sata");
+            assertThat(List.of(String.valueOf((Object) Models.get(InstanceModel.class).findById(vmId)
+                    .get(InstanceModel.STATUS)), configOf(office, vmId).equals(configBefore)))
+                .as("step 13d: stopped and clean, no key of its own left on the definition")
+                .containsExactly(InstanceModel.STATUS_STOPPED, true);
+            assertThat(definition(office, otherId)).as("step 13d: the card stays with its one holder")
+                .containsKey("gpu");
+
+            // 13e. A data disk given since, which a snapshot holds under the same name in an older shape (no pool, a
+            //      volume of another name): the restore leaves it exactly as the snapshot brought it and writes
+            //      nothing, never repointing it to a new empty volume; the redeploy's own reconcile judges it as
+            //      origin does.
+            devices.attachDisk(vmId, "data", 1);
+            assertThat(definition(office, vmId).get("data")).as("step 13e: written with its pool and own volume")
+                .asInstanceOf(InstanceOfAssertFactories.MAP).containsKey("pool")
+                .containsEntry("source", winHandle + "-data");
+            Map<String, Object> older = new LinkedHashMap<>(definition(office, vmId));
+            older.put("data", Map.of("type", "disk", "source", winHandle + "-data-before"));
+            int olderId = nativeSnapshot(office, vmId, "hib-rd1-older", older, snapshots);
+            office.daemon.refusedInstanceEdits.add("step 13e: a definition write");
+            List<String> olderSaid = OperationTold.around(() -> {
+                new InstanceSnapshots().restore(olderId);
+                return null;
+            }).told().stream().map(operator::text).toList();
+            assertThat(List.of(olderSaid, definition(office, vmId).get("data"),
+                    List.copyOf(office.daemon.refusedInstanceEdits)))
+                .as("step 13e: THE ASSERTION, nothing said, the older disk left as brought, no definition written")
+                .containsExactly(List.of(), Map.of("type", "disk", "source", winHandle + "-data-before"),
+                    List.of("step 13e: a definition write"));
+            office.daemon.refusedInstanceEdits.clear();
+
+            // 14. A machine whose emulator stops at once on a card of its definition is refused naming that device,
+            //     the newest of its last lines deciding (an earlier one names the other card); the emulator's own
+            //     lines stay the host's (the line measured on lambik 2026-12-09).
+            devices.give(otherId, DeviceType.CARD, "wifi", "pci:0000:03:00.0");
+            String otherHandle = new InstanceService().resolve(otherId).spec().handle();
+            office.daemon.instanceLogs.put(otherHandle + "/qemu.log", "char device redirected to /dev/pts/3 (label"
+                + " console)\nvfio 0000:01:00.0: was reset\nvfio 0000:03:00.0: invalid PCI interrupt pin 255\n");
+            office.daemon.refuseNextStart = "Failed to run: forkqemu " + otherHandle + ": exit status 1";
+            Throwable stopped = catchThrowable(() -> new InstanceService().resolve(otherId).runtime()
+                .start(otherHandle));
+            assertThat(operator.text(DeployFailure.reasonOf(stopped))).as("step 14: THE ASSERTION, the device named")
+                .isEqualTo("the server could not start its virtual machine: the emulator stopped at once on its device"
+                    + " wifi");
+            assertThat(DeployFailure.hostLinesOf(stopped)).as("step 14: the emulator's line, for the stored detail")
+                .contains("vfio 0000:03:00.0: invalid PCI interrupt pin 255");
         } finally {
             HostShell.SHELLS.restoreInstalled(shellsBefore);
+            snapshots.forEach(id -> HardDeletes.byId(Models.get(InstanceSnapshotModel.class), id));
             for (int app : apps) {
                 rows(app).forEach(row -> HardDeletes.row(Models.get(InstanceDeviceModel.class), row));
                 HardDeletes.byId(Models.get(InstanceModel.class), app);
@@ -1607,6 +1827,26 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
     private static Map<String, Object> definition(FakeIncusSocket daemon, int appId) {
         String handle = new InstanceService().resolve(appId).spec().handle();
         return (Map<String, Object>) daemon.daemon.instances.get(handle).getOrDefault("devices", Map.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> configOf(FakeIncusSocket daemon, int appId) {
+        String handle = new InstanceService().resolve(appId).spec().handle();
+        return (Map<String, Object>) daemon.daemon.instances.get(handle).getOrDefault("config", Map.of());
+    }
+
+    /** @return the id of a native snapshot's record of the app, the daemon holding it with these devices */
+    private static int nativeSnapshot(FakeIncusSocket daemon, int appId, String name, Map<String, Object> devices,
+                                      List<Integer> snapshots) {
+        String handle = new InstanceService().resolve(appId).spec().handle();
+        daemon.daemon.snapshotDefinitions.put(handle + "/" + name, Map.of("name", name, "devices", devices));
+        Row snapshot = Models.get(InstanceSnapshotModel.class).createEmptyRow();
+        snapshot.set(InstanceSnapshotModel.INSTANCE_ID, appId);
+        snapshot.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
+        snapshot.set(InstanceSnapshotModel.NATIVE_NAME, name);
+        Models.get(InstanceSnapshotModel.class).save(snapshot);
+        snapshots.add(snapshot.get(InstanceSnapshotModel.ID));
+        return snapshot.get(InstanceSnapshotModel.ID);
     }
 
     private static List<Row> rows(int appId) {

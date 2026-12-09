@@ -71,6 +71,9 @@ final class IncusArchiveLane {
      * the limit it was taken under and a size lowered since never wedges it. Where it brings back a larger size than
      * the record's, the record follows (InstanceSnapshots.restoreNative, through the ledger), refused before the
      * restore where the owner's disk budget cannot take it; a smaller one is raised back to the record's after it.
+     *
+     * AIDEV-NOTE: the snapshot brings its devices back too, a device of the server taken back since included (lambik
+     * 2026-12-09); the caller checks them against the rows before anything starts it (InstanceDevices.checkRestored).
      */
     void restoreSnapshot(@NonNull InstanceSpec spec, @NonNull String snapshotName)
             throws IOException {
@@ -481,6 +484,9 @@ final class IncusArchiveLane {
      * Root and data disks never end up from different moments. The refresh that replaces the machine keeps the
      * workload's own snapshots (proven by IncusSnapshotBackupLiveTest step 12 on Incus 7.3, btrfs), and this way back
      * stands on that.
+     * AIDEV-NOTE: the way back is not converged to the rows as a snapshot's restore is: it was kept by the same
+     * restore under the app's claim a moment before, so it brings back exactly the devices the machine held when that
+     * restore began; a device without a row it holds was there before and is kept, as a deploy keeps one.
      */
     void returnTo(@NonNull InstanceSpec spec, @NonNull String name) throws IOException {
         boolean kept = IncusClient.found(() -> this.incus.snapshot(spec.handle(), name));

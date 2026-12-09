@@ -56,6 +56,10 @@ import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.zenit.auth.test.RecordHistory;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -83,7 +87,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * thread from inside the first deploy's own outcome-write seam, so the first operation
  * provably holds the record when they arrive; the named-refusal windows use the fake
  * daemon's DURING_SNAPSHOT / DURING_RESTORE hooks, which throw on the caller's thread in
- * the middle of the window.
+ * the middle of the window; a restore's device check that fails unforeseen uses DURING_DEVICE_READ.
  */
 class InstanceOperationSerializationTest {
 
@@ -112,6 +116,7 @@ class InstanceOperationSerializationTest {
     static void tearDown() {
         FakeNativeDaemons.DURING_SNAPSHOT.set(null);
         FakeNativeDaemons.DURING_RESTORE.set(null);
+        FakeNativeDaemons.DURING_DEVICE_READ.set(null);
         BackupLaneFixture.uninstall();
     }
 
@@ -243,11 +248,42 @@ class InstanceOperationSerializationTest {
             assertThat(statusOf(id))
                 .as("step 4: an unrefused restore ends running, so step 3 was the refusal")
                 .isEqualTo(InstanceModel.STATUS_RUNNING);
+
+            // 5. A restore whose device check fails in a way nobody foresaw (a RuntimeException, not an IO error)
+            //    is doubt, never the restore's failure: the restore is recorded, the record is not held in error,
+            //    the app is started again, and the restore says in words that the check did not finish.
+            String nativeName = Models.get(InstanceSnapshotModel.class).findById(snapshotId)
+                .get(InstanceSnapshotModel.NATIVE_NAME);
+            String app = Models.get(InstanceModel.class).findById(id).get(InstanceModel.NAME);
+            int startsBefore = FakeNativeDaemons.STARTS.size();
+            long restoresBefore = restoresRecorded(id);
+            FakeNativeDaemons.DURING_DEVICE_READ.set(() -> {
+                throw new IllegalStateException("the device check broke");
+            });
+            List<String> said = OperationTold.around(() -> {
+                snapshots.restore(snapshotId);
+                return null;
+            }).told().stream().map(TenantConduits.operator()::text).toList();
+            assertThat(said).as("step 5: THE ASSERTION, the unfinished check said").containsExactly("Snapshot "
+                + nativeName + " was restored, but Hohenheim could not check " + app + "'s devices against what "
+                + app + " holds: a device the snapshot still held may still be on it. Restore snapshot " + nativeName
+                + " again to check them again.");
+            assertThat(List.of(statusOf(id), FakeNativeDaemons.STARTS.subList(startsBefore,
+                    FakeNativeDaemons.STARTS.size()).contains(FakeNativeDaemons.handleOf(id)),
+                    restoresRecorded(id) - restoresBefore))
+                .as("step 5: running again, started by the restore, and the restore recorded")
+                .containsExactly(InstanceModel.STATUS_RUNNING, true, 1L);
         });
     }
 
     private static String statusOf(int id) {
         return Models.get(InstanceModel.class).findById(id).get(InstanceModel.STATUS);
+    }
+
+    /** @return how many snapshot restores the record's history holds */
+    private static long restoresRecorded(int id) {
+        return RecordHistory.factKinds(Models.get(InstanceModel.class), id).stream()
+            .filter(HohenheimActivityAction.RESTORED_SNAPSHOT::equals).count();
     }
 
     /**
