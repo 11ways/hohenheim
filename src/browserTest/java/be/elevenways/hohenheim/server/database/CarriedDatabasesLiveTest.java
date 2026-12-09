@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -441,16 +442,21 @@ class CarriedDatabasesLiveTest {
                 .as("step 7: the landing over the leftover fails").hasMessageContaining("fingerprint");
             takenBack(back);
             CarriedDatabases.takeBack(overLeftover);
-            // The leftover is in the trash, so the database given back to it is in the trash with it.
+            // The leftover is in the trash, so the database given back to it is in the trash with it, its own engine
+            // kept there beside it (DatabaseInstances.keptBy), which serves no app and is reached by its own handle.
+            //
+            // AIDEV-NOTE: the leftover's engine is left running here, never stopped as a move away stops it: this
+            // lane's engines are ephemeral (tmpfs), and a stopped one would have lost the row 4 this step reads.
             Row givenBack = Models.get(DatabaseModel.class).find().withTrashed().noCache()
                 .where(DatabaseModel.NAME.eq(name)).first();
             assertThat(List.of(givenBack != null, givenBack != null && DatabaseModel.SOFT_DELETE.isTrashed(givenBack)))
                 .as("step 7: the leftover's database is back under its name, in the trash with the leftover")
                 .containsExactly(true, true);
             int givenBackId = givenBack.get(DatabaseModel.ID);
-            // In the trash, it is reached by its own engine host, as nothing serves a trashed database to an app.
-            String readBack = talk(row, DatabaseInstances.handleOf(EngineHost.dedicated(givenBack)), login,
-                row.numbers);
+            Row keptEngine = DatabaseInstances.keptBy(EngineHost.dedicated(givenBack));
+            assertThat(keptEngine).as("step 7: its engine kept in the trash beside it").isNotNull();
+            String readBack = talk(row, ControllerScope.handle(ControllerScope.KIND_INSTANCE,
+                keptEngine.get(InstanceModel.ID)), login, row.numbers);
             System.out.println("=== " + row + ": the leftover's database given back reads " + readBack);
             assertThat(List.of(readBack, String.valueOf((Object) Models.get(InstanceDatabaseModel.class).find()
                     .where(InstanceDatabaseModel.DATABASE_ID.eq(givenBackId)).first()
