@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.code.RecordModels;
+import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.UuidField;
@@ -50,6 +51,9 @@ public class SandboxAccessModel extends Model {
     static {
         SCHEMA.setDisplayFields(INSTANCE_ID);
     }
+
+    /** SandboxKeys' own bookkeeping, never edited by a person: never recorded, and never a change of the app. */
+    public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
 
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("app sandbox access", "app sandbox accesses", Map.of(NounFact.ARTICLE, "an")),

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.sandbox;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.zenit.common.security.Permission;
 
 /**
@@ -12,6 +13,7 @@ import be.elevenways.zenit.common.security.Permission;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
+@BlastAutoLoad
 public final class SandboxPermissions {
 
     public static final Permission USE = Permission.declare("hohenheim.sandboxes.use",

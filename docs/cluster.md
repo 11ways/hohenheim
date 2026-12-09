@@ -167,10 +167,12 @@ stacks with their files and services, and the backups, snapshots and database du
 app's data). Not shared: what the system produces (artifact and build operations, artifact sources, blocked
 addresses, certificates and their hand-overs to apps, install media fetches, app logs, port allocations, preview
 deployments, reconcile findings, release operations, released
-addresses, site outages and sessions, stack deployments, webhook deliveries) and what belongs to the install itself
-(its controller identity, its Spamservice installation, its system users, its people's dev handles under its own dev
-base domain, its linked servers and join codes). A kind
-added later is not shared until someone declares it.
+addresses, site outages and sessions, stack deployments, webhook deliveries, task sandboxes and their keys' records,
+the group numbers removed shared folders gave back, where a guest asked for names before Hohenheim set them) and what
+belongs to the install itself (its controller identity, its Spamservice installation, its system users, its people's
+dev handles under its own dev base domain, its linked servers and join codes, its servers' local networks). A kind
+added later is not shared until someone declares it; not declared yet are names added by hand to a network, shared
+folders and the apps' uses of them.
 
 The master takes in everything at once when a server is added, in the background. After that the managed server
 tells its master after every committed change of a shared kind (changed; at most one call on its way and one

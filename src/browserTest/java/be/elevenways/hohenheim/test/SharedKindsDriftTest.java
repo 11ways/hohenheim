@@ -32,6 +32,14 @@ import be.elevenways.hohenheim.model.SpamserviceInstallationModel;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.SystemUserModel;
 import be.elevenways.hohenheim.model.WebhookDeliveryModel;
+import be.elevenways.hohenheim.model.GuestNameServerModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.SandboxAccessModel;
+import be.elevenways.hohenheim.model.SandboxModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
@@ -121,7 +129,22 @@ class SharedKindsDriftTest {
         entry(DevHandleModel.class, "the install itself: a person's label under this server's own dev base domain,"
             + " which only this server's tunnel, certificate and DNS serve"),
         entry(ProjectInvitationModel.class, "the install itself: a person's open answer to this server's project,"
-            + " whose grants are this server's own"));
+            + " whose grants are this server's own"),
+        entry(SandboxModel.class, "produced: an app's short-lived task sandbox, living exactly as long as its"
+            + " container"),
+        entry(SandboxAccessModel.class, "produced: the record an app's sandbox key belongs to, made and removed by"
+            + " SandboxKeys alone"),
+        entry(SharedGroupReleaseModel.class, "produced: a group number a removed shared folder held, until its"
+            + " server's ledger gives it back"),
+        entry(GuestNameServerModel.class, "produced: where an app's guest asked for names before Set it to wrote"
+            + " Hohenheim's server into it, kept to say and undo it"),
+        entry(LocalNetworkModel.class, "the install itself: a server's own local network, one row while the server"
+            + " has a LAN parent, its range read from that server"),
+        // AIDEV-NOTE: the next three are declared by people, so the rule would share them; they are not shared
+        // until someone declares them (docs/cluster.md), which needs its own decision and a migration's birth.
+        entry(NetworkNameModel.class, "not declared yet: a name added by hand to a network"),
+        entry(SharedFolderModel.class, "not declared yet: a folder of a server its apps share"),
+        entry(SharedFolderUseModel.class, "not declared yet: one app's use of a shared folder"));
 
     /** The shared models whose own title override was read and reads no secret field. */
     private static final Map<Class<? extends Model>, String> REVIEWED_TITLES = Map.of(
