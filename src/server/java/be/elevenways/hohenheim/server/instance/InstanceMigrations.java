@@ -592,7 +592,8 @@ public final class InstanceMigrations {
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetServerId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(resolved.row()),
-                arrival.told() == null ? null : arrival.settings());
+                arrival.told() == null ? null : arrival.settings(), InstanceService.imageOf(targetRuntime,
+                    resolved.spec()));
             this.checkpoint.accept("flipped");
         } catch (IOException | RuntimeException error) {
             // The same deterministic settle a killed controller gets at boot; it
@@ -852,11 +853,14 @@ public final class InstanceMigrations {
             // the removed workload (data disks, named volumes, host-directory volumes) is the remnant the window may
             // have left: tenant data on the old host.
             this.instances.leases().requireFence(targetId);
+            // What the copy runs there is pinned by the handoff, read before anything is changed.
+            String image;
             try {
+                image = InstanceService.imageOf(targetRuntime, resolved.spec());
                 removeRemnants(resolved.runtime(), resolved, HostModel.nameOf(resolved.serverId()), targetName);
             } catch (IOException undeletable) {
-                Blast.log("MIGRATE: completing", handle, "could not remove the source's remnants on",
-                    HostModel.nameOf(resolved.serverId()), ":", undeletable.getMessage());
+                Blast.log("MIGRATE: completing", handle, "could not read the destination's image or remove the"
+                    + " source's remnants on", HostModel.nameOf(resolved.serverId()), ":", undeletable.getMessage());
                 return false;
             }
             releaseClaimsOn(instanceId, resolved.serverId());
@@ -870,7 +874,7 @@ public final class InstanceMigrations {
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row),
-                arrival.told() == null ? null : arrival.settings());
+                arrival.told() == null ? null : arrival.settings(), image);
             new DatabaseServerMoves(this.databaseService).retireAll(row, targetId);
             Blast.log("MIGRATE: completed interrupted migration of", handle,
                 "onto", targetName);

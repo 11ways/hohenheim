@@ -1434,20 +1434,33 @@ public final class InstanceService {
      * Record the daemon's RESOLVED image identity on the record (fenced write), read
      * right after create so "what is actually running" is answerable from the row.
      * Drivers without an identity-reporting capability leave the column untouched.
+     *
+     * AIDEV-NOTE: a move's copy is made on its destination while the record is still the source's: the fence (this
+     * host) matches no row there, and a pin of the destination's image on a record whose source copy may yet win
+     * would lie. The move's handoff pins it ({@link #imageOf}); here it is left alone. Found 2026-12-09: a move to a
+     * server whose image of the same tag was another build failed fenced-out after its import.
      */
     private void pinResolvedImage(@NonNull Resolved resolved, @NonNull InstanceSpec spec)
             throws IOException {
-        if (!(resolved.runtime() instanceof ImageIdentitySupport support)) {
+        if (HostModel.canonicalHostId(resolved.row().get(InstanceModel.HOST_ID)) != resolved.serverId()) {
             return;
         }
-        String observed = support.imageIdentity(spec).id();
-        if (observed == null || observed.isBlank()
-                || observed.equals(resolved.row().get(InstanceModel.IMAGE_FINGERPRINT))) {
+        String observed = imageOf(resolved.runtime(), spec);
+        if (observed == null || observed.equals(resolved.row().get(InstanceModel.IMAGE_FINGERPRINT))) {
             return;
         }
         InstanceOperationGuard.stampFingerprint(this.leases,
             resolved.row().get(InstanceModel.ID), resolved.serverId(), observed,
             String.valueOf((Object) resolved.row().get(InstanceModel.NAME)));
+    }
+
+    /** @return the image identity the workload runs on that runtime, null for a driver that reports none or a blank */
+    static @Nullable String imageOf(@NonNull InstanceRuntime runtime, @NonNull InstanceSpec spec) throws IOException {
+        if (!(runtime instanceof ImageIdentitySupport support)) {
+            return null;
+        }
+        String observed = support.imageIdentity(spec).id();
+        return observed == null || observed.isBlank() ? null : observed;
     }
 
     /**

@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.GameDomainModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -122,8 +123,18 @@ class InstanceVolumeMigrationTest {
             FakeNativeDaemons.volumesOf(dst)
                 .put(FakeNativeDaemons.volumeNameOf(id, "data"), stale);
 
-            // 3. Migrate: one call moves record, volume data and the memory charge.
-            migrations().migrateTo(id, dst);
+            // 3. Migrate: one call moves record, volume data and the memory charge. The destination's image of the
+            //    same tag is another build (pulled at another time): the record pins what its copy there runs, at
+            //    the handoff. Red before 2026-12-09: the destination's create pinned it fenced to a host the record
+            //    was not on yet, and the move failed fenced-out after its import.
+            assertThat((Object) Models.get(InstanceModel.class).findById(id).get(InstanceModel.IMAGE_FINGERPRINT))
+                .as("step 3: the source's build is pinned").isEqualTo("fake-fingerprint");
+            FakeNativeDaemons.IMAGE_BUILDS.put(HostModel.nameOf(dst), "newer");
+            try {
+                migrations().migrateTo(id, dst);
+            } finally {
+                FakeNativeDaemons.IMAGE_BUILDS.remove(HostModel.nameOf(dst));
+            }
             Row row = Models.get(InstanceModel.class).findById(id);
             assertThat((Object) row.get(InstanceModel.HOST_ID))
                 .as("step 3: the record names the DESTINATION host").isEqualTo(dst);
@@ -132,6 +143,9 @@ class InstanceVolumeMigrationTest {
             assertThat((String) row.get(InstanceModel.STATUS))
                 .as("step 3: a workload that was running is running again")
                 .isEqualTo(InstanceModel.STATUS_RUNNING);
+            assertThat((Object) row.get(InstanceModel.IMAGE_FINGERPRINT))
+                .as("step 3: THE ASSERTION, the record pins the build its copy runs there")
+                .isEqualTo("fake-fingerprint-newer");
 
             // 4. Exactly one daemon holds the workload AND its volumes.
             assertThat(FakeNativeDaemons.daemonOf(src).containsKey(handle))
@@ -167,14 +181,28 @@ class InstanceVolumeMigrationTest {
             assertThat(InstanceCapacity.bookedMbOn(dst))
                 .as("step 5: the destination carries it now").isEqualTo(128);
 
-            // 6. The moved workload is operable on its new host.
+            // 6. A move back to a server whose daemon reports no image identity clears the pin: the record never names
+            //    a build the copy it runs does not have.
+            FakeNativeDaemons.IMAGE_UNREPORTED.add(HostModel.nameOf(src));
+            try {
+                migrations().migrateTo(id, src);
+            } finally {
+                FakeNativeDaemons.IMAGE_UNREPORTED.remove(HostModel.nameOf(src));
+            }
+            Row back = Models.get(InstanceModel.class).findById(id);
+            assertThat((Object) back.get(InstanceModel.HOST_ID))
+                .as("step 6: the record names the source host again").isEqualTo(src);
+            assertThat((Object) back.get(InstanceModel.IMAGE_FINGERPRINT))
+                .as("step 6: THE ASSERTION, no build is pinned where none is reported").isNull();
+
+            // 7. The moved workload is operable on its new host.
             service.stop(id);
-            assertThat(FakeNativeDaemons.daemonOf(dst).get(handle).running)
-                .as("step 6: a post-move stop lands on the destination daemon")
+            assertThat(FakeNativeDaemons.daemonOf(src).get(handle).running)
+                .as("step 7: a post-move stop lands on the source daemon again")
                 .isFalse();
             service.destroy(id);
-            assertThat(InstanceCapacity.bookedMbOn(dst))
-                .as("step 6: destroy hands the charge back").isEqualTo(0);
+            assertThat(InstanceCapacity.bookedMbOn(src))
+                .as("step 7: destroy hands the charge back").isEqualTo(0);
         });
     }
 

@@ -462,6 +462,15 @@ public final class FakeNativeDaemons {
     /** image -> the container paths it declares as volumes (a Dockerfile's VOLUME), which the volume lane keeps. */
     public static final Map<String, List<String>> IMAGE_VOLUMES = new ConcurrentHashMap<>();
 
+    /**
+     * server name -> the build of every image its volume daemon holds: a server whose image of a tag is another
+     * build than the other servers' (pulled at another time) reports another identity for it. Unset, one build.
+     */
+    public static final Map<String, String> IMAGE_BUILDS = new ConcurrentHashMap<>();
+
+    /** The server names whose volume daemon reports no identity for its images, as a driver without one would. */
+    public static final Set<String> IMAGE_UNREPORTED = ConcurrentHashMap.newKeySet();
+
     /** The pool every fake volume a copy makes is noted in: the fake daemon keeps volumes in one map. */
     static final String FAKE_POOL = "default";
 
@@ -1641,6 +1650,7 @@ public final class FakeNativeDaemons {
         private final FakeNativeRuntime inner;
         private final Map<String, FakeVolume> volumes;
         private final Set<String> linkNetworks;
+        private final String serverName;
 
         FakeVolumeSnapshotRuntime(String serverName) {
             this.inner = new FakeNativeRuntime(serverName);
@@ -1648,6 +1658,7 @@ public final class FakeNativeDaemons {
                 name -> new ConcurrentHashMap<>());
             this.linkNetworks = LINK_NETWORKS.computeIfAbsent(serverName,
                 name -> ConcurrentHashMap.newKeySet());
+            this.serverName = serverName;
         }
 
         // -- LinkNetworkSupport (the Docker driver has it, so this fake must too) ----
@@ -1876,7 +1887,11 @@ public final class FakeNativeDaemons {
 
         @Override
         public @NonNull ImageIdentity imageIdentity(@NonNull InstanceSpec spec) {
-            return new ImageIdentity(spec.image(), "fake-fingerprint");
+            if (IMAGE_UNREPORTED.contains(this.serverName)) {
+                return new ImageIdentity(spec.image(), null);
+            }
+            String build = IMAGE_BUILDS.get(this.serverName);
+            return new ImageIdentity(spec.image(), build == null ? "fake-fingerprint" : "fake-fingerprint-" + build);
         }
     }
 

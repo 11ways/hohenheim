@@ -661,12 +661,16 @@ final class InstanceOperationGuard {
      * @param settings the record's settings as it lands, null to keep them: a guest whose storage pool the
      *                 destination lacks lands with it cleared (InstancePlacement.poolOnArrival), in this same fenced
      *                 statement, since its write hooks refuse a changed pool
+     * @param image    the image identity the destination's copy runs, null when it reports none: the pin is then
+     *                 cleared, as the source's would name an image the destination does not have; the create on the
+     *                 destination could not pin it while the record was still the source's
+     *                 ({@code InstanceService.pinResolvedImage})
      * @throws Violations {@code instance_fenced_out}
      */
     static void handoff(@NonNull HostLeases leases, int instanceId, int sourceServerId,
                         int targetServerId,
                         @NonNull String status, @NonNull Object instanceName,
-                        @Nullable Map<String, Object> settings) {
+                        @Nullable Map<String, Object> settings, @Nullable String image) {
         requireCause(status, null);
         Row stored = Models.get(InstanceModel.class).findById(instanceId);
         long booked = InstanceCapacity.sourceBookedOf(stored);
@@ -675,7 +679,8 @@ final class InstanceOperationGuard {
                 InstanceModel.withStatus(query.assign(InstanceModel.HOST_ID, targetServerId)
                     .assign(InstanceModel.MIGRATE_TARGET_ID, (Object) null)
                     .assign(InstanceModel.MIGRATE_RESERVED_MB, (Object) null)
-                    .assign(InstanceModel.CAPACITY_MB, (int) reserved), status, null, null);
+                    .assign(InstanceModel.CAPACITY_MB, (int) reserved)
+                    .assign(InstanceModel.IMAGE_FINGERPRINT, image), status, null, null);
                 return settings == null ? query : query.assign(InstanceModel.SETTINGS, settings);
             },
             () -> InstanceCapacity.release(sourceServerId, booked));
