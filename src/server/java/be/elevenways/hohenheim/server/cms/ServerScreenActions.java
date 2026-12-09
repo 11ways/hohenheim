@@ -7,7 +7,6 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.host.ServerScreenCard;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -126,12 +125,12 @@ public final class ServerScreenActions {
     }
 
     /**
-     * @return the kinds as the choice offers them, each with its quiet words, naming the server chosen for ("Lambik
-     *         itself"), or this server where the form names none
+     * @return the kinds as the choice offers them, each with its quiet words, naming the machine chosen for ("Lambik
+     *         itself", whichever record of it the form is on), or this server where the form names none
      */
     private static @NonNull List<FieldOption<String>> kinds(@Nullable EditContext context) {
         Object record = context == null ? null : context.record();
-        Microcopy server = record instanceof Row row ? Microcopy.literal(ServerPrograms.nameOf(row))
+        Microcopy server = record instanceof Row row ? Microcopy.literal(ServerScreens.machineOf(row).name())
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_this_server");
         return FieldOption.eachOf(ServerScreens.kinds(), ScreenShows::token,
             shows -> shows.label().withArg("server", server), shows -> shows.lead().withArg("server", server));
@@ -164,10 +163,13 @@ public final class ServerScreenActions {
     }
 
     /**
-     * THE choice of what a server's own screen shows: refused in words where it cannot be chosen (no display, a
-     * helper older than its arms), else stored with who chose it, a link of a choice of no page ended, and the helper
-     * asked to show it. A page chosen while the screen shows a page of Hohenheim's asks the helper nothing: the open
-     * page draws the new choice in place. While an app has the screen's card nothing is asked of the server at all.
+     * THE choice of what the screen of a server's machine shows, from any record of that machine: refused in words
+     * where it cannot be chosen (no shell reaches the machine, whatever is chosen; no display; a helper older than its
+     * arms, judged of the record the screen is driven through), else stored with who chose it on the record the
+     * machine's screen is kept on (ServerScreens#store), a link of a choice of no page ended, and the helper asked to
+     * show it. A page chosen while the screen shows a page of Hohenheim's asks the helper nothing: the open page draws
+     * the new choice in place. While an app of any record of the machine has the screen's card nothing is asked of
+     * the server at all.
      *
      * @return what it did, in words: the screen shows it now, or it waits for programs or the helper's say (or a page's
      *         link that cannot be made), or it is kept while an app has the screen's card
@@ -175,38 +177,48 @@ public final class ServerScreenActions {
      */
     public static @NonNull Microcopy choose(@NonNull Row server, ServerScreens.@NonNull Chosen chosen,
                                             @NonNull AccessContext caller) {
-        String name = ServerPrograms.nameOf(server);
+        ServerScreens.Machine machine = ServerScreens.machineOf(server);
+        Row keeper = machine.keeper();
+        String name = machine.name();
+        Microcopy unreached = ServerScreens.unreached(machine);
+        if (unreached != null) {
+            throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "screen of " + name + " not chosen",
+                unreached);
+        }
         ScreenShows.Helper helper = chosen.shows().helper();
         // An app that has the card whole makes the screen its monitor: the choice is kept for when the card is the
         // server's again, the helper is not asked (its stored check judges), and the read's missing display is the
         // app's, not a refusal.
-        boolean taken = HostDevices.screenTaken(server);
+        boolean taken = machine.taken();
+        Row through = machine.through();
         if (helper != ScreenShows.Helper.CONSOLE) {
-            // The verb runs now: a stored check that refuses it is asked once again first.
-            Microcopy not = ServerScreens.notChoosable(taken ? server
-                : PrivilegedHelperCheck.askedForVerb(server, PrivilegedHelper.Verb.SCREEN_SHOW), taken);
+            // The verb runs now, through the record the screen is driven through: a stored check that refuses it is
+            // asked once again first.
+            Microcopy not = ServerScreens.notChoosable(taken || through == null ? server
+                : PrivilegedHelperCheck.askedForVerb(through, PrivilegedHelper.Verb.SCREEN_SHOW), taken);
             if (not != null) {
                 throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "screen of " + name + " not chosen",
                     not);
             }
         }
-        ServerScreens.Chosen before = ServerScreens.chosen(server);
-        ServerScreens.Read read = ServerScreens.readOf(server);
+        ServerScreens.Chosen before = ServerScreens.chosen(keeper);
+        ServerScreens.Read read = ServerScreens.readOf(keeper);
         boolean inPlace = helper == ScreenShows.Helper.PAGE && before.shows().helper() == ScreenShows.Helper.PAGE
-            && read != null && read.showing(ScreenShows.Helper.PAGE) && ServerScreenLinks.live(server);
+            && read != null && read.showing(ScreenShows.Helper.PAGE) && ServerScreenLinks.live(keeper);
         if (helper != ScreenShows.Helper.PAGE) {
-            ServerScreenLinks.end(server, caller);
+            ServerScreenLinks.end(keeper, caller);
         }
         // The browser that shows an outside page itself is out of the open page's reach: it starts on it anew.
         boolean outside = ServerScreens.addressOf(before) != null
-            && ServerScreens.askedOf(server).answer() == ServerScreens.Answer.PAGE;
-        ServerScreens.store(server, chosen, accountOf(caller));
+            && ServerScreens.askedOf(keeper).answer() == ServerScreens.Answer.PAGE;
+        // A choice of the console leaves no record holding one, so the screen may be kept on another record after it.
+        Row kept = ServerScreens.store(server, chosen, accountOf(caller));
         if (taken) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_saved_held").withArg("server", name)
                 .withArg("shows", chosen.words(name));
         }
         if (ServerScreens.addressOf(chosen) != null) {
-            ServerScreens.askNow(server);
+            ServerScreens.askNow(kept);
         }
         if (inPlace && !outside) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_now_shows").withArg("server", name)
@@ -214,9 +226,10 @@ public final class ServerScreenActions {
         }
         Microcopy shows = chosen.words(name);
         List<String> missing = new ArrayList<>();
-        Map<String, Boolean> present = ServerProgramCheck.ask(HostShell.forHost(server),
-            ProgramUses.SERVER_SCREEN.neededOn(server));
-        for (ServerProgram program : ProgramUses.SERVER_SCREEN.neededOn(server)) {
+        HostShell shell = machine.shell();
+        Map<String, Boolean> present = shell == null ? Map.of()
+            : ServerProgramCheck.ask(shell, ProgramUses.SERVER_SCREEN.neededOn(kept));
+        for (ServerProgram program : ProgramUses.SERVER_SCREEN.neededOn(kept)) {
             if (Boolean.FALSE.equals(present.get(program.command()))) {
                 missing.add(program.command());
             }
@@ -226,7 +239,7 @@ public final class ServerScreenActions {
                 .withArg("shows", shows).withArg("programs", Microcopy.list(missing.stream()
                     .map(Microcopy::literal).toList())).withArg("action", ServerPrograms.INSTALL_ACTION);
         }
-        Microcopy refused = ServerScreens.apply(server);
+        Microcopy refused = ServerScreens.apply(kept);
         if (refused != null) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_waits_helper").withArg("server", name)
                 .withArg("shows", shows).withArg("said", refused);
@@ -286,7 +299,7 @@ public final class ServerScreenActions {
         private static final PanelAction<Row> CHOOSE = PanelAction.<Row, Microcopy>places(SET, ActionPlacement.PAGE,
                 (request, told) -> CmsActionResult.refreshWithToast(told))
             .confirmation(SHOW)
-            .dynamicConfirmation(server -> HostDevices.screenTaken(server) ? SAVE : SHOW)
+            .dynamicConfirmation(server -> ServerScreens.taken(server) ? SAVE : SHOW)
             .selectedByRoute(server -> String.valueOf((Object) server.get(HostModel.ID)))
             .build();
 
@@ -308,9 +321,9 @@ public final class ServerScreenActions {
         @Override
         public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row server) {
             Conduit conduit = request.conduit();
-            String name = ServerPrograms.nameOf(server);
+            String name = ServerScreens.machineOf(server).name();
             Microcopy display = ServerScreens.displayWords(server);
-            List<String> takenBy = HostDevices.screenTakenBy(server);
+            List<String> takenBy = ServerScreens.takenBy(server);
             Microcopy waits = ServerScreens.notChoosable(server, !takenBy.isEmpty());
             PageFormState form = null;
             if (waits == null) {

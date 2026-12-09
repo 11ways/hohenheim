@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.net.IpLiterals;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -116,10 +117,11 @@ public final class LocalNetworks {
     /**
      * The keep every minute: every server with a {@code lan_parent} has its local network and no other server has one;
      * a network answering names on this machine is followed (read, written only when a fact changed); the listener
-     * follows while anything answers or is held.
+     * follows while anything answers or is held. A network whose machine's screen draws its address (ServerScreens,
+     * ScreenShows#readsLocalNetwork) is read once its stored read is older than {@link #READ_STANDS}.
      *
-     * AIDEV-NOTE: a network with names off is inert by the clock: no host command, no write, no log line. Its page
-     * reads it on demand ({@link #readOnDemand}).
+     * AIDEV-NOTE: any other network with names off is inert by the clock: no host command, no write, no log line. Its
+     * page reads it on demand ({@link #readOnDemand}).
      */
     public static void keep() {
         LocalNetworkModel networks = Models.get(LocalNetworkModel.class);
@@ -128,7 +130,8 @@ public final class LocalNetworks {
             byServer.put(network.get(LocalNetworkModel.SERVER_ID), network);
         }
         boolean anyOn = false;
-        for (Row server : Models.get(HostModel.class).find().all()) {
+        List<Row> servers = Models.get(HostModel.class).find().all();
+        for (Row server : servers) {
             Row network = byServer.remove((Integer) server.get(HostModel.ID));
             String parent = server.get(HostModel.LAN_PARENT);
             if (parent == null || parent.isBlank()) {
@@ -146,6 +149,8 @@ public final class LocalNetworks {
                 if (due(network.get(LocalNetworkModel.ID))) {
                     read(network, server);
                 }
+            } else if (network != null && ServerScreens.chosen(server, servers).shows().readsLocalNetwork()) {
+                readOnDemand(network, READ_STANDS);
             }
         }
         if (anyOn || LocalNetworkListener.holdsAny()) {

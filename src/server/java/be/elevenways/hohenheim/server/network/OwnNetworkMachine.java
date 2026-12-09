@@ -1,9 +1,8 @@
 package be.elevenways.hohenheim.server.network;
 
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.incus.IncusEndpoint;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -13,16 +12,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * The machine a server row runs on, as a network of one's own needs it: one Linux bridge reaches the apps of every row
  * on that machine (its Incus daemon and its Docker daemon are two rows), and its kernel is reached through the first
- * row that declares a shell there.
- *
- * AIDEV-NOTE: rows are one machine when they name the same host: the host of a row's ssh lane, else of its https
- * Incus address, else the controller's own machine ("local"). Two spellings of one machine (a name and an address)
- * read as two machines, which refuses a join, never lets one through to another machine.
+ * row that declares a shell there. Which rows are one machine is {@link ServerMachines}'s fact.
  *
  * @param key  the machine's key
  * @param rows every server row on it, the network's own first when it is one of them
@@ -32,7 +26,7 @@ import java.util.Locale;
 public record OwnNetworkMachine(@NonNull String key, @NonNull List<Row> rows) {
 
     /** The key of the controller's own machine. */
-    public static final String LOCAL = "local";
+    public static final String LOCAL = ServerMachines.LOCAL;
 
     /** @return the machine a server row runs on, with every row on it */
     public static @NonNull OwnNetworkMachine of(@NonNull Row server) {
@@ -47,24 +41,14 @@ public record OwnNetworkMachine(@NonNull String key, @NonNull List<Row> rows) {
         return new OwnNetworkMachine(key, List.copyOf(rows));
     }
 
-    /** @return the key of the machine one row runs on */
+    /** @return the key of the machine one row runs on ({@link ServerMachines#keyOf}) */
     public static @NonNull String keyOf(@NonNull Row server) {
-        if (HostModel.hasSshLane(server)) {
-            return HostKeys.parseTarget(server.get(HostModel.SSH_TARGET)).host().toLowerCase(Locale.ROOT);
-        }
-        if (HostModel.isIncusHttps(server)) {
-            try {
-                return IncusEndpoint.of(server).host().toLowerCase(Locale.ROOT);
-            } catch (IllegalArgumentException unreadable) {
-                return "unreadable:" + server.get(HostModel.ID);
-            }
-        }
-        return LOCAL;
+        return ServerMachines.keyOf(server);
     }
 
     /** @return whether two rows run on one machine */
     public static boolean sameMachine(@NonNull Row one, @NonNull Row other) {
-        return keyOf(one).equals(keyOf(other));
+        return ServerMachines.sameMachine(one, other);
     }
 
     /** @return the machine's Incus row, or null when it runs no Incus daemon Hohenheim knows */

@@ -824,11 +824,48 @@ public final class HostDevices {
     }
 
     /**
+     * @param elsewhere the device rows of the apps of the machine's other records ({@link #givenRowsOn})
+     * @return the held devices with the rows of the machine's other records that hold its screen's card added to that
+     *         card: one card the records of one machine each read, the machine's own screen
+     */
+    private static @NonNull List<Held> withMachineScreenRows(@NonNull List<Held> held, @NonNull List<Row> elsewhere) {
+        if (elsewhere.isEmpty()) {
+            return held;
+        }
+        List<Held> joined = new ArrayList<>();
+        for (Held each : held) {
+            List<Row> rows = new ArrayList<>(each.rows());
+            if (each.device().held() == ServerHold.SCREEN) {
+                for (Row row : elsewhere) {
+                    if (each.device().identity().equals(row.get(InstanceDeviceModel.HOST_DEVICE))) {
+                        rows.add(row);
+                    }
+                }
+            }
+            joined.add(rows.size() == each.rows().size() ? each : new Held(each.device(), List.copyOf(rows)));
+        }
+        return joined;
+    }
+
+    /** @return the ids of the records but the server's */
+    private static @NonNull List<Integer> otherIds(@NonNull List<Row> records, @NonNull Row server) {
+        List<Integer> ids = new ArrayList<>();
+        for (Row record : records) {
+            if (!Objects.equals(record.get(HostModel.ID), server.get(HostModel.ID))) {
+                ids.add(record.get(HostModel.ID));
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * @param screen the name of the machine whose own screen the server's screen card draws (ServerScreens.Machine), as
+     *               the words of that card's holder name it; the server's own name otherwise
      * @return who holds the device, in words: the apps that hold it (once the server has restarted, while the card
      *         waits for that), the server and why, or that it is free (said with when the server uses it again, for a
      *         card taken back that its own driver takes only at its next start)
      */
-    static @NonNull Microcopy holderWords(@NonNull String server, @NonNull Held held,
+    static @NonNull Microcopy holderWords(@NonNull String server, @NonNull String screen, @NonNull Held held,
                                           @NonNull Map<Integer, String> appNames, @NonNull Reading reading) {
         List<Microcopy> apps = new ArrayList<>();
         for (Row row : held.rows()) {
@@ -842,30 +879,32 @@ public final class HostDevices {
                 return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_after_restart")
                     .withArg("apps", Microcopy.list(apps)).withArg("server", server);
             }
-            return tailOf(server, device, reading) != null
+            return tailOf(server, screen, device, reading) != null
                 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_together").withArg("apps", Microcopy.list(apps))
-                    .withArg("server", server)
+                    .withArg("server", screen)
                 : Microcopy.list(apps);
         }
         if (reading.returnsAtRestart(device)) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_free_after_restart").withArg("server", server);
         }
-        return device.held() != null ? device.held().words(server)
+        return device.held() != null ? device.held().words(device.held() == ServerHold.SCREEN ? screen : server)
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_free");
     }
 
     /**
+     * @param screen the name of the machine whose own screen the card draws, as {@link #holderWords} takes it
      * @return what follows the apps that hold a device, as the page and the read say it: once the server has restarted,
-     *         for a card that waits for that; together with the server, for its own screen's card it shares; else
+     *         for a card that waits for that; together with the machine, for its own screen's card it shares; else
      *         nothing
      */
-    static @Nullable Microcopy tailOf(@NonNull String server, @NonNull Listed device, @NonNull Reading reading) {
+    static @Nullable Microcopy tailOf(@NonNull String server, @NonNull String screen, @NonNull Listed device,
+                                      @NonNull Reading reading) {
         if (reading.waits(device)) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_restart_tail").withArg("server", server);
         }
         boolean whole = reading.whole(device);
         return device.held() == ServerHold.SCREEN && !whole
-            ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_together_tail").withArg("server", server) : null;
+            ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_together_tail").withArg("server", screen) : null;
     }
 
     /**
@@ -899,8 +938,9 @@ public final class HostDevices {
 
     /**
      * @return the server's devices as its page draws them, null when they were never read: the holder's apps as links
-     *         to them, a device an app holds that is gone with since when, the parts every machine is built from apart;
-     *         three queries however many devices and apps
+     *         to them (for its screen's card, the apps of every record of its machine), a device an app holds that is
+     *         gone with since when, the parts every machine is built from apart; three queries however many devices
+     *         and apps, two more for the machine whose screen its screen card draws
      */
     public static @Nullable DevicesView view(@NonNull Row server, @NonNull LocaleChain locales,
                                              @NonNull MessageResolver resolver) {
@@ -909,14 +949,21 @@ public final class HostDevices {
             return null;
         }
         String name = String.valueOf((Object) server.get(HostModel.NAME));
-        List<Held> held = heldOn(server, reading);
+        // The screen is the machine's: its card's words name the machine as a person knows it, its holders are the
+        // apps of any record of the machine, and an app has it by any record's reading (ServerScreens.Machine).
+        ServerScreens.Machine machine = reading.devices().stream()
+            .anyMatch(device -> device.held() == ServerHold.SCREEN) ? ServerScreens.machineOf(server) : null;
+        String screenName = machine == null ? name : machine.name();
+        boolean screenTaken = machine != null && machine.taken();
+        List<Held> held = machine == null ? heldOn(server, reading)
+            : withMachineScreenRows(heldOn(server, reading), givenRowsOn(otherIds(machine.records(), server)));
         Map<Integer, String> appNames = appNames(held);
         List<DeviceView> views = new ArrayList<>();
         List<DeviceView> parts = new ArrayList<>();
         // What the server's own screen shows and where it is chosen, read once whoever holds its card; null while its
         // helper never read the screen, which then has no tab to choose on (ServerScreenActions.Tab#visibleFor).
         DeviceApp shownOnScreen = ServerScreens.readOf(server) == null ? null
-            : new DeviceApp(ServerScreens.chosen(server).words(name).resolve(locales, resolver),
+            : new DeviceApp(ServerScreens.chosen(server).words(screenName).resolve(locales, resolver),
                 CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID),
                     HohenheimSlugs.Tab.SCREEN).toUrl());
         for (Held each : held) {
@@ -944,28 +991,29 @@ public final class HostDevices {
             // The card the server draws its own screen on links to where that screen is chosen in every state, once
             // its helper read the screen (board FO157 screen 6, first table): what it shows, or, while an app has the
             // card whole, that it is dark between that app's runs.
+            String holder = device.held() == ServerHold.SCREEN ? screenName : name;
             String holderText = !apps.isEmpty() ? ""
-                : holderWords(name, each, appNames, reading).resolve(locales, resolver);
+                : holderWords(name, screenName, each, appNames, reading).resolve(locales, resolver);
             DeviceApp screen = null;
             if (shownOnScreen != null && device.held() == ServerHold.SCREEN) {
                 Microcopy lead;
                 String linked = shownOnScreen.name();
-                if (!apps.isEmpty() && reading.screenTaken(device)) {
-                    lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_dark_tail").withArg("server", name);
-                    linked = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_not_tried").withArg("server", name)
+                if (!apps.isEmpty() && screenTaken) {
+                    lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_dark_tail").withArg("server", holder);
+                    linked = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_not_tried").withArg("server", holder)
                         .resolve(locales, resolver);
                 } else if (!apps.isEmpty()) {
-                    lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_shared_tail").withArg("server", name);
+                    lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_shared_tail").withArg("server", holder);
                 } else if (reading.returnsAtRestart(device)) {
                     lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_screen_after_restart")
-                        .withArg("server", name);
+                        .withArg("server", holder);
                 } else {
-                    lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_screen_shows").withArg("server", name);
+                    lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_screen_shows").withArg("server", holder);
                 }
                 holderText = lead.resolve(locales, resolver);
                 screen = new DeviceApp(linked, shownOnScreen.href());
             }
-            Microcopy tail = apps.isEmpty() ? null : tailOf(name, device, reading);
+            Microcopy tail = apps.isEmpty() ? null : tailOf(name, screenName, device, reading);
             String together = tail == null ? null : tail.resolve(locales, resolver);
             DeviceView view = new DeviceView(kindWords(device).resolve(locales, resolver),
                 device.modelWords().resolve(locales, resolver),
@@ -1010,7 +1058,8 @@ public final class HostDevices {
     /**
      * The read lines of servers' devices: one when it must restart before an app gets a card, one when the server
      * cannot keep a card apart, then one per device (kind, model, place, holder, and why it cannot be given whole
-     * where it cannot); three queries however many devices.
+     * where it cannot), the holders of its screen's card those of every record of its machine; three queries however
+     * many devices and servers.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -1025,10 +1074,20 @@ public final class HostDevices {
         if (ids.isEmpty()) {
             return lines;
         }
+        List<Row> all = Models.get(HostModel.class).find().all();
+        Map<Integer, List<Row>> machines = new LinkedHashMap<>();
+        Set<Integer> read = new LinkedHashSet<>();
+        for (Row server : all) {
+            if (ids.contains((Integer) server.get(HostModel.ID))) {
+                List<Row> records = ServerMachines.recordsOf(server, all);
+                machines.put(server.get(HostModel.ID), records);
+                records.forEach(record -> read.add(record.get(HostModel.ID)));
+            }
+        }
         Map<Integer, List<Row>> rowsByServer = new LinkedHashMap<>();
         Map<Integer, Integer> serverOfApp = new LinkedHashMap<>();
         Map<Integer, String> appNames = new LinkedHashMap<>();
-        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.in(ids)).all()) {
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.in(read)).all()) {
             serverOfApp.put(app.get(InstanceModel.ID), app.get(InstanceModel.HOST_ID));
             appNames.put(app.get(InstanceModel.ID), String.valueOf((Object) app.get(InstanceModel.NAME)));
         }
@@ -1041,8 +1100,9 @@ public final class HostDevices {
                     unused -> new ArrayList<>()).add(row);
             }
         }
-        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
-            Reading reading = storedOf(server);
+        for (Row server : all) {
+            List<Row> records = machines.get((Integer) server.get(HostModel.ID));
+            Reading reading = records == null ? null : storedOf(server);
             if (reading == null) {
                 continue;
             }
@@ -1061,12 +1121,22 @@ public final class HostDevices {
                 said.add(new RecordReadLines.Line(APART_LINE, access.text(HohenheimMicrocopy.SERVER_OVERVIEW
                     .of("devices_cannot_apart").withArg("server", name))));
             }
+            List<Row> elsewhere = new ArrayList<>();
+            for (Integer mate : otherIds(records, server)) {
+                elsewhere.addAll(rowsByServer.getOrDefault(mate, List.of()));
+            }
+            List<Held> held = new ArrayList<>();
             for (Listed device : reading.devices()) {
-                Held held = new Held(device, byIdentity.getOrDefault(device.identity(), List.of()));
+                held.add(new Held(device, byIdentity.getOrDefault(device.identity(), List.of())));
+            }
+            String screenName = ServerMachines.nameOf(records);
+            for (Held each : withMachineScreenRows(held, elsewhere)) {
+                Listed device = each.device();
                 Microcopy whole = notWhole(name, device, reading);
                 Microcopy line = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line")
                     .withArg("kind", kindWords(device)).withArg("model", device.modelWords())
-                    .withArg("place", device.place()).withArg("holder", holderWords(name, held, appNames, reading));
+                    .withArg("place", device.place()).withArg("holder", holderWords(name, screenName, each, appNames,
+                        reading));
                 said.add(new RecordReadLines.Line(READ_LINE + device.identity(), access.text(whole == null ? line
                     : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line_not_whole").withArg("line", line)
                         .withArg("why", whole))));
@@ -1076,7 +1146,7 @@ public final class HostDevices {
                 said.add(new RecordReadLines.Line(READ_LINE + file.device().identity(), access.text(
                     HohenheimMicrocopy.SERVER_OVERVIEW.of("device_read_line_file")
                         .withArg("kind", kindWords(file.device())).withArg("model", file.device().model())
-                        .withArg("holder", holderWords(name, file, appNames, reading)))));
+                        .withArg("holder", holderWords(name, name, file, appNames, reading)))));
             }
             lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
         }
@@ -1111,41 +1181,57 @@ public final class HostDevices {
     }
 
     /**
-     * THE held check of a server's own screen, read from its row alone (no query): whether an app has the card it
-     * draws its screen on whole now ({@link Reading#screenTaken}), so no helper arm that shows or asks is called.
+     * THE held check of a machine's own screen, read from its records' rows alone (no query): whether an app has the
+     * card it draws its screen on whole now ({@link Reading#screenTaken}) by ANY record's reading, so no helper arm
+     * that shows or asks is called.
+     *
+     * @param records every record of one machine (ServerMachines#recordsOf): one card read by each of its daemons
      */
-    public static boolean screenTaken(@NonNull Row server) {
-        Reading reading = storedOf(server);
-        return reading != null && reading.devices().stream().anyMatch(reading::screenTaken);
-    }
-
-    /** @return the apps that have the server's screen's card whole now, by name; {@link #screenTakenBy(Collection)} */
-    public static @NonNull List<String> screenTakenBy(@NonNull Row server) {
-        return screenTakenBy(List.of(server)).getOrDefault(server.get(HostModel.ID), List.of());
+    public static boolean screenTaken(@NonNull Collection<Row> records) {
+        for (Row record : records) {
+            Reading reading = storedOf(record);
+            if (reading != null && reading.devices().stream().anyMatch(reading::screenTaken)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
-     * @return per server whose screen's card an app has whole now ({@link #screenTaken}), those apps by name; no query
+     * @param servers server records, every record of each machine among them
+     * @return per machine (ServerMachines#keyOf) whose screen's card an app has whole now by any of its records'
+     *         reading ({@link #screenTaken}), the apps of any of its records that hold that card, by name; no query
      *         when none has, else two however many servers
      */
-    public static @NonNull Map<Integer, List<String>> screenTakenBy(@NonNull Collection<Row> servers) {
-        Map<Integer, Reading> taken = new LinkedHashMap<>();
+    public static @NonNull Map<String, List<String>> screenTakenBy(@NonNull Collection<Row> servers) {
+        Map<String, Set<String>> takenCards = new LinkedHashMap<>();
+        Map<Integer, String> machineOf = new LinkedHashMap<>();
         for (Row server : servers) {
+            String machine = ServerMachines.keyOf(server);
+            machineOf.put(server.get(HostModel.ID), machine);
             Reading reading = storedOf(server);
-            if (reading != null && reading.devices().stream().anyMatch(reading::screenTaken)) {
-                taken.put(server.get(HostModel.ID), reading);
+            for (Listed device : reading == null ? List.<Listed>of() : reading.devices()) {
+                if (reading.screenTaken(device)) {
+                    takenCards.computeIfAbsent(machine, unused -> new LinkedHashSet<>()).add(device.identity());
+                }
             }
         }
-        if (taken.isEmpty()) {
+        if (takenCards.isEmpty()) {
             return Map.of();
         }
+        List<Integer> onTaken = new ArrayList<>();
+        machineOf.forEach((serverId, machine) -> {
+            if (takenCards.containsKey(machine)) {
+                onTaken.add(serverId);
+            }
+        });
         Map<Integer, Integer> serverOfApp = new LinkedHashMap<>();
         Map<Integer, String> appNames = new LinkedHashMap<>();
-        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.in(taken.keySet())).all()) {
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.in(onTaken)).all()) {
             serverOfApp.put(app.get(InstanceModel.ID), app.get(InstanceModel.HOST_ID));
             appNames.put(app.get(InstanceModel.ID), String.valueOf((Object) app.get(InstanceModel.NAME)));
         }
-        Map<Integer, List<String>> apps = new LinkedHashMap<>();
+        Map<String, List<String>> apps = new LinkedHashMap<>();
         if (serverOfApp.isEmpty()) {
             return apps;
         }
@@ -1154,11 +1240,9 @@ public final class HostDevices {
                 .where(InstanceDeviceModel.HOST_DEVICE.isNotNull()).orderBy(InstanceDeviceModel.ID, SortOrder.ASC)
                 .all()) {
             Integer app = row.get(InstanceDeviceModel.INSTANCE_ID);
-            Integer serverId = serverOfApp.get(app);
-            Reading reading = taken.get(serverId);
-            Listed device = reading == null ? null : reading.find(row.get(InstanceDeviceModel.HOST_DEVICE));
-            if (device != null && reading.screenTaken(device)) {
-                apps.computeIfAbsent(serverId, unused -> new ArrayList<>()).add(appNames.getOrDefault(app, "-"));
+            String machine = machineOf.get(serverOfApp.get(app));
+            if (takenCards.getOrDefault(machine, Set.of()).contains(row.get(InstanceDeviceModel.HOST_DEVICE))) {
+                apps.computeIfAbsent(machine, unused -> new ArrayList<>()).add(appNames.getOrDefault(app, "-"));
             }
         }
         return apps;

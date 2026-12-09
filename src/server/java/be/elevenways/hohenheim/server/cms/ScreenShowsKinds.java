@@ -8,7 +8,6 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.host.ScreenShows;
-import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.instance.VmKind;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
@@ -133,7 +132,7 @@ public final class ScreenShowsKinds {
         Map<String, Object> vars = new LinkedHashMap<>();
         vars.put("heading", holder.text(heading));
         vars.put("lead", holder.text(lead));
-        vars.put("server", ServerPrograms.nameOf(server));
+        vars.put("server", ServerScreens.machineOf(server).name());
         return new ScreenShows.Picture(HohenheimTemplateIds.SCREEN_WORDS, vars);
     }
 
@@ -213,6 +212,11 @@ public final class ScreenShowsKinds {
         @Override
         public @NonNull Microcopy words(@NonNull String server, @Nullable String value) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_shows_itself").withArg("server", server);
+        }
+
+        @Override
+        public boolean readsLocalNetwork() {
+            return true;
         }
 
         @Override
@@ -492,7 +496,7 @@ public final class ScreenShowsKinds {
                     .withArg("address", hostOf(address)), HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_opening_lead"));
             }
             ServerScreens.Asked asked = ServerScreens.askedOf(server);
-            String name = ServerPrograms.nameOf(server);
+            String name = ServerScreens.machineOf(server).name();
             Microcopy lead = asked.answeredAt() == null
                 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_unreachable_never").withArg("server", name)
                 : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_unreachable_lead").withArg("server", name)

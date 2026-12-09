@@ -9,7 +9,6 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.host.ScreenShows;
-import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.zenit.auth.model.LinkBearerPrincipal;
 import be.elevenways.zenit.auth.server.ShareLink;
@@ -88,7 +87,7 @@ public final class ServerScreenPages {
             ScreenShows.Picture picture = chosen.shows().picture(server, chosen.value(), drawn, holder,
                 Objects.requireNonNull(token));
             Map<String, Object> vars = new HashMap<>(picture.vars());
-            String name = ServerPrograms.nameOf(server);
+            String name = ServerScreens.machineOf(server).name();
             vars.put("title", HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_title").withArg("server", name)
                 .asString(conduit));
             vars.put("state", LiveReads.at(holder, PART, token));

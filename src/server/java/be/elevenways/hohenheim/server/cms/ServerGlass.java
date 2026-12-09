@@ -9,7 +9,7 @@ import be.elevenways.hohenheim.model.InstanceStatus;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostReadings;
-import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.traffic.UsageView;
 import be.elevenways.plumage.component.StatusDotStatus;
@@ -40,11 +40,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The picture of a server itself on its own screen (board FO163 screen 1), built from the reads its page already
- * shows and nothing measured anew: its kept minute reading (HostReadings, its Overview's figures and Disks), the apps
- * its page lists (HostOverviewState.Placed) with their stored state, their newest backups and its local network's
- * read address. What needs attention is only what Hohenheim already calls attention: an app stopped by itself (ERROR),
- * a disk its one disk judgement finds filling up (DiskFill), a backup whose newest run failed.
+ * The picture of a server's machine itself on its own screen (board FO163 screen 1), built from the reads its pages
+ * already show and nothing measured anew: its kept minute reading (HostReadings, its Overview's figures and Disks), the
+ * apps every record of the machine lists (HostOverviewState.Placed: its Docker and its Incus apps alike) with their
+ * stored state, their newest backups and the machine's local network's read address. What needs attention is only
+ * what Hohenheim already calls attention: an app stopped by itself (ERROR), a disk its one disk judgement finds filling
+ * up (DiskFill), a backup whose newest run failed.
  *
  * AIDEV-NOTE: every word is resolved here on the office clock (OfficeZone.reader), whoever reads it: the glass is
  * nobody's screen. A figure that cannot be read says "not known" and nothing throws, so a server that stopped
@@ -71,20 +72,25 @@ final class ServerGlass {
 
     /**
      * @param reader the page's reader, whose language the words are in
-     * @return the server itself as its screen draws it now
+     * @return the server's machine itself as its screen draws it now: named as a person knows it, with every record's
+     *         apps; a machine of one record draws exactly what that record's picture drew before machines had one
      */
     static @NonNull ServerGlassView of(@NonNull Row server, @NonNull AccessContext reader) {
         Reader words = OfficeZone.reader(reader);
         MessageResolver resolver = reader.messageResolver();
-        String name = ServerPrograms.nameOf(server);
-        int serverId = server.get(HostModel.ID);
+        ServerScreens.Machine machine = ServerScreens.machineOf(server);
+        String name = machine.name();
         HostReadings.Usage usage = HostReadings.freshUsageOf(server);
         Instant upSince = usage == null ? null : usage.upSince();
         boolean justStarted = upSince != null && upSince.isAfter(Now.instant().minus(JUST_STARTED));
 
         List<Shown> apps = new ArrayList<>();
-        for (Row app : HostOverviewState.Placed.on(serverId).instances()) {
-            apps.add(shown(app, justStarted ? upSince : null, words));
+        List<Integer> serverIds = new ArrayList<>();
+        for (Row record : machine.records()) {
+            serverIds.add(record.get(HostModel.ID));
+            for (Row app : HostOverviewState.Placed.on(record.get(HostModel.ID)).instances()) {
+                apps.add(shown(app, justStarted ? upSince : null, words));
+            }
         }
         apps.sort(Comparator.comparing((Shown shown) -> !shown.trouble())
             .thenComparing(shown -> String.valueOf((Object) shown.app().get(InstanceModel.NAME))));
@@ -149,7 +155,7 @@ final class ServerGlass {
         for (Microcopy line : attention) {
             attentionSaid.add(say(line, words, resolver));
         }
-        return new ServerGlassView(name, say(addressOf(serverId), words, resolver),
+        return new ServerGlassView(name, say(addressOf(serverIds), words, resolver),
             attentionSaid.isEmpty() ? null : String.join(" ", attentionSaid),
             started == null ? null : say(started, words, resolver), say(heading, words, resolver), listed,
             more == null ? null : say(more, words, resolver), meters, latelySaid,
@@ -300,13 +306,20 @@ final class ServerGlass {
         return failed;
     }
 
-    /** @return the server's own address on its local network in words, as its last read said it, or not known */
-    private static @NonNull Microcopy addressOf(int serverId) {
-        Row network = Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(serverId))
-            .first();
-        String address = network == null ? null : network.get(LocalNetworkModel.ADDRESS);
-        return address == null || address.isBlank() ? glass("glass_address_unknown")
-            : glass("glass_address").withArg("address", address);
+    /**
+     * @return the machine's own address on its local network in words, as the last read of any of its records' local
+     *         network said it (the record that declares a {@code lan_parent} holds one), or not known
+     */
+    private static @NonNull Microcopy addressOf(@NonNull List<Integer> serverIds) {
+        String address = null;
+        for (Row network : Models.get(LocalNetworkModel.class).find()
+                .where(LocalNetworkModel.SERVER_ID.in(serverIds)).all()) {
+            String read = network.get(LocalNetworkModel.ADDRESS);
+            if (address == null && read != null && !read.isBlank()) {
+                address = read;
+            }
+        }
+        return address == null ? glass("glass_address_unknown") : glass("glass_address").withArg("address", address);
     }
 
     /** @return the foot's line: the panel's own address to open, or Hohenheim's panel where none is set */

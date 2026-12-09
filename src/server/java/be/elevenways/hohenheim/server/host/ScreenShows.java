@@ -92,6 +92,14 @@ public interface ScreenShows {
     }
 
     /**
+     * @return whether what it draws says the machine's own address on its local network, which the minute's keep of the
+     *         local networks then reads where no fresh read holds it (LocalNetworks#keep)
+     */
+    default boolean readsLocalNetwork() {
+        return false;
+    }
+
+    /**
      * @param holder the screen link's holder, the page's reader
      * @param token  the screen link's token, the credential the page's own re-reads present
      * @return the template that draws it and its variables

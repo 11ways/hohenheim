@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.host.DeviceView;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.StartOrder;
@@ -10,7 +11,9 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cms.HostParts;
 import be.elevenways.hohenheim.server.cms.ServerScreenLinks;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
@@ -32,6 +35,7 @@ import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.runtime.LandingSupport;
 import be.elevenways.hohenheim.server.runtime.NativeSnapshotSupport;
 import be.elevenways.hohenheim.server.task.ShowServerScreens;
@@ -85,6 +89,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -109,7 +114,11 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * IncusServerDevicesLiveTest. A server's own screen (board screens 6 and 7) is the third journey: what it shows chosen
  * by tool, its page opened signed out through its screen link and drawn in place, its words on the glass, its tab in
  * the strip, and its card's row and tab while an app holds the card; then the server itself on its screen (board
- * FO163) in the look chosen for it, with its figures, apps and what needs attention, redrawn in place.
+ * FO163) in the look chosen for it, with its figures, apps and what needs attention, redrawn in place; then one
+ * machine with two records of its own (over one ssh lane), whose one screen is the machine's: one choice applied and
+ * read once, its name, both records' apps and its address on the glass, why nothing but its console can be drawn when
+ * it was started with its graphics driver switched off, a quarantined record that never stops it, and an app of
+ * either record holding its card; and an Incus daemon over https alone, which has no screen here.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -179,6 +188,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             int machineHostId = socketHost(machine, "machine");
             int dockerHostId = HostFixtures.admittedDockerHost(PREFIX + "docker", 4096);
             servers.addAll(List.of(officeId, machineHostId, dockerHostId));
+            // The Docker server is a machine of its own, whose apps never hold the office machine's screen's card (a
+            // screen's card is its machine's, held by the apps of every record of it: HostDevices#screenTakenBy).
+            elsewhere(dockerHostId);
             drive(officeId, "C02D4270PN5T", "[{\"kind\":\"system\"}]");
             drive(officeId, "S7KXNS0W401182", "[]");
             Map<Integer, String> answers = Map.of(officeId, OFFICE_SHELL, machineHostId, MACHINE_SHELL,
@@ -188,6 +200,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 : real.of(server));
             String officeName = PREFIX + "office";
             String machineName = PREFIX + "machine";
+            // A screen is its machine's, named as a person knows it: these hosts' daemons answer on local sockets, so
+            // they are this controller's own machine (ServerMachines), whose screen is this server's.
+            String ownScreen = LinkedServers.ownName();
 
             // 1. The heartbeat reads the office machine: one line per device, with its holder, by tool; the parts every
             //    machine is built from are left out, and a machine that can keep a card apart says nothing of it.
@@ -199,8 +214,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(officeRead).as("step 1: the office machine's read: " + officeRead)
                 .contains("device pci:0000:01:00.0: Graphics card, with its sound output, Radeon Pro 5700 XT, at"
                     + " 01:00. Held by: Free")
-                .contains("device pci:0000:00:02.0: Graphics card, UHD Graphics 630, at 00:02. Held by: " + officeName
-                    + "'s own screen").doesNotContain("Not given whole: " + officeName + "'s own screen")
+                .contains("device pci:0000:00:02.0: Graphics card, UHD Graphics 630, at 00:02. Held by: " + ownScreen
+                    + "'s own screen").doesNotContain("Not given whole: " + ownScreen + "'s own screen")
                 .contains("device pci:0000:02:00.0: Disk controller, NVMe SSD Controller, at 02:00. Held by: "
                     + officeName + " itself: its own disk is behind it")
                 .contains("device pci:0000:03:00.0: Network card, Wireless adapter, at 03:00. Held by: Free")
@@ -307,7 +322,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .contains("device pci:0000:01:00.0: Graphics card, with its sound output, Radeon Pro 5700 XT, at"
                     + " 01:00. Held by: " + PREFIX + "win")
                 .contains("device pci:0000:00:02.0: Graphics card, UHD Graphics 630, at 00:02. Held by: " + PREFIX
-                    + "films and " + PREFIX + "photos, together with " + officeName)
+                    + "films and " + PREFIX + "photos, together with " + ownScreen)
                 .contains("device /dev/ttyS0: Device file, /dev/ttyS0. Held by: " + PREFIX + "films");
             String vmRead = admin.call("read", Map.of("codes", List.of(vm))).text();
             assertThat(vmRead).as("step 5: the machine's read lists each device with its state: " + vmRead)
@@ -460,7 +475,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.locator(".hh-devices pl-table-row:has-text('UHD Graphics 630')").first().textContent())
                 .as("step 7a: shared, together with its server")
-                .contains(PREFIX + "films").contains(PREFIX + "photos").contains(", together with " + officeName);
+                .contains(PREFIX + "films").contains(PREFIX + "photos").contains(", together with " + ownScreen);
             assertThat(page.locator(".hh-devices pl-table-row:has-text('UHD Graphics 630') [data-device-holder='"
                 + PREFIX + "films']").count()).as("step 7a: each holder a link to its app").isEqualTo(1);
             assertThat(page.locator(".hh-devices pl-table-row:has-text('/dev/ttyS0')").textContent())
@@ -818,8 +833,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("read", Map.of("codes", List.of(lambikCode))).text())
                 .as("step 1: the screen's card can be given")
                 .contains("device pci:0000:01:00.0: Graphics card, with its sound output, Radeon Pro 5700 XT, at 01:00."
-                    + " Held by: " + lambikName + "'s own screen")
-                .doesNotContain("Not given whole: " + lambikName + "'s own screen").doesNotContain("restart: ")
+                    + " Held by: " + LinkedServers.ownName() + "'s own screen")
+                .doesNotContain("Not given whole: " + LinkedServers.ownName() + "'s own screen")
+                .doesNotContain("restart: ")
                 .doesNotContain("devices: ");
             assertThat(ProgramUses.CARDS_APART.neededOn(lambikRow)).as("step 1: what leaves a card alone is needed")
                 .containsExactly(ServerPrograms.UPDATE_INITRAMFS, ServerPrograms.LSINITRAMFS, ServerPrograms.MODPROBE);
@@ -1008,10 +1024,12 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         List<Integer> servers = new ArrayList<>();
         BrowserContext signedOut = null;
         List<Integer> backups = new ArrayList<>();
+        List<Integer> lanParents = new ArrayList<>();
         String mainUrlBefore = ServerSettings.VALUES.getValue(ServerSettings.Network.MAIN_URL);
         try (FakeIncusSocket daemon = FakeIncusSocket.start()) {
             daemon.daemon.resources = lambikResources();
             int lambikId = socketHost(daemon, "screen");
+            elsewhere(lambikId);
             servers.add(lambikId);
             Machine lambik = Machine.lambik();
             HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), lambikId)
@@ -1187,6 +1205,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-cms-record-tabs] a[href$='/admin/hosts/" + lambikId + "/page/screen']")
                 .count()).as("step 10: in Lambik's strip").isEqualTo(1);
             int unreadId = socketHost(daemon, "screen-unread");
+            elsewhere(unreadId);
             servers.add(unreadId);
             assertThat(adminGet("/admin/hosts/" + unreadId + "/page/overview").body()).as("step 10: never read")
                 .doesNotContain("/admin/hosts/" + unreadId + "/page/screen");
@@ -1442,6 +1461,254 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             itself.waitForSelector("[data-hh-screen='traffic'] hh-traffic-activity[tv]", WAIT);
             assertThat(itself.locator("[data-hh-screen='traffic']").getAttribute("data-theme"))
                 .as("step 20: no look of its own").isNull();
+
+            // 21. One machine, two records of its own (pair-a and pair-b, both over an ssh lane to one host), as every
+            //     install with Docker and Incus on one machine has: they read one display through one helper. As an
+            //     install from before machines kept the screen left them: pair-b chose the server itself an hour ago
+            //     and its read shows that page; pair-a chose nothing and its own read, as old, says the page. Before,
+            //     the minute's task gave pair-a its console over the page, and the screen flapped between the two as
+            //     each record's read arrived. Now the most recent choice is the machine's, applied by nobody while it
+            //     shows, read once through one record, and said by both.
+            Machine pair = Machine.lambik();
+            pair.shows = "page";
+            int pairA = socketHost(daemon, "pair-a");
+            int pairB = socketHost(daemon, "pair-b");
+            servers.addAll(List.of(pairA, pairB));
+            for (int record : List.of(pairA, pairB)) {
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(record))
+                    .assign(HostModel.SSH_TARGET, "root@" + PREFIX + "pair.test").bypassBehaviours().updateAll();
+            }
+            Map<Integer, Machine> machines = new ConcurrentHashMap<>(Map.of(lambikId, lambik, pairA, pair, pairB,
+                pair));
+            List<Integer> opened = new CopyOnWriteArrayList<>();
+            HostShell.SHELLS.install(server -> {
+                Machine answering = server == null ? null : machines.get((Integer) server.get(HostModel.ID));
+                if (answering == null) {
+                    return real.of(server);
+                }
+                opened.add(server.get(HostModel.ID));
+                return answering;
+            });
+            // The machine is named as its first record, the one it was enrolled with (ServerMachines#nameOf).
+            String pairName = PREFIX + "pair-a";
+            String codeA = McpCalls.code(HostModel.MODEL_ID, pairA, operator);
+            String codeB = McpCalls.code(HostModel.MODEL_ID, pairB, operator);
+            Instant hourAgo = Now.instant().minus(Duration.ofHours(1));
+            chooseAsBefore(pairB, "itself:light dark", hourAgo);
+            readAsBefore(pairB, "page", hourAgo);
+            readAsBefore(pairA, "page", hourAgo.plusSeconds(60));
+            pair.calls.clear();
+            ServerScreens.applyWhereNotShown();
+            assertThat(shown(pair)).as("step 21: no record's console is applied over the page").isEmpty();
+            heartbeat(pairA, pairB);
+            assertThat(pair.calls).as("step 21: read once, through one record").containsExactly("screen-read");
+            ServerScreens.applyWhereNotShown();
+            assertThat(shown(pair)).as("step 21: still nothing applied").isEmpty();
+            for (String record : List.of(codeA, codeB)) {
+                assertThat(admin.call("read", Map.of("codes", List.of(record))).text()).as("step 21: " + record)
+                    .contains("screen: Built-in display, 5120 x 2880. Shows: " + pairName + " itself");
+            }
+
+            // 22. Two records with two choices other than the console: the most recently chosen is the machine's,
+            //     whichever record is asked (said once in the log); the console chosen through pair-a clears both and
+            //     is applied once.
+            chooseAsBefore(pairA, "nothing", hourAgo.minus(Duration.ofHours(1)));
+            assertThat(List.of(chosenText(pairA), chosenText(pairB))).as("step 22: the most recent, from either")
+                .containsExactly("itself:light dark", "itself:light dark");
+            pair.calls.clear();
+            assertThat(admin.call("server_set", Map.of("code", codeA, "screen", "console")).error())
+                .as("step 22: chosen").isFalse();
+            assertThat(shown(pair)).as("step 22: the console, once").containsExactly("screen-show console");
+            assertThat(Objects.toString(server(pairA).get(HostModel.SCREEN), "-")
+                + Objects.toString(server(pairB).get(HostModel.SCREEN), "-")).as("step 22: no record holds one")
+                .isEqualTo("--");
+
+            // 23. The server itself, chosen through pair-b: shown once; the glass names the MACHINE, lists the apps of
+            //     both records (the machine's only apps, so the glass's cut of eight hides none), and pair-b's read,
+            //     its card's holder and its choice's row say the same name.
+            int pairWebId = app("pair-web", "hohenheim:container", pairA, Map.of(), null, null, apps);
+            status(pairWebId, InstanceModel.STATUS_RUNNING);
+            int guestId = app("pair-guest", "hohenheim:system_container", pairB, Map.of("image",
+                "images:debian/12"), null, null, apps);
+            status(guestId, InstanceModel.STATUS_STOPPED);
+            pair.calls.clear();
+            pair.given.clear();
+            assertThat(admin.call("server_set", Map.of("code", codeB, "screen", "itself:light dark")).error())
+                .as("step 23: chosen").isFalse();
+            assertThat(shown(pair)).as("step 23: shown once").containsExactly("screen-show page");
+            Matcher pairLink = Pattern.compile("^https?://[^\\s]+/screen/(znsl_[A-Za-z0-9_-]+)\\n$")
+                .matcher(pair.given.getLast());
+            assertThat(pairLink.find()).as("step 23: the page's address on stdin: " + pair.given).isTrue();
+            Page machine = signedOut.newPage();
+            machine.setViewportSize(1500, 844);
+            machine.navigate(baseUrl() + "/screen/" + pairLink.group(1));
+            machine.waitForSelector("[data-hh-screen='itself'] hh-server-glass [data-hh-glass-name]", WAIT);
+            assertThat(machine.locator("[data-hh-glass-name]").textContent().strip()).as("step 23: the machine's name")
+                .isEqualTo(pairName);
+            assertThat(machine.locator("[data-hh-glass-app]").count()).as("step 23: both records' apps, no other")
+                .isEqualTo(2);
+            assertThat(machine.locator("[data-hh-glass-app='" + pairWebId + "']").count())
+                .as("step 23: pair-a's app").isEqualTo(1);
+            assertThat(machine.locator("[data-hh-glass-app='" + guestId + "']").count()).as("step 23: pair-b's app")
+                .isEqualTo(1);
+            observe(pairA);
+            observe(pairB);
+            assertThat(admin.call("read", Map.of("codes", List.of(codeB))).text()).as("step 23: pair-b's read")
+                .contains("Shows: " + pairName + " itself").contains("Held by: " + pairName + "'s own screen");
+            navigateToApp("/admin/hosts/" + pairB + "/page/screen");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-choose]").textContent()).as("step 23: the choice's row")
+                .contains(pairName + " itself");
+
+            // 24. Its address on the local network: pair-b declares the machine's lan_parent; while the glass is chosen
+            //     the minute's keep of the local networks reads it (no read by the page, no poll of its own), and the
+            //     glass says it; before, no network of the machine's records was ever read, whatever other servers
+            //     keep. The glass, dark and light, at the board's width.
+            assertThat(machine.locator("[data-hh-glass-address]").textContent().strip()).as("step 24: never read")
+                .isEqualTo("Its address on the local network is not known");
+            Row lan = server(pairB);
+            lan.set(HostModel.LAN_PARENT, "enp6s0");
+            Models.get(HostModel.class).save(lan);
+            lanParents.add(pairB);
+            pair.kernel = PAIR_KERNEL;
+            LocalNetworks.keep();
+            machine.reload();
+            machine.waitForSelector("[data-hh-screen='itself'] hh-server-glass [data-hh-glass-name]", WAIT);
+            assertThat(machine.locator("[data-hh-glass-address]").textContent().strip()).as("step 24: its address")
+                .isEqualTo("10.47.1.99 on the local network");
+            machine.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/sg1-glass-dark.png")));
+            assertThat(admin.call("server_set", Map.of("code", codeB, "screen", "itself:light light")).error())
+                .as("step 24: light").isFalse();
+            machine.waitForSelector("[data-hh-screen='itself'][data-mode='light'] [data-hh-glass-name]", WAIT);
+            machine.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/sg1-glass-light.png")));
+
+            // 25. Started with its graphics driver switched off (nomodeset, as Lambik booted until 2026-12-09), so no
+            //     display is listed: a helper older than 31 says nothing more and its read keeps today's sentence; a
+            //     helper of 31 says why, and the choice, the tab and the read say that, naming the machine. A graphics
+            //     card no driver drives is said in its own words. Each record's heartbeat observes, as on a live
+            //     server: whichever record the screen is read through reads it.
+            pair.nomodeset = true;
+            pair.graphicsSaid = false;
+            heartbeat(pairA, pairB);
+            assertThat(admin.call("server_set", Map.of("code", codeB, "screen", "nothing")).text())
+                .as("step 25: an older helper").contains("No display is connected to " + pairName);
+            pair.graphicsSaid = true;
+            heartbeat(pairA, pairB);
+            assertThat(admin.call("server_set", Map.of("code", codeB, "screen", "nothing")).text())
+                .as("step 25: the choice").contains(pairName + " was started with its graphics driver switched off,"
+                    + " so nothing but its console can be drawn on its own screen: that is a boot setting of the"
+                    + " machine (nomodeset), which Hohenheim does not change");
+            navigateToApp("/admin/hosts/" + pairB + "/page/screen");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-waits]").textContent()).as("step 25: the tab")
+                .contains(pairName + " was started with its graphics driver switched off");
+            pair.nomodeset = false;
+            pair.display = false;
+            pair.undriven.add("0000:01:00.0");
+            heartbeat(pairA, pairB);
+            assertThat(admin.call("read", Map.of("codes", List.of(codeB))).text()).as("step 25: no driver")
+                .contains("screen: No driver of " + pairName + " drives its graphics card");
+            pair.display = true;
+            pair.undriven.clear();
+            heartbeat(pairA, pairB);
+
+            // 26. An Incus daemon over https with no ssh lane, on a machine of its own: no shell of Hohenheim runs
+            //     there, so it has no screen here. Before, its shell was this controller's, and its Screen tab read
+            //     and drove THIS machine's screen in its name. Now: no tab, no read line, no screen link on its card's
+            //     row (the card is still the one its console draws on), a read and a choice kept from before neither
+            //     shown nor applied (the choice stays stored, ignored), nothing of its shell opened, and a choice
+            //     through the tool refused in words, even its console.
+            int farId = socketHost(daemon, "far");
+            servers.add(farId);
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(farId))
+                .assign(HostModel.INCUS_URL, "https://" + PREFIX + "far.test:8443").bypassBehaviours().updateAll();
+            Machine far = Machine.lambik();
+            machines.put(farId, far);
+            Row farRow = server(farId);
+            farRow.set(HostModel.CAPABILITIES, server(pairA).get(HostModel.CAPABILITIES));
+            Models.get(HostModel.class).save(farRow);
+            chooseAsBefore(farId, "itself:light dark", Now.instant());
+            String farCode = McpCalls.code(HostModel.MODEL_ID, farId, operator);
+            opened.clear();
+            ServerScreens.observe(server(farId));
+            ServerScreens.applyWhereNotShown();
+            ServerScreens.askAddresses();
+            // Its shell is opened by none of the screen's work (its page and read open it for their own reads).
+            assertThat(opened).as("step 26: its shell never opened for its screen").doesNotContain(farId);
+            assertThat(adminGet("/admin/hosts/" + farId + "/page/screen").statusCode()).as("step 26: no tab")
+                .isEqualTo(404);
+            assertThat(admin.call("read", Map.of("codes", List.of(farCode))).text()).as("step 26: its read")
+                .doesNotContain("Shows:").doesNotContain("Built-in display")
+                .contains("Held by: " + PREFIX + "far's own screen");
+            DeviceView farCard = Objects.requireNonNull(HostDevices.view(server(farId), ENGLISH,
+                    operator.messageResolver())).devices().stream()
+                .filter(device -> device.model().contains("Radeon")).findFirst().orElseThrow();
+            assertThat(farCard.screen()).as("step 26: its card's row links no screen").isNull();
+            assertThat(farCard.holder()).as("step 26: and says what its console draws on, nothing it shows")
+                .isEqualTo(PREFIX + "far's own screen");
+            McpHttpSession.Answer farSet = admin.call("server_set", Map.of("code", farCode, "screen", "console"));
+            assertThat(farSet.error()).as("step 26: refused").isTrue();
+            assertThat(farSet.text()).as("step 26: in words").contains("No shell of Hohenheim reaches " + PREFIX
+                + "far itself, only its Incus daemon, so its own screen cannot be chosen");
+            assertThat(chosenText(farId) + " / " + server(farId).get(HostModel.SCREEN)).as("step 26: kept, ignored")
+                .isEqualTo("console / itself:light dark");
+            assertThat(far.calls).as("step 26: its shell asked nothing").isEmpty();
+
+            // 27. Quarantine is a record's: with pair-a quarantined the machine's screen is read and applied through
+            //     pair-b, the choice staying on pair-a where it is kept; with both quarantined nothing is read or
+            //     applied.
+            quarantine(pairA, true);
+            pair.calls.clear();
+            opened.clear();
+            heartbeat(pairA, pairB);
+            assertThat(pair.calls).as("step 27: read once").containsExactly("screen-read");
+            assertThat(Set.copyOf(opened)).as("step 27: through pair-b").contains(pairB).doesNotContain(pairA);
+            pair.shows = "console";
+            heartbeat(pairA, pairB);
+            pair.calls.clear();
+            opened.clear();
+            assertThat(ServerScreens.applyWhereNotShown()).as("step 27: applied").isPositive();
+            assertThat(shown(pair)).as("step 27: the page again, once").containsExactly("screen-show page");
+            assertThat(Set.copyOf(opened)).as("step 27: through pair-b").contains(pairB).doesNotContain(pairA);
+            assertThat(Objects.toString(server(pairA).get(HostModel.SCREEN), "-") + " / "
+                + Objects.toString(server(pairB).get(HostModel.SCREEN), "-")).as("step 27: kept where it was")
+                .isEqualTo("itself:light light / -");
+            quarantine(pairB, true);
+            pair.shows = "console";
+            pair.calls.clear();
+            opened.clear();
+            heartbeat(pairA, pairB);
+            ServerScreens.applyWhereNotShown();
+            ServerScreens.askAddresses();
+            assertThat(pair.calls).as("step 27: every record quarantined, nothing asked").isEmpty();
+            assertThat(opened).as("step 27: no shell opened").doesNotContain(pairA, pairB);
+            quarantine(pairA, false);
+            quarantine(pairB, false);
+            pair.shows = "page";
+            heartbeat(pairA, pairB);
+
+            // 28. "An app has the screen's card" is the machine's: an app of pair-a has it whole, and only pair-b's
+            //     reading (read after the restart) says so. Pair-b's read and its card's row name pair-a's app; a
+            //     choice through pair-a is kept and asks the helper nothing, nor does the minute's task.
+            observe(pairA);
+            observe(pairB);
+            int vmId = app("pair-vm", "hohenheim:vm", pairA, Map.of(ImageOrigin.SETTING,
+                ImageOrigin.INSTALL_MEDIA.key()), daemon, "virtual-machine", apps);
+            devices.give(vmId, DeviceType.GPU, "gpu", "pci:0000:01:00.0");
+            pair.restart();
+            observe(pairB);
+            assertThat(admin.call("read", Map.of("codes", List.of(codeB))).text()).as("step 28: pair-b's read")
+                .contains("screen: The graphics card is held by " + PREFIX + "pair-vm: the screen is its monitor."
+                    + " Chosen for when the card is " + pairName + "'s again: " + pairName + " itself");
+            assertThat(adminGet("/admin/hosts/" + pairB + "/page/overview").body()).as("step 28: its card's row")
+                .contains(PREFIX + "pair-vm").contains(pairName + "'s screen is dark between its runs");
+            pair.calls.clear();
+            assertThat(admin.call("server_set", Map.of("code", codeA, "screen", "nothing")).error())
+                .as("step 28: chosen").isFalse();
+            assertThat(chosenText(pairB)).as("step 28: kept for the machine").isEqualTo("nothing");
+            assertThat(pair.calls).as("step 28: the helper not asked").isEmpty();
+            minute.executor(new DefaultTaskContext(minute));
+            assertThat(pair.calls).as("step 28: no helper call of any kind while held").isEmpty();
         } finally {
             if (signedOut != null) {
                 signedOut.close();
@@ -1454,6 +1721,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             for (int app : apps) {
                 rows(app).forEach(row -> HardDeletes.row(Models.get(InstanceDeviceModel.class), row));
                 HardDeletes.byId(Models.get(InstanceModel.class), app);
+            }
+            for (int server : lanParents) {
+                Row lan = server(server);
+                lan.set(HostModel.LAN_PARENT, null);
+                Models.get(HostModel.class).save(lan);
+                Models.get(LocalNetworkModel.class).findAll(LocalNetworkModel.SERVER_ID, server)
+                    .forEach(network -> HardDeletes.row(Models.get(LocalNetworkModel.class), network));
             }
             for (int server : servers) {
                 ServerScreenLinks.end(server(server), operator);
@@ -1548,6 +1822,14 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         boolean display = true;
         /** What a page's address answers when the server asks it: an HTTP status and a content type. */
         String answers = "200 text/html";
+        /** Whether its kernel was started with its graphics driver switched off: no display is listed then. */
+        boolean nomodeset;
+        /** Whether its helper's screen read says why it may draw on no display, as a helper of 31 does. */
+        boolean graphicsSaid = true;
+        /** The graphics cards no driver drives, by address. */
+        final List<String> undriven = new ArrayList<>();
+        /** Its route and address tables as the local network's read asks them, null for a shell that fails it. */
+        String kernel;
         /** Each input a helper arm was given on its stdin, in order. */
         final List<String> given = new ArrayList<>();
 
@@ -1600,6 +1882,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
 
         @Override
         public Result run(String script, long timeoutSeconds) {
+            if (script.contains("cat /proc/net/route")) {
+                return this.kernel == null ? new Result(1, "") : new Result(0, this.kernel);
+            }
             if (script.startsWith("curl -sS -L")) {
                 return new Result(0, this.answers);
             }
@@ -1646,9 +1931,18 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 }
                 case "device-start" -> this.written = true;
                 case "screen-read" -> {
-                    return new Result(0, (this.display ? "display card0-eDP-1 connected 5120x2880\n"
-                        : "display card0-eDP-1 disconnected -\n") + "shows " + this.shows + "\nunit "
-                        + ("console".equals(this.shows) ? "inactive" : "active") + "\n");
+                    StringBuilder said = new StringBuilder();
+                    if (!this.nomodeset) {
+                        said.append(this.display ? "display card0-eDP-1 connected 5120x2880\n"
+                            : "display card0-eDP-1 disconnected -\n");
+                    }
+                    said.append("shows ").append(this.shows).append("\nunit ")
+                        .append("console".equals(this.shows) ? "inactive" : "active").append('\n');
+                    if (this.graphicsSaid) {
+                        said.append("graphics ").append(this.nomodeset ? "off" : "on").append('\n');
+                        this.undriven.forEach(card -> said.append("undriven ").append(card).append('\n'));
+                    }
+                    return new Result(0, said.toString());
                 }
                 case "screen-show" -> {
                     this.shows = args.get(0);
@@ -1767,6 +2061,63 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
 
     private static Map<String, Object> pci(String address, String product, int group) {
         return Map.of("pci_address", address, "product", product, "iommu_group", group, "driver", "");
+    }
+
+    /** What the pair's kernel answers the local network's read: enp6s0 on 10.47.0.0/16, the machine at 10.47.1.99. */
+    private static final String PAIR_KERNEL = String.join("\n",
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
+        "enp6s0\t00000000\t01002F0A\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+        "enp6s0\t00002F0A\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
+        "--hohenheim-addresses--",
+        "2: enp6s0    inet 10.47.1.99/16 brd 10.47.255.255 scope global enp6s0",
+        "");
+
+    /** Each record's heartbeat observes its machine's screen, as on a live server (ServerScreens#observe). */
+    private static void heartbeat(int... serverIds) {
+        for (int serverId : serverIds) {
+            ServerScreens.observe(server(serverId));
+        }
+    }
+
+    /** Quarantines a record, or lifts it, as the host probe does: the record alone. */
+    private static void quarantine(int serverId, boolean quarantined) {
+        Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+            .assign(HostModel.QUARANTINED_AT, quarantined ? Now.instant() : null).bypassBehaviours().updateAll();
+    }
+
+    /**
+     * Puts a host on a machine of its own, as an ssh lane to a host no other record names does (ServerMachines): its
+     * daemon answers on a local socket here, which alone makes it this controller's own machine.
+     */
+    private static void elsewhere(int serverId) {
+        Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+            .assign(HostModel.SSH_TARGET, "root@" + server(serverId).get(HostModel.NAME) + ".test")
+            .bypassBehaviours().updateAll();
+    }
+
+    /** Stores a choice as a controller did before a screen was its machine's: on that record alone, at {@code at}. */
+    private static void chooseAsBefore(int serverId, String spelled, Instant at) {
+        Row row = server(serverId);
+        row.set(HostModel.SCREEN, spelled);
+        Map<String, Object> by = new LinkedHashMap<>();
+        by.put("by", null);
+        HostPreflight.recordKeyed(row, Map.of("screen_chosen", by), at);
+        Models.get(HostModel.class).save(row);
+    }
+
+    /** Keeps a screen read as a controller did before a screen was its machine's: each record's own, at {@code at}. */
+    private static void readAsBefore(int serverId, String shows, Instant at) {
+        Map<String, Object> display = new LinkedHashMap<>();
+        display.put("connector", "eDP-1");
+        display.put("connected", true);
+        display.put("mode", "5120x2880");
+        Map<String, Object> read = new LinkedHashMap<>();
+        read.put("displays", List.of(display));
+        read.put("shows", shows);
+        read.put("unit", "console".equals(shows) ? "inactive" : "active");
+        Row row = server(serverId);
+        HostPreflight.recordKeyed(row, Map.of("screen", read), at);
+        Models.get(HostModel.class).save(row);
     }
 
     /** @return a new admitted Incus host served by this fake socket */

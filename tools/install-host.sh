@@ -1996,7 +1996,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=30
+HELPER_VERSION=31
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3719,6 +3719,25 @@ screen_state() {
     printf 'unit %s\n' "${unit:-inactive}"
 }
 
+# Why this machine may draw on no display, read only: "graphics off" when its kernel was started with its graphics
+# driver switched off (nomodeset on its command line), else "graphics on"; and "undriven <address>" for each graphics
+# card no driver is bound to.
+screen_graphics() {
+    local cmdline="" card class
+    read -r cmdline < /proc/cmdline || true
+    case " $cmdline " in
+        *" nomodeset "*) printf 'graphics off\n' ;;
+        *) printf 'graphics on\n' ;;
+    esac
+    ( set +f
+    for card in /sys/bus/pci/devices/*; do
+        [ -r "$card/class" ] || continue
+        read -r class < "$card/class" || continue
+        case "$class" in 0x03*) ;; *) continue ;; esac
+        [ -e "$card/driver" ] || printf 'undriven %s\n' "${card##*/}"
+    done )
+}
+
 # The script the screen's unit runs, its programs by the paths found now: as root before the compositor starts (the
 # key that restarts the machine switched off; for a page, Hohenheim asked first and an empty profile made), inside the
 # compositor as the screen's account (a page: the browser in kiosk mode, Hohenheim asked again every minute and the
@@ -5242,10 +5261,12 @@ case "$verb" in
         ;;
     screen-read)
         # Read only: this machine's display connectors, each connected or not with the size it draws at, what its own
-        # screen shows (console, page or nothing) and whether the unit that draws a page or keeps it dark runs now.
+        # screen shows (console, page or nothing), whether the unit that draws a page or keeps it dark runs now, and
+        # (since 31) whether its graphics driver was switched off at its start and which graphics cards no driver drives.
         [ $# -eq 0 ] || usage
         screen_displays
         screen_state
+        screen_graphics
         ;;
     screen-show)
         # What this machine's own screen shows: its console (the unit stops and is disabled, the page's address

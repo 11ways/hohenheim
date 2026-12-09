@@ -99,7 +99,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("30 ec90ba6fcc9447ec916cb279dc1b2802a2aed1c65d38617cb9a2f71d752898d0");
+            .isEqualTo("31 aa7eca484c0570f8fba4f35477294706518debeb471ea6df86c1d39b116de364");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -418,8 +418,7 @@ class PrivilegedHelperDriftTest {
         //     Incus only, and needs the container's folder to be a subvolume root, so a plain folder never answers for
         //     the pool's own quota group. The version stands beside the verb's, so no server's helper is behind for
         //     anything else.
-        assertThat(List.of(PrivilegedHelper.ROOT_LIMIT_SINCE, PrivilegedHelper.VERSION))
-            .as("step 22: the root read is new in 30, the helper's version").containsExactly(30, 30);
+        assertThat(PrivilegedHelper.ROOT_LIMIT_SINCE).as("step 22: the root read is new in 30").isEqualTo(30);
         assertThat(PrivilegedHelper.needed()).as("step 22: it raises what a server needs not").isLessThan(27);
         assertThat(body).as("step 22: only the root action takes a third argument")
             .contains("\n        [ $# -eq 2 ] || { [ $# -eq 3 ] && [ \"$2\" = root ]; } || usage\n");
@@ -431,5 +430,21 @@ class PrivilegedHelperDriftTest {
             .as("step 22: and reads the figures only after the pool's filesystem was synced (second review), the sync"
                 + " bounded at 10 seconds within a save's bound (third review)")
             .contains("root) if timeout 10 btrfs filesystem sync \"$m\" >/dev/null 2>&1 && q=");
+
+        // 23. (SG1, 2026-12-09) The screen read of 31 also says why a machine may draw on no display: its kernel
+        //     started with its graphics driver switched off (nomodeset on its command line, as Lambik booted until
+        //     2026-12-09) and each graphics card no driver drives, read with builtins alone from world-readable
+        //     files; an older helper says neither, so its read keeps today's sentence and no server is asked for 31.
+        //     No version gates it: a read that does not say "graphics" is one of an older helper.
+        assertThat(PrivilegedHelper.VERSION).as("step 23: the graphics facts are new in 31").isGreaterThanOrEqualTo(31);
+        assertThat(PrivilegedHelper.needed()).as("step 23: no server is asked for 31").isLessThan(27);
+        assertThat(body).as("step 23: the read arm prints them after what it printed before")
+            .contains("        screen_displays\n        screen_state\n        screen_graphics\n        ;;\n")
+            .as("step 23: nomodeset as a whole word of the kernel's command line")
+            .contains("    read -r cmdline < /proc/cmdline || true\n").contains("        *\" nomodeset \"*) printf"
+                + " 'graphics off\\n' ;;\n")
+            .as("step 23: a display-class card with no driver bound")
+            .contains("        case \"$class\" in 0x03*) ;; *) continue ;; esac\n")
+            .contains("        [ -e \"$card/driver\" ] || printf 'undriven %s\\n' \"${card##*/}\"\n");
     }
 }
