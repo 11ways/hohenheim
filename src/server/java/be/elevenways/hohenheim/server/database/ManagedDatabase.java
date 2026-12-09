@@ -1917,20 +1917,39 @@ public class ManagedDatabase {
         private static final String POSTGRES_OWN_SCHEMA = POSTGRES_OWN_OBJECT.formatted("pg_namespace", "n.oid");
 
         /**
+         * The SQL condition, a format pattern of the object's catalog, the expression of its oid and that of its
+         * owner, that spares a member of any extension when the engine's root ({@code $1}) owns it.
+         *
+         * AIDEV-NOTE: an extension the tenant made itself (hstore, citext, pgcrypto: trusted, so a database's owner may
+         * make it) has its members owned by the bootstrap superuser, the engine's root, never by the tenant
+         * (PostgreSQL's CREATE EXTENSION), so the move's ownership check refused every database carrying one onto a
+         * shared engine. Such a member was made by the extension, not handed to another tenant's role: the check
+         * counts it no more. Only the root's: a member another role owns still counts.
+         */
+        static final String POSTGRES_ROOTS_MEMBER = "NOT (%3$s = (SELECT oid FROM pg_roles WHERE rolname = '$1')"
+            + " AND EXISTS (SELECT FROM pg_depend m WHERE m.classid = '%1$s'::regclass AND m.objid = %2$s"
+            + " AND m.deptype = 'e' AND m.refclassid = 'pg_extension'::regclass))";
+
+        /**
          * sh -c body; $1 root user, $2 database, $3 user. Prints how many relations, functions, types and schemas of
-         * its own ({@link #POSTGRES_OWN_OBJECT}) the user does NOT own; prints nothing when the role does not exist.
+         * its own ({@link #POSTGRES_OWN_OBJECT}) the user does NOT own, an extension's member the root owns aside
+         * ({@link #POSTGRES_ROOTS_MEMBER}); prints nothing when the role does not exist.
          */
         static final String POSTGRES_FOREIGN_OWNER_SCRIPT = "exec psql -v ON_ERROR_STOP=1 -U \"$1\" -d \"$2\" -tAc"
             + " \"SELECT (SELECT count(*) FROM"
             + " pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE " + POSTGRES_OWN_NAMESPACE
-            + " AND " + POSTGRES_OWN_RELATION
+            + " AND " + POSTGRES_OWN_RELATION + " AND "
+            + POSTGRES_ROOTS_MEMBER.formatted("pg_class", "c.oid", "c.relowner")
             + " AND c.relowner <> r.oid) + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
-            + " WHERE " + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_ROUTINE
+            + " WHERE " + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_ROUTINE + " AND "
+            + POSTGRES_ROOTS_MEMBER.formatted("pg_proc", "p.oid", "p.proowner")
             + " AND p.proowner <> r.oid) + (SELECT count(*) FROM pg_type t JOIN"
             + " pg_namespace n ON n.oid = t.typnamespace WHERE " + POSTGRES_OWN_NAMESPACE + " AND " + POSTGRES_OWN_TYPE
+            + " AND " + POSTGRES_ROOTS_MEMBER.formatted("pg_type", "t.oid", "t.typowner")
             + " AND t.typowner <> r.oid) + (SELECT count(*) FROM"
             + " pg_namespace n WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')"
-            + " AND n.nspname NOT LIKE 'pg\\_%' AND " + POSTGRES_OWN_SCHEMA + " AND n.nspowner <> r.oid)"
+            + " AND n.nspname NOT LIKE 'pg\\_%' AND " + POSTGRES_OWN_SCHEMA + " AND "
+            + POSTGRES_ROOTS_MEMBER.formatted("pg_namespace", "n.oid", "n.nspowner") + " AND n.nspowner <> r.oid)"
             + " FROM pg_roles r WHERE r.rolname = '$3'\"";
 
         /** sh -c body; $1 root user, $2 database, $3 user, $4 drop data (1/0). */

@@ -1135,6 +1135,18 @@ class SharedDatabaseEngineTest {
             .isEqualTo("'vector', 'pg_trgm'");
         assertThat(counted).as("step 8: the provided extensions' rows are not counted, every other one is")
             .contains("FROM pg_extension WHERE extname <> 'plpgsql' AND extname NOT IN (" + provided + ")");
+        //    An extension the tenant made itself (hstore) has its members owned by the engine's root: the ownership
+        //    check spares a member of any extension the root owns, in every catalog it reads, while the empty count
+        //    still counts every one of them.
+        for (String[] catalog : new String[][] {{"pg_class", "c.oid", "c.relowner"}, {"pg_proc", "p.oid", "p.proowner"},
+                {"pg_type", "t.oid", "t.typowner"}, {"pg_namespace", "n.oid", "n.nspowner"}}) {
+            String spared = "NOT (" + catalog[2] + " = (SELECT oid FROM pg_roles WHERE rolname = '$1') AND EXISTS"
+                + " (SELECT FROM pg_depend m WHERE m.classid = '" + catalog[0] + "'::regclass AND m.objid = "
+                + catalog[1] + " AND m.deptype = 'e' AND m.refclassid = 'pg_extension'::regclass))";
+            assertThat(owned).as("step 8: the ownership check spares the root's extension members of %s", catalog[0])
+                .contains(spared);
+            assertThat(counted).as("step 8: the empty count does not").doesNotContain(spared);
+        }
     }
 
     // -- helpers ------------------------------------------------------------------

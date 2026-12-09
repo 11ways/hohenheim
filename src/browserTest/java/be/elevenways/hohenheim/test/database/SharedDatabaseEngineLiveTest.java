@@ -773,6 +773,17 @@ class SharedDatabaseEngineLiveTest {
             assertThat(objects(docker, pgHandle, postgresEngine, "pgother"))
                 .as("step 3g: an extension the tenant made counts with every object it holds")
                 .isEqualTo(String.valueOf(2 + Integer.parseInt(hstore)));
+            //    That extension's members are the engine root's (PostgreSQL makes a trusted extension's members the
+            //    bootstrap superuser's): the move's ownership check carries them with the database, finding nothing of
+            //    another role (a move of this database onto a shared engine was refused here before 2026-12-09).
+            assertThat(asTenant(docker, pgHandle, "pgother", password, "SELECT count(*) FROM pg_proc p JOIN pg_depend d"
+                + " ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e' JOIN pg_extension x"
+                + " ON x.oid = d.refobjid AND x.extname = 'hstore' WHERE p.proowner = (SELECT oid FROM pg_roles"
+                + " WHERE rolname = current_user)"))
+                .as("step 3g anchor: the tenant owns none of hstore's routines").isEqualTo("0");
+            assertThat(asRoot(docker, pgHandle, postgresEngine,
+                    host -> host.engine().foreignOwnershipCommand(host.rootUser(), "pgother", "pgother")))
+                .as("step 3g: the ownership check carries the tenant's own extension").isEqualTo("0");
             assertThat(objects(docker, myHandle, mysqlEngine, "my_wild"))
                 .as("step 3g: a mysql database with a table is non-empty").isNotEqualTo("0").matches("[0-9]+");
 
