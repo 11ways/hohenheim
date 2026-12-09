@@ -30,7 +30,7 @@ row zenit:delete at=6 verb=invoke band=destructive style=DESTRUCTIVE disabled= c
 tab history at=0 landing=false view=false
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
@@ -58,7 +58,7 @@ row zenit:delete at=5 verb=invoke band=destructive style=DESTRUCTIVE disabled= c
 tab history at=0 landing=false view=false
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
@@ -86,7 +86,7 @@ row zenit:delete at=5 verb=invoke band=destructive style=DESTRUCTIVE disabled= c
 tab history at=0 landing=false view=false
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
@@ -114,7 +114,7 @@ row zenit:delete at=5 verb=invoke band=destructive style=DESTRUCTIVE disabled= c
 tab history at=0 landing=false view=false
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
@@ -142,7 +142,7 @@ row zenit:delete at=5 verb=invoke band=destructive style=DESTRUCTIVE disabled= c
 tab history at=0 landing=false view=false
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
@@ -189,7 +189,7 @@ row hohenheim:access_rule_delete at=4 verb=invoke band=destructive style=DEFAULT
 row zenit:delete at=5 verb=invoke band=destructive style=DESTRUCTIVE disabled= confirm=style:DESTRUCTIVE,title:confirm_title%252Cscope%3Dcms,body:delete_confirm%252Cscope%3Dcms%25252Ctarget%3Dtitled,confirm:delete%252Cscope%3Dcms,cancel:cancel%252Cscope%3Dcms%25252Ctarget%3Daction,typed:,input:false target=/{panel}/{entry}/{record}/delete
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
@@ -216,7 +216,7 @@ row hohenheim:access_rule_delete at=4 verb=invoke band=destructive style=DEFAULT
 row zenit:delete at=5 verb=invoke band=destructive style=DESTRUCTIVE disabled= confirm=style:DESTRUCTIVE,title:confirm_title%252Cscope%3Dcms,body:delete_confirm%252Cscope%3Dcms%25252Ctarget%3Dtitled,confirm:delete%252Cscope%3Dcms,cancel:cancel%252Cscope%3Dcms%25252Ctarget%3Daction,typed:,input:false target=/{panel}/{entry}/{record}/delete
 control EDIT%20type at=0 kind=zenitforms:form/select input=select required=false readonly=false options=group,basic_auth,ip_allow,ip_deny,auth_provider,signed_link binding=searchable:false,clearable:false,presentation:DEFAULT
 control EDIT%20data at=1 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:group%252Cbasic_auth%252Cip_allow%252Cip_deny%252Cauth_provider%252Csigned_link
-control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[group]/data.satisfy at=0 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20data[basic_auth]/data.username at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data[basic_auth]/data.password at=1 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=

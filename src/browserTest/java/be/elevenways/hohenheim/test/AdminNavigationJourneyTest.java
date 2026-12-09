@@ -67,8 +67,9 @@ class AdminNavigationJourneyTest extends HohenheimTestBase {
         // protection is a tab only while a spam service is set (SpamServiceUseJourneyTest), never here.
         HohenheimSlugs.Cluster.ACCESS, List.of("access-lists", "bans", "users", "auth-providers"),
         HohenheimSlugs.Cluster.LOG, List.of("activity", "inbox", "deliveries"),
+        // The one VPN connection stands under Settings' cluster, after the git providers (1fa6e34ac).
         HohenheimSlugs.Cluster.CONFIGURE, List.of("settings", "instance-templates", "runtime-images", "git-providers",
-            "task-schedules", "task-runs", "build-info"));
+            HohenheimSlugs.VPN, "task-schedules", "task-runs", "build-info"));
 
     /**
      * Every peer demoted out of the sidebar, with the surface that adopted it. showInNav(false) removes an ENTRY,

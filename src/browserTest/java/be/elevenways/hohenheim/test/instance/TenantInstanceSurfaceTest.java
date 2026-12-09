@@ -621,12 +621,13 @@ class TenantInstanceSurfaceTest extends HohenheimTestBase {
         String filesUrl = "/manage/instances/" + instanceAId + "/page/files";
 
         // 1. The Stats tab renders. The instance is not deployed, so the honest answer is
-        //    the empty state -- a chart of nothing would be an invented reading.
+        //    what was kept of it and no figure now (d718a5faf) -- a figure of nothing would
+        //    be an invented reading.
         HttpResponse<String> stats = tenantGet("/manage/instances/" + instanceAId + "/page/stats");
         assertThat(stats.statusCode()).as("step 1: the stats tab renders").isEqualTo(200);
         assertThat(stats.body())
-            .as("step 1: a stopped instance says so instead of drawing an empty chart")
-            .contains("This app is not running");
+            .as("step 1: a stopped instance draws its span and says it has no reading now")
+            .contains("data-hh-usage-card=\"memory\"").contains("No reading");
 
         // 2. A manage holder WITHOUT files.read is not offered the Files tab AT ALL, so
         //    the route 404s: InstanceFilesPage.visibleFor hides AND enforces, and a tab

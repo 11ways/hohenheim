@@ -144,15 +144,18 @@ class MachineRecordPageJourneyTest extends HohenheimHttpTestBase {
                 .contains("Waiting for its first live reading.");
 
             // 4. Its strip carries Devices, Metrics (the Incus driver reads live stats) and Files (the whole guest,
-            //    through the daemon's sftp); an empty Provisioning is absent and its route 404s.
+            //    through the daemon's sftp); Provisioning too, since the Incus driver writes config files into its
+            //    guest (3784c29ed), so its Add file is one the driver performs.
             assertThat(InstanceKinds.offers(vm, WorkloadLane.LIVE_STATS)).as("step 4: Incus has a live-stats lane")
                 .isTrue();
             assertThat(InstanceKinds.offers(vm, WorkloadLane.FILES)).as("step 4: and a file lane").isTrue();
+            assertThat(InstanceKinds.offers(vm, WorkloadLane.CONFIG_FILES)).as("step 4: and a config-file lane")
+                .isTrue();
             assertThat(vmOverview).as("step 4: the devices tab is in the strip")
                 .contains(vmPage + "/page/devices")
                 .contains(vmPage + "/page/stats")
                 .contains(vmPage + "/page/files")
-                .doesNotContain(vmPage + "/page/provisioning");
+                .contains(vmPage + "/page/provisioning");
             assertThat(adminGet(vmPage + "/page/stats").statusCode()).as("step 4: the Metrics tab renders")
                 .isEqualTo(200);
 

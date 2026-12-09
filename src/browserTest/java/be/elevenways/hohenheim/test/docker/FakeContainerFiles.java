@@ -327,6 +327,15 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
                 "exited", "Labels", labels)));
             return json(200, listed);
         }
+        // An exited container answers its inspect as the daemon does: a helper's removal reads its mounts first
+        // (DockerClient.removeHelperContainer), and these were given none.
+        if ("GET".equals(method) && path.startsWith("/containers/") && path.endsWith("/json")
+                && this.exited.containsKey(path.substring("/containers/".length(), path.length() - "/json".length()))) {
+            String name = path.substring("/containers/".length(), path.length() - "/json".length());
+            return json(200, Map.of("Id", name, "Name", "/" + name, "State", Map.of("Status", "exited"),
+                "Config", Map.of("Labels", this.exited.get(name)), "HostConfig", Map.of("Mounts", List.of()),
+                "Mounts", List.of()));
+        }
         if ("DELETE".equals(method) && path.startsWith("/containers/")
                 && this.exited.remove(path.substring("/containers/".length())) != null) {
             this.calls.add("remove:" + path.substring("/containers/".length()));

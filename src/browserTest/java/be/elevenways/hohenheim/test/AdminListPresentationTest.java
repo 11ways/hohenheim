@@ -101,17 +101,16 @@ class AdminListPresentationTest extends HohenheimHttpTestBase {
 
             // 2. Every subtext names a column of the SAME spec. TableSpec.build already
             //    refuses otherwise, so reaching every spec through the registered peer is
-            //    what makes that refusal reachable from a test.
+            //    what makes that refusal reachable from a test. A column with a renderer may
+            //    take a subtext: the framework composes the cell and the renderer draws its
+            //    first line only (zenit-cms 87647c2f; the hosts' state over its posture,
+            //    HostsPageJourneyTest step 5).
             for (ColumnSpec column : spec.columns()) {
                 if (column.subtext() != null) {
                     assertThat(spec.column(column.subtext()))
                         .as("step 2: " + who + " column '" + column.name()
                             + "' subtexts a declared column")
                         .isNotNull();
-                    assertThat(column.renderer())
-                        .as("step 2: " + who + " column '" + column.name()
-                            + "' does not hand its whole cell to a renderer")
-                        .isNull();
                 }
                 if (column.copyable()) {
                     assertThat(column.renderer())

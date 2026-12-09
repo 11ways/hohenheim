@@ -5,13 +5,14 @@ verb CREATE
 verb UPDATE
 verb DELETE
 chrome - views=false advanced=true search=true columns=false rail=false selection=false export=false trash=false tree=false searchable=true
-column name at=0 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
+column name at=0 shown=true hidden=false sortable=false filterable=true copyable=false subtext=inside_answer relation=false
 column type at=1 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
 column value at=2 shown=true hidden=false sortable=false filterable=true copyable=true subtext= relation=false
 column ttl at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column enabled at=4 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
-column managed_by at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column zone_id at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
+column inside_answer at=5 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
+column managed_by at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column zone_id at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
 filter name at=0 kind=TEXT facet=false param=filter.name
 filter type at=1 kind=SELECT facet=true param=filter.type
 filter enabled at=2 kind=BOOLEAN facet=false param=filter.enabled
@@ -30,7 +31,7 @@ control CREATE%20type at=2 kind=zenitforms:form/select input=select required=fal
 control CREATE%20value at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20data at=4 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control CREATE%20ttl at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20enabled at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -41,7 +42,7 @@ control EDIT%20type at=2 kind=zenitforms:form/select input=select required=false
 control EDIT%20value at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data at=4 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control EDIT%20ttl at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20enabled at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -70,7 +71,7 @@ control CREATE%20type at=1 kind=zenitforms:form/select input=select required=fal
 control CREATE%20value at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20data at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control CREATE%20ttl at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20enabled at=5 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=5 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -80,7 +81,7 @@ control EDIT%20type at=1 kind=zenitforms:form/select input=select required=false
 control EDIT%20value at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control EDIT%20ttl at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20enabled at=5 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=5 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -93,13 +94,14 @@ verb CREATE
 verb UPDATE
 verb DELETE
 chrome - views=false advanced=true search=true columns=false rail=false selection=false export=false trash=false tree=false searchable=true
-column name at=0 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
+column name at=0 shown=true hidden=false sortable=false filterable=true copyable=false subtext=inside_answer relation=false
 column type at=1 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
 column value at=2 shown=true hidden=false sortable=false filterable=true copyable=true subtext= relation=false
 column ttl at=3 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
 column enabled at=4 shown=true hidden=false sortable=false filterable=true copyable=false subtext= relation=false
-column managed_by at=5 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
-column zone_id at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
+column inside_answer at=5 shown=false hidden=true sortable=false filterable=false copyable=false subtext= relation=false
+column managed_by at=6 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=false
+column zone_id at=7 shown=true hidden=false sortable=false filterable=false copyable=false subtext= relation=true
 filter name at=0 kind=TEXT facet=false param=filter.name
 filter type at=1 kind=SELECT facet=true param=filter.type
 filter enabled at=2 kind=BOOLEAN facet=false param=filter.enabled
@@ -116,7 +118,7 @@ control CREATE%20type at=2 kind=zenitforms:form/select input=select required=fal
 control CREATE%20value at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20data at=4 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control CREATE%20ttl at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20enabled at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -127,7 +129,7 @@ control EDIT%20type at=2 kind=zenitforms:form/select input=select required=false
 control EDIT%20value at=3 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data at=4 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control EDIT%20ttl at=5 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20enabled at=6 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=6 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -154,7 +156,7 @@ control CREATE%20type at=1 kind=zenitforms:form/select input=select required=fal
 control CREATE%20value at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20data at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control CREATE%20ttl at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20enabled at=5 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20enabled at=5 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -164,7 +166,7 @@ control EDIT%20type at=1 kind=zenitforms:form/select input=select required=false
 control EDIT%20value at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20data at=3 kind=zenitforms:form/schema-nested input=text required=false readonly=false options= binding=schema:type,sibling:type,variants:MX%252CSRV
 control EDIT%20ttl at=4 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20enabled at=5 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20enabled at=5 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20data[MX]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.priority at=0 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20data[SRV]/data.weight at=1 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
@@ -198,8 +200,8 @@ control CREATE%20tsig_algorithm at=5 kind=zenitforms:control/string input=text r
 control CREATE%20tsig_secret at=6 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20base_url at=7 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20api_key at=8 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control CREATE%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20enabled at=10 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control CREATE%20enabled at=10 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20peer_type at=1 kind=zenitforms:form/select input=select required=false readonly=false options=nameserver,hohenheim binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20transfer_host at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -209,8 +211,8 @@ control EDIT%20tsig_algorithm at=5 kind=zenitforms:control/string input=text req
 control EDIT%20tsig_secret at=6 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control EDIT%20base_url at=7 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20api_key at=8 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control EDIT%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20enabled at=10 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control EDIT%20enabled at=10 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.dns-peers.operator.in-use admin dns-peers operator v2
 admission - verdict=admitted
@@ -239,8 +241,8 @@ control CREATE%20tsig_algorithm at=5 kind=zenitforms:control/string input=text r
 control CREATE%20tsig_secret at=6 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control CREATE%20base_url at=7 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20api_key at=8 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control CREATE%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control CREATE%20enabled at=10 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control CREATE%20enabled at=10 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20peer_type at=1 kind=zenitforms:form/select input=select required=false readonly=false options=nameserver,hohenheim binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20transfer_host at=2 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
@@ -250,5 +252,5 @@ control EDIT%20tsig_algorithm at=5 kind=zenitforms:control/string input=text req
 control EDIT%20tsig_secret at=6 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
 control EDIT%20base_url at=7 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20api_key at=8 kind=zenitforms:control/string input=secret required=false readonly=false options= binding=
-control EDIT%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
-control EDIT%20enabled at=10 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20mirrors_all_zones at=9 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
+control EDIT%20enabled at=10 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=

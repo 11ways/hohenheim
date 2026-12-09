@@ -15,7 +15,7 @@ tab history at=1 landing=false view=false
 tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20satisfy at=1 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20shared at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.access-lists.tenant admin access-lists tenant v2
 admission - verdict=zenit:forbidden
@@ -99,10 +99,10 @@ tab history at=1 landing=false view=false
 tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20satisfy at=1 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20shared at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20satisfy at=1 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20shared at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20shared at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.access-lists.operator.tenant admin access-lists operator v2
 admission - verdict=admitted
@@ -127,10 +127,10 @@ tab history at=1 landing=false view=false
 tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20satisfy at=1 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20shared at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control EDIT%20satisfy at=1 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
-control EDIT%20shared at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control EDIT%20shared at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.access-lists.operator.sel admin access-lists operator v2
 admission - verdict=admitted
@@ -149,7 +149,7 @@ tab history at=1 landing=false view=false
 tab access at=2 landing=false view=false
 control CREATE%20name at=0 kind=zenitforms:control/string input=text required=true readonly=false options= binding=
 control CREATE%20satisfy at=1 kind=zenitforms:form/select input=select required=false readonly=false options=any,all binding=searchable:false,clearable:true,presentation:DEFAULT
-control CREATE%20shared at=2 kind=zenitforms:control/boolean input=checkbox required=false readonly=false options= binding=
+control CREATE%20shared at=2 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 
 case admin.protected-paths.operator.path admin protected-paths operator v2
 admission - verdict=admitted

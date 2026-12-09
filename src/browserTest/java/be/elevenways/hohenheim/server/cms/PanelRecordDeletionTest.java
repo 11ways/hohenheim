@@ -3,7 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
-import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.ResourceMutations;
 import be.elevenways.zenit.cms.common.resource.ResourceReads;
@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * AIDEV-NOTE: found 2026-12-08 building the local network page, which took an operation of its own instead
  * (SharedFolderUseParts.DELETE notes the StackOverflowError it met the same way).
  */
-class PanelRecordDeletionTest extends HohenheimTestBase {
+class PanelRecordDeletionTest extends HohenheimHttpTestBase {
 
     @Test
     void aResourceTakingItsOwnDeletionAsItsDeleteIsRefusedWhenThePanelIsBuilt() {

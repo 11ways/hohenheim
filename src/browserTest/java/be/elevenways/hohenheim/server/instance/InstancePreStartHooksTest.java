@@ -72,9 +72,10 @@ class InstancePreStartHooksTest {
             .as("step 1: a workload joins its own links before a served database's rejoin")
             .isLessThan(ids.indexOf(SERVING));
         assertThat(WorkloadLinks.kinds()).extracting(WorkloadLinkKind::id)
-            .as("step 1: the four link-network tiers are kinds of the one hook")
+            .as("step 1: the five link-network tiers are kinds of the one hook (a network of one's own, 5f55999f9)")
             .containsExactly(Identifier.of("hohenheim", "app_link"), Identifier.of("hohenheim", "game_proxy_link"),
-                Identifier.of("hohenheim", "instance_database_link"), Identifier.of("hohenheim", "stack_link"));
+                Identifier.of("hohenheim", "instance_database_link"), Identifier.of("hohenheim", "own_network"),
+                Identifier.of("hohenheim", "stack_link"));
         assertThat(ids).as("step 1: no hook id is registered twice").doesNotHaveDuplicates();
 
         // 2. The order is total and declared: weights are non-decreasing along the

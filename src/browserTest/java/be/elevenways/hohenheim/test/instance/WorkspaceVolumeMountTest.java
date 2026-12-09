@@ -390,10 +390,14 @@ class WorkspaceVolumeMountTest {
 
     // -- fixtures ---------------------------------------------------------------
 
-    /** The disk devices the real Incus driver derives from a spec, over a fake daemon. */
+    /** The disk devices the real Incus driver derives from a spec, over a fake daemon holding the spec's build. */
     private static Map<String, String> incusDisksOf(InstanceSpec spec) {
         FakeIncusTransport incus = new FakeIncusTransport();
         incus.imageAliases.put("hohenheim/node-22", "fp-node-22");
+        // A prepared pin is checked in the store before the create (a41ddeeef): the server holds the build it names.
+        if (spec.imageFingerprint() != null) {
+            incus.imageStore.add(spec.imageFingerprint());
+        }
         try {
             new IncusInstanceRuntime(new IncusClient(incus), Egress.OPEN,
                 IncusWorkloadType.CONTAINER, null).create(spec);

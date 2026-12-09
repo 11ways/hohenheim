@@ -268,15 +268,23 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      * The settings other waves added to the template forms' kinds, by variant: guest options, pools, imports, the
      * start order (start_order, start_wait_seconds), a container's swap limit and declared capabilities, a machine's
      * TPM and its guest drivers, a system container's published ports, who may reach a machine (only_listed,
-     * listed_ports), an app's task sandboxes with the operator's allowance, and the file secret digests a release
-     * was staged with. The VPN's way in is a new kind with no stored sibling, so its controls are stored facts.
+     * listed_ports), an app's task sandboxes with the operator's allowance, its computers and shared folders with
+     * theirs, a system container's bounded command (process_limit, isolated_ids), and the file secret digests a
+     * release was staged with. The VPN's way in is a new kind with no stored sibling, so its controls are stored facts.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
         "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION,
             "sandboxes at=33" + NUMBER, "sandbox_memory_mb at=34" + NUMBER,
             "sandbox_images at=35 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "sandboxes_allowed at=36" + NUMBER, "sandbox_memory_allowed_mb at=37" + NUMBER),
+            "sandboxes_allowed at=36" + NUMBER, "sandbox_memory_allowed_mb at=37" + NUMBER,
+            "computers_allowed at=38" + NUMBER, "computer_memory_allowed_mb at=39" + NUMBER,
+            "computer_disk_allowed_gb at=40" + NUMBER, "computer_disk_largest_gb at=41" + NUMBER,
+            "computer_images_allowed at=42 kind=zenitforms:control/string input=text required=false readonly=false"
+                + " options= binding=",
+            "sandbox_networks_allowed at=43 kind=zenitforms:control/string input=text required=false readonly=false"
+                + " options= binding=",
+            "folder_allowed_mb at=44" + NUMBER, "folder_largest_mb at=45" + NUMBER),
         "hohenheim:release", List.of("file_secret_digests at=4 kind=zenitforms:form/key-value input=secret"
             + " required=false readonly=false options= binding="),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
@@ -301,7 +309,8 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
             "srv_service at=19 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
             "game_package at=20 kind=zenitforms:control/text input=multiline required=false readonly=false options="
-                + " binding="),
+                + " binding=",
+            "process_limit at=21" + NUMBER, "isolated_ids at=22" + SWITCH),
         "hohenheim:vm", List.of(
             "mac_address at=14 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
