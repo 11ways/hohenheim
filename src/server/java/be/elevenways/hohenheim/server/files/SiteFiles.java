@@ -324,6 +324,7 @@ public final class SiteFiles {
         }
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
         if (ids.isEmpty()) return lines;
+        List<String> served = new ArrayList<>();
         for (Row site : Models.get(SiteModel.class).find().where(SiteModel.ID.in(ids)).all()) {
             int siteId = site.get(SiteModel.ID);
             if (!servesOwnFiles(site) || !HohenheimAccess.canManageSite(reader, siteId)) continue;
@@ -334,10 +335,18 @@ public final class SiteFiles {
                 said = HohenheimMicrocopy.VIOLATIONS.of("site_files_storage_missing").withArg("storage",
                     storageNameOf(RawValues.map(site.get(SiteModel.SETTINGS))));
             }
-            lines.put(String.valueOf(siteId), List.of(new RecordReadLines.Line(ROOM_LINE, reader.text(said))));
+            lines.put(String.valueOf(siteId), new ArrayList<>(List.of(new RecordReadLines.Line(ROOM_LINE,
+                reader.text(said)))));
+            served.add(String.valueOf(siteId));
         }
+        // Read on a master that speaks for the reader, a site's own files go in by SFTP here, as the person themselves.
+        HohenheimSftp.heldWaysIn(SiteModel.MODEL_ID, served, reader).forEach((key, way) ->
+            lines.get(key).add(new RecordReadLines.Line(FILES_LINE, reader.text(way))));
         return lines;
     }
+
+    /** The name of a held site read's line saying how its own files go in. */
+    public static final String FILES_LINE = "files";
 
     /**
      * @return the room of the site's own files, counted as an upload counts it

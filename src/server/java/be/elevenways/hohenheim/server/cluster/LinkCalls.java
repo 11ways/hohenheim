@@ -260,6 +260,15 @@ final class LinkCalls {
         return send(request(baseUrl, ClusterEndpoints.CHALLENGE, body, key), toolFetcher());
     }
 
+    /**
+     * @param key the key this server presents to its master
+     * @return the answer of the master at {@code baseUrl} to this server asking whether an SFTP login no account here
+     *         matched is one of its people; it waits a status call's deadline, never a tool's
+     */
+    static @NonNull Answer sftp(@NonNull String baseUrl, @NonNull String key, @NonNull Map<String, Object> body) {
+        return call(baseUrl, ClusterEndpoints.SFTP, body, key);
+    }
+
     private static @NonNull Answer call(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,
                                         @NonNull Map<String, Object> body, @Nullable String key) {
         return send(request(baseUrl, endpoint, body, key), fetcher());

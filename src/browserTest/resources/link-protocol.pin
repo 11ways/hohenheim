@@ -6,7 +6,8 @@
 # Rendered: the call paths, the header and the 409 answer of another protocol, the join body, the status answer, the
 # carried-call envelope, the shared rows, the move plan, ticket answer, settle and repoint bodies, the archive
 # formats, every op of the move, settle, connection, renew and challenge calls and of the move surface, and the
-# tokens of join refusals, carried-call refusals, link failures and call errors, and every shared kind's fields.
+# tokens of join refusals, carried-call refusals, link failures and call errors, every shared kind's fields, and the SFTP ask's body,
+# credential and answer keys (ClusterSftp.shapes; the word inside its answer is MasterWord's, as a carried call's).
 # NOT rendered, so a change there is decided by hand: the join answer; the bodies and answers of codes, generations,
 # run, frames, ask (outside checks), challenge, the hand-over calls (bring, renew, holders,
 # hand) and the move transfer steps (open, part, land, landing, abort); the settle and repoint answers; the keys
@@ -14,6 +15,7 @@
 # carried answer inside "answer" (each surface's own: zenit-ai's MCP tool answer, CarriedOperations, the move
 # surface); and an op a class reads that linkShapes does not list (a new op constant must be added there).
 decided ef79178602da7558 first the protocol of the builds linked on 2026-12-10, which compared builds and sent no number
+decided b0df018e0edf081e ignores a new call, sftp: a managed server asks its master whether an SFTP login no account there matched is one of its people; an older master answers it 404 unknown call, which the asking server reads as a no
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -35,6 +37,7 @@ shape call /api/cluster/move/part
 shape call /api/cluster/move/settle
 shape call /api/cluster/rows
 shape call /api/cluster/run
+shape call /api/cluster/sftp
 shape call /api/cluster/status
 shape call error error=no such order
 shape call error error=no such run
@@ -93,6 +96,9 @@ shape op /api/cluster/move ticket
 shape op /api/cluster/move/settle repoint
 shape op surface hohenheim:app_move receive
 shape other protocol answer protocol refusal refusal=other_protocol
+shape sftp answer again locale name person vouched +word
+shape sftp body address credential
+shape sftp credential api_key key password
 shape shared kind hohenheim:access_list created_at:DateTimeField id:IntegerField name:StringField satisfy:EnumField shared:BooleanField updated_at:DateTimeField
 shape shared kind hohenheim:access_rule access_list_id:IntegerField created_at:DateTimeField data:SchemaField enabled:BooleanField id:IntegerField parent_id:IntegerField search_text:StringField sort:IntegerField type:EnumField updated_at:DateTimeField
 shape shared kind hohenheim:backup_target added_by:StringField created_at:DateTimeField id:IntegerField kind:RegistryMemberField name:StringField private_addresses_allowed:BooleanField settings:SchemaField shared:BooleanField updated_at:DateTimeField

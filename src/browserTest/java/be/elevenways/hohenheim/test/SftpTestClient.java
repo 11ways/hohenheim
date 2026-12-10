@@ -125,6 +125,17 @@ public final class SftpTestClient implements AutoCloseable {
         return refusal;
     }
 
+    /** Asserts a sign-in was refused with the one answer SFTP gives every refused login, whatever refused it. */
+    public static void refusedAtSignIn(@Nullable Throwable thrown, @NonNull String step) {
+        assertThat(thrown).as(step + ": refused").isNotNull();
+        List<String> messages = new ArrayList<>();
+        for (Throwable cause = thrown; cause != null; cause = cause.getCause()) {
+            messages.add(String.valueOf(cause.getMessage()));
+        }
+        assertThat(messages).as(step + ": with the uniform refusal")
+            .anyMatch(message -> message.contains("No more authentication methods available"));
+    }
+
     /** @return the entry names of a directory, without "." and ".." */
     public static @NonNull List<String> names(@NonNull SftpClient sftp, @NonNull String path) throws IOException {
         List<String> names = new ArrayList<>();

@@ -75,6 +75,7 @@ Linked servers are reached on the public internet only, unless the host declares
 | connection | `/api/cluster/connection` | the key of a server this one manages, and the `order` the master gave the carried write it runs | `handed` and `home` (the home's name); or `refusal` |
 | connection hand | `/api/cluster/connection/hand` | no key: the single-use `ticket` the server asking minted (ten minutes, one connection) and a `proof` made with the hand-over's agreed key | `received` and `token` (the receiving server's controller identity); 401 for an unknown or expired ticket, 403 for a spent one, another connection or a wrong proof |
 | challenge | `/api/cluster/challenge` | the key of a server this one manages or is managed by, its link confirmed here | `op` `holds` (`name`): `holds`; `op` `publish` (`name`, `value`): `holds` and `served`, once this server's own name server serves it and its zone's secondaries were waited for; `op` `cleanup` (`name`, `value`): `removed`; 400 for a `name` that is no `_acme-challenge` name or a `value` that is no ACME digest |
+| sftp | `/api/cluster/sftp` | the key of a server this one manages | `vouched` true with `person`, `name`, `locale`, the master's word (`permissions`, `capabilities`, `scopes`) and `again` (how to ask again without a secret); or `vouched` false |
 
 The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `protocol`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
@@ -463,8 +464,25 @@ every one of them. The new app takes its code from a block the master granted, s
 and opens on the master once the master's record is in step. The tool `app_create_from_template` with a linked
 server's template code is carried there the same way, and so are `put_online` and `put_service_online` on a linked
 server's template (the service's run judged there before it starts). A change asked of a server already known
-silent is refused before it is sent, in the words its pages say it with. A create without a template (a site, a
-database, a workload from its kind) is not made on a linked server yet.
+silent is refused before it is sent, in the words its pages say it with. An address (a site) is made on a linked server
+by its kind's tool naming that server's host by its code (`address_static_files_set server=SR5`), the road an app's
+create takes: carried there, its answer says `server: Kuifje`. On a server with no master `server` names only the host
+Hohenheim itself runs on; on a managed server only its master's carried call may name it (a code typed there may be the
+old spelling of a host there that is a host of the master now). `server` is an argument of the tools alone: the
+panel's create form draws what it always drew. A create without a template (a database, a workload from its kind) is
+not made on a linked server yet.
+
+A person of the master signs in to a linked server's own SFTP as themselves (`<their address>.<code>`, their SSH key
+or an API key of theirs on the master), with no account there (`ClusterSftp`, zenit-sftp's `SftpVoucher`): only when
+no credential of that server matched and no enabled account there has the address, the linked server asks its master
+(sftp), which answers for an enabled account of that address whose credential it is, only for a person it carries
+(the same judgement as a carried call), with its word for that credential. The session runs as a person spoken for,
+asked again at most every ten minutes in the background: a no ends it, silence keeps the last yes for at most an
+hour, asked again no sooner than thirty seconds after each silence. A server with no master asks nobody and reads
+nothing more for it (whether it has a master is known to the process from its start). Each peer address may ask at
+most twenty times in ten minutes, and a wrong password spends that peer's failure budget whatever the master could
+say. The master gives each managed server ten password no's in ten minutes (`hh_cluster_sftp_passwords`, a yes
+given back); past them it answers 429 unverified, which the managed server takes as an unreachable master.
 
 Every proxy removes the whole `X-Hohenheim-*` family from every HTTP request it forwards, whoever sends it and on
 every route, a linked server included (a TLS passthrough site's traffic is never read, so nothing is removed there);

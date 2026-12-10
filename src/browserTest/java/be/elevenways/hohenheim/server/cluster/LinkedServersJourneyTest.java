@@ -38,15 +38,23 @@ import be.elevenways.hohenheim.server.cms.InstallationCounts;
 import be.elevenways.hohenheim.server.cms.InstanceTemplateParts;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.cms.PutOnline;
+import be.elevenways.hohenheim.server.cms.SiteKindWrites;
 import be.elevenways.hohenheim.server.cms.SiteParts;
+import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.cms.StackOperations;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
+import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.SftpTestClient;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -61,9 +69,12 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
 import be.elevenways.zenit.auth.model.ApiKeyPrincipal;
+import be.elevenways.zenit.auth.model.SshKeyModel;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.SshKeys;
+import be.elevenways.zenit.auth.test.TestAccounts;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
@@ -106,6 +117,7 @@ import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
+import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.security.SystemPrincipal;
 import be.elevenways.zenit.common.security.ZenitPrincipalKind;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
@@ -117,6 +129,7 @@ import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
 import be.elevenways.zenit.delivery.server.transport.TransportTypes;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.Notifications;
+import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -132,6 +145,7 @@ import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRowsPage;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
+import be.elevenways.zenit.sftp.server.SftpVoucher;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.FakeChannelLink;
@@ -140,12 +154,18 @@ import be.elevenways.zenit.test.support.OutboundTlsStub;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import com.sun.net.httpserver.HttpServer;
+import org.apache.sshd.client.session.ClientSession;
+import org.apache.sshd.common.config.keys.KeyUtils;
+import org.apache.sshd.common.config.keys.PublicKeyEntry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -161,6 +181,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -182,6 +203,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -191,6 +213,7 @@ import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.closedPort;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.plant;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.settle;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -1990,6 +2013,321 @@ class LinkedServersJourneyTest {
         }
     }
 
+    /**
+     * A person of the master puts a large file online on Kuifje: the master's assistant makes the address there,
+     * naming Kuifje's host as every create names its server, and the person signs in to Kuifje's own SFTP as
+     * themselves, by their key or an API key of theirs on the master, which the master vouches for; Kuifje holds no
+     * account of theirs. The file is served at the address's hostname on Kuifje, and by a signed link made through the
+     * master.
+     */
+    @Test
+    void aPersonOfTheMasterPutsAFileOnAnAddressOfKuifje(@TempDir Path directory, TestReporter reporter)
+            throws Exception {
+        ForkedHohenheim kuifje = ForkedHohenheim.start(directory, directory.resolve("kuifje.db"), "Kuifje",
+            MASTER_HOST, APP.port(), true, false, "proxy");
+        reporter.publishEntry("childBootMs", String.valueOf(kuifje.bootTime().toMillis()));
+        relay.retarget(kuifje.port());
+        List<Runnable> restore = new ArrayList<>();
+        List<Integer> madeHere = new ArrayList<>();
+        UUID operatorId = TenantConduits.operatorUser().get(UserModel.ID);
+        try (SftpTestClient sftp = SftpTestClient.start()) {
+            // 1. Kuifje is linked; the master's administrator calls the master's assistant tools with a key of the
+            //    assistant preset, and holds an SSH key there.
+            add(codeOf(kuifje.ask("offer")));
+            awaitSyncs();
+            String peer = ClusterRecords.peerKey(only());
+            String email = TenantConduits.operatorUser().get(UserModel.EMAIL);
+            String person = UserModel.personName(TenantConduits.operatorUser());
+            McpHostServer server = McpHostServers.routed(HohenheimMcpModule.SERVER_NAME);
+            List<String> scopes = ApiKeyService.presetScopes(TenantConduits.operator(),
+                Objects.requireNonNull(server.credentialPreset(TenantConduits.operator())));
+            McpHttpSession master = McpHttpSession.open(McpHttpSession.endpoint(APP.port(),
+                HohenheimMcpModule.SERVER_NAME), bearer(ApiKeyService.create(TenantConduits.operator(), operatorId,
+                "fs1-carried", scopes, null).plaintext()));
+            KeyPair laptop = KeyUtils.generateKeyPair("ssh-ed25519", 256);
+            Row key = SshKeys.add(operatorId, "laptop", PublicKeyEntry.toString(laptop.getPublic()));
+            String[] kuifjeHost = after("host ", kuifje.ask("local-host")).split(" ");
+            String ownHost = RecordCodes.codeUnjudged(HostModel.MODEL_ID, String.valueOf(HostModel.localHostId()));
+
+            // 2. The address is made on Kuifje by naming Kuifje's own host: the answer names it by the code both
+            //    servers know, and Kuifje as the server holding it; the master holds no site row of it.
+            McpHttpSession.Answer made = master.call("address_static_files_set", Map.of("name", "fs1-film",
+                "own_files", true, "own_files_limit_mb", 51_200, SiteKindWrites.SERVER, kuifjeHost[1]));
+            assertThat(made.error()).as("step 2: " + made.text()).isFalse();
+            Matcher coded = Pattern.compile("\\bS\\d+\\b").matcher(made.text());
+            assertThat(coded.find()).as("step 2: the site's code: " + made.text()).isTrue();
+            String siteCode = coded.group();
+            assertThat(made.text()).as("step 2: held by Kuifje").contains("server: Kuifje");
+            assertThat(after("site ", kuifje.ask("site-named fs1-film"))).as("step 2: made on Kuifje")
+                .isEqualTo(siteCode);
+            assertThat(siteNamed("fs1-film")).as("step 2: the master has no such site").isNull();
+            settle(kuifje);
+            assertThat(CodeHomes.peerOf(siteCode)).as("step 2: the master names Kuifje as its home").isEqualTo(peer);
+            //    Naming the master's own host makes the address on the master, and Kuifje has none of it.
+            McpHttpSession.Answer here = master.call("address_static_files_set", Map.of("name", "fs1-here",
+                "own_files", true, SiteKindWrites.SERVER, ownHost));
+            assertThat(here.error()).as("step 2: here " + here.text()).isFalse();
+            Row hereSite = siteNamed("fs1-here");
+            assertThat(hereSite).as("step 2: made on the master").isNotNull();
+            madeHere.add(hereSite.get(SiteModel.ID));
+            assertThat(here.text()).as("step 2: naming no other server").doesNotContain("server: ");
+            //    A host of the master that is another machine names no place an address is served from: refused in
+            //    words, nothing made.
+            int remote = HostFixtures.admittedIncusHost("fs1-remote");
+            McpHttpSession.Answer elsewhere = master.call("address_static_files_set", Map.of("name", "fs1-elsewhere",
+                SiteKindWrites.SERVER, RecordCodes.codeUnjudged(HostModel.MODEL_ID, String.valueOf(remote))));
+            assertThat(elsewhere.error()).as("step 2: refused").isTrue();
+            assertThat(elsewhere.text()).as("step 2: in words").contains("is another machine");
+            assertThat(siteNamed("fs1-elsewhere")).as("step 2: nothing made").isNull();
+            //    The panel's create form draws what it always drew: server is an argument of the tools alone.
+            assertThat(SiteWrites.CREATE.input().form().entries()).as("step 2: the panel's create form")
+                .extracting(FormEntry::name).doesNotContain(SiteKindWrites.SERVER);
+
+            // 3. Through the master the address's settings change on Kuifje and its hostname is made there, and its
+            //    read says the room Kuifje has and how its files go in: by SFTP at Kuifje, as the person themselves.
+            //    A signed-link path shows its new secret once, to an account: through the master no account of
+            //    Kuifje's stands behind the call, so it is refused there in those words (step 9 has Kuifje's own
+            //    administrator make it).
+            assertThat(master.call("address_static_files_set", Map.of("code", siteCode, "autoindex", true)).error())
+                .as("step 3: a setting").isFalse();
+            McpHttpSession.Answer named = master.call("hostname_set", Map.of("address", siteCode,
+                "hostname", "film.kuifje.test"));
+            assertThat(named.error()).as("step 3: hostname " + named.text()).isFalse();
+            McpHttpSession.Answer carriedPath = master.call("protected_path_set", Map.of("address", siteCode,
+                "path", "/private", "signed_link", true));
+            assertThat(carriedPath.error()).as("step 3: refused through the master").isTrue();
+            assertThat(carriedPath.text()).as("step 3: in words")
+                .contains("A signed link's secret is shown only to the account that made it");
+            String sftpPort = after("sftp ", kuifje.ask("sftp sftp.kuifje.test"));
+            McpHttpSession.Answer read = master.call("read", Map.of("codes", List.of(siteCode)));
+            assertThat(read.text()).as("step 3: read " + read.text()).contains(SiteFiles.ROOM_LINE)
+                .contains("This address's own files live on Kuifje").contains("port " + sftpPort)
+                .contains("<your address on Robbedoes>." + siteCode);
+            McpHttpSession.Answer written = master.call("file_write", Map.of("code", siteCode, "path", "/hello.txt",
+                "content", "hello from the master"));
+            assertThat(written.error()).as("step 3: file_write " + written.text()).isFalse();
+
+            // 4. The person signs in to Kuifje's SFTP as themselves by their key on the master, and by an API key of
+            //    theirs there as the password: each upload lands in the address's files on Kuifje, and Kuifje's list
+            //    of open sessions names the person as the master named them.
+            int port = Integer.parseInt(sftpPort);
+            String login = email + "." + siteCode;
+            try (SftpTestClient.Connection keyed = sftp.signIn(port, login, laptop)) {
+                SftpTestClient.writeBytes(keyed.sftp(), "/film.bin",
+                    "a film, small for now".getBytes(StandardCharsets.UTF_8));
+                keyed.sftp().mkdir("/private");
+                SftpTestClient.writeBytes(keyed.sftp(), "/private/film.bin",
+                    "the film, for one customer".getBytes(StandardCharsets.UTF_8));
+                assertThat(kuifje.ask("sftp-open " + siteCode)).as("step 4: Kuifje's open sessions")
+                    .isEqualTo("open " + person);
+            }
+            String password = ApiKeyService.create(TenantConduits.operator(), operatorId, "fs1-sftp",
+                InstanceSftpRealm.sitePasswordScopes(TenantConduits.operator()), null).plaintext();
+            try (SftpTestClient.Connection passworded = sftp.signIn(port, login, password)) {
+                assertThat(SftpTestClient.names(passworded.sftp(), "/")).as("step 4: by API key")
+                    .contains("film.bin", "hello.txt", "private");
+            }
+            assertThat(master.call("file_read", Map.of("code", siteCode, "path", "/film.bin")).text())
+                .as("step 4: the film is the address's file on Kuifje").contains("a film, small for now");
+
+            // 5. The films are served at the address's hostname by Kuifje's proxy (step 9 protects the private one).
+            int proxy = Integer.parseInt(after("proxy ", kuifje.ask("proxy-port")));
+            assertThat(ProxyTestSupport.rawRequest(proxy, "film.kuifje.test", "/film.bin"))
+                .as("step 5: served at its hostname").startsWith("HTTP/1.1 200").endsWith("a film, small for now");
+            assertThat(ProxyTestSupport.rawRequest(proxy, "film.kuifje.test", "/private/film.bin"))
+                .as("step 5: and the private one, while no path protects it").startsWith("HTTP/1.1 200");
+
+            // 6. The master answers each password Kuifje asks about, its no's bounded per server: a yes gives the
+            //    attempt back, ten no's spend the budget, and past it even the right password is answered as an
+            //    unreachable master answers, doubt, which refuses at sign-in.
+            for (int i = 0; i < 3; i++) {
+                assertThat(kuifje.ask("sftp-ask " + email + " " + password)).as("step 6: yes " + i)
+                    .isEqualTo("vouch Yes");
+            }
+            for (int i = 0; i < 10; i++) {
+                assertThat(kuifje.ask("sftp-ask " + email + " znit_wrong_" + i)).as("step 6: no " + i)
+                    .isEqualTo("vouch No");
+            }
+            assertThat(kuifje.ask("sftp-ask " + email + " znit_wrong_10")).as("step 6: past the budget")
+                .isEqualTo("vouch Doubt");
+            assertThat(kuifje.ask("sftp-ask " + email + " " + password)).as("step 6: the right one too")
+                .isEqualTo("vouch Doubt");
+            RateLimitMiddleware.limiter().clear();
+
+            // 7. Every refusal answers the refusal every login gets; only Kuifje's event says which it was: a key
+            //    nobody registered (the master says no), the person's key while Kuifje cannot reach the master, an
+            //    account of the master that is no administrator, and a disabled one.
+            kuifje.ask("sftp-events");
+            KeyPair stranger = KeyUtils.generateKeyPair("ssh-ed25519", 256);
+            refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, login, stranger)),
+                SecurityEventTypes.SSH_PUBLICKEY_FAILED + " no", "step 7: the master says no");
+            kuifje.ask("cut");
+            refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, login, laptop)),
+                SecurityEventTypes.SSH_PUBLICKEY_FAILED + " doubt", "step 7: the master cannot be reached");
+            kuifje.ask("mend");
+            UUID plain = TestAccounts.create("fs1-plain@cluster.test", "Plain Person", true, true);
+            KeyPair plainKey = KeyUtils.generateKeyPair("ssh-ed25519", 256);
+            SshKeys.add(plain, "plain", PublicKeyEntry.toString(plainKey.getPublic()));
+            refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, "fs1-plain@cluster.test." + siteCode,
+                plainKey)), SecurityEventTypes.SSH_PUBLICKEY_FAILED + " no", "step 7: no administrator");
+            enabled(operatorId, false);
+            try {
+                refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, login, laptop)),
+                    SecurityEventTypes.SSH_PUBLICKEY_FAILED + " no", "step 7: a disabled account");
+            } finally {
+                enabled(operatorId, true);
+            }
+
+            // 8. A session lives on the master's word: unreachable mid-session it keeps the last word, and the master
+            //    is not asked again within thirty seconds of that doubt; back again it goes on; once the master says
+            //    no (the key removed there), the next request asks, and the session ends.
+            try (SftpTestClient.Connection held = sftp.signIn(port, login, laptop)) {
+                kuifje.ask("cut");
+                kuifje.ask("offset 11");
+                long askedThen = Long.parseLong(after("asked ", kuifje.ask("sftp-asked")));
+                assertThat(SftpTestClient.names(held.sftp(), "/")).as("step 8: kept while the master is silent")
+                    .contains("film.bin");
+                assertThat(kuifje.ask("sftp-settle")).isEqualTo("settled true");
+                kuifje.ask("mend");
+                assertThat(SftpTestClient.names(held.sftp(), "/")).as("step 8: and after").contains("film.bin");
+                assertThat(kuifje.ask("sftp-settle")).isEqualTo("settled true");
+                assertThat(after("asked ", kuifje.ask("sftp-asked"))).as("step 8: one ask, none within the pause")
+                    .isEqualTo(String.valueOf(askedThen + 1));
+                SshKeys.removeOwn(operatorId, key.get(SshKeyModel.ID));
+                kuifje.ask("offset 22");
+                // One request (a stat): the ask it starts may end the session before a listing's next request.
+                assertThat(held.sftp().stat("/film.bin").getSize()).as("step 8: served on the last word meanwhile")
+                    .isEqualTo("a film, small for now".length());
+                assertThat(kuifje.ask("sftp-settle")).isEqualTo("settled true");
+                assertThat(catchThrowable(() -> SftpTestClient.names(held.sftp(), "/")))
+                    .as("step 8: the master's no ended the session").isNotNull();
+                assertThat(held.session().waitFor(List.of(ClientSession.ClientSessionEvent.CLOSED),
+                    Duration.ofSeconds(20).toMillis())).as("step 8: by closing the connection")
+                    .contains(ClientSession.ClientSessionEvent.CLOSED);
+            } finally {
+                kuifje.ask("offset 0");
+            }
+
+            // 9. Kuifje's own administrator, an enabled account of Kuifje with the person's address, decides alone:
+            //    the person's API key is refused there as a wrong password, and the master is never asked.
+            McpHttpSession kuifjeOwn = McpHttpSession.open(McpHttpSession.endpoint(kuifje.port(),
+                HohenheimMcpModule.SERVER_NAME), bearer(after("mcp-key ", kuifje.ask("mcp-key "
+                + String.join(",", scopes)))));
+            long askedBefore = Long.parseLong(after("asked ", kuifje.ask("sftp-asked")));
+            kuifje.ask("sftp-events");
+            refusedOnKuifje(kuifje, catchThrowable(() -> sftp.signIn(port, login, password)),
+                SecurityEventTypes.SSH_PASSWORD_FAILED + " local", "step 9: Kuifje's own account");
+            assertThat(after("asked ", kuifje.ask("sftp-asked"))).as("step 9: the master was not asked")
+                .isEqualTo(String.valueOf(askedBefore));
+            //    On Kuifje, which a master manages, only the master's carried call names a server: its own
+            //    administrator naming even Kuifje's own host is refused in words, and naming the master's host is
+            //    refused too (a code there may be the old spelling of a host of Kuifje's); nothing is made.
+            McpHttpSession.Answer local = kuifjeOwn.call("address_static_files_set", Map.of("name",
+                "fs1-mastered", SiteKindWrites.SERVER, kuifjeHost[1]));
+            assertThat(local.error()).as("step 9: refused on Kuifje " + local.text()).isTrue();
+            assertThat(local.text()).as("step 9: in words").contains("This server is managed by another");
+            McpHttpSession.Answer mastered = kuifjeOwn.call("address_static_files_set", Map.of("name",
+                "fs1-mastered", SiteKindWrites.SERVER, ownHost));
+            assertThat(mastered.error()).as("step 9: the master's host refused on Kuifje " + mastered.text())
+                .isTrue();
+            assertThat(kuifje.ask("site-named fs1-mastered")).as("step 9: nothing made").isEqualTo("site null");
+            //    Kuifje's administrator protects the private folder with a signed link; a link made through the
+            //    master opens the file there, and without it the path is refused.
+            McpHttpSession.Answer guarded = kuifjeOwn.call("protected_path_set", Map.of("address", siteCode,
+                "path", "/private", "signed_link", true));
+            assertThat(guarded.error()).as("step 9: protected " + guarded.text()).isFalse();
+            String pathCode = after("path ", kuifje.ask("path-of " + siteCode));
+            assertThat(pathCode).as("step 9: the path is Kuifje's").startsWith("PP");
+            assertThat(ProxyTestSupport.rawRequest(proxy, "film.kuifje.test", "/private/film.bin"))
+                .as("step 9: unsigned, refused").startsWith("HTTP/1.1 404");
+            McpHttpSession.Answer link = master.call("address_link_make", Map.of("protected_path", pathCode,
+                "path", "/private/film.bin", "minutes", 10));
+            assertThat(link.error()).as("step 9: link " + link.text()).isFalse();
+            Matcher signed = Pattern.compile("(?:https?://[^/\\s]+)?(/\\S*?)\\?expires=(\\d+)"
+                + "&signature=([0-9a-f]{64})").matcher(link.text());
+            assertThat(signed.find()).as("step 9: the answer carries the link: " + link.text()).isTrue();
+            assertThat(ProxyTestSupport.rawRequest(proxy, "film.kuifje.test", signed.group(1) + "?expires="
+                + signed.group(2) + "&signature=" + signed.group(3))).as("step 9: the signed link opens it")
+                .startsWith("HTTP/1.1 200").endsWith("the film, for one customer");
+
+            // 10. This master has no master of its own: whether it has one is known without a statement, so a login
+            //     no local credential matched and a site read of its own administrator read nothing of the link; a
+            //     key nobody registered on its own SFTP is refused as always, and nobody is asked.
+            int ownPort = SftpTestClient.startServer(restore);
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(SiteModel.class)
+                .getResolvedDatasource());
+            boolean asks;
+            int askStatements;
+            int linkReads;
+            try (DatasourceProbe.Armed measured = probe.measuringOnlyThisThread()) {
+                probe.reset();
+                asks = ClusterSftp.VOUCHER.asks();
+                askStatements = probe.roundTrips();
+                SiteFiles.readLines(List.of(String.valueOf(hereSite.get(SiteModel.ID))), TenantConduits.operator());
+                linkReads = probe.queriesAgainst(LinkedServerModel.MODEL_ID);
+            }
+            assertThat(asks).as("step 10: nobody to ask").isFalse();
+            assertThat(askStatements).as("step 10: known without a statement").isZero();
+            assertThat(linkReads).as("step 10: a site read reads nothing of the link").isZero();
+            long asked = ClusterSftp.asked();
+            SftpTestClient.refusedAtSignIn(catchThrowable(() -> sftp.signIn(ownPort, login, stranger)), "step 10");
+            assertThat(ClusterSftp.asked()).as("step 10: no call made").isEqualTo(asked);
+        } finally {
+            enabled(operatorId, true);
+            HohenheimSftp.stop();
+            restore.forEach(Runnable::run);
+            Models.get(HostModel.class).find().where(HostModel.NAME.eq("fs1-remote")).delete();
+            madeHere.forEach(id -> HardDeletes.byId(Models.get(SiteModel.class), id));
+            forgetLinks();
+        }
+    }
+
+    /** @return the master's own site of that name, null for none */
+    private static @Nullable Row siteNamed(String name) {
+        return Models.get(SiteModel.class).find().noCache().where(SiteModel.NAME.eq(name)).first();
+    }
+
+    /** Turns the master's account on or off, as its administrator would. */
+    private static void enabled(UUID account, boolean on) {
+        Row user = Objects.requireNonNull(Models.get(UserModel.class).findById(account));
+        if (!Objects.equals(user.get(UserModel.ENABLED), on)) {
+            user.set(UserModel.ENABLED, on);
+            Models.get(UserModel.class).save(user);
+        }
+    }
+
+    /** Asserts Kuifje refused a sign-in with the refusal every login gets, and that its one event says which. */
+    private static void refusedOnKuifje(ForkedHohenheim kuifje, Throwable thrown, String event, String step)
+            throws Exception {
+        SftpTestClient.refusedAtSignIn(thrown, step);
+        assertThat(kuifje.ask("sftp-events")).as(step + ": the event says which").isEqualTo("events " + event);
+    }
+
+    /** How a managed server reads each answer its master gives an SFTP ask: an old master's included. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sftpAnswers")
+    void aMastersSftpAnswerIsAYesOnlyWhenItSaysSo(String row, LinkCalls.Answer answer, Class<?> read) {
+        assertThat(ClusterSftp.read(Models.get(LinkedServerModel.class).createEmptyRow(), "roel@example.test",
+            answer)).as(row).isInstanceOf(read);
+    }
+
+    static Stream<Arguments> sftpAnswers() {
+        return Stream.of(
+            Arguments.of("an old master does not know the call", new LinkCalls.Answered(404,
+                Map.of(LinkCallError.KEY, LinkCallError.UNKNOWN_CALL.token())), SftpVoucher.No.class),
+            Arguments.of("the master says no", new LinkCalls.Answered(200, Map.of("vouched", false)),
+                SftpVoucher.No.class),
+            Arguments.of("an answer that cannot be read", new LinkCalls.Answered(200, Map.of("vouched", true)),
+                SftpVoucher.No.class),
+            Arguments.of("the master refuses the key", new LinkCalls.Answered(401, Map.of()), SftpVoucher.No.class),
+            Arguments.of("the master speaks an older link protocol", new LinkCalls.Failed(LinkFailure.OLDER_PROTOCOL),
+                SftpVoucher.No.class),
+            Arguments.of("the master is too busy", new LinkCalls.Answered(429, Map.of()), SftpVoucher.Doubt.class),
+            Arguments.of("the master fails", new LinkCalls.Answered(503, Map.of()), SftpVoucher.Doubt.class),
+            Arguments.of("the master cannot be reached", new LinkCalls.Failed(LinkFailure.UNREACHABLE),
+                SftpVoucher.Doubt.class));
+    }
+
     private static String[] bearer(String key) {
         return new String[] {"Authorization", "Bearer " + key};
     }
@@ -2810,6 +3148,7 @@ class LinkedServersJourneyTest {
         shapes.add("status answer " + keys(LinkedServers.ownStatus()));
         shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", MasterWord.of(
             TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
+        shapes.addAll(ClusterSftp.shapes());
         shapes.add("shared row " + components(SharedRow.class));
         shapes.add("shared rows page " + components(SharedRowsPage.class));
         shapes.add("move plan " + String.join(" ", AppMoveOrders.FROM_SOURCE.stream().sorted().toList()));

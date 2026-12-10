@@ -259,6 +259,27 @@ public final class ClusterEndpoints {
         .rateLimit(LINK_LIMIT)
         .build();
 
+    /**
+     * A server this one manages asks whether an SFTP login no account there matched is one of this server's people:
+     * the address and the credential offered, answered with this server's word for that person or a no (server
+     * ClusterSftp); only a server this one manages may.
+     */
+    public static final Endpoint<Object> SFTP = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("cluster_sftp"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.POST)
+            .addStatic("api").addDelimiter().addStatic("cluster").addDelimiter().addStatic("sftp").build())
+        .authenticatesItself()
+        .rateLimit(TOOL_LIMIT)
+        .build();
+
+    /**
+     * Passwords one server this one manages may have said no to per ten minutes, scoped by that server, a yes given
+     * back: past it every password it asks about is answered 429 unverified (server ClusterSftp).
+     */
+    public static final RateLimitPolicy SFTP_PASSWORD_FAILURES = RateLimitPolicy.of(10, Duration.ofMinutes(10))
+        .keyBy(RateLimitPolicy.KeyBy.IP)
+        .named("hh_cluster_sftp_passwords");
+
     private static Endpoint<Object> moveStep(String step) {
         return Endpoint.<Object>builder()
             .identifier(HohenheimIds.id("cluster_move_" + step))

@@ -5,12 +5,15 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.app.PutOnlineReach;
 import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.cms.KindSettingsWrites.Kind;
+import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.server.upstream.kinds.AddressUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.DevNamespaceUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
@@ -22,6 +25,7 @@ import be.elevenways.hohenheim.server.upstream.kinds.TlsPassthroughUpstreamKind;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.upstream.UpstreamKindInfo;
 import be.elevenways.hohenheim.upstream.UpstreamKinds;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.panel.Panel;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
@@ -29,12 +33,16 @@ import be.elevenways.zenit.cms.server.page.ResourceWrites;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationCommand;
+import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
+import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -70,6 +78,14 @@ public final class SiteKindWrites {
     public static final String SIGN_IN_PROVIDER = "sign_in_provider";
 
     /**
+     * The argument naming the server a new site is made on, by the code of a host of it (SR1), as every creating tool
+     * names its server: a host of a server this one manages carries the create there (McpCarriedCalls, the road an
+     * app's create takes); here only the host Hohenheim itself runs on names this server. Never stored: a site has no
+     * host.
+     */
+    public static final String SERVER = ToolArgumentWord.SERVER.word();
+
+    /**
      * The records a site links to, each by the argument naming it and the site's own column it is written into: its app
      * where its kind serves one, its access list and its sign-in provider where its kind reads HTTP (a passthrough site
      * never sees a request; a stream relays bytes, so it takes an access list of networks but no sign-in).
@@ -99,6 +115,8 @@ public final class SiteKindWrites {
             List<FormEntry> entries = new ArrayList<>(reachedOnItsPorts(kind) ? List.of()
                 : List.of(Plain.of(SiteWrites.CREATE_HOSTNAME)));
             entries.addAll(LINKS.entries(kind, true));
+            entries.add(OperationForms.recordId(SERVER, HohenheimMicrocopy.HELP.of("site_create_server"),
+                HostModel.MODEL_ID, false));
             return entries;
         })
         .settings(SiteKindWrites::settings)
@@ -152,6 +170,7 @@ public final class SiteKindWrites {
     /** Creates the site, with its first address when the call gives one, through the panel's own create. */
     private static @NonNull Integer created(@NonNull Kind kind, OperationInput.@NonNull Values input,
                                             @NonNull AccessContext caller) {
+        requireThisServer(input.get(SERVER), caller);
         Map<String, Object> raw = SITES.created(kind, input);
         // A map setting (a stream's ports) is posted as the panel's key/value editor posts it, as the app writes do.
         raw.put(SiteModel.SETTINGS.getName(), KindSettingsWrites.posted(kind.settings(),
@@ -165,7 +184,38 @@ public final class SiteKindWrites {
         Panel panel = ApiConduits.adminPanel();
         Object key = KindSettingsWrites.speaking(LINKS.columns(),
             () -> ResourceWrites.create(panel, sites(panel), raw, caller));
+        // Made here for a person this server's master speaks for: the answer the master relays names this server.
+        if (caller.principal() instanceof SpokenForPrincipal) {
+            OperationTold.tell(Microcopy.literal(SERVER + ": " + LinkedServers.ownName()));
+        }
         return Integer.valueOf(String.valueOf(key));
+    }
+
+    /**
+     * Refuses a host that is not the machine Hohenheim runs on: a site is served here, by this server's own proxy. A
+     * code naming no host was refused before, in the words every unknown record gets.
+     *
+     * AIDEV-NOTE: on a server a master manages only the master's carried call names a server: the master routed it
+     * by the code the whole cluster shares. Named here by anyone else, a code may be the old spelling of a host here
+     * that is a host of the master now (codes renumber at a join and old spellings keep naming their things), so the
+     * site would be made here while the master was meant. Hosts have no trash: findById reads a live row.
+     *
+     * @param host the host's id, as the pipeline turned its code into it; null when the call named none
+     */
+    private static void requireThisServer(@Nullable Object host, @NonNull AccessContext caller) {
+        if (host == null) {
+            return;
+        }
+        if (!(caller.principal() instanceof SpokenForPrincipal) && LinkedServers.hasMaster()) {
+            throw Violations.ofField(SERVER, host, HohenheimMicrocopy.VIOLATIONS.of("site_server_through_master"));
+        }
+        Integer id = RawValues.parsedInt(String.valueOf(host));
+        Row named = id == null ? null : Models.get(HostModel.class).findById(id);
+        if (named == null || !HostModel.MODE_LOCAL.equals(named.get(HostModel.MODE))) {
+            throw Violations.ofField(SERVER, host, HohenheimMicrocopy.VIOLATIONS.of("site_server_not_here")
+                .withArg("host", named == null ? String.valueOf(host) : String.valueOf((Object) named.get(
+                    HostModel.NAME))));
+        }
     }
 
     /**

@@ -149,11 +149,14 @@ final class ClusterCalls implements PeerCalls.Carrier {
     }
 
     /**
+     * THE judgement of whom this master speaks for on a server it manages, asked by every carried call and by an SFTP
+     * login there (ClusterSftp).
+     *
      * @return why a call of the caller about the things of a server is not carried whatever it asks, null when it
      *         may be: a server that is gone, that stopped being sent to, that speaks another link protocol (never
      *         merely another build), and a caller who is no administrator of this server signed in as an account
      */
-    private static @Nullable CarriedCallRefusal refusal(@Nullable Row server, @NonNull AccessContext caller) {
+    static @Nullable CarriedCallRefusal refusal(@Nullable Row server, @NonNull AccessContext caller) {
         if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
             return CarriedCallRefusal.GONE;
         }
@@ -417,11 +420,21 @@ final class ClusterCalls implements PeerCalls.Carrier {
             return null;
         }
         // The person is kept as a record of the master, so history names them by the master's name for them.
-        UUID kept = PeerRecords.keep(ClusterRecords.peerKey(master), SpokenForPrincipal.KEPT_AS,
-            asked.person().toString(), asked.name(), "{}");
-        SpokenForPrincipal person = reader.spokenFor(speaker, kept, asked.name(), asked.word());
+        SpokenForPrincipal person = spokenFor(master, speaker, reader, asked.person(), asked.name(), asked.word());
         ReaderFact.installForRequest(conduit, person);
         return PeerCalls.runHere(asked.surface(), asked.call(), AccessContext.of(conduit));
+    }
+
+    /**
+     * @return the person this server's master speaks for, holding exactly the master's word; kept as a record of the
+     *         master, so history and every list name them by the master's name for them
+     */
+    static @NonNull SpokenForPrincipal spokenFor(@NonNull Row master, @NonNull LinkedInstallPrincipal speaker,
+                                                @NonNull SharedRowsReader reader, @NonNull UUID person,
+                                                @NonNull String name, @NonNull MasterWord word) {
+        UUID kept = PeerRecords.keep(ClusterRecords.peerKey(master), SpokenForPrincipal.KEPT_AS, person.toString(),
+            name, "{}");
+        return reader.spokenFor(speaker, kept, name, word);
     }
 
     /** @return the refusal as the carrier's answer */

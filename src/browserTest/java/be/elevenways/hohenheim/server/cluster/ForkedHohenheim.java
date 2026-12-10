@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -40,6 +41,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
@@ -131,10 +133,14 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
+import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.server.task.TaskRuntime;
 import be.elevenways.zenit.server.task.TaskSchedule;
 import be.elevenways.zenit.server.task.TaskService;
+import be.elevenways.zenit.sftp.server.SftpServer;
+import be.elevenways.zenit.sftp.server.SftpSessionInfo;
+import be.elevenways.zenit.sftp.server.SftpVoucher;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.MigratedDatabase;
@@ -168,6 +174,7 @@ import java.util.UUID;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -266,8 +273,19 @@ public final class ForkedHohenheim implements AutoCloseable {
                                                  @NonNull String name, @NonNull String masterHost, int masterPort,
                                                  boolean freshIdentity, boolean masterSilent)
             throws Exception {
+        return start(directory, database, name, masterHost, masterPort, freshIdentity, masterSilent, "");
+    }
+
+    /**
+     * {@link #start(Path, Path, String, String, int, boolean, boolean)} with more roles than the databases one on,
+     * named by their settings' last word ({@code proxy}), comma-separated; its proxy listens on free ports.
+     */
+    public static @NonNull ForkedHohenheim start(@NonNull Path directory, @NonNull Path database,
+                                                 @NonNull String name, @NonNull String masterHost, int masterPort,
+                                                 boolean freshIdentity, boolean masterSilent, @NonNull String roles)
+            throws Exception {
         RunningProcess process = Subprocess.ofJavaMain(Child.class, database.toString(), name, masterHost,
-                String.valueOf(masterPort), String.valueOf(freshIdentity), String.valueOf(masterSilent))
+                String.valueOf(masterPort), String.valueOf(freshIdentity), String.valueOf(masterSilent), roles)
             .maxHeap(HEAP)
             .directory(directory)
             .environment("JANEWAY_DISABLED", "1")
@@ -379,6 +397,9 @@ public final class ForkedHohenheim implements AutoCloseable {
         /** The update script of an "update-app" app's template: a line the fake runtime records as run. */
         static final String UPDATE_SCRIPT = "echo updated";
 
+        /** The SFTP security events since the last "sftp-events", each its type and the voucher's reason. */
+        private static final List<String> SFTP_EVENTS = new CopyOnWriteArrayList<>();
+
         public static void main(String[] args) throws Exception {
             Path database = Path.of(args[0]);
             String name = args[1];
@@ -388,10 +409,16 @@ public final class ForkedHohenheim implements AutoCloseable {
             boolean masterSilent = args.length > 5 && Boolean.parseBoolean(args[5]);
 
             HohenheimSettingsBoot.forceDefinitions();
-            // Every role off but the databases: the journey makes databases on this server from its master, and a
-            // server serves the Databases list only with that role.
+            // Every role off but the databases and those the start names: the journey makes databases on this server
+            // from its master, and a server serves the Databases list only with that role.
+            List<String> roles = args.length > 6 && !args[6].isBlank() ? List.of(args[6].split(",")) : List.of();
             for (HohenheimRoles.Role role : HohenheimRoles.Role.values()) {
-                Zenit.SETTINGS_VALUES.setValue(role.setting(), role == HohenheimRoles.Role.DATABASES);
+                Zenit.SETTINGS_VALUES.setValue(role.setting(), role == HohenheimRoles.Role.DATABASES
+                    || roles.contains(role.name().toLowerCase(Locale.ROOT)));
+            }
+            if (roles.contains("proxy")) {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTP_PORT, 0);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.HTTPS_PORT, 0);
             }
             MigratedDatabase file = MigratedDatabase.existingSqliteFile(() -> database);
             file.beforeAll(null);
@@ -787,14 +814,65 @@ public final class ForkedHohenheim implements AutoCloseable {
                     }
                     yield "left " + left;
                 }
-                // "sftp HOST": this server's SFTP listener, on a free port, reached at HOST from outside.
+                // "local-host": the host this server itself runs on, by its id and code.
+                case "local-host" -> {
+                    int local = HostModel.localHostId();
+                    yield "host " + local + " " + RecordCodes.codeUnjudged(HostModel.MODEL_ID, String.valueOf(local));
+                }
+                // "sftp HOST": this server's SFTP listener, on a free port, reached at HOST from outside; its security
+                // events are kept for "sftp-events" from now on.
                 case "sftp" -> {
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, 0);
                     Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PUBLIC_HOST, words[1]);
+                    SecurityEvents.addSink(event -> {
+                        Map<String, String> detail = event.detail() == null ? Map.of() : event.detail();
+                        if ("sftp".equals(detail.get("lane"))) {
+                            SFTP_EVENTS.add(event.type() + " " + detail.getOrDefault("voucher", "-"));
+                        }
+                    });
                     HohenheimSftp.startIfEnabled();
                     yield HohenheimSftp.server() == null ? "sftp failed " + HohenheimSftp.failure()
                         : "sftp " + HohenheimSftp.server().port();
+                }
+                // "sftp-events": the SFTP security events since the last ask, "events <type reason>,...".
+                case "sftp-events" -> {
+                    List<String> seen = new ArrayList<>(SFTP_EVENTS);
+                    SFTP_EVENTS.removeAll(seen);
+                    yield "events " + String.join(",", seen);
+                }
+                // "sftp-asked": how often this server asked its master about an SFTP login.
+                case "sftp-asked" -> "asked " + ClusterSftp.asked();
+                // "sftp-ask ADDRESS PASSWORD": this server's voucher asked of its master directly, past its own SFTP
+                // budgets: "vouch <Yes|No|Doubt>".
+                case "sftp-ask" -> "vouch " + ClusterSftp.VOUCHER.vouch(words[1],
+                    new SftpVoucher.Password(words[2])).getClass().getSimpleName();
+                // "sftp-settle": waits for the asks of the master a session started in the background: "settled
+                // <true|false>".
+                case "sftp-settle" -> "settled " + SftpServer.awaitVoucherAsks(Duration.ofSeconds(20));
+                // "sftp-open CODE": who the open SFTP sessions on that site's or app's files are, as its Files tab
+                // lists them to an operator (one making no account here): "open <name>;...".
+                case "sftp-open" -> {
+                    List<String> named = new ArrayList<>();
+                    for (SftpSessionInfo session : HohenheimSftp.openOn(TestAccessContexts.allAllowed(),
+                            Objects.requireNonNull(InstanceSftpRealm.rootOf(words[1])))) {
+                        named.add(session.attribution());
+                    }
+                    yield "open " + String.join(";", named);
+                }
+                // "path-of SITE": the code of that site's protected path here: "path <code>", "path null" for none.
+                case "path-of" -> {
+                    Object site = RecordCodes.keyOfCode(SiteModel.MODEL_ID, words[1]);
+                    Row path = site == null ? null : Models.get(ProtectedPathModel.class).find().noCache()
+                        .where(ProtectedPathModel.SITE_ID.eq(Integer.valueOf(String.valueOf(site)))).first();
+                    yield "path " + (path == null ? null : RecordCodes.codeUnjudged(ProtectedPathModel.MODEL_ID,
+                        String.valueOf((Object) path.get(ProtectedPathModel.ID))));
+                }
+                // "site-named NAME": "site <code>" of this server's site of that name, "site null" for none.
+                case "site-named" -> {
+                    Row site = Models.get(SiteModel.class).find().noCache().where(SiteModel.NAME.eq(words[1])).first();
+                    yield "site " + (site == null ? null : RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
+                        String.valueOf((Object) site.get(SiteModel.ID))));
                 }
                 case "rows" -> rows();
                 case "offset" -> {
@@ -1302,6 +1380,12 @@ public final class ForkedHohenheim implements AutoCloseable {
                     ServerMain.adoptProxyServer(proxy);
                     ProxyReloadHooks.install();
                     yield "proxy " + ProxyTestSupport.httpPort(proxy);
+                }
+                // "proxy-port": the HTTP port of the proxy this server runs, its boot's when started with the proxy
+                // role: "proxy <http port>", "proxy none" while none runs.
+                case "proxy-port" -> {
+                    ProxyServer running = ServerMain.getProxyServer();
+                    yield "proxy " + (running == null ? "none" : String.valueOf(ProxyTestSupport.httpPort(running)));
                 }
                 // "route-address IP PORT": this server's dials of the public address IP reach the loopback PORT.
                 case "route-address" -> {

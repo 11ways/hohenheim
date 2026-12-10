@@ -30,12 +30,13 @@ class InboxPagerTest extends HohenheimHttpTestBase {
         String owner = NotificationInboxOwners.userKey(harnessAdminId());
         try {
             // 1. Exactly one page of items (whatever alerts the shared server already
-            //    delivered to this admin count too): the pager renders nothing at all.
+            //    delivered to this admin count too): the pager renders nothing at all. The page is asked for every
+            //    notification (show=all): unasked, it opens on Unread while anything is unread, a window of only some.
             long existing = Models.get(NotificationInboxModel.class).unarchivedCountFor(owner);
             assertThat(existing).as("step 1: the harness admin's inbox fits one page")
                 .isLessThanOrEqualTo(NotificationInbox.DEFAULT_LIMIT);
             seed(owner, (int) (NotificationInbox.DEFAULT_LIMIT - existing));
-            HttpResponse<String> single = adminGet("/admin/inbox");
+            HttpResponse<String> single = adminGet("/admin/inbox?show=all");
             assertThat(single.statusCode()).as("step 1: the inbox renders").isEqualTo(200);
             assertThat(single.body()).as("step 1: it is the shared inbox screen, with its Unread / All tabs")
                 .contains("<znt-inbox-page")
@@ -51,7 +52,7 @@ class InboxPagerTest extends HohenheimHttpTestBase {
 
             // 2. One item more: page 1 links a numbered rung to page 2.
             seed(owner, 1);
-            HttpResponse<String> first = adminGet("/admin/inbox");
+            HttpResponse<String> first = adminGet("/admin/inbox?show=all");
             assertThat(first.body()).as("step 2: page 1 carries the numbered pager")
                 .contains("<pl-pager")
                 .contains("page=2");
@@ -63,7 +64,7 @@ class InboxPagerTest extends HohenheimHttpTestBase {
                 .isGreaterThan(actions).isLessThan(body.indexOf("</pl-page-header-actions>", actions));
 
             // 3. Page 2 renders under the same pager (the window has two pages either way).
-            HttpResponse<String> second = adminGet("/admin/inbox?page=2");
+            HttpResponse<String> second = adminGet("/admin/inbox?show=all&page=2");
             assertThat(second.statusCode()).as("step 3: page 2 renders").isEqualTo(200);
             assertThat(second.body()).as("step 3: page 2 still carries the pager")
                 .contains("<pl-pager");

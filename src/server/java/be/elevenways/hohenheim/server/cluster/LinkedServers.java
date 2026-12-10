@@ -163,6 +163,12 @@ public final class LinkedServers {
     private static final JobRunnerGroup.Member CHECKS =
         RuntimeJobs.GROUP.member("hh-cluster-checks", JobRunnerGroup.StopMode.DRAIN, CHECKS_AT_ONCE);
 
+    /**
+     * Whether this server has a master, as this process knows it: read at the first ask (SFTP's start asks), kept by
+     * the join that adds the master's row and the forgetting that removes it; null until read.
+     */
+    private static volatile @Nullable Boolean managed;
+
     private LinkedServers() {
     }
 
@@ -324,6 +330,21 @@ public final class LinkedServers {
     public static @Nullable Row master() {
         return Models.get(LinkedServerModel.class).find().noCache()
             .where(LinkedServerModel.ROLE.eq(LinkRole.MANAGED_BY.token())).first();
+    }
+
+    /**
+     * AIDEV-NOTE: the one question asked of every login and create that names no local thing: on a server with no
+     * master it costs no statement after the first read, so a deploy changes nothing there.
+     *
+     * @return whether this server has a master, without a read once this process knows it
+     */
+    public static boolean hasMaster() {
+        Boolean known = managed;
+        if (known == null) {
+            known = master() != null;
+            managed = known;
+        }
+        return known;
     }
 
     /** @return whether this server manages at least one other */
@@ -531,6 +552,7 @@ public final class LinkedServers {
                     case EXPIRED -> JoinRefusal.EXPIRED;
                 });
                 case OneTimeCodes.Used<Row> used -> {
+                    managed = true;
                     // The codes of what the master keeps moved inside the join; the rest follow now it committed.
                     ClusterCodes.followJoin();
                     yield new Accepted(ownStatus(ownKey));
@@ -998,6 +1020,7 @@ public final class LinkedServers {
                 case MANAGED_BY -> {
                     ClusterCodes.left();
                     MovedConnections.adoptHeld(null);
+                    Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() -> managed = false);
                 }
                 case MANAGES -> {
                     ClusterCodes.released(row);

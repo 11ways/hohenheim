@@ -24,7 +24,9 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.code.CodeBlock;
 import be.elevenways.zenit.common.orm.code.CodeWant;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.peer.MasterWord;
 import be.elevenways.zenit.common.peer.SharedRowsReader;
+import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -236,6 +238,7 @@ public final class ClusterHandlers {
             }
         }));
         serve(ClusterEndpoints.CHALLENGE, ClusterHandlers::challenge);
+        serve(ClusterEndpoints.SFTP, ClusterHandlers::sftp);
         // Join, status and leave are answered in any link protocol: join and status say each side's number.
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
@@ -395,6 +398,36 @@ public final class ClusterHandlers {
             return unknownCall(conduit);
         }
         return new JsonResult<>(Map.of("answer", answer));
+    }
+
+    /**
+     * Answers a server this one manages asking whether an SFTP login there is one of this server's people (ClusterSftp):
+     * 401 for a key that names no linked server, 403 for this server's own master, 400 for a body that is no such ask,
+     * 429 for a password ask of a server whose password failure budget is spent.
+     */
+    private static @NonNull ActionResult<Object> sftp(@NonNull Conduit conduit) {
+        Row row = LinkedServers.byKey(keyOf(conduit));
+        if (row == null) {
+            return unknownKey(conduit);
+        }
+        if (LinkedServers.roleOf(row) != LinkRole.MANAGES) {
+            return refusal(conduit, ZenitRefusalReason.FORBIDDEN);
+        }
+        Map<String, Object> body = bodyOf(conduit);
+        Map<String, Object> answer;
+        try {
+            answer = body == null ? null : ClusterSftp.answer(conduit, row, body);
+        } catch (DomainRefusal spent) {
+            return refusal(conduit, spent.reason());
+        }
+        return answer == null ? refusal(conduit, ZenitRefusalReason.BAD_REQUEST) : new JsonResult<>(answer);
+    }
+
+    /** @return the person this server's master speaks for, minted by the one reader for that master */
+    static @NonNull SpokenForPrincipal spokenFor(@NonNull Row master, @NonNull UUID person, @NonNull String name,
+                                                @NonNull MasterWord word) {
+        return ClusterCalls.spokenFor(master, Reader.READER.principal(master.get(LinkedServerModel.ID),
+            String.valueOf((Object) master.get(LinkedServerModel.NAME))), Reader.READER, person, name, word);
     }
 
     /** Takes a state of a run this server carried to the server telling it; see the class note for each answer. */

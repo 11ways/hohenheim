@@ -14,6 +14,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.ClusterSftp;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.hohenheim.server.DataDirectory;
@@ -22,7 +23,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.sftp.server.SftpConfig;
@@ -98,7 +102,9 @@ public final class HohenheimSftp {
         }
         try {
             SftpConfig config = configured();
-            running = SftpServer.on(config).realm(new InstanceSftpRealm()).start();
+            running = SftpServer.on(config).realm(new InstanceSftpRealm()).voucher(ClusterSftp.VOUCHER).start();
+            // Read whether this server has a master now, so no login pays for it.
+            LinkedServers.hasMaster();
             Blast.slog("hohenheim.sftp_started", Map.of("port", running.port(),
                 "fingerprint", running.hostKeyFingerprint()));
         } catch (IOException | RuntimeException refused) {
@@ -187,21 +193,11 @@ public final class HohenheimSftp {
             apps.forEach(app -> ways.put(app, off));
             return ways;
         }
-        String host = publicHost();
-        if (host == null) {
-            String base = ExternalUrls.configuredBase();
-            host = base == null ? null : URI.create(base).getHost();
-        }
+        String host = hostShown();
         // Asked on a master that speaks for the reader, the files live HERE, on the server the master manages: the
         // way in names this server, never "this server's own address", which reads as the master's.
         if (reader.principal() instanceof SpokenForPrincipal) {
-            Microcopy held = HohenheimMicrocopy.HOHENHEIM
-                .of(host == null ? "app_files_way_sftp_held_here" : "app_files_way_sftp_held")
-                .withArg("server", LinkedServers.ownName())
-                .withArg("host", host == null ? "" : host)
-                .withArg("port", String.valueOf(server.port()));
-            apps.forEach(app -> ways.put(app, held));
-            return ways;
+            return heldWaysIn(InstanceModel.MODEL_ID, apps, reader);
         }
         PrincipalRef account = reader.principal().reference();
         Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
@@ -214,6 +210,56 @@ public final class HohenheimSftp {
             .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, write)));
         InstanceSftpRealm.mountNames(InstanceModel.MODEL_ID, apps).forEach((app, mount) ->
             ways.put(app, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));
+        return ways;
+    }
+
+    /** @return the address the way in names, null when only the page's own host can say it */
+    private static @Nullable String hostShown() {
+        String host = publicHost();
+        if (host == null) {
+            String base = ExternalUrls.configuredBase();
+            host = base == null ? null : URI.create(base).getHost();
+        }
+        return host;
+    }
+
+    /**
+     * How a person this server's master speaks for gets large files into apps or sites held here: by SFTP at this
+     * server, signed in as themselves (their own address on the master, then the thing's code) with their own key or
+     * an API key of theirs there, which the master vouches for (ClusterSftp).
+     *
+     * @param model the apps' or the sites' model
+     * @return per key, its way in; empty for a reader no master speaks for, or while SFTP does not run here; asks for
+     *         nothing more for a reader no master speaks for
+     */
+    public static @NonNull Map<String, Microcopy> heldWaysIn(@NonNull Identifier model,
+                                                             @NonNull Collection<String> keys,
+                                                             @NonNull AccessContext reader) {
+        Map<String, Microcopy> ways = new LinkedHashMap<>();
+        if (!(reader.principal() instanceof SpokenForPrincipal)) {
+            return ways;
+        }
+        SftpServer server = server();
+        Row master = server == null ? null : LinkedServers.master();
+        if (server == null || master == null) {
+            return ways;
+        }
+        String kind;
+        if (InstanceModel.MODEL_ID.equals(model)) {
+            kind = "app";
+        } else if (SiteModel.MODEL_ID.equals(model)) {
+            kind = "site";
+        } else {
+            throw new IllegalArgumentException("No way in is worded for " + model);
+        }
+        String host = hostShown();
+        Microcopy held = HohenheimMicrocopy.HOHENHEIM
+            .of(kind + (host == null ? "_files_way_sftp_held_here" : "_files_way_sftp_held"))
+            .withArg("server", LinkedServers.ownName())
+            .withArg("master", String.valueOf((Object) master.get(LinkedServerModel.NAME)))
+            .withArg("host", host == null ? "" : host)
+            .withArg("port", String.valueOf(server.port()));
+        InstanceSftpRealm.mountNames(model, keys).forEach((key, mount) -> ways.put(key, held.withArg("code", mount)));
         return ways;
     }
 
