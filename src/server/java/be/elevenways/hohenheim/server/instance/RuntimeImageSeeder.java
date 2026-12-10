@@ -145,7 +145,16 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin(KerberosKdc.RUNTIME_IMAGE,
             "MIT Kerberos (krb5kdc and kadmind) on Debian, the image of the Kerberos KDC app.",
             "key", KerberosKdc.reference(), KerberosKdc.BUILD_CONTEXT,
-            null, null, null, null));
+            null, null, null, null),
+
+        // AIDEV-NOTE: java-25-browsing is java-25 plus Sketerm's headless browser, the program zenit-browsing runs to
+        // print PDFs and drive web pages (a Zenit app finds it as `sketerm` on the PATH). Its own image for the reason
+        // node-24-chrome is one: the browser is several hundred MB. 4096 MiB follows node-24-chrome, whose layers are
+        // the same kind and size (a library apt layer plus an unpacked browser); this build's peak was never measured.
+        new Builtin("java-25-browsing",
+            "Temurin JDK 25 with Sketerm's headless browser, for a Zenit app that prints PDFs or drives web pages.",
+            "flask", "hohenheim/java-25-browsing:1", "images/java-25-browsing",
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096));
 
     public RuntimeImageSeeder() {
     }
