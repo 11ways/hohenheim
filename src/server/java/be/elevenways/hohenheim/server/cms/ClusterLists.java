@@ -159,12 +159,11 @@ final class ClusterLists {
 
     private static @NonNull Map<String, Holder> readServers() {
         Map<String, Holder> servers = new HashMap<>();
-        String version = LinkedServers.ownVersion();
         for (Row server : LinkedServers.all()) {
             if (LinkedServers.roleOf(server) == LinkRole.MANAGES) {
                 String peer = ClusterRecords.peerKey(server);
                 servers.put(peer, new Holder(peer, String.valueOf((Object) server.get(LinkedServerModel.NAME)),
-                    LinkState.of(server, version) == LinkState.NOT_ANSWERING,
+                    LinkState.of(server) == LinkState.NOT_ANSWERING,
                     server.get(LinkedServerModel.LAST_SEEN_AT)));
             }
         }

@@ -36,19 +36,22 @@ public final class ClusterAttention {
     private ClusterAttention() {
     }
 
-    /** Adds one item per linked server whose state needs attention. */
+    /**
+     * Adds one item per linked server whose state needs attention: an outage once its alert went, another link
+     * protocol at once (naming which server to update); another build alone is none.
+     */
     public static void linkedServers(@NonNull List<AttentionItem> items) {
-        String version = LinkedServers.ownVersion();
         for (Row row : LinkedServers.all()) {
-            LinkState state = LinkState.of(row, version);
+            LinkState state = LinkState.of(row);
             if (!state.needsAttention()) {
                 continue;
             }
-            if (row.get(LinkedServerModel.FAILING_SINCE) != null && row.get(LinkedServerModel.ALERTED_AT) == null) {
+            LinkFailure failure = LinkFailure.byToken(row.get(LinkedServerModel.LAST_FAILURE));
+            if (failure != null && failure.outage() && row.get(LinkedServerModel.FAILING_SINCE) != null
+                    && row.get(LinkedServerModel.ALERTED_AT) == null) {
                 // Inside the grace the Servers page says it; the item comes with the alert.
                 continue;
             }
-            LinkFailure failure = LinkFailure.byToken(row.get(LinkedServerModel.LAST_FAILURE));
             items.add(item(state == LinkState.OTHER_SERVER ? AttentionSeverity.ERROR : AttentionSeverity.WARNING,
                 "server",
                 HohenheimMicrocopy.ATTENTION_TITLE.of("linked_server_" + state.token())

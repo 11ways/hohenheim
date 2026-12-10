@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
+import be.elevenways.hohenheim.cluster.LinkCallError;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -25,6 +26,7 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
 import be.elevenways.hohenheim.server.dns.DnsNames;
@@ -138,6 +140,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -815,10 +818,16 @@ class AppMoveJourneyTest {
             assertThat(place(ROBBEDOES).ask("git-named pick-master-site")).as("step 2: the app unchanged")
                 .isEqualTo("git-named null");
 
-            // 3. Kuifje answering, ONE call of the master's tool gives the master's app Kuifje's connection (its code
-            //    decides nothing of where the call runs): the master holds a copy under the same code whose home is
-            //    Kuifje, handed by Kuifje straight, the app's settings naming that copy, and builds with the same key;
-            //    the copy reaches the public internet alone, as its home gives it; Kuifje counts one holder.
+            // 3. Kuifje answering, on another build than the master in this link protocol (no refusal for that), ONE
+            //    call of the master's tool gives the master's app Kuifje's connection (its code decides nothing of
+            //    where the call runs): the master holds a copy under the same code whose home is Kuifje, handed by
+            //    Kuifje straight, the app's settings naming that copy, and builds with the same key; the copy reaches
+            //    the public internet alone, as its home gives it; Kuifje counts one holder.
+            Row home = LinkedServers.check(kuifjeLink());
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(home.get(LinkedServerModel.ID)))
+                .assign(LinkedServerModel.BUILD, "another-build").updateAll();
+            assertThat(LinkState.of(kuifjeLink())).as("step 3: another build is reachable")
+                .isEqualTo(LinkState.REACHABLE);
             McpHttpSession.Answer given = assistant.call("app_static_site_set", Map.of("code", own[1],
                 "git_connection", git, "repository", MovingApps.REPOSITORY));
             assertThat(given.error()).as("step 3: given in one call: " + given.text()).isFalse();
@@ -2233,21 +2242,35 @@ class AppMoveJourneyTest {
 
     /** What the master is asked by someone or toward somewhere it does not order a move for, each a row. */
     enum Unordered {
-        /** A server that runs another build. */
+        /** A server on another build in this link protocol: no refusal, the move lands there. */
         OTHER_BUILD_TARGET,
+        /** A server that speaks a newer link protocol: refused in words naming the server to update. */
+        OTHER_PROTOCOL_TARGET,
+        /** A target asked to take an archive whose format its build does not read: refused there, nothing made. */
+        UNREAD_ARCHIVE,
         /** A person who is no administrator of the master, on the panel and through the assistant's tool. */
         NO_OPERATOR,
         /** A server marked silent that answers nothing when the order asks it either: refused in the mark's words. */
         MARKED_SILENT_SILENT,
         /** A server marked silent that answers when the order asks it: the move lands there, its mark corrected. */
-        MARKED_SILENT_ANSWERING
+        MARKED_SILENT_ANSWERING;
+
+        /** @return whether the move lands on Haddock in this row */
+        boolean lands() {
+            return switch (this) {
+                case OTHER_BUILD_TARGET, MARKED_SILENT_ANSWERING -> true;
+                case OTHER_PROTOCOL_TARGET, UNREAD_ARCHIVE, NO_OPERATOR, MARKED_SILENT_SILENT -> false;
+            };
+        }
     }
 
     /**
-     * The master orders no move to a server that runs another build, none for a person who is no administrator, and
-     * none to a server marked silent that answers nothing when the order asks it: refused before Kuifje's app stops,
-     * it keeps running from the same start. A server marked silent that answers when asked is no refusal: the order
-     * asks it once, believes it, and the move lands there (2026-12-04: moves refused for a minute after a restart).
+     * The master orders no move to a server that speaks another link protocol, none for a person who is no
+     * administrator, and none to a server marked silent that answers nothing when the order asks it: refused before
+     * Kuifje's app stops, it keeps running from the same start; a target refuses an archive it does not read before it
+     * makes anything. A server on another build in this protocol is no refusal (2026-12-10: every call refused for one
+     * commit's difference), and neither is a server marked silent that answers when asked: the order asks it once,
+     * believes it, and the move lands there (2026-12-04: moves refused for a minute after a restart).
      */
     @ParameterizedTest
     @EnumSource(Unordered.class)
@@ -2262,18 +2285,76 @@ class AppMoveJourneyTest {
         String started = kuifje.ask("started " + appKey);
         switch (row) {
             case OTHER_BUILD_TARGET -> {
-                // 1. Gaston answers, on another build: the move to it is refused in those words.
+                // 1. Haddock answers on another build in this link protocol: the move lands there.
+                UUID haddockId = linkNamed("Haddock").get(LinkedServerModel.ID);
+                Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(haddockId))
+                    .assign(LinkedServerModel.BUILD, "another-build").updateAll();
+                assertThat(refusedIn(() -> moveAsked(appKey, "Haddock", TenantConduits.operator(), Uuids.v7())))
+                    .as("step 1: it lands; what the servers said:\n%s", moveLines())
+                    .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+            }
+            case OTHER_PROTOCOL_TARGET -> {
+                // 1. Gaston answers in a newer link protocol: the move to it is refused in words naming which to update.
                 UUID gaston = plant("gaston", "https://gaston.cluster.test");
                 try {
                     Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(gaston))
                         .assign(LinkedServerModel.LAST_SEEN_AT, Now.instant())
+                        .assign(LinkedServerModel.FAILING_SINCE, Now.instant())
+                        .assign(LinkedServerModel.LAST_FAILURE, LinkFailure.NEWER_PROTOCOL.token())
                         .assign(LinkedServerModel.BUILD, "another-build").updateAll();
                     assertThat(refusedIn(() -> moveAsked(appKey, "gaston", TenantConduits.operator(), Uuids.v7())))
                         .as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy
-                            .INSTANCE_MIGRATE.of("move_server_other_version").withArg("server", "gaston")));
+                            .INSTANCE_MIGRATE.of("move_server_newer_protocol").withArg("server", "gaston")));
                 } finally {
                     Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(gaston)).delete();
                 }
+            }
+            case UNREAD_ARCHIVE -> {
+                // 1. The source announces an archive of a format the target's build does not read (an app owning
+                //    folders, toward a build before them): the target refuses it before it makes anything or mints.
+                Map<String, Object> plan = new LinkedHashMap<>();
+                plan.put("code", code);
+                plan.put("name", name);
+                plan.put("kind", FakeNativeDaemons.nativeKind().toString());
+                plan.put("source", "source-server");
+                plan.put("half", MoveKeys.half().wire());
+                plan.put(AppMoveReceiver.MANIFEST, BackupManifest.FORMAT_VERSION + 1);
+                Map<String, Object> refused = AppMoveReceiver.receive(plan, TenantConduits.operator());
+                assertThat(refused).as("step 1: no ticket").doesNotContainKey("ticket");
+                Microcopy said = StoredRefusalWords.read(String.valueOf(refused.get("refusal")));
+                assertThat(MovingApps.english(Objects.requireNonNull(said, "step 1: words")))
+                    .as("step 1: refused in words naming the server to update")
+                    .isEqualTo(MovingApps.english(AppMoveReceiver.archiveUnread(LinkedServers.ownName(),
+                        BackupManifest.FORMAT_VERSION + 1, BackupManifest.FORMAT_VERSION)));
+                // 1b. Ordered through the master toward Haddock, whose build reads the plan, the same archive is
+                //     refused there before it mints: the order is not spent and passes no Git connection, so it can
+                //     be asked again, and is refused again in the same words, never as an order already asked.
+                AppMoveOrders.Target toHaddock = Objects.requireNonNull(AppMoveOrders.target("Haddock"), "Haddock");
+                AppMoveOrders.Order order = new AppMoveOrders.Order("", TenantConduits.operator().detach(),
+                    Now.instant().plus(AppMoveOrders.LIFE), code, name, String.valueOf(plan.get("kind")),
+                    "source-server", toHaddock, Set.of(), new AtomicBoolean());
+                Map<String, Object> asked = new LinkedHashMap<>(plan);
+                asked.put("op", AppMoveOrders.OP_TICKET);
+                asked.put("server", "Haddock");
+                for (int ask = 1; ask <= 2; ask++) {
+                    Map<String, Object> answer = AppMoveOrders.asked(order, asked);
+                    assertThat(answer).as("step 1b: no ticket at ask %s", ask).doesNotContainKey("ticket");
+                    assertThat(MovingApps.english(Objects.requireNonNull(StoredRefusalWords.read(String.valueOf(
+                        answer.get("refusal"))), "step 1b: words"))).as("step 1b: Haddock's words at ask %s", ask)
+                        .isEqualTo(MovingApps.english(AppMoveReceiver.archiveUnread("Haddock",
+                            BackupManifest.FORMAT_VERSION + 1, BackupManifest.FORMAT_VERSION)));
+                }
+                assertThat(order.ticketed()).as("step 1b: the order is not spent").isFalse();
+                assertThat(AppMoveOrders.passable("source-server", toHaddock.token(), code, "any-connection"))
+                    .as("step 1b: no pass is left").isFalse();
+                // 1c. A target on a build before archive formats were announced names no format it reads: it reads
+                //     up to 4, so the master refuses its ticket to a folder-carrying archive as Haddock refused.
+                assertThat(MovingApps.english(Objects.requireNonNull(AppMoveReceiver.archiveUnread("Older",
+                    BackupManifest.VERSION_FOLDERS, null), "step 1c: refused")))
+                    .as("step 1c: an older target reads up to 4").contains("up to format "
+                        + BackupManifest.VERSION_WITHOUT_FOLDERS);
+                assertThat(AppMoveReceiver.archiveUnread("Older", BackupManifest.VERSION_WITHOUT_FOLDERS, null))
+                    .as("step 1c: and takes an archive without folders").isNull();
             }
             case MARKED_SILENT_SILENT -> {
                 // 1. Lagaffe was marked silent at a call that timed out and answers nothing now either: the order asks
@@ -2297,7 +2378,7 @@ class AppMoveJourneyTest {
                     assertThat(refusedIn(() -> moveAsked(appKey, "Haddock", TenantConduits.operator(), Uuids.v7())))
                         .as("step 1: it lands; what the servers said:\n%s", moveLines())
                         .isEqualTo(OperationRunStatus.SUCCEEDED.name());
-                    assertThat(LinkState.of(linkNamed("Haddock"), LinkedServers.ownVersion()))
+                    assertThat(LinkState.of(linkNamed("Haddock")))
                         .as("step 1: the mark corrected by that ask").isEqualTo(LinkState.REACHABLE);
                 } finally {
                     Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(haddockId))
@@ -2324,7 +2405,7 @@ class AppMoveJourneyTest {
 
         // 2. Refused, nothing moved: Kuifje's app runs from the same start, and the master holds no app of its name;
         //    landed, it runs on Haddock and nowhere else.
-        if (row == Unordered.MARKED_SILENT_ANSWERING) {
+        if (row.lands()) {
             assertThat(haddock.ask("holds " + name)).as("step 2: it runs on Haddock").startsWith("holds ")
                 .isNotEqualTo("holds none");
             assertThat(kuifje.ask("holds " + name)).as("step 2: no live record on Kuifje").isEqualTo("holds none");
@@ -2940,8 +3021,17 @@ class AppMoveJourneyTest {
         MOVE_TEXT(ClusterEndpoints.MOVE, "not json", 400, null),
         /** Read as a settle of no app this build knows: refused in words, as another build's is. */
         MOVE_FIELDS(ClusterEndpoints.MOVE, "{\"op\": \"settle\", \"code\": 7}", 200, "refusal"),
+        /** An op the move endpoint does not declare, under any order: an unknown call, before the order is read. */
+        MOVE_NEW_OP(ClusterEndpoints.MOVE, "{\"op\": \"a_newer_op\", \"order\": \"gone\"}", 404,
+            LinkCallError.UNKNOWN_CALL.token()),
+        /** A known step under an order the master does not hold: answered as an order that is gone, not as unknown. */
+        MOVE_GONE(ClusterEndpoints.MOVE, "{\"op\": \"ticket\", \"order\": \"gone\"}", 404,
+            LinkCallError.NO_SUCH_ORDER.token()),
         SETTLE_TEXT(ClusterEndpoints.MOVE_SETTLE, "not json", 400, null),
-        SETTLE_FIELDS(ClusterEndpoints.MOVE_SETTLE, "{\"code\": 7}", 400, null);
+        SETTLE_FIELDS(ClusterEndpoints.MOVE_SETTLE, "{\"code\": 7}", 400, null),
+        /** An op this build does not declare: an unknown call, never read as a settle. */
+        SETTLE_NEWER_OP(ClusterEndpoints.MOVE_SETTLE, "{\"op\": \"a_newer_op\", \"code\": \"AP1\", \"source\": \"x\"}",
+            404, null);
 
         final Endpoint<?> endpoint;
         final String body;

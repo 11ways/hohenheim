@@ -2,6 +2,9 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
+import be.elevenways.hohenheim.cluster.LinkCallError;
+import be.elevenways.hohenheim.cluster.LinkFailure;
+import be.elevenways.hohenheim.cluster.LinkProtocol;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
@@ -26,6 +29,7 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.JsonResult;
+import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -76,6 +80,13 @@ import java.util.UUID;
  * (AppMoveOrders). The four steps of a move's transfer (open, part, land, abort) take no link key at all: the server
  * an app moves from calls them straight, and the move's ticket and transfer are their credential (AppMoveReceiver).
  *
+ * AIDEV-NOTE: the link protocol (LinkProtocol). Every call but join, status and leave is answered only in this
+ * build's protocol ({@link #serve}): another one is refused with 409, {@code other_protocol} and this build's number,
+ * before its key or body is read. Join and status carry the numbers themselves, and a leave reads nothing but a key,
+ * so two servers in different protocols still learn of each other and can part. An op a call names that this build
+ * does not declare is answered 404 {@link LinkCallError#UNKNOWN_CALL} (an unknown call), never read as another op;
+ * a known call naming an order, a run or a key that is gone or never was is answered with its own token, so the
+ * caller says "update it" only for an unknown call.
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -115,13 +126,13 @@ public final class ClusterHandlers {
         LinkedChallenges.install();
         HeldRows.SEAM.installSole(LinkedServers.SHOWN);
         offerStates();
-        ClusterEndpoints.GENERATIONS.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+        serve(ClusterEndpoints.GENERATIONS, conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> generations = new LinkedHashMap<>();
             SharedRows.generations(caller)
                 .forEach((model, generation) -> generations.put(model.toString(), generation));
             return new JsonResult<>(Map.of("generations", generations));
         }));
-        ClusterEndpoints.ROWS.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+        serve(ClusterEndpoints.ROWS, conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> body = bodyOf(conduit);
             Identifier model = body != null && body.get("model") instanceof String id ? Identifier.tryParse(id) : null;
             if (model == null || !(body.get("limit") instanceof Number limit) || limit.longValue() < 1
@@ -146,7 +157,7 @@ public final class ClusterHandlers {
             answer.put("next", page.next());
             return new JsonResult<>(answer);
         }));
-        ClusterEndpoints.CHANGED.setHandler(conduit -> {
+        serve(ClusterEndpoints.CHANGED, conduit -> {
             Row row = LinkedServers.byKey(keyOf(conduit));
             if (row == null) {
                 return unknownKey(conduit);
@@ -157,10 +168,10 @@ public final class ClusterHandlers {
             ClusterRecords.request(row.get(LinkedServerModel.ID));
             return new JsonResult<>(Map.of("asked", true));
         });
-        ClusterEndpoints.CODES.setHandler(ClusterHandlers::codes);
-        ClusterEndpoints.CALL.setHandler(ClusterHandlers::call);
+        serve(ClusterEndpoints.CODES, ClusterHandlers::codes);
+        serve(ClusterEndpoints.CALL, ClusterHandlers::call);
         // The round of checks from outside asks here only for this server's master, as this server's own work.
-        ClusterEndpoints.ASK.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+        serve(ClusterEndpoints.ASK, conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> body = bodyOf(conduit);
             if (body == null) {
                 return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
@@ -168,45 +179,55 @@ public final class ClusterHandlers {
             return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.OUTSIDE_CHECKS,
                 () -> CheckRounds.answer(body)));
         }));
-        ClusterEndpoints.RUN.setHandler(ClusterHandlers::run);
-        ClusterEndpoints.FRAMES.setHandler(ClusterHandlers::frames);
-        ClusterEndpoints.MOVE.setHandler(ClusterHandlers::move);
-        ClusterEndpoints.MOVE_OPEN.setHandler(AppMoveReceiver::open);
-        ClusterEndpoints.MOVE_PART.setHandler(AppMoveReceiver::part);
-        ClusterEndpoints.MOVE_LAND.setHandler(AppMoveReceiver::land);
-        ClusterEndpoints.MOVE_LANDING.setHandler(AppMoveReceiver::landing);
-        ClusterEndpoints.MOVE_ABORT.setHandler(AppMoveReceiver::abort);
-        ClusterEndpoints.CONNECTION.setHandler(ClusterHandlers::connection);
-        ClusterEndpoints.CONNECTION_HAND.setHandler(ConnectionHandOvers::hand);
+        serve(ClusterEndpoints.RUN, ClusterHandlers::run);
+        serve(ClusterEndpoints.FRAMES, ClusterHandlers::frames);
+        serve(ClusterEndpoints.MOVE, ClusterHandlers::move);
+        serve(ClusterEndpoints.MOVE_OPEN, AppMoveReceiver::open);
+        serve(ClusterEndpoints.MOVE_PART, AppMoveReceiver::part);
+        serve(ClusterEndpoints.MOVE_LAND, AppMoveReceiver::land);
+        serve(ClusterEndpoints.MOVE_LANDING, AppMoveReceiver::landing);
+        serve(ClusterEndpoints.MOVE_ABORT, AppMoveReceiver::abort);
+        serve(ClusterEndpoints.CONNECTION, ClusterHandlers::connection);
+        serve(ClusterEndpoints.CONNECTION_HAND, ConnectionHandOvers::hand);
         // The master asks this server, as a Git connection's home, to renew or drop a holder, or, as a holder, to renew
-        // its copies now: as this server's own work, only for its master.
-        ClusterEndpoints.CONNECTION_RENEW.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+        // its copies now: as this server's own work, only for its master. An op it does not declare is no renewal.
+        serve(ClusterEndpoints.CONNECTION_RENEW, conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> body = bodyOf(conduit);
             if (body == null) {
                 return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
             }
-            if ("check".equals(body.get("op"))) {
+            Object op = body.get("op");
+            if (ConnectionHandOvers.OP_CHECK.equals(op)) {
                 ConnectionHandOvers.renewSoon();
                 return new JsonResult<>(Map.of("checking", true));
             }
-            if (ConnectionHandOvers.HOME_LEFT.equals(body.get("op")) && body.get("home") instanceof String home) {
-                return new JsonResult<>(Map.of("adopted", MovedConnections.adoptHeld(home)));
+            if (ConnectionHandOvers.HOME_LEFT.equals(op)) {
+                return body.get("home") instanceof String home
+                    ? new JsonResult<>(Map.of("adopted", MovedConnections.adoptHeld(home)))
+                    : refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            if (!ConnectionHandOvers.holdersOp(op) && !ConnectionHandOvers.RENEW.equals(op)) {
+                return unknownCall(conduit);
             }
             return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
-                () -> ConnectionHandOvers.holdersOp(body.get("op")) ? ConnectionHandOvers.holders(body)
+                () -> ConnectionHandOvers.holdersOp(op) ? ConnectionHandOvers.holders(body)
                     : ConnectionHandOvers.renew(body)));
         }));
         // The master asks how a move to this server stands and has what never landed taken back (AppMoveReceiver), or
-        // has the addresses of an app that landed repointed in the zones this server is the primary of.
-        ClusterEndpoints.MOVE_SETTLE.setHandler(conduit -> asMaster(conduit, (master, caller) -> {
+        // has the addresses of an app that landed repointed in the zones this server is the primary of. A settle names
+        // no op (the builds before ops sent none); any op but repoint is one this build does not know.
+        serve(ClusterEndpoints.MOVE_SETTLE, conduit -> asMaster(conduit, (master, caller) -> {
             Map<String, Object> body = bodyOf(conduit);
             try {
-                if (body != null && "repoint".equals(body.get("op"))) {
+                if (body != null && AppMoveOrders.OP_REPOINT.equals(body.get("op"))) {
                     return new JsonResult<>(ExecutionIdentity.supplyDetachedAsSystem(
                         HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> AppMoveRepoints.here(body)));
                 }
                 if (body == null) {
                     return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+                }
+                if (body.get("op") != null) {
+                    return unknownCall(conduit);
                 }
                 return new JsonResult<>(AppMoveReceiver.settled(Tree.requiredString(body, "code", "settle"),
                     Tree.requiredString(body, "source", "settle")));
@@ -214,7 +235,8 @@ public final class ClusterHandlers {
                 return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
             }
         }));
-        ClusterEndpoints.CHALLENGE.setHandler(ClusterHandlers::challenge);
+        serve(ClusterEndpoints.CHALLENGE, ClusterHandlers::challenge);
+        // Join, status and leave are answered in any link protocol: join and status say each side's number.
         ClusterEndpoints.JOIN.setHandler(ClusterHandlers::join);
         ClusterEndpoints.STATUS.setHandler(conduit -> {
             Row row = LinkedServers.byKey(keyOf(conduit));
@@ -234,6 +256,24 @@ public final class ClusterHandlers {
             ExecutionIdentity.run(ExecutionIdentity.caller(AccessContext.detached(asker),
                 CallerChannel.ofRequest(conduit)), () -> LinkedServers.left(row));
             return new JsonResult<>(Map.of("left", true));
+        });
+    }
+
+    /**
+     * Serves a call answered only in this build's link protocol: another one is refused with 409 and this build's
+     * number before anything of the call is read, an unreadable one with 400.
+     */
+    private static void serve(@NonNull Endpoint<Object> endpoint, Endpoint.@NonNull Handler<Object> handler) {
+        endpoint.setHandler(conduit -> {
+            LinkFailure theirs = LinkProtocol.compared(conduit.getRequestHeader(LinkProtocol.HEADER));
+            if (theirs == null) {
+                return handler.handle(conduit);
+            }
+            if (theirs.outage()) {
+                return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
+            }
+            conduit.setResponseStatus(409);
+            return new JsonResult<>(LinkProtocol.refusalBody());
         });
     }
 
@@ -352,8 +392,7 @@ public final class ClusterHandlers {
             return refusal(conduit, refused.reason());
         }
         if (answer == null) {
-            conduit.setResponseStatus(404);
-            return new JsonResult<>(Map.of("error", "unknown call"));
+            return unknownCall(conduit);
         }
         return new JsonResult<>(Map.of("answer", answer));
     }
@@ -373,8 +412,7 @@ public final class ClusterHandlers {
             return refusal(conduit, ZenitRefusalReason.BAD_REQUEST);
         }
         if (!CarriedOperations.relayed(ClusterRecords.peerKey(row), invocation, state)) {
-            conduit.setResponseStatus(404);
-            return new JsonResult<>(Map.of("error", "no such run"));
+            return error(conduit, 404, LinkCallError.NO_SUCH_RUN);
         }
         return new JsonResult<>(Map.of("told", true));
     }
@@ -401,8 +439,9 @@ public final class ClusterHandlers {
 
     /**
      * Answers a server this one manages asking a step of a move under an order this one gave it with a call it
-     * carried there: 404 for an order it was not given or that is past its life. A settle needs no order: it asks only
-     * after the move it settles, whose order may be gone with a restart (AppMoveOrders.settle).
+     * carried there: 404 {@link LinkCallError#UNKNOWN_CALL} for an op this build does not declare, 404
+     * {@link LinkCallError#NO_SUCH_ORDER} for an order it was not given or that is past its life. A settle needs no
+     * order: it asks only after the move it settles, whose order may be gone with a restart (AppMoveOrders.settle).
      */
     private static @NonNull ActionResult<Object> move(@NonNull Conduit conduit) {
         Row row = LinkedServers.byKey(keyOf(conduit));
@@ -419,16 +458,18 @@ public final class ClusterHandlers {
         // The body is read here by its shape alone; each step reads its own fields and refuses an unreadable one in
         // words (AppMoveOrders.settle, AppMoveReceiver.receive), so a format error deeper in a move is a failure of
         // its own, logged as one, never a 400.
-        AppMoveOrders.Order order = AppMoveOrders.of(body.get("order") instanceof String id ? id : null,
-            String.valueOf((Object) row.get(LinkedServerModel.ID)));
-        if ("settle".equals(body.get("op"))) {
+        if (AppMoveOrders.OP_SETTLE.equals(body.get("op"))) {
             // The master's own work for the server that asked, whose person may be long gone: as the system.
             return new JsonResult<>(ExecutionIdentity.supplyDetachedAsSystem(
                 HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> AppMoveOrders.settle(row, body)));
         }
+        if (!AppMoveOrders.OP_TICKET.equals(body.get("op"))) {
+            return unknownCall(conduit);
+        }
+        AppMoveOrders.Order order = AppMoveOrders.of(body.get("order") instanceof String id ? id : null,
+            String.valueOf((Object) row.get(LinkedServerModel.ID)));
         if (order == null) {
-            conduit.setResponseStatus(404);
-            return new JsonResult<>(Map.of("error", "no such order"));
+            return error(conduit, 404, LinkCallError.NO_SUCH_ORDER);
         }
         AccessContext person = order.caller();
         return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person,
@@ -450,17 +491,18 @@ public final class ClusterHandlers {
             return refusal(conduit, ZenitRefusalReason.FORBIDDEN);
         }
         Map<String, Object> body = bodyOf(conduit);
-        if (body != null && ("renew".equals(body.get("op")) || ConnectionHandOvers.holdersOp(body.get("op")))) {
+        if (body != null && (ConnectionHandOvers.RENEW.equals(body.get("op"))
+                || ConnectionHandOvers.holdersOp(body.get("op")))) {
             return new JsonResult<>(ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.GIT_CONNECTION_COPIES,
-                () -> "renew".equals(body.get("op")) ? ConnectionHandOvers.renewAsked(row, body)
+                () -> ConnectionHandOvers.RENEW.equals(body.get("op")) ? ConnectionHandOvers.renewAsked(row, body)
                     : ConnectionHandOvers.holdersAsked(row, body)));
         }
-        ConnectionHandOvers.Order order = body == null ? null : ConnectionHandOvers.of(
-            body.get("order") instanceof String id ? id : null, String.valueOf((Object) row.get(LinkedServerModel.ID)),
-            body.get("code"));
+        // The one op an order buys: a connection brought here. Any other is one this build does not know.
+        ConnectionHandOvers.Order order = body == null || !ConnectionHandOvers.BRING.equals(body.get("op")) ? null
+            : ConnectionHandOvers.of(body.get("order") instanceof String id ? id : null,
+                String.valueOf((Object) row.get(LinkedServerModel.ID)), body.get("code"));
         if (order == null) {
-            conduit.setResponseStatus(404);
-            return new JsonResult<>(Map.of("error", "no such order"));
+            return error(conduit, 404, LinkCallError.NO_SUCH_ORDER);
         }
         AccessContext person = order.caller();
         return new JsonResult<>(ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
@@ -490,7 +532,7 @@ public final class ClusterHandlers {
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {
         conduit.setResponseStatus(switch (refusal) {
             case TOO_MANY_TRIES -> 429;
-            case HAS_MASTER, MANAGES_OTHERS, BUSY -> 409;
+            case HAS_MASTER, MANAGES_OTHERS, BUSY, MASTER_OLDER, MASTER_NEWER -> 409;
             case NO_SUCH_CODE, EXPIRED, UNREADABLE -> 422;
             case CODES -> 502;
             case SLOW -> 503;
@@ -499,8 +541,18 @@ public final class ClusterHandlers {
     }
 
     private static @NonNull ActionResult<Object> unknownKey(@NonNull Conduit conduit) {
-        conduit.setResponseStatus(401);
-        return new JsonResult<>(Map.of("error", "unknown key"));
+        return error(conduit, 401, LinkCallError.UNKNOWN_KEY);
+    }
+
+    /** @return the answer to a call naming a surface or op this build does not declare: 404, an unknown call */
+    private static @NonNull ActionResult<Object> unknownCall(@NonNull Conduit conduit) {
+        return error(conduit, 404, LinkCallError.UNKNOWN_CALL);
+    }
+
+    private static @NonNull ActionResult<Object> error(@NonNull Conduit conduit, int status,
+                                                       @NonNull LinkCallError error) {
+        conduit.setResponseStatus(status);
+        return new JsonResult<>(Map.of(LinkCallError.KEY, error.token()));
     }
 
     /** @return the bearer of the request (a link key, or a move's transfer credential), null without one */

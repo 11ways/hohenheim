@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.cluster;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Why a server refused to join: the tokens the join call answers with, worded by the server that asked.
@@ -46,7 +47,13 @@ public enum JoinRefusal {
      * The server took its code numbers but giving its things their new codes took longer than the master waits, so it
      * did not join and nothing changed; asking again may succeed.
      */
-    SLOW("slow");
+    SLOW("slow"),
+
+    /** The master speaks an older link protocol than that server (LinkProtocol): the master must be updated first. */
+    MASTER_OLDER("master_older"),
+
+    /** The master speaks a newer link protocol than that server (LinkProtocol): that server must be updated first. */
+    MASTER_NEWER("master_newer");
 
     private final String token;
 
@@ -72,5 +79,21 @@ public enum JoinRefusal {
             }
         }
         return UNREADABLE;
+    }
+
+    /**
+     * @param theirs         how the other server's link protocol stands to this build's, as LinkProtocol compares it
+     * @param theyAreTheMaster whether the other server is the master asking to join (this side answers the join)
+     * @return the refusal of a join between the two, worded for the master; null when they speak the same one
+     */
+    public static @Nullable JoinRefusal ofProtocol(@Nullable LinkFailure theirs, boolean theyAreTheMaster) {
+        if (theirs == null) {
+            return null;
+        }
+        return switch (theirs) {
+            case OLDER_PROTOCOL -> theyAreTheMaster ? MASTER_OLDER : MASTER_NEWER;
+            case NEWER_PROTOCOL -> theyAreTheMaster ? MASTER_NEWER : MASTER_OLDER;
+            case UNREACHABLE, SILENT, REFUSED, BAD_ANSWER, OTHER_SERVER -> UNREADABLE;
+        };
     }
 }

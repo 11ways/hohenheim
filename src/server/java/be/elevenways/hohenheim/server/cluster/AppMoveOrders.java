@@ -76,6 +76,15 @@ final class AppMoveOrders {
     /** How long an order waits for its ticket. */
     static final Duration LIFE = Duration.ofMinutes(30);
 
+    /** The op of a source asking its master for the ticket of a move under the order. */
+    static final String OP_TICKET = "ticket";
+
+    /** The op of a source asking its master how its move stands, settling it there. */
+    static final String OP_SETTLE = "settle";
+
+    /** The op of a master asking a server it manages to repoint a landed move's addresses in its zones. */
+    static final String OP_REPOINT = "repoint";
+
     private static final Map<String, Order> ORDERS = new ConcurrentHashMap<>();
 
     private AppMoveOrders() {
@@ -221,12 +230,17 @@ final class AppMoveOrders {
 
     /**
      * Answers a step of a move under its order: the ticket, once. A check the other server answers "preparing" buys
-     * no ticket yet: the source asks it again until the other server mints one or refuses.
+     * no ticket yet: the source asks it again until the other server mints one or refuses. Neither does a ticket of a
+     * target that does not read the archive the source announced: the order stays unspent and passes nothing.
+     *
+     * AIDEV-NOTE: a target on this build refuses that archive itself before it makes anything; one on a build before
+     * archive formats were announced ignores the announcement, mints, and may have made ready what the app lands on
+     * (its ticket's end sweeps that). The master refuses its ticket here, so nothing stops on the source.
      *
      * @return the step's answer; {@code refusal} with the words for a step this order does not buy
      */
     static @NonNull Map<String, Object> asked(@NonNull Order order, @NonNull Map<String, Object> body) {
-        if (!"ticket".equals(body.get("op"))) {
+        if (!OP_TICKET.equals(body.get("op"))) {
             return refusal("move_server_other_build");
         }
         // One ask of an order at a time, so no two of them mint a ticket.
@@ -236,6 +250,11 @@ final class AppMoveOrders {
             }
             Map<String, Object> answer = ticket(order, body);
             if (answer.get("ticket") != null) {
+                Microcopy unread = AppMoveReceiver.archiveUnread(order.target().name(),
+                    body.get(AppMoveReceiver.MANIFEST), answer.get(AppMoveReceiver.READS));
+                if (unread != null) {
+                    return refusal(unread);
+                }
                 order.ticketed().set(true);
                 PASSES.put(passKey(order.source(), order.target().token(), order.code()),
                     new Pass(Now.instant().plus(PASS_LIFE), ConcurrentHashMap.newKeySet()));
@@ -243,6 +262,14 @@ final class AppMoveOrders {
             return answer;
         }
     }
+
+    /**
+     * What the master passes on of a source's plan to the target, only the source knowing it: with the order's own
+     * keys ({@link #ticket}) the one shape a target's receive reads.
+     */
+    static final List<String> FROM_SOURCE = List.of("settings", "declares_volumes", "folder_bytes", "runtime_image",
+        "half", "backup_target", CarriedDatabases.DATABASES, CarriedDatabases.DATABASE_BYTES,
+        CarriedDatabases.DATABASE_SERVER, AppMoveReceiver.MANIFEST);
 
     /**
      * Orders the order's target to check the app may land there and mint its ticket, as the order's caller: only for
@@ -264,12 +291,10 @@ final class AppMoveOrders {
         }
         Target target = order.target();
         Map<String, Object> receive = new LinkedHashMap<>();
-        for (String trusted : List.of("settings", "declares_volumes", "folder_bytes", "runtime_image", "half",
-                "backup_target", CarriedDatabases.DATABASES, CarriedDatabases.DATABASE_BYTES,
-                CarriedDatabases.DATABASE_SERVER)) {
+        for (String trusted : FROM_SOURCE) {
             receive.put(trusted, plan.get(trusted));
         }
-        receive.put("op", "receive");
+        receive.put("op", AppMoveReceiver.OP_RECEIVE);
         receive.put("code", order.code());
         receive.put("name", order.name());
         receive.put("kind", order.kind());
@@ -290,11 +315,18 @@ final class AppMoveOrders {
                 case PeerCalls.Refused refused -> answer.put("refusal", StoredRefusalWords.line(refused.words()));
             }
         }
+        return passedOn(answer, target.address(), target.token(), target.name());
+    }
+
+    /** @return the target's ticket answer as the master passes it on: its address, identity and name beside it */
+    static @NonNull Map<String, Object> passedOn(@NonNull Map<String, Object> targetAnswer, @Nullable String address,
+                                                 @NonNull String token, @NonNull String name) {
+        Map<String, Object> answer = new LinkedHashMap<>(targetAnswer);
         if (!answer.containsKey("refusal")) {
-            answer.put("address", target.address());
-            answer.put("token", target.token());
+            answer.put("address", address);
+            answer.put("token", token);
         }
-        answer.put("server", target.name());
+        answer.put("server", name);
         return answer;
     }
 
@@ -343,7 +375,7 @@ final class AppMoveOrders {
             return Map.of("state", "unanswered");
         } else {
             LinkCalls.Answer answer = LinkCalls.settleMove(target.row().get(LinkedServerModel.BASE_URL),
-                target.row().get(LinkedServerModel.LINK_KEY), Map.of("code", code, "source", sourceToken));
+                target.row().get(LinkedServerModel.LINK_KEY), settleAsked(code, sourceToken));
             if (!(answer instanceof LinkCalls.Answered answered) || answered.status() != 200
                     || !(answered.body().get("state") instanceof String)) {
                 return Map.of("state", "unanswered");
@@ -358,6 +390,14 @@ final class AppMoveOrders {
         answer.put("addresses", repoint(code, known, sourceAddress, target, settled));
         answer.put("from_host", hostOf(sourceAddress));
         return answer;
+    }
+
+    /** @return what a master asks a move's target to settle it: the app's code and the identity of the server it left */
+    static @NonNull Map<String, Object> settleAsked(@NonNull String code, @NonNull String source) {
+        Map<String, Object> asked = new LinkedHashMap<>();
+        asked.put("code", code);
+        asked.put("source", source);
+        return asked;
     }
 
     /**
@@ -381,14 +421,9 @@ final class AppMoveOrders {
         if (changes.isEmpty()) {
             return List.of();
         }
-        Map<String, Object> asked = new LinkedHashMap<>();
-        asked.put("names", List.copyOf(known.names()));
-        asked.put("from_v4", known.v4());
-        asked.put("from_v6", known.v6());
-        asked.put("from_host", hostOf(sourceAddress));
-        asked.put("to_v4", landed.get("ipv4") instanceof String text && !text.isBlank() ? text : null);
-        asked.put("to_v6", landed.get("ipv6") instanceof String text && !text.isBlank() ? text : null);
-        asked.put("to_host", hostOf(target.address()));
+        Map<String, Object> asked = repointAsked(List.copyOf(known.names()), known.v4(), known.v6(),
+            hostOf(sourceAddress), landed.get("ipv4") instanceof String text && !text.isBlank() ? text : null,
+            landed.get("ipv6") instanceof String text && !text.isBlank() ? text : null, hostOf(target.address()));
         // As whoever settles: the person whose move this master runs itself, or the system settling one it was asked.
         Map<String, Object> repointedHere = AppMoveRepoints.here(asked);
         AppMoveRepoints.merge(changes, repointedHere);
@@ -399,7 +434,7 @@ final class AppMoveOrders {
                 continue;
             }
             Map<String, Object> repoint = new LinkedHashMap<>(asked);
-            repoint.put("op", "repoint");
+            repoint.put("op", OP_REPOINT);
             LinkCalls.Answer answer = LinkCalls.settleMove(server.get(LinkedServerModel.BASE_URL),
                 server.get(LinkedServerModel.LINK_KEY), repoint);
             try {
@@ -425,6 +460,25 @@ final class AppMoveOrders {
                     .withArg("server", target.name()), CmsMicrocopy.sentences(lines));
         }
         return report;
+    }
+
+    /**
+     * @return what a landed move's repointing asks of each server (AppMoveRepoints.here): the names, and both hosts'
+     *         addresses and names; the op is added for a server this master manages
+     */
+    static @NonNull Map<String, Object> repointAsked(@NonNull List<String> names, @Nullable String fromV4,
+                                                     @Nullable String fromV6, @Nullable String fromHost,
+                                                     @Nullable String toV4, @Nullable String toV6,
+                                                     @Nullable String toHost) {
+        Map<String, Object> asked = new LinkedHashMap<>();
+        asked.put("names", names);
+        asked.put("from_v4", fromV4);
+        asked.put("from_v6", fromV6);
+        asked.put("from_host", fromHost);
+        asked.put("to_v4", toV4);
+        asked.put("to_v6", toV6);
+        asked.put("to_host", toHost);
+        return asked;
     }
 
     /** @return the host name of a server's address, null for none */
@@ -461,13 +515,17 @@ final class AppMoveOrders {
      *         person's order passes the row {@link LinkedServers#askedIfSilent} answered, never a mark alone.
      */
     private static @Nullable Microcopy unavailable(@NonNull Row server) {
-        LinkState state = LinkState.of(server, LinkedServers.ownVersion());
-        if (state == LinkState.REACHABLE) {
-            return null;
-        }
-        return HohenheimMicrocopy.INSTANCE_MIGRATE.of(state == LinkState.OTHER_VERSION
-            ? "move_server_other_version" : "move_server_not_reachable")
-            .withArg("server", String.valueOf((Object) server.get(LinkedServerModel.NAME)));
+        return unavailable(LinkState.of(server), String.valueOf((Object) server.get(LinkedServerModel.NAME)));
+    }
+
+    /** @return why a server in {@code state} cannot take a step of a move now, in its words; null when it can */
+    static @Nullable Microcopy unavailable(@NonNull LinkState state, @NonNull String server) {
+        String key = switch (state) {
+            case REACHABLE -> null;
+            case OLDER_PROTOCOL, NEWER_PROTOCOL -> "move_server_" + state.token();
+            case JOINING, NOT_CHECKED, NOT_ANSWERING, REFUSING, OTHER_SERVER, RESTORED -> "move_server_not_reachable";
+        };
+        return key == null ? null : HohenheimMicrocopy.INSTANCE_MIGRATE.of(key).withArg("server", server);
     }
 
     /** @return why a move from the server {@code source} to {@code target} is refused before it starts, null for none */
@@ -533,7 +591,7 @@ final class AppMoveOrders {
     }
 
     /** @return the server named by its name or controller identity: this one or one it manages; null for none */
-    private static @Nullable Target target(@Nullable Object named) {
+    static @Nullable Target target(@Nullable Object named) {
         if (!(named instanceof String asked) || asked.isBlank()) {
             return null;
         }

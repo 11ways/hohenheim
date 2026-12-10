@@ -4,6 +4,8 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
+import be.elevenways.hohenheim.cluster.LinkCallError;
+import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
@@ -273,10 +275,7 @@ public final class AppMoves {
      * @return its state; {@code unanswered} when no one answered
      */
     private static @NonNull Settled ask(@NonNull String code, @NonNull String server) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("op", "settle");
-        body.put("code", code);
-        body.put("server", server);
+        Map<String, Object> body = settleBody(code, server);
         Row master = LinkedServers.master();
         Map<String, Object> answer;
         if (master == null) {
@@ -288,6 +287,15 @@ public final class AppMoves {
                 : Map.of();
         }
         return new Settled(answer.get("state") instanceof String state ? state : "unanswered", answer);
+    }
+
+    /** @return what a source asks its master to settle its move: the op, the app's code and the target's name */
+    static @NonNull Map<String, Object> settleBody(@NonNull String code, @NonNull String server) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("op", AppMoveOrders.OP_SETTLE);
+        body.put("code", code);
+        body.put("server", server);
+        return body;
     }
 
     /**
@@ -506,6 +514,8 @@ public final class AppMoves {
             plan.put("runtime_image", InstanceBackups.runtimeImageOf(this.app));
             plan.put("backup_target", BackupTargetModel.nameOf(this.app.get(InstanceModel.BACKUP_TARGET_ID)));
             plan.put("half", half.wire());
+            // The archive's format, so the other server refuses one it does not read before anything is made there.
+            plan.put(AppMoveReceiver.MANIFEST, InstanceBackups.manifestFormatOf(this.appId));
             plan.put(CarriedDatabases.DATABASES, this.databases.plan());
             plan.put(CarriedDatabases.DATABASE_BYTES, this.databases.bytes());
             plan.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
@@ -520,10 +530,10 @@ public final class AppMoves {
 
             // -- the master orders the other server, which checks the app may land there, makes ready there what the
             //    app lands on and it does not hold yet while the app still runs here, and mints its ticket ---------
-            Map<String, Object> ticket = askMaster("ticket", plan);
+            Map<String, Object> ticket = askMaster(AppMoveOrders.OP_TICKET, plan);
             while (text(ticket.get("preparing")) != null) {
                 awaitPreparing(String.valueOf(ticket.get("server")), text(ticket.get("preparing")));
-                ticket = askMaster("ticket", plan);
+                ticket = askMaster(AppMoveOrders.OP_TICKET, plan);
             }
             String ticketText = text(ticket.get("ticket"));
             this.address = text(ticket.get("address"));
@@ -533,6 +543,13 @@ public final class AppMoves {
                 : MoveKeys.derive(half.own(), text(ticket.get("half")), ticketText);
             if (keys == null || this.address == null || targetToken == null) {
                 throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_other_build"));
+            }
+            // Before anything stops: an archive the other server does not read is refused now. The master refuses
+            // that ticket itself (AppMoveOrders.asked); this says it again for a master on a build before it did.
+            Microcopy unread = AppMoveReceiver.archiveUnread(target, plan.get(AppMoveReceiver.MANIFEST),
+                ticket.get(AppMoveReceiver.READS));
+            if (unread != null) {
+                throw refused(unread);
             }
             // Before anything stops: addresses the master cannot point there without the target's IPv4 are said now.
             List<Microcopy> ordered = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
@@ -1094,6 +1111,23 @@ public final class AppMoves {
                 asked.put("order", this.order);
                 LinkCalls.Answer called = LinkCalls.move(this.master.get(LinkedServerModel.BASE_URL),
                     this.master.get(LinkedServerModel.LINK_KEY), asked);
+                if (called instanceof LinkCalls.Failed failed && !failed.failure().outage()) {
+                    // The master speaks another link protocol: said so, naming which of the two to update.
+                    throw refused(Objects.requireNonNull(AppMoveOrders.unavailable(LinkState.ofFailure(
+                        failed.failure()), String.valueOf((Object) this.master.get(LinkedServerModel.NAME)))));
+                }
+                if (called instanceof LinkCalls.Answered unknown && (unknown.status() == 400
+                        || unknown.status() == 404 && LinkCallError.byToken(unknown.body().get(LinkCallError.KEY))
+                        == LinkCallError.UNKNOWN_CALL)) {
+                    // A step or a body the master does not know yet: refused there, nothing changed.
+                    throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_other_build"));
+                }
+                if (called instanceof LinkCalls.Answered gone && gone.status() == 404 && LinkCallError.byToken(
+                        gone.body().get(LinkCallError.KEY)) == LinkCallError.NO_SUCH_ORDER) {
+                    // A known step whose order the master no longer holds (expired, or forgotten in a restart).
+                    throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_order_gone")
+                        .withArg("master", String.valueOf((Object) this.master.get(LinkedServerModel.NAME))));
+                }
                 if (!(called instanceof LinkCalls.Answered answered) || answered.status() != 200) {
                     throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_master_silent")
                         .withArg("master", String.valueOf((Object) this.master.get(LinkedServerModel.NAME))));

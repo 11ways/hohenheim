@@ -2375,7 +2375,7 @@ public final class InstanceBackups {
                 new BackupManifest.PayloadEntry(volume.file().getFileName().toString(),
                     BackupArchive.sha256Of(volume.file()), volume.size())));
         }
-        return new BackupManifest(BackupManifest.VERSION_WITHOUT_FOLDERS, Now.instant().toString(),
+        return new BackupManifest(BackupManifest.writtenAs(!archivedFolders.isEmpty()), Now.instant().toString(),
             HostPreflight.controllerVersion(),
             String.valueOf((Object) owner.get(InstanceModel.NAME)),
             String.valueOf((Object) owner.get(InstanceModel.KIND)),
@@ -2384,6 +2384,14 @@ public final class InstanceBackups {
             containerPort,
             "tcp", volumes, disks, hostVolumes, profileOf(owner, instanceId), application)
             .withFolders(folderEntries(archivedFolders));
+    }
+
+    /**
+     * @return the format a backup of the app is written as now, the one a move announces before it starts: an app
+     *         owning folders carries them, which only a build reading {@link BackupManifest#VERSION_FOLDERS} reads
+     */
+    public static int manifestFormatOf(int appId) {
+        return BackupManifest.writtenAs(!Models.get(SharedFolderModel.class).findOwnedBy(List.of(appId)).isEmpty());
     }
 
     /** @return each folder the app owns as its backup's manifest lists it, its tar checksummed */

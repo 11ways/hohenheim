@@ -16,14 +16,15 @@ import java.util.Objects;
 
 /**
  * Where a linked server stands as the Servers list, its page, the dashboard and the alerts say it: one verdict per
- * row, read from the state the probe wrote and this server's own version.
+ * row, read from the state the probe wrote. Its build is information beside it, never a verdict: two builds that speak
+ * one link protocol work together (LinkProtocol).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public enum LinkState {
 
-    /** It answered the last call, running this server's version. */
+    /** It answered the last call, speaking this server's link protocol, whatever its build. */
     REACHABLE("reachable", HealthTone.OK),
 
     /**
@@ -44,8 +45,11 @@ public enum LinkState {
     /** Another database answers at its address; nothing more is sent there. */
     OTHER_SERVER("other_server", HealthTone.BROKEN),
 
-    /** It answers, running another version than this server. */
-    OTHER_VERSION("other_version", HealthTone.ATTENTION),
+    /** It answers in an older link protocol than this server's: nothing is carried until it is updated. */
+    OLDER_PROTOCOL("older_protocol", HealthTone.ATTENTION),
+
+    /** It answers in a newer link protocol than this server's: nothing is carried until this server is updated. */
+    NEWER_PROTOCOL("newer_protocol", HealthTone.ATTENTION),
 
     /**
      * Its database was restored to an earlier state: a kind's generation went below what this server keeps, and
@@ -84,26 +88,44 @@ public enum LinkState {
         Microcopy label = HohenheimMicrocopy.LINKED_SERVER.of("linked_server_state_" + this.token);
         return switch (this) {
             case NOT_ANSWERING, REFUSING -> label.withArg("since", Objects.requireNonNullElse(since, Instant.EPOCH));
-            case REACHABLE, JOINING, NOT_CHECKED, OTHER_SERVER, OTHER_VERSION, RESTORED -> label;
+            case REACHABLE, JOINING, NOT_CHECKED, OTHER_SERVER, OLDER_PROTOCOL, NEWER_PROTOCOL, RESTORED -> label;
         };
     }
 
     /**
-     * @param row        a linked server
-     * @param ownVersion this server's version, what an answering server is compared with
+     * @return why every call of a person about that server's things is refused in this state, whatever it asks; null
+     *         for a state in which each call is judged on its own
+     */
+    public @Nullable CarriedCallRefusal refusesCalls() {
+        return switch (this) {
+            case OLDER_PROTOCOL -> CarriedCallRefusal.OLDER_PROTOCOL;
+            case NEWER_PROTOCOL -> CarriedCallRefusal.NEWER_PROTOCOL;
+            case REACHABLE, JOINING, NOT_CHECKED, NOT_ANSWERING, REFUSING, OTHER_SERVER, RESTORED -> null;
+        };
+    }
+
+    /** @return the state a server is in whose last call failed so */
+    public static @NonNull LinkState ofFailure(@NonNull LinkFailure failure) {
+        return switch (failure) {
+            case UNREACHABLE, SILENT, BAD_ANSWER -> NOT_ANSWERING;
+            case REFUSED -> REFUSING;
+            case OTHER_SERVER -> OTHER_SERVER;
+            case OLDER_PROTOCOL -> OLDER_PROTOCOL;
+            case NEWER_PROTOCOL -> NEWER_PROTOCOL;
+        };
+    }
+
+    /**
+     * @param row a linked server
      * @return the verdict of that server's row
      */
-    public static @NonNull LinkState of(@NonNull Row row, @NonNull String ownVersion) {
+    public static @NonNull LinkState of(@NonNull Row row) {
         if (row.get(LinkedServerModel.CONFIRMED_AT) == null) {
             return JOINING;
         }
         LinkFailure failure = LinkFailure.byToken(row.get(LinkedServerModel.LAST_FAILURE));
         if (failure != null) {
-            return switch (failure) {
-                case UNREACHABLE, SILENT, BAD_ANSWER -> NOT_ANSWERING;
-                case REFUSED -> REFUSING;
-                case OTHER_SERVER -> OTHER_SERVER;
-            };
+            return ofFailure(failure);
         }
         if (Texts.trimmedOrNull(row.get(LinkedServerModel.WENT_BACK)) != null) {
             return RESTORED;
@@ -111,16 +133,15 @@ public enum LinkState {
         if (row.get(LinkedServerModel.LAST_SEEN_AT) == null) {
             return NOT_CHECKED;
         }
-        return ownVersion.equals(row.get(LinkedServerModel.BUILD)) ? REACHABLE : OTHER_VERSION;
+        return REACHABLE;
     }
 
     /**
-     * @param row        a linked server
-     * @param ownVersion this server's version, what an answering server is compared with
+     * @param row a linked server
      * @return the verdict of that server's row: its state in words, and why the calls fail
      */
-    public static @NonNull RecordHealth verdict(@NonNull Row row, @NonNull String ownVersion) {
-        LinkState state = of(row, ownVersion);
+    public static @NonNull RecordHealth verdict(@NonNull Row row) {
+        LinkState state = of(row);
         LinkFailure failure = LinkFailure.byToken(row.get(LinkedServerModel.LAST_FAILURE));
         return new RecordHealth(state.tone, state.label(state == NOT_ANSWERING ? silentSince(row)
                 : row.get(LinkedServerModel.FAILING_SINCE)),

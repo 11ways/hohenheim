@@ -121,7 +121,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         UUID id = Uuids.canonical(install);
         Row server = id == null ? null : LinkedServers.byId(id);
         return server != null && LinkedServers.roleOf(server) == LinkRole.MANAGES
-            && LinkState.of(server, LinkedServers.ownVersion()) != LinkState.NOT_ANSWERING;
+            && LinkState.of(server) != LinkState.NOT_ANSWERING;
     }
 
     @Override
@@ -129,20 +129,19 @@ final class ClusterCalls implements PeerCalls.Carrier {
         UUID id = Uuids.canonical(install);
         Row server = id == null ? null : LinkedServers.byId(id);
         return server != null && refusal(server, caller) == null
-            && LinkState.of(server, LinkedServers.ownVersion()) != LinkState.NOT_ANSWERING;
+            && LinkState.of(server) != LinkState.NOT_ANSWERING;
     }
 
     @Override
     public @NonNull List<PeerCalls.Install> installs(@NonNull AccessContext caller) {
         List<PeerCalls.Install> installs = new ArrayList<>();
-        String version = LinkedServers.ownVersion();
         // One read of the links, whatever their number; a server whose calls this caller is never carried is none.
         for (Row server : LinkedServers.all()) {
             if (refusal(server, caller) != null) {
                 continue;
             }
             String name = String.valueOf((Object) server.get(LinkedServerModel.NAME));
-            Microcopy silence = LinkState.of(server, version) != LinkState.NOT_ANSWERING ? null
+            Microcopy silence = LinkState.of(server) != LinkState.NOT_ANSWERING ? null
                 : LinkedServers.silentLine(server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader());
             installs.add(new PeerCalls.Install(ClusterRecords.peerKey(server), name, null, silence));
         }
@@ -151,8 +150,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
 
     /**
      * @return why a call of the caller about the things of a server is not carried whatever it asks, null when it
-     *         may be: a server that is gone, that stopped being sent to, that runs another version, and a caller who
-     *         is no administrator of this server signed in as an account
+     *         may be: a server that is gone, that stopped being sent to, that speaks another link protocol (never
+     *         merely another build), and a caller who is no administrator of this server signed in as an account
      */
     private static @Nullable CarriedCallRefusal refusal(@Nullable Row server, @NonNull AccessContext caller) {
         if (server == null || LinkedServers.roleOf(server) != LinkRole.MANAGES) {
@@ -161,8 +160,9 @@ final class ClusterCalls implements PeerCalls.Carrier {
         if (LinkedServers.stopsSending(server)) {
             return CarriedCallRefusal.REFUSED;
         }
-        if (LinkState.of(server, LinkedServers.ownVersion()) == LinkState.OTHER_VERSION) {
-            return CarriedCallRefusal.OTHER_VERSION;
+        CarriedCallRefusal protocol = LinkState.of(server).refusesCalls();
+        if (protocol != null) {
+            return protocol;
         }
         // The person, signed in here or through a key of theirs: an account, its scopes the key's (a session
         // declares none), never a principal that is no account.
@@ -196,20 +196,17 @@ final class ClusterCalls implements PeerCalls.Carrier {
         // pages say it with: sent, it could only answer "may or may not have been made". A prompt call (a live
         // view's open) is refused so too: sent, it could only wait for its deadline.
         if ((call.writes() || call.prompt())
-                && LinkState.of(server, LinkedServers.ownVersion()) == LinkState.NOT_ANSWERING) {
+                && LinkState.of(server) == LinkState.NOT_ANSWERING) {
             return new PeerCalls.Refused(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_tool_silent")
                 .withArg("name", name).withArg("since", LinkedServers.silentSince(name,
                     server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader())));
         }
         // A read of a server known silent answers what this server remembers, as its things' pages show it.
-        PeerCalls.Answer remembered = LinkState.of(server, LinkedServers.ownVersion()) == LinkState.NOT_ANSWERING
+        PeerCalls.Answer remembered = LinkState.of(server) == LinkState.NOT_ANSWERING
             ? remembered(server, call) : null;
         if (remembered != null) {
             return remembered;
         }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("person", String.valueOf(reference.id()));
-        body.put("name", person.displayName());
         MasterWord word = MasterWord.of(caller, person instanceof ScopedPrincipal scoped ? scoped.scopes() : List.of());
         // The one carried call that moves an app carries the master's order with it: what the managed server can ask
         // its master a step of that move under (AppMoveOrders), made from what this master knows. Every other carried
@@ -220,9 +217,8 @@ final class ClusterCalls implements PeerCalls.Carrier {
         }
         String ordered = order.id() != null ? order.id()
             : call.writes() ? ConnectionHandOvers.orderFor(server, call) : null;
-        body.putAll((ordered == null ? word : word.withOrder(ordered)).wire());
-        body.put("surface", call.surface().toString());
-        body.put("call", call.body());
+        Map<String, Object> body = carriedBody(String.valueOf(reference.id()), person.displayName(),
+            ordered == null ? word : word.withOrder(ordered), call.surface(), call.body());
         LinkCalls.Answer answer = LinkCalls.carried(server.get(LinkedServerModel.BASE_URL),
             server.get(LinkedServerModel.LINK_KEY), body, caller.locales().tags(), call.prompt());
         CarriedCallRefusal unsure = call.writes() ? CarriedCallRefusal.MAY_HAVE_ARRIVED
@@ -245,11 +241,17 @@ final class ClusterCalls implements PeerCalls.Carrier {
                 refused(CarriedCallRefusal.byToken(answered.body().get("refusal")), name);
             case LinkCalls.Answered answered when answered.status() == 401 || answered.status() == 403 ->
                 refused(CarriedCallRefusal.REFUSED, name);
+            // A path, surface, tool, operation or shape that server does not know yet: this call alone is refused.
             case LinkCalls.Answered answered when answered.status() == 404 || answered.status() == 400 ->
-                refused(CarriedCallRefusal.OTHER_VERSION, name);
+                refused(CarriedCallRefusal.NOT_KNOWN, name);
             case LinkCalls.Answered answered when answered.status() == 429 ->
                 silentOrRemembered(server, call, silent, name);
             case LinkCalls.Answered answered -> silentOrRemembered(server, call, unsure, name);
+            case LinkCalls.Failed failed when !failed.failure().outage() -> {
+                // It speaks another link protocol since its last check: said so, and its state says it from now on.
+                LinkedServers.failed(server, failed.failure());
+                yield refused(Objects.requireNonNull(LinkState.ofFailure(failed.failure()).refusesCalls()), name);
+            }
             case LinkCalls.Failed failed when failed.failure() == LinkFailure.UNREACHABLE ->
                 silentOrRemembered(server, call, silent, name);
             case LinkCalls.Failed failed -> silentOrRemembered(server, call, unsure, name);
@@ -379,6 +381,23 @@ final class ClusterCalls implements PeerCalls.Carrier {
             return null;
         }
         return new Asked(person, name, word, surface, (Map<String, Object>) call);
+    }
+
+    /**
+     * @param person the person's id on the master
+     * @param name   the person's name, as the master names them
+     * @return the body a master carries a call in: the one shape {@link #asked} reads
+     */
+    static @NonNull Map<String, Object> carriedBody(@NonNull String person, @NonNull String name,
+                                                    @NonNull MasterWord word, @NonNull Identifier surface,
+                                                    @NonNull Map<String, Object> call) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("person", person);
+        body.put("name", name);
+        body.putAll(word.wire());
+        body.put("surface", surface.toString());
+        body.put("call", call);
+        return body;
     }
 
     /**

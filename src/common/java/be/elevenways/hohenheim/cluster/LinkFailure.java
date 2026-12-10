@@ -29,7 +29,13 @@ public enum LinkFailure {
     BAD_ANSWER("bad_answer"),
 
     /** It answered with another controller identity than the server that joined: another database answers there. */
-    OTHER_SERVER("other_server");
+    OTHER_SERVER("other_server"),
+
+    /** It answered in an older link protocol than this build's (LinkProtocol): it must be updated. */
+    OLDER_PROTOCOL("older_protocol"),
+
+    /** It answered in a newer link protocol than this build's (LinkProtocol): this server must be updated. */
+    NEWER_PROTOCOL("newer_protocol");
 
     private final String token;
 
@@ -51,7 +57,18 @@ public enum LinkFailure {
     public boolean stopsSending() {
         return switch (this) {
             case OTHER_SERVER -> true;
-            case UNREACHABLE, SILENT, REFUSED, BAD_ANSWER -> false;
+            case UNREACHABLE, SILENT, REFUSED, BAD_ANSWER, OLDER_PROTOCOL, NEWER_PROTOCOL -> false;
+        };
+    }
+
+    /**
+     * @return whether the server is out for this server: alerted past the outage grace and said from then on; a server
+     *         speaking another link protocol answers, so it is said at once and alerts nobody, as a different build did
+     */
+    public boolean outage() {
+        return switch (this) {
+            case UNREACHABLE, SILENT, REFUSED, BAD_ANSWER, OTHER_SERVER -> true;
+            case OLDER_PROTOCOL, NEWER_PROTOCOL -> false;
         };
     }
 

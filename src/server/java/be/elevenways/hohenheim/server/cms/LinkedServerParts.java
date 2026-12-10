@@ -221,7 +221,7 @@ public final class LinkedServerParts {
             .applies(row -> !row.own())
             .handle(call -> {
                 Row checked = LinkedServers.check(linked(call.subject()));
-                return LinkState.of(checked, LinkedServers.ownVersion()).token();
+                return LinkState.of(checked).token();
             });
         OperationHandlers.attach(REMOVE)
             .applies(row -> !row.own())
@@ -351,37 +351,37 @@ public final class LinkedServerParts {
 
     /** @return this server's row, then every linked server's */
     static @NonNull List<ServerRow> rows() {
-        String version = LinkedServers.ownVersion();
         List<ServerRow> rows = new ArrayList<>();
-        rows.add(ownRow(version));
+        rows.add(ownRow());
         for (Row linked : LinkedServers.all()) {
-            rows.add(rowOf(linked, version));
+            rows.add(rowOf(linked));
         }
         return rows;
     }
 
     /** @return this server's own row, its counts read as it tells them to the servers it is linked to */
-    private static @NonNull ServerRow ownRow(@NonNull String version) {
+    private static @NonNull ServerRow ownRow() {
         InstallationCounts counts = InstallationCounts.read();
         return new ServerRow(OWN_KEY, LinkedServers.ownName(),
-            HohenheimMicrocopy.LINKED_SERVER.of("linked_server_this_server"), LinkState.ownVerdict(), version, null,
+            HohenheimMicrocopy.LINKED_SERVER.of("linked_server_this_server"), LinkState.ownVerdict(),
+            LinkedServers.ownVersion(), null,
             counts.apps(), counts.sites(), LinkState.REACHABLE);
     }
 
-    private static @NonNull ServerRow rowOf(@NonNull Row linked, @NonNull String version) {
+    private static @NonNull ServerRow rowOf(@NonNull Row linked) {
         return new ServerRow(String.valueOf((Object) linked.get(LinkedServerModel.ID)),
             String.valueOf((Object) linked.get(LinkedServerModel.NAME)),
             LinkedServers.roleOf(linked) == LinkRole.MANAGED_BY
                 ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_manages_this") : null,
-            LinkState.verdict(linked, version), linked.get(LinkedServerModel.BUILD),
+            LinkState.verdict(linked), linked.get(LinkedServerModel.BUILD),
             linked.get(LinkedServerModel.LAST_SEEN_AT), linked.get(LinkedServerModel.APPS),
-            linked.get(LinkedServerModel.SITES), LinkState.of(linked, version));
+            linked.get(LinkedServerModel.SITES), LinkState.of(linked));
     }
 
     /** @return the row of this key, null for no such server */
     static @Nullable ServerRow load(@NonNull String key) {
         if (OWN_KEY.equals(key)) {
-            return ownRow(LinkedServers.ownVersion());
+            return ownRow();
         }
         UUID id;
         try {
@@ -390,7 +390,7 @@ public final class LinkedServerParts {
             return null;
         }
         Row linked = LinkedServers.byId(id);
-        return linked == null ? null : rowOf(linked, LinkedServers.ownVersion());
+        return linked == null ? null : rowOf(linked);
     }
 
     /** @return the linked server a row names, read again */

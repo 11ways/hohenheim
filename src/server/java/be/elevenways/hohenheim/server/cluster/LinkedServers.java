@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkFailure;
+import be.elevenways.hohenheim.cluster.LinkProtocol;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.model.HohenheimPrincipalKind;
@@ -212,7 +213,7 @@ public final class LinkedServers {
         return configured != null ? configured : MachineName.firstLabel();
     }
 
-    /** @return this server's version, the one a linked server answering differently is compared with */
+    /** @return this server's build, told the servers it is linked to as information: it never decides a call */
     public static @NonNull String ownVersion() {
         return HostPreflight.controllerVersion();
     }
@@ -484,6 +485,11 @@ public final class LinkedServers {
                     || ticket == null) {
                 return new Refused(JoinRefusal.UNREADABLE);
             }
+            // A master speaking another link protocol is refused before its code is looked at, saying which to update.
+            JoinRefusal protocol = JoinRefusal.ofProtocol(LinkProtocol.compared(body.get(LinkProtocol.KEY)), true);
+            if (protocol != null) {
+                return new Refused(protocol);
+            }
             String build = text(body.get("build"));
             String ownKey = SecureTokens.randomToken(KEY_BYTES);
             OneTimeCodes.Redeemed<Row> redeemed;
@@ -607,15 +613,8 @@ public final class LinkedServers {
         }
         UUID id = Uuids.v7();
         String theirKey = SecureTokens.randomToken(KEY_BYTES);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("code", code == null ? "" : code);
-        body.put("name", ownName());
-        body.put("base_url", ownBase);
-        body.put("token", ControllerIdentity.token());
-        body.put("build", ownVersion());
-        body.put("key", theirKey);
-        body.put("ticket", ClusterCodes.ticket(id, theirKey));
-        LinkCalls.Answer answer = LinkCalls.join(baseUrl, body);
+        LinkCalls.Answer answer = LinkCalls.join(baseUrl, joinBody(code == null ? "" : code, ownBase, theirKey,
+            ClusterCodes.ticket(id, theirKey)));
         if (!(answer instanceof LinkCalls.Answered answered)) {
             // That server may have joined and lost only its answer: it undoes the join itself once unconfirmed.
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("linked_server_join_unanswered")
@@ -627,8 +626,14 @@ public final class LinkedServers {
                 : JoinRefusal.UNREADABLE;
             throw switch (refusal) {
                 case NO_SUCH_CODE, EXPIRED, TOO_MANY_TRIES -> Violations.ofField("join_code", code, refusal.message());
-                case HAS_MASTER, MANAGES_OTHERS, BUSY, UNREADABLE, CODES, SLOW -> Violations.ofForm(refusal.message());
+                case HAS_MASTER, MANAGES_OTHERS, BUSY, UNREADABLE, CODES, SLOW, MASTER_OLDER, MASTER_NEWER ->
+                    Violations.ofForm(refusal.message());
             };
+        }
+        // An answer in another link protocol is no link: that server undoes the join it took once it is unconfirmed.
+        JoinRefusal protocol = JoinRefusal.ofProtocol(LinkProtocol.compared(joined.get(LinkProtocol.KEY)), false);
+        if (protocol != null) {
+            throw Violations.ofForm(protocol.message());
         }
         return recorded(id, trimmed, baseUrl, theirKey, joined);
     }
@@ -674,8 +679,9 @@ public final class LinkedServers {
     // --- Status and leave: the called side ---
 
     /**
-     * @return what this server answers a linked server's status call: its name, identity, version, time, the two
-     *         counts its own dashboard and Sites list show (InstallationCounts) and where it answers its VPN devices
+     * @return what this server answers a linked server's status call: its name, identity, build, link protocol, time,
+     *         the two counts its own dashboard and Sites list show (InstallationCounts) and where it answers its VPN
+     *         devices
      */
     public static @NonNull Map<String, Object> ownStatus() {
         return ownStatus(null);
@@ -687,6 +693,7 @@ public final class LinkedServers {
         status.put("name", ownName());
         status.put("token", ControllerIdentity.token());
         status.put("build", ownVersion());
+        status.put(LinkProtocol.KEY, LinkProtocol.VERSION);
         status.put("time", Now.instant().toString());
         status.put("apps", counts.apps());
         status.put("sites", counts.sites());
@@ -695,6 +702,25 @@ public final class LinkedServers {
             status.put("key", key);
         }
         return status;
+    }
+
+    /**
+     * @param ownBase  this server's own https address, where the joining server calls it
+     * @param theirKey the key the joining server shall present here
+     * @return the body of this server's join of another, presenting {@code code}: the one shape of it
+     */
+    static @NonNull Map<String, Object> joinBody(@NonNull String code, @NonNull String ownBase,
+                                                 @NonNull String theirKey, @NonNull String ticket) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        body.put("name", ownName());
+        body.put("base_url", ownBase);
+        body.put("token", ControllerIdentity.token());
+        body.put("build", ownVersion());
+        body.put(LinkProtocol.KEY, LinkProtocol.VERSION);
+        body.put("key", theirKey);
+        body.put("ticket", ticket);
+        return body;
     }
 
     /** Forgets a linked server whose own key asked this server to: the called side of a removal. */
@@ -772,6 +798,10 @@ public final class LinkedServers {
             answered(row, ((LinkCalls.Answered) answer).body());
         } else if (!undoUnconfirmed(row, failure)) {
             failed(row, failure);
+            if (!failure.outage() && answer instanceof LinkCalls.Answered told) {
+                // A server in another link protocol answered: its build is shown beside the state, as information.
+                write(row).assign(LinkedServerModel.BUILD, text(told.body().get("build"))).updateAll();
+            }
         }
         Row now = byId(id);
         return now == null ? row : now;
@@ -788,7 +818,7 @@ public final class LinkedServers {
      * @return the row as it stands after that ask; the row as it is when its mark says it answers
      */
     public static @NonNull Row askedIfSilent(@NonNull Row row) {
-        LinkState state = LinkState.of(row, ownVersion());
+        LinkState state = LinkState.of(row);
         return state == LinkState.NOT_ANSWERING || state == LinkState.NOT_CHECKED ? check(row) : row;
     }
 
@@ -835,7 +865,7 @@ public final class LinkedServers {
         return true;
     }
 
-    /** @return why the call failed, null when the server that joined answered */
+    /** @return why the call failed, null when the server that joined answered in this server's link protocol */
     private static @Nullable LinkFailure failureOf(@NonNull Row row, LinkCalls.@NonNull Answer answer) {
         return switch (answer) {
             case LinkCalls.Failed failed -> failed.failure();
@@ -847,7 +877,8 @@ public final class LinkedServers {
                 if (answered.status() != 200 || token == null || text(answered.body().get("build")) == null) {
                     yield LinkFailure.BAD_ANSWER;
                 }
-                yield token.equals(row.get(LinkedServerModel.REMOTE_TOKEN)) ? null : LinkFailure.OTHER_SERVER;
+                yield token.equals(row.get(LinkedServerModel.REMOTE_TOKEN))
+                    ? LinkProtocol.compared(answered.body().get(LinkProtocol.KEY)) : LinkFailure.OTHER_SERVER;
             }
         };
     }
@@ -887,14 +918,14 @@ public final class LinkedServers {
     }
 
     /**
-     * The call failed: the first failure of a run is stamped at once, and the run alerts once when it has lasted
-     * {@link Alerts#DOWN_AFTER}, or at once for a failure that stops all sending.
+     * The call failed: the first failure of a run is stamped at once, and an outage alerts once when it has lasted
+     * {@link Alerts#DOWN_AFTER}, or at once for a failure that stops all sending; another link protocol never alerts.
      */
     static void failed(@NonNull Row row, @NonNull LinkFailure failure) {
         Instant now = Now.instant();
         Instant failingSince = row.get(LinkedServerModel.FAILING_SINCE);
         Instant since = failingSince == null ? now : failingSince;
-        boolean alerts = row.get(LinkedServerModel.ALERTED_AT) == null
+        boolean alerts = failure.outage() && row.get(LinkedServerModel.ALERTED_AT) == null
             && (failure.stopsSending() || !now.isBefore(since.plus(Alerts.DOWN_AFTER)));
         QueryBuilder<Row> update = asRead(row).assign(LinkedServerModel.FAILING_SINCE, since)
             .assign(LinkedServerModel.LAST_FAILURE, failure.token());

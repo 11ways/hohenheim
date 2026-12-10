@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
@@ -115,6 +116,15 @@ final class AppMoveReceiver {
 
     /** The largest part of an archive one call carries, before its base64. */
     static final int PART_BYTES = 4 * 1024 * 1024;
+
+    /** The plan's key of the archive format the source writes the app as (BackupManifest). */
+    static final String MANIFEST = "manifest";
+
+    /** The ticket answer's key of the newest archive format this server reads. */
+    static final String READS = "reads";
+
+    /** The op of a master ordering this server to check a move may land here and mint its ticket. */
+    static final String OP_RECEIVE = "receive";
 
     /**
      * What a move's staging folders here and on the server it leaves are named after, which the sweeps match; a
@@ -369,7 +379,7 @@ final class AppMoveReceiver {
     /** The surface's answer: the receive check and ticket. */
     private static @Nullable Map<String, Object> carried(@NonNull Map<String, Object> body,
                                                          @NonNull AccessContext person) {
-        return "receive".equals(body.get("op")) ? receive(body, person) : null;
+        return OP_RECEIVE.equals(body.get("op")) ? receive(body, person) : null;
     }
 
     /**
@@ -393,6 +403,12 @@ final class AppMoveReceiver {
                 || !(plan.get("half") instanceof String sourceHalf)) {
             answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
                 "move_server_other_build")));
+            return answer;
+        }
+        // An archive this build does not read is refused before anything is made here or stops there.
+        Microcopy unread = archiveUnread(LinkedServers.ownName(), plan.get(MANIFEST), BackupManifest.FORMAT_VERSION);
+        if (unread != null) {
+            answer.put("refusal", StoredRefusalWords.line(unread));
             return answer;
         }
         @SuppressWarnings("unchecked")
@@ -439,13 +455,10 @@ final class AppMoveReceiver {
             prune();
             // The ticket's end, and its transfer's after it, sweep what they left without waiting for a next move.
             EXPIRY.get().scheduleAt(AppMoveReceiver::prune, until.plus(LIFE).plusSeconds(1));
-            answer.put("ticket", ticket);
-            answer.put("half", half.wire());
-            answer.put("host", HostModel.nameOf(serverId));
             Row host = Models.get(HostModel.class).findById(serverId);
-            answer.put("ipv4", host == null ? null : host.get(HostModel.PUBLIC_IPV4));
-            answer.put("ipv6", host == null ? null : host.get(HostModel.PUBLIC_IPV6));
-            answer.put("prepared", standing[0].prepared());
+            answer.putAll(ticketAnswer(ticket, half.wire(), HostModel.nameOf(serverId),
+                host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null
+                    : host.get(HostModel.PUBLIC_IPV6), standing[0].prepared()));
             return answer;
         } catch (RuntimeException refused) {
             answer.put("refusal", wordsLine(refused));
@@ -1063,5 +1076,44 @@ final class AppMoveReceiver {
             FileTrees.deleteQuietly(transfer.folder);
         }
         TRANSFERS.clear();
+    }
+
+    /**
+     * @return a target's ticket: the ticket, this server's half of the keys, the newest archive format it reads, the
+     *         host the app lands on with its addresses, and what was made ready for it
+     */
+    static @NonNull Map<String, Object> ticketAnswer(@NonNull String ticket, @NonNull String half,
+                                                     @Nullable String host, @Nullable String ipv4,
+                                                     @Nullable String ipv6, @NonNull Object prepared) {
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("ticket", ticket);
+        answer.put("half", half);
+        answer.put(READS, BackupManifest.FORMAT_VERSION);
+        answer.put("host", host);
+        answer.put("ipv4", ipv4);
+        answer.put("ipv6", ipv6);
+        answer.put("prepared", prepared);
+        return answer;
+    }
+
+    /**
+     * The one rule of an archive a server does not read: its format above the newest one that server reads.
+     *
+     * @param manifest the format the source announced; none (a source before announcing) is judged by the archive's
+     *                 own manifest where it lands
+     * @param reads    the newest format the server reads; none (a build before saying it) reads up to
+     *                 {@link BackupManifest#VERSION_WITHOUT_FOLDERS}
+     * @return the words of a move refused before it starts, null when {@code server} reads the archive
+     */
+    static @Nullable Microcopy archiveUnread(@NonNull String server, @Nullable Object manifest, @Nullable Object reads) {
+        if (!(manifest instanceof Number format)) {
+            return null;
+        }
+        int read = reads instanceof Number number ? number.intValue() : BackupManifest.VERSION_WITHOUT_FOLDERS;
+        if (format.intValue() <= read) {
+            return null;
+        }
+        return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archive_unread").withArg("server", server)
+            .withArg("format", format.intValue()).withArg("reads", read);
     }
 }

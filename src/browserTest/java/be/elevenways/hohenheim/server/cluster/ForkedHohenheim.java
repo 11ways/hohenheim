@@ -1024,6 +1024,13 @@ public final class ForkedHohenheim implements AutoCloseable {
                         master.get(LinkedServerModel.LINK_KEY));
                     yield "status " + (answer instanceof LinkCalls.Answered answered ? answered.status() : -1);
                 }
+                // "master-build <build>" reads its master as running another build than the one that answered last.
+                case "master-build" -> {
+                    Row master = LinkedServers.master();
+                    yield "master-build " + (master == null ? 0 : Models.get(LinkedServerModel.class).find()
+                        .where(LinkedServerModel.ID.eq(master.get(LinkedServerModel.ID)))
+                        .assign(LinkedServerModel.BUILD, words[1]).updateAll());
+                }
                 // "api-key" mints an API key of this server's administrator, as its key page does.
                 case "api-key" -> "api-key " + ApiKeyService.create(TenantConduits.operatorUser().get(UserModel.ID),
                     "cluster-refusal-admin", List.of("hohenheim.*"), null).plaintext();
@@ -1616,7 +1623,7 @@ public final class ForkedHohenheim implements AutoCloseable {
             for (Row row : LinkedServers.all()) {
                 LinkFailure failure = LinkFailure.byToken(row.get(LinkedServerModel.LAST_FAILURE));
                 rows.add(row.get(LinkedServerModel.NAME) + "|" + row.get(LinkedServerModel.ROLE) + "|"
-                    + LinkState.of(row, LinkedServers.ownVersion()).token() + "|"
+                    + LinkState.of(row).token() + "|"
                     + (failure == null ? "-" : failure.token()) + "|" + row.get(LinkedServerModel.REMOTE_TOKEN));
             }
             return "rows " + (rows.isEmpty() ? "-" : String.join(";", rows));

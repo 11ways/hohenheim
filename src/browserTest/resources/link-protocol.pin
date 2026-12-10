@@ -1,0 +1,149 @@
+# The shapes that cross the link between two Hohenheims, bound to LinkProtocol.VERSION
+# (LinkedServersJourneyTest.theLinkProtocolNumberIsBoundToTheShapesThatCrossTheLink renders them from their homes).
+# A "decided" line names the digest of the shapes it decided, how a server on an older build reads the change
+# ("ignores": it ignores it, or refuses it per call, so the number stays; "misreads": the number was raised by one)
+# and what changed. The last decided line names the shapes below; LinkProtocol.VERSION is 1 plus the "misreads" lines.
+# Rendered: the call paths, the header and the 409 answer of another protocol, the join body, the status answer, the
+# carried-call envelope, the shared rows, the move plan, ticket answer, settle and repoint bodies, the archive
+# formats, every op of the move, settle, connection, renew and challenge calls and of the move surface, and the
+# tokens of join refusals, carried-call refusals, link failures and call errors, and every shared kind's fields.
+# NOT rendered, so a change there is decided by hand: the join answer; the bodies and answers of codes, generations,
+# run, frames, ask (outside checks), challenge, the hand-over calls (bring, renew, holders,
+# hand) and the move transfer steps (open, part, land, landing, abort); the settle and repoint answers; the keys
+# "preparing", "prepared" and "refusal" inside a move's answers and the stored refusal words' line format; the
+# carried answer inside "answer" (each surface's own: zenit-ai's MCP tool answer, CarriedOperations, the move
+# surface); and an op a class reads that linkShapes does not list (a new op constant must be added there).
+decided ef79178602da7558 first the protocol of the builds linked on 2026-12-10, which compared builds and sent no number
+shape call /api/cluster/ask
+shape call /api/cluster/call
+shape call /api/cluster/challenge
+shape call /api/cluster/changed
+shape call /api/cluster/codes
+shape call /api/cluster/connection
+shape call /api/cluster/connection/hand
+shape call /api/cluster/connection/renew
+shape call /api/cluster/frames
+shape call /api/cluster/generations
+shape call /api/cluster/join
+shape call /api/cluster/leave
+shape call /api/cluster/move
+shape call /api/cluster/move/abort
+shape call /api/cluster/move/land
+shape call /api/cluster/move/landing
+shape call /api/cluster/move/open
+shape call /api/cluster/move/part
+shape call /api/cluster/move/settle
+shape call /api/cluster/rows
+shape call /api/cluster/run
+shape call /api/cluster/status
+shape call error error=no such order
+shape call error error=no such run
+shape call error error=unknown call
+shape call error error=unknown key
+shape carried call call capabilities name order permissions person scopes surface
+shape carried call refusal gone
+shape carried call refusal may_have_arrived
+shape carried call refusal newer_protocol
+shape carried call refusal not_administrator
+shape carried call refusal not_answering
+shape carried call refusal not_known
+shape carried call refusal older_protocol
+shape carried call refusal read_not_answering
+shape carried call refusal refused
+shape join body base_url build code key name protocol ticket token
+shape join refusal busy
+shape join refusal codes
+shape join refusal expired
+shape join refusal has_master
+shape join refusal manages_others
+shape join refusal master_newer
+shape join refusal master_older
+shape join refusal no_such_code
+shape join refusal slow
+shape join refusal too_many_tries
+shape join refusal unreadable
+shape link failure bad_answer
+shape link failure newer_protocol
+shape link failure older_protocol
+shape link failure other_server
+shape link failure refused
+shape link failure silent
+shape link failure unreachable
+shape link header Hohenheim-Link-Protocol
+shape move archive formats 1-5
+shape move plan backup_target database_bytes database_server databases declares_volumes folder_bytes half manifest runtime_image settings
+shape move repoint body op from_host from_v4 from_v6 names to_host to_v4 to_v6
+shape move settle body code op server
+shape move target settle body code source
+shape move ticket answer address half host ipv4 ipv6 prepared reads server ticket token
+shape op /api/cluster/challenge cleanup
+shape op /api/cluster/challenge holds
+shape op /api/cluster/challenge publish
+shape op /api/cluster/connection bring
+shape op /api/cluster/connection let_go
+shape op /api/cluster/connection pass
+shape op /api/cluster/connection renew
+shape op /api/cluster/connection/renew check
+shape op /api/cluster/connection/renew home_left
+shape op /api/cluster/connection/renew let_go
+shape op /api/cluster/connection/renew pass
+shape op /api/cluster/connection/renew renew
+shape op /api/cluster/move settle
+shape op /api/cluster/move ticket
+shape op /api/cluster/move/settle repoint
+shape op surface hohenheim:app_move receive
+shape other protocol answer protocol refusal refusal=other_protocol
+shape shared kind hohenheim:access_list created_at:DateTimeField id:IntegerField name:StringField satisfy:EnumField shared:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:access_rule access_list_id:IntegerField created_at:DateTimeField data:SchemaField enabled:BooleanField id:IntegerField parent_id:IntegerField search_text:StringField sort:IntegerField type:EnumField updated_at:DateTimeField
+shape shared kind hohenheim:backup_target added_by:StringField created_at:DateTimeField id:IntegerField kind:RegistryMemberField name:StringField private_addresses_allowed:BooleanField settings:SchemaField shared:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:build_hook created_at:DateTimeField id:UuidField instance_id:IntegerField last_triggered_at:DateTimeField name:StringField revoked_at:DateTimeField token_digest:StringField updated_at:DateTimeField url_preview:StringField
+shape shared kind hohenheim:database backup_target_id:IntegerField cpu_limit:DoubleField created_at:DateTimeField credential_generation:IntegerField db_name:StringField db_password:StringField db_user:StringField deleted_at:DateTimeField dumps_kept:IntegerField engine:EnumField engine_id:IntegerField ephemeral:BooleanField extensions:StringField failure_reason:TextField id:IntegerField image:StringField left_networks:TextField memory_limit_mb:IntegerField move_engine_id:IntegerField move_server_id:IntegerField name:StringField pending_password:StringField placement:EnumField quota_bucket:StringField server_id:IntegerField status:EnumField updated_at:DateTimeField
+shape shared kind hohenheim:database_dump created_at:DateTimeField database_id:IntegerField database_name:StringField db_name:StringField engine:EnumField error:TextField id:IntegerField image:StringField remote_key:StringField sha256:StringField size_bytes:LongField status:EnumField target_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:database_engine cpu_limit:DoubleField created_at:DateTimeField engine:EnumField failure_reason:TextField for_everyone:BooleanField id:IntegerField image:StringField memory_limit_mb:IntegerField name:StringField root_password:StringField root_user:StringField server_id:IntegerField status:EnumField updated_at:DateTimeField
+shape shared kind hohenheim:disk_pool built_bytes:LongField created_at:DateTimeField damage:TextField health:StringField id:IntegerField journal_mib:LongField log_cursor:StringField mount_point:StringField name:StringField part_mib:LongField planned_bytes:LongField read_at:DateTimeField reserve:BooleanField reserve_missing:LongField scrubbed_at:DateTimeField server_id:IntegerField state:StringField unit_mib:LongField updated_at:DateTimeField
+shape shared kind hohenheim:disk_pool_part array_uuid:StringField built:BooleanField checked_at:DateTimeField created_at:DateTimeField hi_mib:LongField id:IntegerField journal_volume:StringField lo_mib:LongField member_state:TextField members:TextField number:IntegerField pool_id:IntegerField slice_hi_mib:LongField slice_lo_mib:LongField state:StringField sync:StringField updated_at:DateTimeField
+shape shared kind hohenheim:dns_dyndns_credential created_at:DateTimeField id:IntegerField record_id:IntegerField token_digest:StringField updated_at:DateTimeField
+shape shared kind hohenheim:dns_peer api_key:StringField base_url:StringField created_at:DateTimeField enabled:BooleanField id:IntegerField mirrors_all_zones:BooleanField name:StringField peer_type:EnumField transfer_host:StringField transfer_port:IntegerField tsig_algorithm:StringField tsig_key_name:StringField tsig_secret:StringField updated_at:DateTimeField
+shape shared kind hohenheim:dns_record created_at:DateTimeField data:SchemaField enabled:BooleanField generated_at:DateTimeField generated_by:StringField generated_for_id:IntegerField generated_for_model:StringField id:IntegerField managed_by:StringField name:StringField ttl:IntegerField type:EnumField updated_at:DateTimeField value:StringField zone_id:IntegerField
+shape shared kind hohenheim:dns_zone created_at:DateTimeField default_ttl:IntegerField delegation_checked_at:DateTimeField delegation_detail:StringField delegation_status:EnumField dnssec_algorithm:IntegerField dnssec_enabled:BooleanField dnssec_key_tag:IntegerField dnssec_private_key:StringField dnssec_public_key:StringField enabled:BooleanField id:IntegerField inside_only:BooleanField last_checked_at:DateTimeField last_transfer_at:DateTimeField negative_ttl:IntegerField origin:StringField primary_peer_id:IntegerField private_names:StringField replica_records:StringField role:EnumField serial:IntegerField soa_contact:StringField soa_expire:IntegerField soa_primary_ns:StringField soa_refresh:IntegerField soa_retry:IntegerField transfer_message:StringField transfer_status:EnumField updated_at:DateTimeField
+shape shared kind hohenheim:dns_zone_peer behind_since:DateTimeField created_at:DateTimeField id:IntegerField last_axfr_at:DateTimeField last_axfr_serial:IntegerField last_notify_at:DateTimeField last_notify_outcome:StringField last_notify_serial:IntegerField peer_id:IntegerField probe_error:StringField probed_at:DateTimeField served_serial:IntegerField stale_alerted_at:DateTimeField updated_at:DateTimeField zone_id:IntegerField
+shape shared kind hohenheim:environment created_at:DateTimeField description:TextField id:IntegerField name:StringField project_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:game_domain backend_instance_id:IntegerField created_at:DateTimeField enabled:BooleanField fallbacks:ListField id:IntegerField proxy_instance_id:IntegerField site_domain_id:IntegerField updated_at:DateTimeField version:IntegerField
+shape shared kind hohenheim:game_proxy_backend backend_instance_id:IntegerField created_at:DateTimeField id:IntegerField name:StringField parent_id:IntegerField port:IntegerField position:IntegerField proxy_instance_id:IntegerField tried:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:git_provider access_token:StringField app_private_key_pem:TextField base_url:StringField created_at:DateTimeField held_by:ListField home_deleted_at:DateTimeField home_name:StringField home_token:StringField home_version:StringField id:IntegerField kind:RegistryMemberField landed_with:IntegerField name:StringField settings:SchemaField shared:BooleanField ssh_private_key:TextField target_trusted:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:instance backup_target_id:IntegerField capacity_mb:IntegerField card_layout:TextField claim_fence:LongField crash_policy:EnumField created_at:DateTimeField deleted_at:DateTimeField description:TextField disk_limit_bytes:LongField disk_observed_at:DateTimeField disk_used_bytes:LongField environment_id:IntegerField forward_to:StringField forward_until:DateTimeField game_address:StringField generated_at:DateTimeField generated_by:StringField generated_for_id:IntegerField generated_for_model:StringField id:IntegerField image_app_id:IntegerField image_fingerprint:StringField imported_config:TextField install_error:TextField install_state:EnumField kind:RegistryMemberField landing:BooleanField landing_made:TextField migrate_reserved_mb:IntegerField migrate_target_id:IntegerField move_from:StringField move_restart:BooleanField move_to:StringField move_to_name:StringField moved_from:StringField name:StringField old_volumes:TextField owner_app_id:IntegerField quota_bucket:StringField quota_memory_mb:IntegerField restart_withheld:StringField restore_backup_id:IntegerField restore_made:TextField restore_put_back:BooleanField restore_restart:BooleanField restore_settled:StringField restore_way_back:StringField root_disk_bucket:StringField runtime_image_id:IntegerField runtime_role:EnumField server_id:IntegerField settings:SchemaField started_at:DateTimeField status:EnumField status_observed_at:DateTimeField stoppage_at:DateTimeField stoppage_cause:StringField stoppage_detail:TextField target_trusted:BooleanField template_id:IntegerField updated_at:DateTimeField workload_killed_at:DateTimeField
+shape shared kind hohenheim:instance_backup created_at:DateTimeField error:TextField finished_at:DateTimeField id:IntegerField instance_id:IntegerField remote_key:StringField sha256:StringField size_bytes:LongField started_at:DateTimeField status:EnumField summary:SchemaField target_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:instance_database created_at:DateTimeField database_id:IntegerField deployed_generation:IntegerField env_prefix:StringField id:IntegerField instance_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:instance_device created_at:DateTimeField host_device:StringField id:IntegerField instance_id:IntegerField name:StringField quota_bucket:StringField size_gb:IntegerField source_media:StringField type:EnumField updated_at:DateTimeField
+shape shared kind hohenheim:instance_file container_path:StringField content:TextField created_at:DateTimeField generated_at:DateTimeField generated_by:StringField generated_for_id:IntegerField generated_for_model:StringField id:IntegerField instance_id:IntegerField mode:StringField updated_at:DateTimeField
+shape shared kind hohenheim:instance_link created_at:DateTimeField id:IntegerField instance_id:IntegerField ports:StringField target_instance_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:instance_quota created_at:DateTimeField id:IntegerField max_app_memory_mb:IntegerField max_databases:IntegerField max_disk_gb:IntegerField max_instances:IntegerField max_memory_mb:IntegerField max_nics:IntegerField max_sites:IntegerField subjects:StringField updated_at:DateTimeField
+shape shared kind hohenheim:instance_snapshot created_at:DateTimeField directory:StringField error:TextField id:IntegerField instance_id:IntegerField native_name:StringField note:StringField status:EnumField total_bytes:LongField updated_at:DateTimeField volumes:SchemaField
+shape shared kind hohenheim:instance_template approved_at:DateTimeField approved_by_user_id:UuidField created_at:DateTimeField description:TextField id:IntegerField imported_at:DateTimeField install_image:StringField install_script:TextField kind:RegistryMemberField name:StringField readiness_kind:EnumField readiness_line:StringField readiness_target:StringField reinstall_policy:EnumField runtime_image_id:IntegerField settings:SchemaField source:StringField source_checksum:StringField start_command:StringField stop_command:StringField stop_grace_seconds:IntegerField stop_kind:EnumField update_script:TextField updated_at:DateTimeField version:IntegerField
+shape shared kind hohenheim:instance_template_database created_at:DateTimeField engine:EnumField env_prefix:StringField id:IntegerField image:StringField template_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:instance_template_file container_path:StringField content:TextField created_at:DateTimeField id:IntegerField mode:StringField template_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:instance_template_variable created_at:DateTimeField default_value:StringField description:StringField id:IntegerField key:StringField label:StringField position:IntegerField required:BooleanField role:EnumField settings:SchemaField template_id:IntegerField type:RegistryMemberField updated_at:DateTimeField
+shape shared kind hohenheim:instance_template_volume container_path:StringField created_at:DateTimeField exclusive:BooleanField id:IntegerField in_place:BooleanField managed:BooleanField name:StringField quota_bytes:LongField template_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:instance_variable created_at:DateTimeField delivery:EnumField environment_id:IntegerField id:IntegerField instance_id:IntegerField key:StringField kind:EnumField plain_value:TextField secret_value:TextField system_owned:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:instance_volume area_id:IntegerField container_path:StringField created_at:DateTimeField exclusive:BooleanField fill_began_at:DateTimeField filled_at:DateTimeField host_path:StringField id:IntegerField in_place:BooleanField instance_id:IntegerField managed:BooleanField name:StringField observed_at:DateTimeField quota_bytes:LongField updated_at:DateTimeField used_bytes:LongField version:IntegerField
+shape shared kind hohenheim:network created_at:DateTimeField gateway_instance_id:IntegerField id:IntegerField label:StringField name:StringField server_id:IntegerField subnet:StringField updated_at:DateTimeField vpn:BooleanField vpn_group:StringField vpn_nameserver_group:StringField vpn_network:StringField vpn_resource:StringField vpn_router:StringField vpn_setup_key:StringField way_out:EnumField
+shape shared kind hohenheim:network_member address:StringField card_by_hand:BooleanField card_waits_since:DateTimeField confirmed_shared:BooleanField created_at:DateTimeField guest_file_changed:StringField id:IntegerField instance_id:IntegerField label:StringField manages_card:BooleanField network_id:IntegerField reached_over_vpn:BooleanField takes_way_out:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:notification_channel address:StringField created_at:DateTimeField events:ListField format:EnumField id:IntegerField kind:StringField locale:StringField name:StringField updated_at:DateTimeField url:StringField
+shape shared kind hohenheim:project created_at:DateTimeField description:TextField group_id:UuidField id:IntegerField may_make_databases:BooleanField name:StringField own_database_servers:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:protected_path access_list_id:IntegerField created_at:DateTimeField id:IntegerField path:StringField site_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:runtime_image build_context:StringField builtin:BooleanField created_at:DateTimeField default_build_command:StringField default_command:StringField default_port:IntegerField description:TextField docker_image:StringField enabled:BooleanField icon:StringField id:IntegerField incus_image:StringField name:StringField shell:StringField uid_mode:EnumField updated_at:DateTimeField workdir:StringField
+shape shared kind hohenheim:server acknowledged_at:DateTimeField acknowledged_by:StringField acknowledged_by_kind:StoredIdField acknowledged_by_label:StringField acknowledged_posture:StringField acknowledged_warning_version:IntegerField admission:EnumField capabilities:SchemaField controller_version:StringField created_at:DateTimeField host_key:TextField host_key_fingerprint:StringField host_key_offered:TextField host_key_pinned_at:DateTimeField host_key_verified:BooleanField id:IntegerField identity_private_key:TextField identity_public_key:TextField incus_client_cert:TextField incus_client_key:TextField incus_server_cert:TextField incus_server_cert_fingerprint:StringField incus_server_cert_offered:TextField incus_server_cert_pinned_at:DateTimeField incus_server_cert_verified:BooleanField incus_url:StringField kerberos_domain:StringField kerberos_kdcs:StringField kerberos_keytab:TextField kerberos_realm:StringField kerberos_rpcbind:StringField kerberos_taken_over:BooleanField lan_parent:StringField last_error:TextField last_error_kind:StringField last_seen_at:DateTimeField mode:EnumField name:StringField old_volumes:TextField port_claim_fence:LongField posture:EnumField preflight_ok:BooleanField probed_at:DateTimeField public_ipv4:StringField public_ipv6:StringField quarantine_reason:TextField quarantined_at:DateTimeField runtime:EnumField screen:TextField ssh_target:StringField updated_at:DateTimeField
+shape shared kind hohenheim:server_drive bay_path:StringField bay_slot:StringField created_at:DateTimeField holds:TextField id:IntegerField identity:StringField logical_sector:IntegerField long_test_at:DateTimeField missing_since:DateTimeField model:StringField node:StringField physical_sector:IntegerField pool_allowed:BooleanField pool_id:IntegerField pool_role:StringField rotational:BooleanField serial:StringField server_id:IntegerField short_test_at:DateTimeField size_bytes:LongField updated_at:DateTimeField wwn:StringField
+shape shared kind hohenheim:site access_list_id:IntegerField auth_provider_id:IntegerField created_at:DateTimeField deleted_at:DateTimeField description:StringField enabled:BooleanField id:IntegerField instance_id:IntegerField name:StringField quota_bucket:StringField security_report_token:StringField settings:SchemaField slug:StringField status:EnumField target_trusted:BooleanField trusted_upstream:BooleanField updated_at:DateTimeField upstream_kind:RegistryMemberField
+shape shared kind hohenheim:site_auth_provider config:SchemaField created_at:DateTimeField id:IntegerField name:StringField provider_type:RegistryMemberField required_permission:PermissionField updated_at:DateTimeField
+shape shared kind hohenheim:site_domain certificate_id:IntegerField created_at:DateTimeField custom_headers:StringMapField exclude_from_letsencrypt:BooleanField force_ssl:BooleanField force_ssl_auto:BooleanField generated_at:DateTimeField generated_by:StringField generated_for_id:IntegerField generated_for_model:StringField hostname:StringField hsts_enabled:BooleanField hsts_subdomains:BooleanField id:IntegerField listen_on:StringField live_route_key:StringField match_type:EnumField path:StringField response_headers:StringMapField site_id:IntegerField slow_millis:IntegerField strip_path:BooleanField updated_at:DateTimeField
+shape shared kind hohenheim:site_redirect created_at:DateTimeField from_path:StringField http_status:EnumField id:IntegerField match_kind:EnumField site_id:IntegerField target:StringField updated_at:DateTimeField
+shape shared kind hohenheim:stack created_at:DateTimeField description:TextField enabled:BooleanField id:IntegerField name:StringField registry_password:StringField registry_server:StringField registry_user:StringField server_id:IntegerField start_order:IntegerField start_wait_seconds:IntegerField status:EnumField updated_at:DateTimeField
+shape shared kind hohenheim:stack_file container_path:StringField content:TextField created_at:DateTimeField id:IntegerField mode:StringField stack_service_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:stack_service capabilities:ListField command:ListField cpu_limit:DoubleField created_at:DateTimeField depends_on:SchemaField enabled:BooleanField environment:StringMapField health_cmd:StringField health_interval_seconds:IntegerField health_retries:IntegerField health_start_period_seconds:IntegerField health_timeout_seconds:IntegerField id:IntegerField image:StringField memory_limit_mb:IntegerField mounts:SchemaField name:StringField ports:SchemaField restart_policy:EnumField stack_id:IntegerField updated_at:DateTimeField
+shape shared kind hohenheim:storage_area created_at:DateTimeField free_bytes:LongField host_id:IntegerField id:IntegerField kind:RegistryMemberField kind_detail:TextField name:StringField planting_key:StringField probed_at:DateTimeField root:StringField size_bytes:LongField updated_at:DateTimeField volume_root:BooleanField
+shape shared kind hohenheim:vpn_connection access_token:StringField address:StringField answered_at:DateTimeField created_at:DateTimeField devices:IntegerField id:IntegerField lan_failures:IntegerField lan_group:StringField lan_groups:StringField lan_host_id:IntegerField lan_left:StringField lan_left_trouble:StringField lan_left_trouble_at:DateTimeField lan_network:StringField lan_peer:StringField lan_peer_name:StringField lan_policies:StringField lan_ranges:StringField lan_resources:StringField lan_router:StringField lan_scoped:StringField lan_server_id:IntegerField lan_setup_key:StringField lan_trouble:StringField lan_trouble_at:DateTimeField lan_trouble_detail:StringField nameserver_group:StringField open_networks:BooleanField refused_since:DateTimeField send_private_names:BooleanField send_site_names:BooleanField site_nameserver_group:StringField token_set_at:DateTimeField unanswered_since:DateTimeField updated_at:DateTimeField
+shape shared kind hohenheim:watched_thing address:StringField asked_from:StringField created_at:DateTimeField enabled:BooleanField expected_address:StringField expected_status:IntegerField header_name:StringField header_value:StringField id:UuidField kind:StringField method:StringField name:StringField port:IntegerField report_digest:StringField rhythm_minutes:IntegerField slow_millis:IntegerField updated_at:DateTimeField word:StringField
+shape shared row key code title document
+shape shared rows page generationBefore generationAfter rows next
+shape status answer apps build name protocol sites time token vpn_dns

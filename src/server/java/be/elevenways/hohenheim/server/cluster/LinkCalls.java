@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.LinkFailure;
+import be.elevenways.hohenheim.cluster.LinkProtocol;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
@@ -266,15 +267,21 @@ final class LinkCalls {
 
     private static @NonNull FetchRequest request(@NonNull String baseUrl, @NonNull Endpoint<?> endpoint,
                                                  @NonNull Map<String, Object> body, @Nullable String key) {
-        FetchRequest request = FetchRequest.postJson(baseUrl + endpoint.toUrl(), body);
+        FetchRequest request = FetchRequest.postJson(baseUrl + endpoint.toUrl(), body)
+            .withHeader(LinkProtocol.HEADER, LinkProtocol.header());
         return key == null ? request : request.withHeader("Authorization", "Bearer " + key);
     }
 
+    /**
+     * AIDEV-NOTE: a called side that speaks another link protocol refuses every call but status, join and leave
+     * (ClusterHandlers.serve) with 409 and its own number: read here once, for every lane, as the failure saying
+     * which side to update, never as an answer of that lane.
+     */
     private static @NonNull Answer send(@NonNull FetchRequest request, @NonNull PinnedFetcher through) {
         String url = request.url();
         FetchOutcome outcome = through.fetch(request);
         return switch (outcome) {
-            case FetchOutcome.Fetched fetched -> new Answered(fetched.status(), jsonOf(fetched.body()));
+            case FetchOutcome.Fetched fetched -> answered(url, fetched.status(), jsonOf(fetched.body()));
             case FetchOutcome.Refused refused -> failed(url,
                 refused.requestSent() ? LinkFailure.SILENT : LinkFailure.UNREACHABLE, refused.reason());
             case FetchOutcome.Failed failed -> failed(url,
@@ -282,6 +289,12 @@ final class LinkCalls {
             case FetchOutcome.Redirected redirected -> failed(url, LinkFailure.BAD_ANSWER,
                 "redirected (HTTP " + redirected.status() + ")");
         };
+    }
+
+    private static @NonNull Answer answered(@NonNull String url, int status, @NonNull Map<String, Object> body) {
+        LinkFailure other = status == 409 && LinkProtocol.REFUSAL.equals(body.get("refusal"))
+            ? LinkProtocol.compared(body.get(LinkProtocol.KEY)) : null;
+        return other == null ? new Answered(status, body) : failed(url, other, "it speaks another link protocol");
     }
 
     private static @NonNull Answer failed(@NonNull String url, @NonNull LinkFailure failure, @NonNull String reason) {

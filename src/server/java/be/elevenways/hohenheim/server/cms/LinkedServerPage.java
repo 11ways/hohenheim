@@ -178,7 +178,7 @@ final class LinkedServerPage {
             kinds.add(kind.kind());
         }
         Instant inStep = linked.get(LinkedServerModel.IN_STEP_SINCE);
-        Microcopy lead = LinkState.of(linked, LinkedServers.ownVersion()) == LinkState.RESTORED
+        Microcopy lead = LinkState.of(linked) == LinkState.RESTORED
             ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_remembers_restored").withArg("name", name)
             : inStep == null ? HohenheimMicrocopy.LINKED_SERVER.of("linked_server_remembers_not_yet")
             : HohenheimMicrocopy.LINKED_SERVER.of("linked_server_in_step_since").withArg("since", inStep);

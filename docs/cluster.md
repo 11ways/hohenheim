@@ -56,8 +56,8 @@ Linked servers are reached on the public internet only, unless the host declares
 
 | Call | Path | Credential | Answer |
 | --- | --- | --- | --- |
-| join | `/api/cluster/join` | the join code in the body | `name`, `token`, `build`, `time` and the key the master presents from now on; or `refusal` |
-| status | `/api/cluster/status` | `Authorization: Bearer <link key>` | `name`, `token`, `build`, `time` |
+| join | `/api/cluster/join` | the join code in the body | `name`, `token`, `build`, `protocol`, `time` and the key the master presents from now on; or `refusal` |
+| status | `/api/cluster/status` | `Authorization: Bearer <link key>` | `name`, `token`, `build`, `protocol`, `time` |
 | leave | `/api/cluster/leave` | `Authorization: Bearer <link key>` | `left`; the called side deletes its row |
 | generations | `/api/cluster/generations` | the key of this server's master | `generations`: per shared kind (model id) its stored generation |
 | rows | `/api/cluster/rows` | the key of this server's master | one page of one kind's rows: `before`, `after` (the kind's generation around the page), `rows` (`key`, `code`, `title`, `document`) and `next` |
@@ -76,11 +76,12 @@ Linked servers are reached on the public internet only, unless the host declares
 | connection hand | `/api/cluster/connection/hand` | no key: the single-use `ticket` the server asking minted (ten minutes, one connection) and a `proof` made with the hand-over's agreed key | `received` and `token` (the receiving server's controller identity); 401 for an unknown or expired ticket, 403 for a spent one, another connection or a wrong proof |
 | challenge | `/api/cluster/challenge` | the key of a server this one manages or is managed by, its link confirmed here | `op` `holds` (`name`): `holds`; `op` `publish` (`name`, `value`): `holds` and `served`, once this server's own name server serves it and its zone's secondaries were waited for; `op` `cleanup` (`name`, `value`): `removed`; 400 for a `name` that is no `_acme-challenge` name or a `value` that is no ACME digest |
 
-The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `key` (the key the managed
+The join body carries `code`, the master's `name`, `base_url`, `token`, `build`, `protocol`, `key` (the key the managed
 server presents to the master) and `ticket` (see "One code per thing"). A join refusal answers one of `no_such_code`,
-`expired`, `too_many_tries` (429), `has_master`, `manages_others`, `busy` (409), `unreadable` (422) or `codes` (502);
-`busy` means another link or change is under way there at this moment (the link lease, or the codes lease held past
-its wait during the join), `codes` that it could not take its code numbers
+`expired`, `too_many_tries` (429), `has_master`, `manages_others`, `busy`, `master_older`, `master_newer` (409),
+`unreadable` (422) or `codes` (502); `master_older` and `master_newer` say the two speak another link protocol and
+which of them to update; `busy` means another link or change is under way there at this moment (the link lease, or
+the codes lease held past its wait during the join), `codes` that it could not take its code numbers
 from the master. Wrong codes from one address spend a failure budget of five tries per fifteen minutes; once it
 is spent, no code is looked at. An unknown key answers 401 and names nothing.
 
@@ -123,6 +124,48 @@ server pushes the frames of an opened view to its master with frames (`stream`, 
 `ended`), one push of a view on its way at a time, at most 256 frames waiting behind it; past that, or when the
 master answers `taken` false (the view ended there, or it knows no such view of that server), the view ends there.
 
+### The link protocol
+
+Two linked servers work together whenever they speak the same link protocol: one number (`LinkProtocol.VERSION`,
+in the `cluster` package), whatever their builds. A build is information on the Servers page, never a verdict: a
+different build alone refuses nothing, raises no attention item and changes nothing a page offers.
+
+- Each side says its number where it says its build: `protocol` in the join body, the join answer and the status
+  answer, and the header `Hohenheim-Link-Protocol` on every other call. A build that sends no number (the builds
+  before it) speaks protocol 1.
+- Join, status and leave are answered in any protocol, so two servers in different protocols still learn of each
+  other and can part. Every other call in another protocol is answered 409 with `refusal` `other_protocol` and the
+  called side's own `protocol`, before its key or body is read; the caller reads that as the other side's protocol.
+- A server whose status answer names another protocol is in the state "Speaks an older link protocol" or "Speaks a
+  newer link protocol": nothing is carried there, every call is refused before it is sent in words naming which server
+  to update, the dashboard raises one attention item at once saying so, and no outage alert is sent. Its next answer in
+  this protocol ends it.
+- A thing the other side does not know (a call, a surface, a tool, an operation, an op, a field of a call) is refused
+  there for that call alone, nothing changed: an unknown path, surface, tool, operation or op answers 404 with `error`
+  `unknown call` and a body it cannot read 400, which the caller says as "<server> does not know this call yet:
+  update <server> to use it". A known call naming something that is gone answers 404 with its own `error` (`no such
+  order` for a move or hand-over order that expired or was forgotten in a restart, `no such run`), never said as
+  "update": a move says the order is gone, a hand-over that the master did not answer; an answer naming no `error`
+  this build knows reads as one the other side did not give.
+  Every op the move endpoint does not declare (`ticket` and `settle`) is answered 404 `unknown call` before any
+  order is looked at. A tool a carried call names that the managed server does not serve is "not known" only for a
+  caller offered every tool of that server (a key admitting the whole server); for a key narrowed to some parts it
+  answers "unknown tool", as a tool hidden from that key does, so the answer shows the key nothing it may not see.
+- A move whose archive format the target does not read is refused before anything stops: the plan names `manifest`,
+  the format the source writes, and the target's ticket answer names `reads`, the newest it reads (a target that
+  names none reads up to format 4). A target on this build refuses such a plan before it makes anything; for an
+  older target that mints a ticket anyway the master refuses that ticket, so the order stays unspent and passes no
+  Git connection, and the source refuses it again for an older master. A folder the app gets after the plan makes
+  its archive a newer format than announced: the target refuses that archive by its own manifest when it opens it,
+  before it makes anything, and the app starts again where it was.
+- The number is raised only when a shape that crosses the link changes so that the other side would misread it. A
+  drift test (`LinkedServersJourneyTest`, `src/browserTest/resources/link-protocol.pin`) renders every such shape
+  from the home declaring it (the call paths, the header, the 409 answer, the join, status and carried-call
+  envelopes, the shared rows, the move plan, ticket, settle and repoint bodies, the archive formats, every op, the
+  join refusals, the carried-call refusals, the link failures, the call errors and every shared kind with its
+  fields) and fails on a change until its author records whether an older server ignores or refuses it (the number
+  stays) or misreads it (the number is raised by one). What it does not render is listed at the head of the pin.
+
 ## Checking each other
 
 Every minute the task **Check the linked Hohenheim servers** (`hohenheim:probe_linked_servers`) asks every linked
@@ -133,20 +176,22 @@ every minute too, so its return is noticed within a minute. **Check now** asks a
 
 | State | When |
 | --- | --- |
-| Reachable | it answered the last status call with the identity that joined, running this version |
+| Reachable | it answered the last status call with the identity that joined, in this server's link protocol, whatever its build |
 | Joining, not confirmed yet | the join is made here, and no status call between the two has proven the other side holds it |
 | Not checked yet | it was never asked |
 | Does not answer since ... | nothing was sent, nothing came back in time, or nothing readable came back |
 | Refuses this server since ... | it answered, refusing this server's key |
 | Not the server that joined | it answered with another controller identity: another database answers there |
-| Runs another version | it answered, running another version than this server |
+| Speaks an older link protocol | it answered in an older link protocol: it must be updated |
+| Speaks a newer link protocol | it answered in a newer link protocol: this server must be updated |
 | Restored to an earlier state | its database was restored: a kind it shares holds an earlier state than the master keeps |
 
 The Servers page says "Does not answer since ..." from the first failed call. The alert (`linked_server_down`) and
 the dashboard's attention item come only once the server has failed for two minutes, the same grace a site outage
 waits (`Alerts.DOWN_AFTER`), and at once after "Not the server that joined". One more alert follows when it answers
-again (`linked_server_recovered`), only when the first was sent. "Runs another version" is an attention item at once
-and sends no alert. After "Not the server that joined" nothing more is sent to that address, not even by Check now
+again (`linked_server_recovered`), only when the first was sent. Another link protocol is an attention item at once,
+naming the server to update, and sends no alert. After "Not the server that joined" nothing more is sent to that
+address, not even by Check now
 or Remove, until an administrator adds the server again.
 
 ## What the master remembers
@@ -441,4 +486,10 @@ Removing a link also forgets, in the same step, everything the master kept of th
 
 Nothing to do: the new tables and columns start empty and an upgraded server is linked to nothing. A master that
 is already linked reads its servers' counts at the next check and takes in their records at the next sync.
-Both servers of a link run this version: a join from a master without the codes ticket is refused as unreadable.
+Two linked servers on different builds keep working together as long as they speak the same link protocol (see
+"The link protocol"): an update of one server alone never refuses anything by itself. The builds before the link
+protocol compared builds: such a server still refuses every call to a server on another build until it is updated
+itself; an updated server reads it as protocol 1 and works with it at once. A rollback to such a build finds
+nothing stored it does not read: the protocol states are stored only while two servers speak different protocols,
+which no two builds do while the number is 1. A join from a master without the codes ticket is refused as
+unreadable.

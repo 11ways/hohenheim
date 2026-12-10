@@ -30,8 +30,17 @@ public enum CarriedCallRefusal {
     /** The server refuses this server's key, or another server answers at its address: nothing was sent or done. */
     REFUSED("refused"),
 
-    /** The server runs another version, which does not take this call. */
-    OTHER_VERSION("other_version"),
+    /** The server speaks an older link protocol than this one: no call is carried there until it is updated. */
+    OLDER_PROTOCOL("older_protocol"),
+
+    /** The server speaks a newer link protocol than this one: no call is carried there until this one is updated. */
+    NEWER_PROTOCOL("newer_protocol"),
+
+    /**
+     * The server does not know what this call asks (its path, surface, tool, operation or shape): that call alone is
+     * refused, nothing was changed, and updating that server lets it take it.
+     */
+    NOT_KNOWN("not_known"),
 
     /** The server holding the thing is no longer linked to this one. */
     GONE("gone"),
@@ -59,8 +68,8 @@ public enum CarriedCallRefusal {
      */
     public boolean answeredByTheServer() {
         return switch (this) {
-            case NOT_ANSWERING, READ_NOT_ANSWERING, MAY_HAVE_ARRIVED, REFUSED, OTHER_VERSION, GONE,
-                 NOT_ADMINISTRATOR -> false;
+            case NOT_ANSWERING, READ_NOT_ANSWERING, MAY_HAVE_ARRIVED, REFUSED, OLDER_PROTOCOL, NEWER_PROTOCOL,
+                 NOT_KNOWN, GONE, NOT_ADMINISTRATOR -> false;
         };
     }
 

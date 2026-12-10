@@ -166,6 +166,11 @@ public record BackupManifest(int version,
     /** The format a backup is written as when it carries no folder: the newest one a build before folders reads. */
     public static final int VERSION_WITHOUT_FOLDERS = 4;
 
+    /** @return the format a backup is written as: {@link #VERSION_FOLDERS} when it carries any of the app's folders */
+    public static int writtenAs(boolean carriesFolders) {
+        return carriesFolders ? VERSION_FOLDERS : VERSION_WITHOUT_FOLDERS;
+    }
+
     // AIDEV-NOTE: the bump to 5 carries the app's own folders, and only an archive that carries some is written as 5
     // ({@link #withFolders}): one without any is written as 4, byte for byte the shape it had, so a build that reads
     // 1..4 (a rollback, a server not updated yet that a move or restore lands on) still reads every backup of an app

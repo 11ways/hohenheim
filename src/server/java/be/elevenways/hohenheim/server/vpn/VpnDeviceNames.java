@@ -109,11 +109,10 @@ public final class VpnDeviceNames {
         if (own != null) {
             answering.add(own);
         }
-        String version = LinkedServers.ownVersion();
         for (Row server : LinkedServers.all()) {
             String where = server.get(LinkedServerModel.VPN_DNS);
             if (where != null && LinkedServers.roleOf(server) == LinkRole.MANAGES
-                    && LinkState.of(server, version) != LinkState.NOT_ANSWERING) {
+                    && LinkState.of(server) != LinkState.NOT_ANSWERING) {
                 answering.add(where);
             }
         }

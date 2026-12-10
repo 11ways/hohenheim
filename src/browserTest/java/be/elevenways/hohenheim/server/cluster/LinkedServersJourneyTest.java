@@ -7,9 +7,12 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimStatsFunctions;
 import be.elevenways.hohenheim.app.PutOnlineGroup;
+import be.elevenways.hohenheim.cluster.CarriedCallRefusal;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
+import be.elevenways.hohenheim.cluster.LinkCallError;
 import be.elevenways.hohenheim.cluster.LinkFailure;
+import be.elevenways.hohenheim.cluster.LinkProtocol;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
@@ -26,6 +29,7 @@ import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.AppKindWrites;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.ClusterAttention;
@@ -51,10 +55,12 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpCarriedCalls;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
+import be.elevenways.zenit.auth.model.ApiKeyPrincipal;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
@@ -88,9 +94,12 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.migration.FrozenModel;
+import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.MasterWord;
 import be.elevenways.zenit.common.peer.PeerModelSyncModel;
 import be.elevenways.zenit.common.peer.PeerRecordModel;
+import be.elevenways.zenit.common.peer.SharedModels;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -119,6 +128,7 @@ import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.RelayedChannels;
+import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRowsPage;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
@@ -137,6 +147,9 @@ import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.RecordComponent;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -166,6 +179,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -847,6 +861,13 @@ class LinkedServersJourneyTest {
             McpHttpSession master = McpHttpSession.open(McpHttpSession.endpoint(APP.port(),
                 HohenheimMcpModule.SERVER_NAME), bearer(ApiKeyService.create(TenantConduits.operator(), operatorId,
                 "cluster-carried", scopes, null).plaintext()));
+            //    Kuifje runs another build than the master and the master another than Kuifje knows, in one link
+            //    protocol: nothing below is refused for it, a build is information only.
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(only().get(LinkedServerModel.ID)))
+                .assign(LinkedServerModel.BUILD, "kuifje-another-build").updateAll();
+            assertThat(kuifje.ask("master-build robbedoes-another-build")).as("step 1: Kuifje reads another build")
+                .isEqualTo("master-build 1");
+            assertThat(stateOf(only())).as("step 1: another build is reachable").isEqualTo(LinkState.REACHABLE);
 
             // 2. A read of Kuifje's app on the master answers what Kuifje's own connection answers the same person
             //    holding a key of the same scopes there: Kuifje covers the app's record capabilities exactly as the
@@ -898,6 +919,29 @@ class LinkedServersJourneyTest {
                 "filter", List.of(Map.of("field", "server", "value", "Robbedoes"))));
             assertThat(onMaster.error()).as("step 3b: " + onMaster.text()).isFalse();
             assertThat(onMaster.text()).as("step 3b: and the master's own alone").doesNotContain(appCode);
+            //    A tool Kuifje does not know (one a newer master lists that Kuifje's build has not yet) and a surface
+            //    it does not serve are refused for that call alone, in words naming Kuifje to update, nothing
+            //    changed; the next call is carried as before. The caller is the person by a key of the preset's
+            //    scopes, as the master carries them: the server includes no parts, so every tool is offered to every
+            //    caller it admits and a missing one can only be this build's (on a server with parts, a narrowed key
+            //    gets "unknown tool" for it, as for a tool hidden from it: McpHostedCallersTest).
+            AccessContext keyed = AccessContext.detached(new ApiKeyPrincipal(operatorId, person, UUID.randomUUID(),
+                "cluster-carried", scopes));
+            String notKnown = "Kuifje does not know this call yet: update Kuifje to use it. Nothing was changed there.";
+            PeerCalls.Answer unknownTool = PeerCalls.carry(peer, new PeerCalls.Call(McpCarriedCalls.SURFACE,
+                Map.of("server", HohenheimMcpModule.SERVER_NAME, "tool", "a_tool_of_a_newer_build", "arguments",
+                    Map.of("code", appCode)), keyed, true));
+            assertThat(unknownTool).as("step 3c: a tool Kuifje does not know").isInstanceOfSatisfying(
+                PeerCalls.Refused.class, refused -> assertThat(english(refused.words())).isEqualTo(notKnown));
+            Identifier newerSurface = Objects.requireNonNull(Identifier.tryParse("hohenheim:a_newer_surface"));
+            PeerCalls.Answer unknownSurface = PeerCalls.carry(peer, new PeerCalls.Call(newerSurface,
+                Map.of("code", appCode), keyed, false));
+            assertThat(unknownSurface).as("step 3c: a surface Kuifje does not serve").isInstanceOfSatisfying(
+                PeerCalls.Refused.class, refused -> assertThat(english(refused.words())).isEqualTo(notKnown));
+            assertThat(kuifje.ask("variables " + appKey)).as("step 3c: nothing changed on Kuifje")
+                .isEqualTo("variables GREETING=carried");
+            assertThat(master.call("read", Map.of("codes", List.of(appCode))).error())
+                .as("step 3c: the next call is carried").isFalse();
             DatasourceProbe listProbe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
                 .getResolvedDatasource());
             DatasourceProbe.Statements listOne = listProbe.statementsOf(() -> master.call("list", apps));
@@ -2347,7 +2391,7 @@ class LinkedServersJourneyTest {
                 LinkedServers.sweep();
                 assertThat((String) only().get(LinkedServerModel.LAST_FAILURE)).as("step 6: a bad answer")
                     .isEqualTo(LinkFailure.BAD_ANSWER.token());
-                assertThat(english(Objects.requireNonNull(LinkState.verdict(only(), LinkedServers.ownVersion())
+                assertThat(english(Objects.requireNonNull(LinkState.verdict(only())
                     .detail(), "step 6: a verdict saying why"))).as("step 6: in words saying something else answers")
                     .isEqualTo("Something else answers at its address: what came back is no Hohenheim's answer.");
             } finally {
@@ -2356,6 +2400,130 @@ class LinkedServersJourneyTest {
             }
             LinkedServers.sweep();
             assertThat(stateOf(only())).as("step 6: Kuifje answers again").isEqualTo(LinkState.REACHABLE);
+
+            // 6b. The link protocol decides, never the build. Kuifje answering on another build in this protocol is
+            //     reachable, its build kept as information and nothing raised; one sending no number (a build before
+            //     the number) speaks the first protocol. One answering in a newer protocol is said at once naming the
+            //     server to update, alerts nobody even past the outage grace, and every carried call is refused before
+            //     it is sent, in those words; a call refused there for its protocol (Kuifje updated since its last
+            //     check) is said so too and marks it at once; its next answer in this protocol heals it.
+            String kuifjeToken = kuifje.token();
+            AtomicReference<Object> spoken = new AtomicReference<>(LinkProtocol.VERSION);
+            AtomicReference<Object> callsIn = new AtomicReference<>(LinkProtocol.VERSION);
+            List<String> reached = new CopyOnWriteArrayList<>();
+            HttpServer speaking = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            speaking.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                reached.add(path);
+                Map<String, Object> answer = new LinkedHashMap<>();
+                int status = 200;
+                if (path.equals(ClusterEndpoints.STATUS.toUrl())) {
+                    answer.put("name", "Kuifje");
+                    answer.put("token", kuifjeToken);
+                    answer.put("build", spoken.get() == null ? "a-build-before-the-number" : "another-build");
+                    answer.put("time", Now.instant().toString());
+                    answer.put("apps", 0);
+                    answer.put("sites", 0);
+                    if (spoken.get() != null) {
+                        answer.put(LinkProtocol.KEY, spoken.get());
+                    }
+                } else {
+                    status = 409;
+                    answer.put("refusal", LinkProtocol.REFUSAL);
+                    answer.put(LinkProtocol.KEY, callsIn.get());
+                }
+                byte[] json = Zenit.DRY.toJson(answer).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(status, json.length);
+                exchange.getResponseBody().write(json);
+                exchange.close();
+            });
+            speaking.start();
+            String kuifjePeer = ClusterRecords.peerKey(only());
+            PeerCalls.Call carriedRead = new PeerCalls.Call(McpCarriedCalls.SURFACE, Map.of("server",
+                HohenheimMcpModule.SERVER_NAME, "tool", "read", "arguments", Map.of("codes", List.of("AP1"))),
+                TenantConduits.operator(), false);
+            String newerWords = "Kuifje speaks a newer link protocol than this server, so no call is carried there"
+                + " until this server is updated; nothing was changed.";
+            int downBeforeProtocol = count("linked_server_down_subject");
+            try {
+                relay.retarget(speaking.getAddress().getPort());
+                LinkedServers.sweep();
+                assertThat(stateOf(only())).as("step 6b: another build, this protocol: reachable")
+                    .isEqualTo(LinkState.REACHABLE);
+                assertThat((String) only().get(LinkedServerModel.BUILD)).as("step 6b: its build kept as information")
+                    .isEqualTo("another-build");
+                items.clear();
+                ClusterAttention.linkedServers(items);
+                assertThat(items).as("step 6b: another build raises nothing").isEmpty();
+                spoken.set(null);
+                LinkedServers.sweep();
+                assertThat(stateOf(only())).as("step 6b: no number is the first protocol")
+                    .isEqualTo(LinkProtocol.FIRST == LinkProtocol.VERSION ? LinkState.REACHABLE
+                        : LinkState.OLDER_PROTOCOL);
+
+                spoken.set(LinkProtocol.VERSION + 1);
+                LinkedServers.sweep();
+                assertThat(stateOf(only())).as("step 6b: a newer protocol").isEqualTo(LinkState.NEWER_PROTOCOL);
+                assertThat(english(LinkState.NEWER_PROTOCOL.label(null))).isEqualTo("Speaks a newer link protocol");
+                assertThat(english(Objects.requireNonNull(LinkState.verdict(only()).detail(), "step 6b: why")))
+                    .as("step 6b: which server to update")
+                    .isEqualTo("Update this server: until then the two servers do not work together.");
+                assertThat((String) only().get(LinkedServerModel.BUILD)).as("step 6b: its build still shown")
+                    .isEqualTo("another-build");
+                items.clear();
+                ClusterAttention.linkedServers(items);
+                assertThat(items).as("step 6b: one item at once").hasSize(1);
+                assertThat(english(items.getFirst().title())).as("step 6b: naming the server to update")
+                    .isEqualTo("Kuifje speaks a newer link protocol: update this server");
+                Now.setOffset(Alerts.DOWN_AFTER.plusMinutes(1));
+                LinkedServers.sweep();
+                assertThat(count("linked_server_down_subject") - downBeforeProtocol)
+                    .as("step 6b: no outage alert, past the grace either").isZero();
+                Now.setOffset(Duration.ZERO);
+                // A sync an earlier good answer asked may still read its generations: it ends before the count.
+                awaitSyncs();
+                reached.clear();
+                assertThat(PeerCalls.carry(kuifjePeer, carriedRead)).as("step 6b: a carried call refused")
+                    .isInstanceOfSatisfying(PeerCalls.Refused.class, refused ->
+                        assertThat(english(refused.words())).isEqualTo(newerWords));
+                assertThat(reached).as("step 6b: refused before it is sent")
+                    .doesNotContain(ClusterEndpoints.CALL.toUrl());
+
+                spoken.set(LinkProtocol.VERSION);
+                LinkedServers.sweep();
+                awaitSyncs();
+                assertThat(stateOf(only())).as("step 6b: its status in this protocol heals it")
+                    .isEqualTo(LinkState.REACHABLE);
+                callsIn.set(LinkProtocol.VERSION + 1);
+                assertThat(PeerCalls.carry(kuifjePeer, carriedRead)).as("step 6b: a call refused there for its"
+                    + " protocol").isInstanceOfSatisfying(PeerCalls.Refused.class, refused ->
+                        assertThat(english(refused.words())).isEqualTo(newerWords));
+                assertThat(stateOf(only())).as("step 6b: marked at once").isEqualTo(LinkState.NEWER_PROTOCOL);
+            } finally {
+                Now.setOffset(Duration.ZERO);
+                relay.retarget(kuifje.port());
+                speaking.stop(0);
+            }
+            LinkedServers.sweep();
+            assertThat(stateOf(only())).as("step 6b: Kuifje in this protocol again").isEqualTo(LinkState.REACHABLE);
+            items.clear();
+            ClusterAttention.linkedServers(items);
+            assertThat(items).as("step 6b: nothing needs attention").isEmpty();
+            //     Kuifje itself answers a call in another protocol with 409, its own number and nothing read, and a
+            //     call naming no number (a build before it) as the first protocol.
+            String generations = "http://127.0.0.1:" + kuifje.port() + ClusterEndpoints.GENERATIONS.toUrl();
+            String key = only().get(LinkedServerModel.LINK_KEY);
+            HttpResponse<String> otherProtocol = postWithProtocol(generations, key,
+                String.valueOf(LinkProtocol.VERSION + 1));
+            assertThat(otherProtocol.statusCode()).as("step 6b: Kuifje refuses another protocol").isEqualTo(409);
+            Map<?, ?> refusedThere = (Map<?, ?>) Zenit.DRY.parseJsonTree(otherProtocol.body());
+            assertThat(refusedThere.get("refusal")).as("step 6b: as another protocol").isEqualTo(LinkProtocol.REFUSAL);
+            assertThat(LinkProtocol.said(refusedThere.get(LinkProtocol.KEY))).as("step 6b: saying its own number")
+                .isEqualTo(LinkProtocol.VERSION);
+            assertThat(postWithProtocol(generations, key, null).statusCode())
+                .as("step 6b: no number is the first protocol").isEqualTo(LinkProtocol.FIRST == LinkProtocol.VERSION
+                    ? 200 : 409);
 
             // 7. Another database answers at the address (a copy with its own identity): "not the server that
             //    joined", alerted at once since it never heals by itself, and nothing further is sent there, neither
@@ -2580,6 +2748,133 @@ class LinkedServersJourneyTest {
     }
 
     /**
+     * The link protocol number is bound to every shape that crosses the link, read from the homes that declare them:
+     * a change of one fails here until its author states how an older server reads it, and a change it would misread
+     * raises the number (src/browserTest/resources/link-protocol.pin says how).
+     */
+    @Test
+    void theLinkProtocolNumberIsBoundToTheShapesThatCrossTheLink() throws Exception {
+        // 1. The shapes as this build declares them are the ones pinned; a change fails, writing the file to decide.
+        Path pin = Path.of(System.getProperty("user.dir"), "src", "browserTest", "resources", "link-protocol.pin");
+        List<String> lines = Files.readAllLines(pin);
+        List<String> shapes = linkShapes();
+        String digest = SecureTokens.sha256Hex(String.join("\n", shapes)).substring(0, 16);
+        List<String> pinned = lines.stream().filter(line -> line.startsWith(SHAPE)).map(line -> line.substring(
+            SHAPE.length())).toList();
+        if (!pinned.equals(shapes)) {
+            List<String> proposal = new ArrayList<>(lines.stream().filter(line -> !line.startsWith(SHAPE)).toList());
+            proposal.add(DECIDED + digest + " " + UNDECIDED + " <what changed, and why an older server ignores or"
+                + " refuses it, or misreads it>");
+            shapes.forEach(shape -> proposal.add(SHAPE + shape));
+            Path proposed = Path.of(System.getProperty("user.dir"), "build", "link-protocol", "link-protocol.pin");
+            Files.createDirectories(proposed.getParent());
+            Files.write(proposed, proposal);
+        }
+        assertThat(shapes).as("step 1: the shapes that cross the link changed. Decide how a server on an older build"
+            + " reads the change: one that IGNORES it or REFUSES it per call (a new call, op, key, kind or field it"
+            + " does not know) keeps LinkProtocol.VERSION; one it would MISREAD (a key whose meaning or shape changed)"
+            + " raises LinkProtocol.VERSION by one. Then copy %s over %s, its '%s' replaced by 'ignores' or 'misreads'"
+            + " and its words by what changed", "build/link-protocol/link-protocol.pin", "src/browserTest/resources/"
+            + "link-protocol.pin", UNDECIDED).isEqualTo(pinned);
+
+        // 2. The last decision names these shapes, each decision says how an older server reads its change, and the
+        //    number is the first plus one for each change an older server would misread.
+        List<String[]> decided = lines.stream().filter(line -> line.startsWith(DECIDED))
+            .map(line -> line.substring(DECIDED.length()).split(" ", 3)).toList();
+        assertThat(decided).as("step 2: decisions").isNotEmpty();
+        assertThat(decided.getFirst()[1]).as("step 2: the first decision is the first protocol").isEqualTo("first");
+        assertThat(decided.getLast()[0]).as("step 2: the last decision names these shapes").isEqualTo(digest);
+        long misread = 0;
+        for (String[] decision : decided.subList(1, decided.size())) {
+            assertThat(decision[1]).as("step 2: decided how an older server reads it: %s", decision[0])
+                .isIn("ignores", "misreads");
+            misread += "misreads".equals(decision[1]) ? 1 : 0;
+        }
+        assertThat(LinkProtocol.VERSION).as("step 2: the number is the first plus each change misread")
+            .isEqualTo(LinkProtocol.FIRST + misread);
+    }
+
+    private static final String SHAPE = "shape ";
+    private static final String DECIDED = "decided ";
+    private static final String UNDECIDED = "undecided";
+
+    /** @return every shape that crosses the link, one line each, sorted: read from the homes that declare them */
+    private static List<String> linkShapes() throws Exception {
+        List<String> shapes = new ArrayList<>();
+        for (Field field : ClusterEndpoints.class.getFields()) {
+            if (Modifier.isStatic(field.getModifiers()) && field.get(null) instanceof Endpoint<?> endpoint) {
+                shapes.add("call " + endpoint.toUrl());
+            }
+        }
+        shapes.add("join body " + keys(LinkedServers.joinBody("code", "https://" + MASTER_HOST, "key", "ticket")));
+        shapes.add("status answer " + keys(LinkedServers.ownStatus()));
+        shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", MasterWord.of(
+            TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
+        shapes.add("shared row " + components(SharedRow.class));
+        shapes.add("shared rows page " + components(SharedRowsPage.class));
+        shapes.add("move plan " + String.join(" ", AppMoveOrders.FROM_SOURCE.stream().sorted().toList()));
+        shapes.add("move archive formats " + BackupManifest.VERSION_WITHOUT_PROFILE + "-" + BackupManifest.FORMAT_VERSION);
+        shapes.add("move ticket answer " + keys(AppMoveOrders.passedOn(AppMoveReceiver.ticketAnswer("ticket", "half",
+            "host", null, null, List.of()), null, "token", "name")));
+        shapes.add("move settle body " + keys(AppMoves.settleBody("code", "server")));
+        shapes.add("move target settle body " + keys(AppMoveOrders.settleAsked("code", "source")));
+        shapes.add("move repoint body op " + keys(AppMoveOrders.repointAsked(List.of(), null, null, null, null, null,
+            null)));
+        shapes.add("link header " + LinkProtocol.HEADER);
+        shapes.add("other protocol answer " + keys(LinkProtocol.refusalBody()) + " refusal=" + LinkProtocol.REFUSAL);
+        // Each op as the endpoint or surface taking it reads it.
+        for (String op : List.of(AppMoveOrders.OP_TICKET, AppMoveOrders.OP_SETTLE)) {
+            shapes.add("op " + ClusterEndpoints.MOVE.toUrl() + " " + op);
+        }
+        shapes.add("op " + ClusterEndpoints.MOVE_SETTLE.toUrl() + " " + AppMoveOrders.OP_REPOINT);
+        shapes.add("op surface " + AppMoveReceiver.SURFACE + " " + AppMoveReceiver.OP_RECEIVE);
+        for (String op : List.of(ConnectionHandOvers.BRING, ConnectionHandOvers.RENEW, ConnectionHandOvers.HOLDER_LEFT,
+                ConnectionHandOvers.HOLDER_ADDED)) {
+            shapes.add("op " + ClusterEndpoints.CONNECTION.toUrl() + " " + op);
+        }
+        for (String op : List.of(ConnectionHandOvers.OP_CHECK, ConnectionHandOvers.HOME_LEFT, ConnectionHandOvers.RENEW,
+                ConnectionHandOvers.HOLDER_LEFT, ConnectionHandOvers.HOLDER_ADDED)) {
+            shapes.add("op " + ClusterEndpoints.CONNECTION_RENEW.toUrl() + " " + op);
+        }
+        for (String op : List.of(LinkedChallenges.OP_HOLDS, LinkedChallenges.OP_PUBLISH, LinkedChallenges.OP_CLEANUP)) {
+            shapes.add("op " + ClusterEndpoints.CHALLENGE.toUrl() + " " + op);
+        }
+        for (JoinRefusal refusal : JoinRefusal.values()) {
+            shapes.add("join refusal " + refusal.token());
+        }
+        for (CarriedCallRefusal refusal : CarriedCallRefusal.values()) {
+            shapes.add("carried call refusal " + refusal.token() + (refusal.answeredByTheServer() ? " answered" : ""));
+        }
+        for (LinkFailure failure : LinkFailure.values()) {
+            shapes.add("link failure " + failure.token());
+        }
+        for (LinkCallError error : LinkCallError.values()) {
+            shapes.add("call error " + LinkCallError.KEY + "=" + error.token());
+        }
+        for (Model model : SharedModels.served()) {
+            List<String> fields = new ArrayList<>();
+            model.getSchema().getFields().forEach((name, field) -> fields.add(name + ":"
+                + field.getClass().getSimpleName()));
+            Collections.sort(fields);
+            shapes.add("shared kind " + model.getModelId() + " " + String.join(" ", fields));
+        }
+        Collections.sort(shapes);
+        return shapes;
+    }
+
+    private static String keys(Map<String, Object> body) {
+        return String.join(" ", body.keySet().stream().sorted().toList());
+    }
+
+    private static String components(Class<? extends Record> record) {
+        List<String> names = new ArrayList<>();
+        for (RecordComponent component : record.getRecordComponents()) {
+            names.add(component.getName());
+        }
+        return String.join(" ", names);
+    }
+
+    /**
      * Three linked servers that never answer are all judged in one sweep within about one call's wait: the sweep asks
      * them at the same time, each check writing its own row.
      */
@@ -2693,6 +2988,7 @@ class LinkedServersJourneyTest {
         body.put("base_url", "https://" + MASTER_HOST);
         body.put("token", ControllerIdentity.token());
         body.put("build", LinkedServers.ownVersion());
+        body.put(LinkProtocol.KEY, LinkProtocol.VERSION);
         body.put("key", key);
         body.put("ticket", ClusterCodes.ticket(id, key));
         return body;
@@ -2724,6 +3020,20 @@ class LinkedServersJourneyTest {
             .subjectKeys(List.of(String.valueOf((Object) row.get(LinkedServerModel.ID))))).value();
     }
 
+    /** @return the answer of a link call at {@code url} with the master's key, naming {@code protocol} or none */
+    private static HttpResponse<String> postWithProtocol(String url, String key, @Nullable String protocol)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10))
+            .header("Authorization", "Bearer " + key).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("{}"));
+        if (protocol != null) {
+            request.header(LinkProtocol.HEADER, protocol);
+        }
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
     private static String remove(Row row) {
         return OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.REMOVE, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TestAccessContexts.allAllowed())
@@ -2738,7 +3048,7 @@ class LinkedServersJourneyTest {
     }
 
     private static LinkState stateOf(Row row) {
-        return LinkState.of(row, LinkedServers.ownVersion());
+        return LinkState.of(row);
     }
 
     /** @return how many webhook bodies carry this alert's catalog key */

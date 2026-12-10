@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.cluster.CarriedCallRefusal;
 import be.elevenways.hohenheim.cluster.ClusterEndpoints;
 import be.elevenways.hohenheim.cluster.LinkRole;
 import be.elevenways.hohenheim.cluster.LinkState;
@@ -269,7 +270,7 @@ final class ConnectionHandOvers {
             return;
         }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("op", "bring");
+        body.put("op", BRING);
         if (master != null) {
             String order = caller.principal() instanceof SpokenForPrincipal spoken ? spoken.order() : null;
             if (order == null) {
@@ -326,7 +327,7 @@ final class ConnectionHandOvers {
 
     private static void renewOne(@NonNull String code, @NonNull Row copy) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("op", "renew");
+        body.put("op", RENEW);
         body.put("version", copy.get(GitProviderModel.HOME_VERSION));
         Asked asked = ask(code, body, null);
         if (asked.refusal() != null) {
@@ -457,10 +458,10 @@ final class ConnectionHandOvers {
     }
 
     /** The op of a holder telling a home it let go of its copy. */
-    private static final String HOLDER_LEFT = "let_go";
+    static final String HOLDER_LEFT = "let_go";
 
     /** The op of a holder telling a home it passed its copy on to another server. */
-    private static final String HOLDER_ADDED = "pass";
+    static final String HOLDER_ADDED = "pass";
 
     private static void tellHomes(@NonNull String op, @NonNull List<String> codes, @Nullable String to,
                                   @Nullable String app) {
@@ -615,7 +616,13 @@ final class ConnectionHandOvers {
         }
         String code = String.valueOf(body.get("code"));
         String homeName = String.valueOf((Object) homeRow.get(LinkedServerModel.NAME));
-        if (LinkState.of(LinkedServers.askedIfSilent(homeRow), LinkedServers.ownVersion()) != LinkState.REACHABLE) {
+        LinkState home = LinkState.of(LinkedServers.askedIfSilent(homeRow));
+        CarriedCallRefusal protocol = home.refusesCalls();
+        if (protocol != null) {
+            // The home speaks another link protocol: said in the words of every call carried there.
+            return refusal(protocol.message(homeName));
+        }
+        if (home != LinkState.REACHABLE) {
             return refusal(words("git_connection_bring_home_silent").withArg("code", code).withArg("server", homeName));
         }
         PeerCalls.Answer carried = PeerCalls.carry(String.valueOf((Object) homeRow.get(LinkedServerModel.ID)),
@@ -626,7 +633,7 @@ final class ConnectionHandOvers {
         // A home that stopped answering on the way is said as one that does not answer, in this hand-over's words:
         // asked once now, as a person's order asks a server it doubts.
         Row now = LinkedServers.check(homeRow);
-        return LinkState.of(now, LinkedServers.ownVersion()) == LinkState.REACHABLE
+        return LinkState.of(now) == LinkState.REACHABLE
             ? refusal(((PeerCalls.Refused) carried).words())
             : refusal(words("git_connection_bring_home_silent").withArg("code", code).withArg("server", homeName));
     }
@@ -640,7 +647,7 @@ final class ConnectionHandOvers {
      *         {@code refusal}
      */
     static @NonNull Map<String, Object> renewAsked(@Nullable Row holder, @NonNull Map<String, Object> body) {
-        Map<String, Object> renew = forHome(holder, body, "renew");
+        Map<String, Object> renew = forHome(holder, body, RENEW);
         if (renew.containsKey("refusal")) {
             return renew;
         }
@@ -731,7 +738,7 @@ final class ConnectionHandOvers {
                 for (Row server : LinkedServers.all()) {
                     if (LinkedServers.roleOf(server) == LinkRole.MANAGES && !LinkedServers.stopsSending(server)) {
                         LinkCalls.renewal(server.get(LinkedServerModel.BASE_URL),
-                            server.get(LinkedServerModel.LINK_KEY), Map.of("op", "check"));
+                            server.get(LinkedServerModel.LINK_KEY), Map.of("op", OP_CHECK));
                     }
                 }
                 renewHeld();
@@ -1036,6 +1043,15 @@ final class ConnectionHandOvers {
 
     /** The op of a master telling a server it manages that a home of connections left the cluster. */
     static final String HOME_LEFT = "home_left";
+
+    /** The op of a holder asking its master to have a connection brought to it, under a carried write's order. */
+    static final String BRING = "bring";
+
+    /** The op of a holder asking its master to have its copy renewed, and of the master asking the home to renew it. */
+    static final String RENEW = "renew";
+
+    /** The op of a master asking a server it manages to renew the copies it holds now. */
+    static final String OP_CHECK = "check";
 
     private static @NonNull Map<String, Object> refusal(@NonNull Microcopy words) {
         Map<String, Object> answer = new LinkedHashMap<>();
