@@ -135,6 +135,9 @@ class ContainerHardeningTest {
     /** Key {@link #kernelStatusOf} files the pids cgroup cap under. */
     private static final String PIDS_MAX = "PidsMax";
 
+    /** Key {@link #kernelStatusOf} files pid 1's core limit under, as "soft hard". */
+    private static final String CORE_LIMIT = "CoreLimit";
+
     /**
      * Filesystem types whose mounts are never a host path, however their mount ROOT reads
      * -- Docker's masked /proc entries are tmpfs subtrees, not binds of anything on disk.
@@ -930,10 +933,12 @@ class ContainerHardeningTest {
                 .contains("can't fork");
             assertThat(logs).as("step 3: the loop never completed").doesNotContain("NEVER_REACHED");
 
-            // 4. And the cap the daemon actually holds is the configured one.
-            assertThat(((Number) hostConfigOf(docker, name).get("PidsLimit")).longValue())
+            // 4. And the cap the daemon actually holds is the configured one, beside the STRICT profile's core limit.
+            Map<?, ?> hostConfig = hostConfigOf(docker, name);
+            assertThat(((Number) hostConfig.get("PidsLimit")).longValue())
                 .as("step 4: the daemon holds the configured cap")
                 .isEqualTo(24L);
+            assertNoCoreFiles(hostConfig, "step 4: STRICT profile");
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Security.CONTAINER_PIDS_LIMIT,
                 original != null ? original : HohenheimSettings.Security.CONTAINER_PIDS_LIMIT.getDefaultValue());
@@ -965,6 +970,11 @@ class ContainerHardeningTest {
             .isEqualTo("1");
         assertThat(pidsMax).as(step + ": the pids cgroup really carries the cap")
             .isEqualTo(String.valueOf(expectedPids));
+        assertThat(kernel.get(CORE_LIMIT)).as(step + ": pid 1 may write no core file, soft and hard")
+            .isEqualTo("0 0");
+        DockerClient.ExecResult raise = docker.exec(container, List.of("sh", "-c", "ulimit -c unlimited"));
+        assertThat(raise.exitCode()).as(step + ": a process inside cannot raise its core limit back")
+            .isNotZero();
 
         Map<?, ?> hostConfig = hostConfigOf(docker, container);
         assertThat(hostConfig.get("CapDrop")).as(step + ": the daemon dropped ALL")
@@ -973,16 +983,31 @@ class ContainerHardeningTest {
             .as(step + ": the daemon holds no-new-privileges").contains("no-new-privileges");
         assertThat(hostConfig.get("Privileged")).as(step + ": never privileged")
             .isEqualTo(Boolean.FALSE);
+        assertNoCoreFiles(hostConfig, step);
+    }
+
+    /** The daemon's own record of the stamped core limit: one entry, nothing writable. */
+    private static void assertNoCoreFiles(Map<?, ?> hostConfig, String step) {
+        Object ulimits = hostConfig.get("Ulimits");
+        assertThat(ulimits).as(step + ": the daemon holds the stamped limits").isInstanceOf(List.class);
+        assertThat((List<?>) ulimits).as(step + ": the daemon holds exactly the core limit").hasSize(1);
+        Map<?, ?> core = (Map<?, ?>) ((List<?>) ulimits).get(0);
+        assertThat(core.get("Name")).as(step + ": the limit is the core limit").isEqualTo("core");
+        assertThat(((Number) core.get("Soft")).longValue()).as(step + ": soft core limit").isZero();
+        assertThat(((Number) core.get("Hard")).longValue()).as(step + ": hard core limit").isZero();
     }
 
     /**
-     * Read pid 1's {@code /proc/1/status} plus the pids cgroup cap from INSIDE the
-     * container, keyed by status field name with the cgroup value under {@link #PIDS_MAX}.
+     * Read pid 1's {@code /proc/1/status}, its core limit and the pids cgroup cap from INSIDE the container, keyed by
+     * status field name, with the core limit as "soft hard" under {@link #CORE_LIMIT} and the cgroup value under
+     * {@link #PIDS_MAX}.
      */
     private static Map<String, String> kernelStatusOf(DockerClient docker, String container)
             throws IOException {
         DockerClient.ExecResult result = docker.exec(container, List.of("sh", "-c",
-            "grep -E '^(Uid|CapBnd|NoNewPrivs):' /proc/1/status; cat /sys/fs/cgroup/pids.max"));
+            "grep -E '^(Uid|CapBnd|NoNewPrivs):' /proc/1/status;"
+                + " sed -n 's/^Max core file size  *\\([^ ]*\\)  *\\([^ ]*\\).*/" + CORE_LIMIT + ": \\1 \\2/p'"
+                + " /proc/1/limits; cat /sys/fs/cgroup/pids.max"));
         assertThat(result.exitCode())
             .withFailMessage("the kernel probe failed inside %s: exit=%d stdout=%s stderr=%s",
                 container, result.exitCode(), result.stdout(), result.stderr())
@@ -1006,7 +1031,7 @@ class ContainerHardeningTest {
         assertThat(kernel)
             .withFailMessage("the kernel probe inside %s answered incompletely:"
                 + " stdout=%s stderr=%s", container, result.stdout(), result.stderr())
-            .containsKeys("CapBnd", "NoNewPrivs", PIDS_MAX);
+            .containsKeys("CapBnd", "NoNewPrivs", CORE_LIMIT, PIDS_MAX);
         return kernel;
     }
 

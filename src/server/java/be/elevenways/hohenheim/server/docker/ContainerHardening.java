@@ -286,7 +286,7 @@ public final class ContainerHardening {
      * permission is now DECLARED rather than danger being enumerated.
      *
      * AIDEV-NOTE: what the policy sets ITSELF is deliberately NOT here --
-     * {@code CapDrop}/{@code CapAdd}/{@code SecurityOpt}/{@code PidsLimit}/{@code LogConfig}
+     * {@code CapDrop}/{@code CapAdd}/{@code SecurityOpt}/{@code PidsLimit}/{@code LogConfig}/{@code Ulimits}
      * are stamped in {@link #applyTo} AFTER this check, so a caller passing one is refused
      * exactly like a caller passing {@code Privileged}. A workload that wants a capability
      * declares a {@link Profile}; it does not append one. The unbounded log default is the
@@ -445,6 +445,17 @@ public final class ContainerHardening {
     /** Prefix of a namespace value that joins another container's namespace. */
     private static final String JOIN_CONTAINER = "container:";
 
+    /**
+     * The resource limits every managed container is stamped with: no core file, soft and hard alike.
+     *
+     * AIDEV-NOTE: Docker hands a container the daemon's own unlimited core limit, and on a host whose
+     * {@code core_pattern} is a plain file name a crashing process (V8's out-of-memory abort, for one) writes a core
+     * the size of its memory into its working directory, which is the app's own volume: it eats the app's disk and
+     * rides along into its backups. The hard limit is 0 too, so nothing inside can raise it back (no profile can
+     * declare CAP_SYS_RESOURCE). A container created before this keeps its old limit until it is next recreated.
+     */
+    private static final List<Map<String, Object>> ULIMITS = List.of(Map.of("Name", "core", "Soft", 0L, "Hard", 0L));
+
     private ContainerHardening() {}
 
     /**
@@ -561,6 +572,7 @@ public final class ContainerHardening {
         }
         hostConfig.put("PidsLimit", (long) pids);
         hostConfig.put("LogConfig", logConfig());
+        hostConfig.put("Ulimits", ULIMITS);
         if (confinement != null) {
             stampConfinement(containerSpec, hostConfig, confinement);
         }
@@ -694,7 +706,7 @@ public final class ContainerHardening {
                     + PERMITTED_KEYS.keySet() + ", so it may not be set by a caller."
                     + " A workload that needs a capability declares a ContainerHardening.Profile;"
                     + " nothing declares a privilege escape. A key the policy stamps itself"
-                    + " (CapDrop, CapAdd, SecurityOpt, PidsLimit, LogConfig) is refused here"
+                    + " (CapDrop, CapAdd, SecurityOpt, PidsLimit, LogConfig, Ulimits) is refused here"
                     + " for the same reason: the policy owns it.");
             }
         }
