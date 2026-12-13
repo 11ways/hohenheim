@@ -123,12 +123,25 @@ final class AppMoveRepoints {
      * @throws Violations naming the address
      */
     static void requireAddressFree(@NonNull String hostname, @Nullable Integer leftoverId) {
+        requireAddressFree(hostname, leftoverId, null);
+    }
+
+    /**
+     * {@link #requireAddressFree(String, Integer)} for an app's or an address of its own's leftover.
+     *
+     * @param leftoverSiteId what a move away left of the address of its own here, null for none
+     */
+    static void requireAddressFree(@NonNull String hostname, @Nullable Integer leftoverId,
+                                   @Nullable Integer leftoverSiteId) {
         Set<Object> own = new HashSet<>();
         if (leftoverId != null) {
             for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
                     .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all()) {
                 own.add(site.get(SiteModel.ID));
             }
+        }
+        if (leftoverSiteId != null) {
+            own.add(leftoverSiteId);
         }
         for (Row domain : Models.get(SiteDomainModel.class).find().noCache()
                 .where(SiteDomainModel.HOSTNAME.eq(hostname)).all()) {

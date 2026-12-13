@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.CertificateModel;
@@ -393,6 +394,9 @@ public final class ForkedHohenheim implements AutoCloseable {
 
         /** Counted down once the held start reached its wait ("start-reached"), null while none is held. */
         private static final AtomicReference<CountDownLatch> START_REACHED = new AtomicReference<>();
+
+        /** What a restart while an address landed here left of it ("restart-while-landing"), null before one. */
+        private static final AtomicReference<String> LANDING_RESTARTED = new AtomicReference<>();
 
         /** The update script of an "update-app" app's template: a line the fake runtime records as run. */
         static final String UPDATE_SCRIPT = "echo updated";
@@ -1225,6 +1229,134 @@ public final class ForkedHohenheim implements AutoCloseable {
                 case "holds" -> MovingApps.holds(words[1]);
                 // "leftovers NAME": "leftovers <n>", the records of that name a move away left in the trash here.
                 case "leftovers" -> "leftovers " + MovingApps.leftovers(words[1]);
+                // "own-files-site NAME HOSTNAMES LIMITMB": an address of its own with its files, a redirect and a
+                // protected path (MovingApps.ownFilesSite): "site <id> <code> <certificate sha256>".
+                case "own-files-site" -> MovingApps.ownFilesSite(words[1], List.of(words[2].split(",")),
+                    Integer.parseInt(words[3]));
+                // "site-holds NAME": the live address of that name here (MovingApps.siteHolds).
+                case "site-holds" -> MovingApps.siteHolds(words[1]);
+                // "site-files NAME": the files the live address of that name serves (MovingApps.siteFiles).
+                case "site-files" -> MovingApps.siteFiles(words[1]);
+                // "site-stored NAME": "site-stored <n>", what the storages here keep of the newest record of it.
+                case "site-stored" -> MovingApps.siteStored(words[1]);
+                // "site-upload NAME PATH TEXT": the upload of TEXT as PATH, as a person's (MovingApps.siteUpload).
+                case "site-upload" -> MovingApps.siteUpload(words[1], words[2], words[3]);
+                // "site-codes NAME": the codes of the address of that name and its parts (MovingApps.siteCodes).
+                case "site-codes" -> MovingApps.siteCodes(words[1]);
+                // "untrash-site NAME": the newest record of that name taken out of the trash, or the refusal's words.
+                case "untrash-site" -> MovingApps.untrashSite(words[1]);
+                // "site-facts NAME": the move facts the newest record of that name holds (MovingApps.siteFacts).
+                case "site-facts" -> MovingApps.siteFacts(words[1]);
+                // "plant-facts NAME": a stale write of the live address's settings without its facts: "ok".
+                case "plant-facts" -> {
+                    MovingApps.plantFacts(words[1]);
+                    yield "ok";
+                }
+                // "site-leftovers NAME": what a move away left in the trash here (MovingApps.siteLeftovers).
+                case "site-leftovers" -> MovingApps.siteLeftovers(words[1]);
+                // "local-ip IPV4|none": this server's own host answers IPV4 as its public address: "ok".
+                case "local-ip" -> {
+                    MovingApps.localIp(words[1]);
+                    yield "ok";
+                }
+                // "address-room FREE|off": this server counts FREE bytes free on every disk an address's move
+                // judges, or what the disk says again: "ok".
+                case "address-room" -> {
+                    long free = "off".equals(words[1]) ? -1 : Long.parseLong(words[1]);
+                    MovedAddress.freeSeen = free < 0 ? java.util.function.LongUnaryOperator.identity()
+                        : disk -> Math.min(disk, free);
+                    yield "ok";
+                }
+                // "older-receive on|off": from "on", this server answers a master's address ticket as a build before
+                // it knew that call does (AppMoveReceiver.knowsAddressReceive): "ok".
+                case "older-receive" -> {
+                    AppMoveReceiver.knowsAddressReceive = !"on".equals(words[1]);
+                    yield "ok";
+                }
+                // "retire-break OUT_OF_SERVICE|FILES_REMOVED|off": the next retire of an address here breaks once,
+                // right after that step of it (MovedAddress.retiring): "ok".
+                case "retire-break" -> {
+                    MovedAddress.Retired at = "off".equals(words[1]) ? null : MovedAddress.Retired.valueOf(words[1]);
+                    MovedAddress.retiring = at == null ? step -> {
+                    } : step -> {
+                        if (step == at) {
+                            MovedAddress.retiring = done -> {
+                            };
+                            throw new IllegalStateException("the retire broke");
+                        }
+                    };
+                    yield "ok";
+                }
+                // "remove-break on|off": from "on", the storage refuses the next file an address's retire here
+                // removes, once (MovedAddress.removing): "ok".
+                case "remove-break" -> {
+                    MovedAddress.removing = "on".equals(words[1]) ? key -> {
+                        MovedAddress.removing = removed -> {
+                        };
+                        throw new IllegalStateException("the storage refused the delete");
+                    } : key -> {
+                    };
+                    yield "ok";
+                }
+                // "access-lists unread|read": from "unread", a master's ticket here reads no access list its plan
+                // names, as one its master did not pass on (AppMoveReceiver.relaysAccessLists): "ok".
+                case "access-lists" -> {
+                    AppMoveReceiver.relaysAccessLists = !"unread".equals(words[1]);
+                    yield "ok";
+                }
+                // "site-change NAME FROM TO|-": a person's rename of FROM to TO, or delete of FROM, in the files of
+                // the live address of that name (MovingApps.siteChange).
+                case "site-change" -> MovingApps.siteChange(words[1], words[2], words[3]);
+                // "address-recover NAME": the boot settle of every move this server's records were leaving, then the
+                // address of that name as it ended: "address-recovered live", or "address-recovered trashed".
+                case "address-recover" -> {
+                    AppMoves.recoverInterrupted();
+                    yield "address-recovered " + Poll.value("the settle of address " + words[1],
+                        Duration.ofSeconds(30), Duration.ofMillis(50), () -> MovingApps.addressSettled(words[1]));
+                }
+                // "restart-while-landing on|off": from "on", the next address landing here stops once its records
+                // landed, as a restart stops it, and this server's boot recovery runs: "ok".
+                case "restart-while-landing" -> {
+                    if ("on".equals(words[1])) {
+                        LANDING_RESTARTED.set(null);
+                    }
+                    AppMoveReceiver.checkpointArriving = "on".equals(words[1]) ? siteId -> {
+                        AppMoveReceiver.checkpointArriving = id -> {
+                        };
+                        try {
+                            LANDING_RESTARTED.set(MovingApps.restartedWhileLanding(siteId));
+                        } catch (RuntimeException failed) {
+                            LANDING_RESTARTED.set("failed " + failed);
+                        }
+                        throw new IllegalStateException("the server restarted");
+                    } : siteId -> {
+                    };
+                    yield "ok";
+                }
+                // "landing-restarted": "landing-restarted <what the boot left of the arriving address>".
+                case "landing-restarted" -> "landing-restarted " + LANDING_RESTARTED.get();
+                // "site-slugs NAME": the slugs of the live address of that name and of what moves away left of it.
+                case "site-slugs" -> MovingApps.siteSlugs(words[1]);
+                // "guarded-list NAME": an access list of that name letting one network in: "guarded-list <id>".
+                case "guarded-list" -> "guarded-list " + MovingApps.guardedList(words[1]);
+                // "guard SITENAME": the live site of that name gets a redirect and a protected path
+                // (MovingApps.guard): "ok".
+                case "guard" -> {
+                    MovingApps.guard(Models.get(SiteModel.class).find().noCache()
+                        .where(SiteModel.NAME.eq(words[1])).first().get(SiteModel.ID));
+                    yield "ok";
+                }
+                // "move-address-here KEY SERVER": the move of this server's address KEY to SERVER asked on this
+                // server's own panel as its operator: "run <MovingApps.runOf of it>".
+                case "move-address-here" -> {
+                    UUID invocation = UUID.randomUUID();
+                    OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_ADDRESS_TO_SERVER,
+                            CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                        .subjectKeys(List.of(words[1]))
+                        .form(Map.of(InstanceOperations.TARGET_SERVER.getName(), words[2])).invocation(invocation))
+                        .run();
+                    yield "run " + MovingApps.runOf(invocation.toString());
+                }
                 // "owner ID": "owner <uid>" the app's folder was given here.
                 case "owner" -> "owner " + MovingApps.ownerOf(Integer.parseInt(words[1]));
                 // "left-of NAME HOSTNAME CODE": what of the app is here (MovingApps.leftOf).

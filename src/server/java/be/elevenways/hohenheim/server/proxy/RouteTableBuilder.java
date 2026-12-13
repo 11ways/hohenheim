@@ -101,7 +101,7 @@ final class RouteTableBuilder {
                           Map<Integer, Row> accessLists, Map<Integer, List<Row>> rulesByList,
                           Map<Integer, Row> authProviders, Map<Integer, List<Row>> protectedPathsBySite,
                           Map<Integer, List<Row>> redirectsBySite, Set<String> certifiedNames,
-                          List<MoveForwards.Forward> forwards, Set<Integer> forwardingApps) {
+                          List<MoveForwards.Forward> forwards, Set<Integer> forwardedSites) {
 
         /**
          * @param certificates the proxy's store: the names it loaded are the working ones the global force waits for
@@ -153,13 +153,15 @@ final class RouteTableBuilder {
                 }
             }
             List<MoveForwards.Forward> forwards = MoveForwards.active();
-            Set<Integer> forwardingApps = new HashSet<>();
+            Set<Integer> forwardedSites = new HashSet<>();
             for (MoveForwards.Forward forward : forwards) {
-                forwardingApps.add(forward.appId());
+                for (Row site : forward.sites()) {
+                    forwardedSites.add(site.get(SiteModel.ID));
+                }
             }
             return new Inputs(sites, domainsBySite, accessLists, rulesByList, authProviders,
                 protectedPathsBySite, redirectsBySite, CertificateCoverage.workingNames(certificates), forwards,
-                Set.copyOf(forwardingApps));
+                Set.copyOf(forwardedSites));
         }
     }
 
@@ -239,9 +241,9 @@ final class RouteTableBuilder {
         if (typeHandler instanceof TlsPassthroughProvider || typeHandler instanceof StreamProvider) {
             return;
         }
-        // The sites of an app that moved away are answered by its forward (addForward), never by its stopped app here.
-        Integer instanceId = site.get(SiteModel.INSTANCE_ID);
-        if (instanceId != null && inputs.forwardingApps().contains(instanceId)) {
+        // The sites of an app or an address that moved away are answered by its forward (addForward), never by what
+        // stays of them here. An address still arriving is disabled until it landed (MovedSites), so never read here.
+        if (inputs.forwardedSites().contains(siteId)) {
             return;
         }
 

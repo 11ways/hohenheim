@@ -18,7 +18,9 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
 import be.elevenways.hohenheim.server.upstream.UpstreamKindHandler;
@@ -119,6 +121,11 @@ public final class SiteOperationHandlers {
             .authorize(administers())
             .handle(call -> SitePortMoves.move(call.subject(), Objects.requireNonNull(call.input(),
                 "a move has its input"), SiteOperationHandlers::deleteSite));
+        // An address of its own moves to another server of the cluster by the app's move (cluster AppMoves): its own
+        // server runs it; one serving an app is refused there in words naming the app, which it moves with.
+        OperationHandlers.attach(InstanceOperations.MOVE_ADDRESS_TO_SERVER)
+            .applies(SiteOperationHandlers::live)
+            .handle(AppMoves::moveAddress);
         // Only a site exposing an application through the instance upstream has a release to roll back. A background
         // run: what refuses it at once (no application, nothing kept) is asked here, before any run starts. Who may
         // ask is the operation's own gate (installation administration), never an authorizer here alone.

@@ -8,9 +8,6 @@ import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
-import be.elevenways.hohenheim.model.ProtectedPathModel;
-import be.elevenways.hohenheim.model.SiteModel;
-import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -21,19 +18,18 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
  * What an app holds that a move between servers does not take along, refused in words before anything of the move
  * starts, each naming the thing and what to do: its environment grouping, its schedules, build hooks and live
- * previews, the devices of its server it holds, its sites' redirects and protected paths, and its being made by
- * another record here.
+ * previews, the devices of its server it holds, and its being made by another record here.
  * AIDEV-NOTE: what a move does take along is carried (its folders, settings, variables, files, sites, addresses,
- * certificates, databases and Git connections); what depends on the server it goes to (a backup target by name) is
- * judged there, at the ticket, also before anything stops (AppMoveReceiver.receive); a template link, which binds
- * to the catalog of one server, is dropped by design and said in the run's outcome. Nothing is lost in silence.
+ * certificates, redirects, protected paths, databases and Git connections); what depends on the server it goes to (a
+ * backup target by name, whether it lands redirects and protected paths) is judged there, at the ticket, also before
+ * anything stops (AppMoveReceiver.receive, MovedSites.notCarried); a template link, which binds to the catalog of one
+ * server, is dropped by design and said in the run's outcome. Nothing is lost in silence.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -100,23 +96,6 @@ final class MoveLosses {
         if (!shared.isEmpty()) {
             return words("move_server_keeps_shared_folders", name).withArg("count", shared.size())
                 .withArg("folders", String.join(", ", shared));
-        }
-        List<Integer> sites = new ArrayList<>();
-        for (Row site : Models.get(SiteModel.class).find().noCache().where(SiteModel.INSTANCE_ID.eq(appId)).all()) {
-            sites.add(site.get(SiteModel.ID));
-        }
-        if (sites.isEmpty()) {
-            return null;
-        }
-        long redirects = Models.get(SiteRedirectModel.class).find().noCache()
-            .where(SiteRedirectModel.SITE_ID.in(sites)).count();
-        if (redirects > 0) {
-            return words("move_server_keeps_redirects", name).withArg("count", redirects);
-        }
-        long paths = Models.get(ProtectedPathModel.class).find().noCache()
-            .where(ProtectedPathModel.SITE_ID.in(sites)).count();
-        if (paths > 0) {
-            return words("move_server_keeps_protected_paths", name).withArg("count", paths);
         }
         return null;
     }

@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
@@ -99,7 +100,7 @@ final class AppMoveOrders {
      */
     record Order(@NonNull String install, @NonNull AccessContext caller, @NonNull Instant until, @NonNull String code,
                  @NonNull String name, @NonNull String kind, @NonNull String source, @NonNull Target target,
-                 @NonNull Set<String> names, @NonNull AtomicBoolean ticketed) {
+                 @NonNull Set<String> names, @NonNull AtomicBoolean ticketed, boolean address) {
     }
 
     /**
@@ -132,9 +133,9 @@ final class AppMoveOrders {
             return new Ordered(null, null);
         }
         String peer = ClusterRecords.peerKey(server);
-        PeerRecords.KeptRecord kept = asked.key() != null ? PeerRecords.read(peer, InstanceModel.MODEL_ID, asked.key())
+        PeerRecords.KeptRecord kept = asked.key() != null ? PeerRecords.read(peer, asked.model(), asked.key())
             : PeerRecords.byCodes(peer, spellings(asked.code())).stream()
-                .filter(record -> record.model().equals(InstanceModel.MODEL_ID)).findFirst().orElse(null);
+                .filter(record -> MOVED_MODELS.contains(record.model())).findFirst().orElse(null);
         if (kept == null || kept.code() == null) {
             return new Ordered(null, HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
         }
@@ -144,27 +145,33 @@ final class AppMoveOrders {
         if (refused != null) {
             return new Ordered(null, refused);
         }
+        boolean address = kept.model().equals(SiteModel.MODEL_ID);
         Known known = known(peer, kept);
         String id = remember(new Order(String.valueOf((Object) server.get(LinkedServerModel.ID)),
             call.caller().detach(), Now.instant().plus(LIFE), kept.code(), known.name(), known.kind(), source,
-            Objects.requireNonNull(target), known.names(), new AtomicBoolean()));
+            Objects.requireNonNull(target), known.names(), new AtomicBoolean(), address));
         return new Ordered(id, null);
     }
 
-    /** @return what the master keeps of the app {@code kept} on the server it knows as {@code peer} */
+    /** The models a move between servers moves: an app, and an address of its own. */
+    private static final Set<Object> MOVED_MODELS = Set.of(InstanceModel.MODEL_ID, SiteModel.MODEL_ID);
+
+    /**
+     * @return what the master keeps of the app or address of its own {@code kept} on the server it knows as
+     *         {@code peer}: its name, kind, the names its sites serve and the public addresses of the host serving it
+     */
     private static @NonNull Known known(@NonNull String peer, PeerRecords.@NonNull KeptRecord kept) {
-        KeptRow app = PeerRecords.row(Models.get(InstanceModel.class), peer, kept);
-        Integer hostId = app.get(InstanceModel.HOST_ID);
+        MoveSubject subject = MoveSubject.of(kept.model(), Integer.parseInt(kept.key()));
+        KeptRow record = PeerRecords.row(subject.records(), peer, kept);
         Row host = null;
         for (KeptRow row : PeerRecords.rowsOf(peer, Models.get(HostModel.class))) {
-            if (Objects.equals(row.get(HostModel.ID), hostId)) {
+            if (subject.servedFrom(record, row)) {
                 host = row;
             }
         }
         Set<Integer> sites = new HashSet<>();
         for (KeptRow site : PeerRecords.rowsOf(peer, Models.get(SiteModel.class))) {
-            if (Objects.equals(site.get(SiteModel.INSTANCE_ID), Integer.valueOf(kept.key()))
-                    && !SiteModel.SOFT_DELETE.isTrashed(site)) {
+            if (subject.servedBy(site)) {
                 sites.add(site.get(SiteModel.ID));
             }
         }
@@ -174,28 +181,36 @@ final class AppMoveOrders {
                 names.add(String.valueOf((Object) domain.get(SiteDomainModel.HOSTNAME)).toLowerCase(Locale.ROOT));
             }
         }
-        return new Known(String.valueOf((Object) app.get(InstanceModel.NAME)),
-            String.valueOf((Object) app.get(InstanceModel.KIND)), names,
+        return new Known(subject.name(record), subject.kind(record), names,
             host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null : host.get(HostModel.PUBLIC_IPV6));
     }
 
-    /** @return what this server stores of its own app {@code appId}, null for none */
-    private static @Nullable Known known(int appId) {
-        Row app = Models.get(InstanceModel.class).findById(appId);
-        if (app == null) {
+    /** @return what this server stores of its own app or address of its own, null for none */
+    private static @Nullable Known known(@NonNull MoveSubject subject) {
+        Row record = subject.records().findById(subject.id());
+        if (record == null) {
             return null;
         }
-        Row host = Models.get(HostModel.class).findById(app.get(InstanceModel.HOST_ID));
-        return new Known(String.valueOf((Object) app.get(InstanceModel.NAME)),
-            String.valueOf((Object) app.get(InstanceModel.KIND)),
-            new LinkedHashSet<>(MovedSites.hostnames(MovedSites.carry(appId))),
+        Row host = Models.get(HostModel.class).findById(subject.hostId(record));
+        return new Known(subject.name(record), subject.kind(record),
+            new LinkedHashSet<>(MovedSites.hostnames(subject.carry())),
             host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null : host.get(HostModel.PUBLIC_IPV6));
     }
 
     /** The order of a move of this server's own app, from what this server stores; its id is given to "". */
     static @NonNull Ordered own(int appId, @NonNull String named, @NonNull AccessContext caller) {
-        Known known = known(appId);
-        String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId));
+        return own(new MoveSubject.App(appId), named, caller);
+    }
+
+    /** {@link #own(int, String, AccessContext)} of this server's own address of its own. */
+    static @NonNull Ordered ownAddress(int siteId, @NonNull String named, @NonNull AccessContext caller) {
+        return own(new MoveSubject.Address(siteId), named, caller);
+    }
+
+    private static @NonNull Ordered own(@NonNull MoveSubject subject, @NonNull String named,
+                                        @NonNull AccessContext caller) {
+        Known known = known(subject);
+        String code = subject.code();
         if (known == null || code == null) {
             return new Ordered(null, HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
         }
@@ -206,7 +221,7 @@ final class AppMoveOrders {
         }
         String id = remember(new Order("", caller.detach(), Now.instant().plus(LIFE), code, known.name(),
             known.kind(), ControllerIdentity.token(), Objects.requireNonNull(target), known.names(),
-            new AtomicBoolean()));
+            new AtomicBoolean(), subject instanceof MoveSubject.Address));
         return new Ordered(id, null);
     }
 
@@ -271,6 +286,16 @@ final class AppMoveOrders {
         "half", "backup_target", CarriedDatabases.DATABASES, CarriedDatabases.DATABASE_BYTES,
         CarriedDatabases.DATABASE_SERVER, AppMoveReceiver.MANIFEST);
 
+    /** What the master passes on of a source's plan of an address of its own: the keys' half and its files. */
+    static final List<String> FROM_ADDRESS_SOURCE = List.of("half", MovedAddress.FILE_COUNT,
+        MovedAddress.FILE_BYTES);
+
+    /**
+     * What the master passes on of either plan only when the source gave it, so a plan without it is the shape it
+     * always was: the access lists the carried protected paths need, which the target answers it lacks or holds.
+     */
+    static final List<String> FROM_SOURCE_WHEN_GIVEN = List.of(MovedSites.ACCESS_LISTS);
+
     /**
      * Orders the order's target to check the app may land there and mint its ticket, as the order's caller: only for
      * the order's app and target, with the names, name and kind the master knows.
@@ -291,10 +316,15 @@ final class AppMoveOrders {
         }
         Target target = order.target();
         Map<String, Object> receive = new LinkedHashMap<>();
-        for (String trusted : FROM_SOURCE) {
+        for (String trusted : order.address() ? FROM_ADDRESS_SOURCE : FROM_SOURCE) {
             receive.put(trusted, plan.get(trusted));
         }
-        receive.put("op", AppMoveReceiver.OP_RECEIVE);
+        for (String given : FROM_SOURCE_WHEN_GIVEN) {
+            if (plan.get(given) != null) {
+                receive.put(given, plan.get(given));
+            }
+        }
+        receive.put("op", order.address() ? AppMoveReceiver.OP_RECEIVE_ADDRESS : AppMoveReceiver.OP_RECEIVE);
         receive.put("code", order.code());
         receive.put("name", order.name());
         receive.put("kind", order.kind());
@@ -302,7 +332,8 @@ final class AppMoveOrders {
         receive.put("source", order.source());
         Map<String, Object> answer = new LinkedHashMap<>();
         if (target.row() == null) {
-            answer.putAll(AppMoveReceiver.receive(receive, order.caller()));
+            answer.putAll(order.address() ? AppMoveReceiver.receiveAddress(receive, order.caller())
+                : AppMoveReceiver.receive(receive, order.caller()));
         } else {
             Microcopy unavailable = unavailable(LinkedServers.askedIfSilent(target.row()));
             if (unavailable != null) {
@@ -351,13 +382,15 @@ final class AppMoveOrders {
         String sourceToken = source == null ? ControllerIdentity.token()
             : String.valueOf((Object) source.get(LinkedServerModel.REMOTE_TOKEN));
         Known known;
+        boolean address = MovedAddress.namesAddress(code);
+        Identifier model = address ? SiteModel.MODEL_ID : InstanceModel.MODEL_ID;
         if (source == null) {
-            String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
-            known = key == null ? null : known(Integer.parseInt(key));
+            String key = RecordCodes.keyOfCode(model, code);
+            known = key == null ? null : known(MoveSubject.of(model, Integer.parseInt(key)));
         } else {
             String peer = ClusterRecords.peerKey(source);
             PeerRecords.KeptRecord kept = PeerRecords.byCodes(peer, List.of(code)).stream()
-                .filter(record -> record.model().equals(InstanceModel.MODEL_ID)).findFirst().orElse(null);
+                .filter(record -> record.model().equals(model)).findFirst().orElse(null);
             known = kept == null ? null : known(peer, kept);
         }
         if (known == null) {
@@ -387,7 +420,8 @@ final class AppMoveOrders {
         }
         Map<String, Object> answer = new LinkedHashMap<>(settled);
         String sourceAddress = source == null ? ExternalUrls.configuredBase() : source.get(LinkedServerModel.BASE_URL);
-        answer.put("addresses", repoint(code, known, sourceAddress, target, settled));
+        answer.put("addresses", repoint(code, address ? SiteModel.MODEL_ID : InstanceModel.MODEL_ID, known,
+            sourceAddress, target, settled));
         answer.put("from_host", hostOf(sourceAddress));
         return answer;
     }
@@ -411,8 +445,9 @@ final class AppMoveOrders {
      *
      * @return what became of each moved address, as {@link AppMoveRepoints#report} says it
      */
-    private static @NonNull List<Map<String, Object>> repoint(@NonNull String code, @NonNull Known known,
-                                                              @Nullable String sourceAddress, @NonNull Target target,
+    private static @NonNull List<Map<String, Object>> repoint(@NonNull String code, @NonNull Identifier model,
+                                                              @NonNull Known known, @Nullable String sourceAddress,
+                                                              @NonNull Target target,
                                                               @NonNull Map<String, Object> landed) {
         Map<String, Set<AppMoveRepoints.AddressChange>> changes = new LinkedHashMap<>();
         for (String name : known.names()) {
@@ -455,7 +490,7 @@ final class AppMoveOrders {
         List<Microcopy> lines = AppMoveRepoints.lines(said, target.name(), to.isEmpty() ? target.name() : to, from,
             true);
         if (!lines.isEmpty()) {
-            Alerts.trySend(NotificationEvents.APP_MOVE_ADDRESSES, Alerts.about(InstanceModel.MODEL_ID, code),
+            Alerts.trySend(NotificationEvents.APP_MOVE_ADDRESSES, Alerts.about(model, code),
                 HohenheimMicrocopy.ALERT.of("app_move_addresses_subject").withArg("code", code)
                     .withArg("server", target.name()), CmsMicrocopy.sentences(lines));
         }
@@ -545,7 +580,8 @@ final class AppMoveOrders {
      * A carried call that moves an app to another server: the app by its key (an operation's subject) or its code (the
      * assistant's tool), and the server its input names.
      */
-    private record Asked(@Nullable String key, @Nullable String code, @Nullable Object target) {
+    private record Asked(@Nullable String key, @Nullable String code, @Nullable Object target,
+                         @NonNull Identifier model) {
     }
 
     /**
@@ -555,7 +591,8 @@ final class AppMoveOrders {
     private static @Nullable Asked askedMove(PeerCalls.@NonNull Call call) {
         Map<String, Object> body = call.body();
         if (call.surface().equals(CarriedOperations.SURFACE)) {
-            if (!InstanceOperations.MOVE_TO_SERVER.id().toString().equals(body.get("operation"))
+            boolean address = InstanceOperations.MOVE_ADDRESS_TO_SERVER.id().toString().equals(body.get("operation"));
+            if (!address && !InstanceOperations.MOVE_TO_SERVER.id().toString().equals(body.get("operation"))
                     || !(body.get("invocation") instanceof String) || !(body.get("subject") instanceof String key)) {
                 return null;
             }
@@ -563,7 +600,7 @@ final class AppMoveOrders {
                 && input.get("values") instanceof Map<?, ?> values
                 ? values.get(InstanceOperations.TARGET_SERVER.getName()) : null;
             return new Asked(key, null, named instanceof List<?> list ? (list.isEmpty() ? null : list.getFirst())
-                : named);
+                : named, address ? SiteModel.MODEL_ID : InstanceModel.MODEL_ID);
         }
         if (call.surface().equals(McpCarriedCalls.SURFACE)
                 && HohenheimMcpModule.SERVER_NAME.equals(body.get("server"))
@@ -571,7 +608,8 @@ final class AppMoveOrders {
                 && body.get("arguments") instanceof Map<?, ?> arguments
                 && HohenheimDataTools.ACROSS_HOHENHEIM.equals(arguments.get(HohenheimDataTools.ACROSS))
                 && arguments.get(McpCodeTool.CODE) instanceof String code) {
-            return new Asked(null, code, arguments.get(InstanceOperations.TARGET_SERVER.getName()));
+            return new Asked(null, code, arguments.get(InstanceOperations.TARGET_SERVER.getName()),
+                InstanceModel.MODEL_ID);
         }
         return null;
     }

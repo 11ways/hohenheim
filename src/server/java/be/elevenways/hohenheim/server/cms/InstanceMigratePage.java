@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.instance.MigrationTargetView;
 import be.elevenways.hohenheim.instance.MoveServerView;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
@@ -47,21 +48,43 @@ import java.util.Map;
 /**
  * Move tab on an instance: to another host of the server it runs on (the cold move, one placed migrate operation
  * offered once per eligible destination row, its form preset with that host) and, on a cluster's master, to another
- * server (the move between servers, one placed form per server that can take it now).
+ * server (the move between servers, one placed form per server that can take it now). On an address of its own it is
+ * the same tab with the "to another server" card alone: one page, two placements, as the Files tab has them.
  *
  * OPERATOR-ONLY, twice over and deliberately: {@link #visibleFor} hides the tab AND 404s its route for anyone without
  * the installation-wide admin permission, and the migrate operation's authorizer and
  * {@code InstanceMigrations.migrateTo} refuse everyone else by name. Placement is an operator authority, so the
- * delegated surface never carries this page ({@link InstanceParts#manage()} does not list it).
+ * delegated surface never carries this page ({@link InstanceParts#manage()} and SiteParts' manage twin do not list
+ * it).
  *
  * AIDEV-NOTE: a linked server's app opens it too ({@link #servesHeld}): its host card says in one line that a move
  * between that server's hosts is made on that server's own panel, and offers no form: this tab's migrate form carries
  * its host hidden per surveyed row (transport), and this server's survey reads this server's hosts alone, so a form
  * here drew no host and could not work (seen on the real master 2026-12-04). The server card is drawn on a master
  * only: a managed server's own panel says the move is asked from its master's, which alone orders the server the app
- * lands on (cluster AppMoveOrders).
+ * lands on (cluster AppMoveOrders). A linked server's address of its own opens it the same way: the master orders its
+ * move, carried to that server as an app's is.
  */
 public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
+
+    /** Which records the tab sits on; every fact that differs between them is an exhaustive switch here. */
+    private enum Placement { APP, SITE }
+
+    private final @NonNull Placement placement;
+
+    /** The app's tab. */
+    public InstanceMigratePage() {
+        this(Placement.APP);
+    }
+
+    private InstanceMigratePage(@NonNull Placement placement) {
+        this.placement = placement;
+    }
+
+    /** @return the tab on an address of its own: its move to another server alone */
+    public static @NonNull InstanceMigratePage onSites() {
+        return new InstanceMigratePage(Placement.SITE);
+    }
 
     /** The cold move's dialog: what it is and that the app stops while it moves, wherever a move is offered. */
     static final ConfirmationSpec COLD_MOVE = ConfirmationSpec.of(HohenheimMicrocopy.INSTANCE_MIGRATE.of("migrate"),
@@ -106,7 +129,7 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
                 .withArg("databases", String.join(", ", databases));
         })
         .transport(InstanceOperations.TARGET_HOST.name())
-        .selectedByRoute(InstanceMigratePage::routeKey)
+        .selectedByRoute(instance -> routeKey(instance, instance.get(InstanceModel.ID)))
         .build();
 
     /** The move to another server over this tab's own record, its server carried hidden per row. */
@@ -118,10 +141,34 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
             .withArg("from", serverOf(instance))
             .withArg("to", serverNamed(input.get(InstanceOperations.TARGET_SERVER.getName()))))
         .transport(InstanceOperations.TARGET_SERVER.getName())
-        .selectedByRoute(InstanceMigratePage::routeKey)
+        .selectedByRoute(instance -> routeKey(instance, instance.get(InstanceModel.ID)))
         .build();
 
-    @Override public @NonNull Identifier id() { return HohenheimIds.id("instance_migrate"); }
+    /** The move between servers' dialog on an address: what moves with it, and that it is served until it moved. */
+    static final ConfirmationSpec ADDRESS_MOVE = ConfirmationSpec.of(
+        HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_title"), HohenheimMicrocopy.INSTANCE_MIGRATE.of(
+            "move_server_move"), HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_note"), ActionStyle.DESTRUCTIVE);
+
+    /** The move of an address of its own to another server over this tab's own record, its server hidden per row. */
+    private static final PanelAction<Row> MOVE_ADDRESS = PanelAction.<Row, Void>placesRun(
+            InstanceOperations.MOVE_ADDRESS_TO_SERVER, ActionPlacement.PAGE)
+        .confirmation(ADDRESS_MOVE)
+        .confirmationBody((site, input) -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_confirm")
+            .withArg("name", site.get(SiteModel.NAME))
+            .withArg("from", serverOf(site))
+            .withArg("to", serverNamed(input.get(InstanceOperations.TARGET_SERVER.getName()))))
+        .transport(InstanceOperations.TARGET_SERVER.getName())
+        .selectedByRoute(site -> routeKey(site, site.get(SiteModel.ID)))
+        .build();
+
+    @Override
+    public @NonNull Identifier id() {
+        return switch (this.placement) {
+            case APP -> HohenheimIds.id("instance_migrate");
+            case SITE -> HohenheimIds.id("site_migrate");
+        };
+    }
+
     @Override public @NonNull Microcopy label() { return HohenheimMicrocopy.INSTANCE.of("migrate"); }
     /**
      * Housekeeping, not an everyday destination: the tab lives in the strip's "More"
@@ -137,10 +184,12 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
      */
     @Override
     public boolean visibleFor(@NonNull Row record, @NonNull AccessContext accessContext) {
+        // An address that cannot move (one serving an app, a folder of the host) is offered it all the same, as an app
+        // that cannot is: its move refuses in words naming what to do.
         return HohenheimAccess.isAdmin(accessContext);
     }
 
-    /** A linked server's app opens it too: its host card from the hosts kept of that server, see the class note. */
+    /** A linked server's app or address opens it too: see the class note. */
     @Override
     public boolean servesHeld() {
         return true;
@@ -148,11 +197,43 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
 
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(MIGRATE, MOVE);
+        return switch (this.placement) {
+            case APP -> List.of(MIGRATE, MOVE);
+            case SITE -> List.of(MOVE_ADDRESS);
+        };
     }
 
     @Override
-    public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row instance) {
+    public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row record) {
+        return switch (this.placement) {
+            case APP -> this.renderApp(request, record);
+            case SITE -> this.renderAddress(request, record);
+        };
+    }
+
+    /** The address's tab: the "to another server" card alone, in the same words with the address's name. */
+    private @NonNull ActionResult<?> renderAddress(@NonNull PanelRequest request, @NonNull Row site) {
+        Conduit conduit = request.conduit();
+        String name = this.nameOf(site);
+        Map<String, Object> vars = new HashMap<>();
+        vars.put("title", CmsSupport.pageTitle(conduit, HohenheimMicrocopy.INSTANCE_MIGRATE, name));
+        vars.put("instanceName", name);
+        vars.put("instanceId", site.get(SiteModel.ID));
+        vars.put("held", site instanceof HeldRow);
+        vars.put("hostMove", false);
+        vars.put("server", serverOf(site));
+        vars.put("sourceHost", "");
+        vars.put("targets", List.of());
+        // Whether it may move now is the operation's own offer: a server whose form it withholds draws none.
+        vars.put("servers", this.serversFor(request, site, true));
+        vars.put("serversNote", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_note"));
+        String master = AppMoves.masterName();
+        vars.put("master", master == null ? "" : master);
+        vars.put("head", recordHead(conduit));
+        return new RenderTemplateResult(HohenheimTemplateIds.INSTANCE_MIGRATE, vars);
+    }
+
+    private @NonNull ActionResult<?> renderApp(@NonNull PanelRequest request, @NonNull Row instance) {
         Conduit conduit = request.conduit();
         Integer instanceId = instance.get(InstanceModel.ID);
         String name = String.valueOf((Object) instance.get(InstanceModel.NAME));
@@ -182,6 +263,7 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         vars.put("devicesTarget", devices == null ? null : CmsRoutes.subpage(request.panelSlug(),
             HohenheimSlugs.INSTANCES, instanceId, HohenheimSlugs.Tab.DEVICES));
         vars.put("servers", devices != null ? List.of() : this.serversFor(request, instance, operable));
+        vars.put("serversNote", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_note"));
         String master = AppMoves.masterName();
         vars.put("master", master == null ? "" : master);
         vars.put("head", recordHead(conduit));
@@ -189,22 +271,35 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
     }
 
     /** The cluster's servers as moves to them stand now, each that can take it carrying its preset form. */
-    private @NonNull List<MoveServerView> serversFor(@NonNull PanelRequest request, @NonNull Row instance,
+    private @NonNull List<MoveServerView> serversFor(@NonNull PanelRequest request, @NonNull Row record,
                                                      boolean operable) {
         Conduit conduit = request.conduit();
-        String here = serverOf(instance);
+        String here = serverOf(record);
+        PanelAction<Row> move = switch (this.placement) {
+            case APP -> MOVE;
+            case SITE -> MOVE_ADDRESS;
+        };
         List<MoveServerView> views = new ArrayList<>();
         for (AppMoves.Destination destination : AppMoves.destinations()) {
             Microcopy state = destination.name().equals(here)
-                ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_runs_here").withArg("name",
-                    String.valueOf((Object) instance.get(InstanceModel.NAME)))
+                ? HohenheimMicrocopy.INSTANCE_MIGRATE.of(switch (this.placement) {
+                    case APP -> "move_server_runs_here";
+                    case SITE -> "move_address_served_here";
+                }).withArg("name", this.nameOf(record))
                 : destination.unavailable();
             views.add(new MoveServerView(destination.name(), destination.token(),
                 state == null ? "" : state.asString(conduit),
-                state == null && operable ? this.formFor(request, instance, MOVE,
+                state == null && operable ? this.formFor(request, record, move,
                     Map.of(InstanceOperations.TARGET_SERVER.getName(), destination.token())) : null));
         }
         return views;
+    }
+
+    private @NonNull String nameOf(@NonNull Row record) {
+        return switch (this.placement) {
+            case APP -> String.valueOf((Object) record.get(InstanceModel.NAME));
+            case SITE -> String.valueOf((Object) record.get(SiteModel.NAME));
+        };
     }
 
     /** The survey, every refusal resolved for this reader's locale, an eligible row carrying its preset form. */
@@ -243,10 +338,9 @@ public final class InstanceMigratePage implements RecordTab.Rendered<Row> {
         return RawValues.intOr(value, -1);
     }
 
-    /** @return the key the route names the app by: a linked server's app by its key among every server's */
-    private static @Nullable String routeKey(@NonNull Row instance) {
-        return instance instanceof HeldRow held ? held.listKey() : String.valueOf((Object) instance.get(
-            InstanceModel.ID));
+    /** @return the key the route names the record by: a linked server's by its key among every server's */
+    private static @Nullable String routeKey(@NonNull Row record, @Nullable Object id) {
+        return record instanceof HeldRow held ? held.listKey() : String.valueOf(id);
     }
 
     /** @return the name of the server the app runs on: a linked server's, else this one's */

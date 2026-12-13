@@ -8,6 +8,9 @@ import be.elevenways.hohenheim.cluster.LinkCallError;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.MoveServerView;
+import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -21,6 +24,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
@@ -29,15 +33,18 @@ import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
 import be.elevenways.hohenheim.server.cms.LinkedServerParts;
+import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.DnsResponder;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
+import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.source.GitProviders;
+import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.source.GitConnectionPicks;
 import be.elevenways.hohenheim.source.GitProviderRefField;
 import be.elevenways.hohenheim.source.GitSourceSchema;
@@ -62,7 +69,11 @@ import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.cms.common.page.CmsEndpoints;
+import be.elevenways.zenit.cms.common.render.action.PageFormState;
+import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldFormEntryRegistry;
@@ -111,6 +122,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
@@ -142,6 +154,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -243,6 +256,9 @@ class AppMoveJourneyTest {
     /** The names of the apps the journeys make, whose records and sites the class removes after them. */
     private static final List<String> MADE = new ArrayList<>(List.of("shop-web", "move-target-refuses"));
 
+    /** The names of the addresses of their own the journeys make, removed after them with their parts. */
+    private static final List<String> ADDRESSES = new ArrayList<>();
+
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app()
         .withSetting(HohenheimSettings.Cluster.NAME, "Robbedoes")
@@ -278,6 +294,8 @@ class AppMoveJourneyTest {
         for (Server server : List.of(ROBBEDOES, KUIFJE, HADDOCK)) {
             assertThat(place(server).ask("hosting " + server.host() + " " + server.ip() + " " + server.uid()))
                 .startsWith("hosting ");
+            // Every server holds the access list a moved protected path lands guarded by, by its name.
+            assertThat(place(server).ask("guarded-list " + MovingApps.STAFF_LIST)).startsWith("guarded-list ");
         }
         // Kuifje and Haddock reach each other at the address the master knows each by, as public addresses are.
         assertThat(kuifje.ask("route " + HADDOCK_HOST + " " + haddock.port())).isEqualTo("ok");
@@ -320,17 +338,30 @@ class AppMoveJourneyTest {
         HardDeletes.where(Models.get(DnsRecordModel.class), DnsRecordModel.ZONE_ID.eq(zone));
         HardDeletes.where(Models.get(DnsZoneModel.class), DnsZoneModel.ID.eq(zone));
         List<String> siteNames = new ArrayList<>(List.of("planted-check-site"));
+        siteNames.addAll(ADDRESSES);
         List<String> certificates = new ArrayList<>();
         for (String name : MADE) {
             siteNames.add(name + "-site");
+            certificates.add(name + "-cert");
+        }
+        for (String name : ADDRESSES) {
             certificates.add(name + "-cert");
         }
         List<Integer> sites = Models.get(SiteModel.class).find().withTrashed()
             .where(SiteModel.NAME.in(siteNames)).all().stream()
             .map(site -> (Integer) site.get(SiteModel.ID)).toList();
         if (!sites.isEmpty()) {
+            HardDeletes.where(Models.get(SiteRedirectModel.class), SiteRedirectModel.SITE_ID.in(sites));
+            HardDeletes.where(Models.get(ProtectedPathModel.class), ProtectedPathModel.SITE_ID.in(sites));
             HardDeletes.where(Models.get(SiteDomainModel.class), SiteDomainModel.SITE_ID.in(sites));
             HardDeletes.where(Models.get(SiteModel.class), SiteModel.ID.in(sites));
+        }
+        List<Integer> lists = Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.NAME.eq(MovingApps.STAFF_LIST)).all().stream()
+            .map(list -> (Integer) list.get(AccessListModel.ID)).toList();
+        if (!lists.isEmpty()) {
+            HardDeletes.where(Models.get(AccessRuleModel.class), AccessRuleModel.ACCESS_LIST_ID.in(lists));
+            HardDeletes.where(Models.get(AccessListModel.class), AccessListModel.ID.in(lists));
         }
         HardDeletes.where(Models.get(CertificateModel.class), CertificateModel.NICE_NAME.in(certificates));
         for (Row landed : Models.get(InstanceModel.class).find().noCache()
@@ -392,6 +423,10 @@ class AppMoveJourneyTest {
         assertThat(source.ask("serves " + hosted)).as("step 1: %s serves it with its certificate", from.name())
             .isEqualTo("serves " + name + "-site " + certificate);
         int record = DnsFixtures.record(zone, name, "A", from.ip());
+        // Its site has a redirect and a protected path, which a move takes along (once refused: "not yet").
+        assertThat(source.ask("guard " + name + "-site")).isEqualTo("ok");
+        String siteCodes = source.ask("site-codes " + name + "-site");
+        assertThat(siteCodes).as("step 1: its site's codes").doesNotContain("none");
         settleLinked();
         String subject = from == ROBBEDOES ? appKey : peerOf(from) + "-" + appKey;
 
@@ -502,6 +537,8 @@ class AppMoveJourneyTest {
         assertThat(source.ask("untrash " + appKey)).as("step 6: its trash refuses to restore it")
             .isEqualTo("untrash " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
                 .withArg("name", name).withArg("server", to.name())));
+        assertThat(target.ask("site-codes " + name + "-site")).as("step 6: its redirect and protected path landed"
+            + " with their codes, the path guarded by the access list of the same name there").isEqualTo(siteCodes);
 
         // 7. The record in the master's zone points at the target now; the name the cluster holds no zone of reaches
         //    the administrators' inbox, with where to point it.
@@ -673,6 +710,608 @@ class AppMoveJourneyTest {
         } finally {
             haddock.ask("hosting " + HADDOCK_FAKE_HOST + " " + HADDOCK_IP + " " + HADDOCK_UID);
         }
+    }
+
+    /**
+     * An address of its own moves between servers as an app does, by the same tool and by the same Move tab: Kuifje's
+     * address with files of its own (nested, one of a few MB, under its own limit), a hostname with a certificate, a
+     * redirect and a protected path lands on the master with every file byte for byte, every code kept and the path
+     * guarded by the master's access list of the same name, which the outcome says; an upload during the move is
+     * refused in the move's words on Kuifje and the same upload succeeds on the master after; Kuifje forwards the name,
+     * holds no file of it and refuses to restore its record; the master's zone points at the master and the code lives
+     * there. A save of its settings by the tool or a stale write neither drops nor sets its move facts, and no read
+     * shows them. Then it moves back by the master's Move tab and Kuifje replaces what its move away left.
+     */
+    @Test
+    void anAddressOfItsOwnMovesThereAndBackWithItsFiles() throws Exception {
+        String name = "files-round-trip";
+        ADDRESSES.add(name);
+        String hostname = name + "." + ZONE;
+        assertThat(kuifje.ask("local-ip " + KUIFJE_IP)).isEqualTo("ok");
+        assertThat(place(ROBBEDOES).ask("local-ip " + MASTER_IP)).isEqualTo("ok");
+        try {
+            // 1. Kuifje holds the address: three files, a redirect, a protected path and a certificate; the master's
+            //    zone points its name at Kuifje.
+            String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50")).split(" ");
+            String code = made[1];
+            String certificate = made[2];
+            String files = kuifje.ask("site-files " + name);
+            assertThat(files).as("step 1: its files").startsWith("site-files 3 ");
+            String codes = kuifje.ask("site-codes " + name);
+            assertThat(codes).as("step 1: its codes").startsWith("site-codes " + code + " ").doesNotContain("none");
+            int record = DnsFixtures.record(zone, name, "A", KUIFJE_IP);
+            settleLinked();
+            // The Move tab on the master's page of Kuifje's address offers the master and says Kuifje serves it, as a
+            // held app's tab does.
+            List<MoveServerView> offered = addressMoveRows(peer + "-" + made[0]);
+            assertThat(serverRow(offered, ROBBEDOES).form()).as("step 1: the master can take it").isNotNull();
+            assertThat(serverRow(offered, KUIFJE).form()).as("step 1: none where it is served").isNull();
+            assertThat(serverRow(offered, KUIFJE).state()).as("step 1: Kuifje serves it").isEqualTo(MovingApps
+                .english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_served_here").withArg("name", name)));
+
+            // 2. The master's tool moves it to the master; while the master is told to land it, an upload to it on
+            //    Kuifje, a rename of one of its files and a delete of another are refused in the move's words. Once
+            //    its records landed on the master and before its files did, the route table the master's proxy builds
+            //    serves no site of it (a build that knows no move facts reads it disabled), a write, a rename and a
+            //    delete there are refused in the move's words, and a move of it onward is refused as still arriving.
+            String[] during = new String[8];
+            AppMoveReceiver.checkpointLandOrder = transfer -> {
+                try {
+                    during[0] = kuifje.ask("site-upload " + name + " /late.txt late");
+                    during[3] = kuifje.ask("site-change " + name + " /index.html /renamed.html");
+                    during[4] = kuifje.ask("site-change " + name + " /docs/a/b.txt -");
+                } catch (Exception unasked) {
+                    during[0] = "unasked " + unasked;
+                }
+            };
+            AppMoveReceiver.checkpointArriving = siteId -> {
+                during[1] = MovingApps.routed(siteId);
+                try {
+                    during[2] = MovingApps.uploadedInto(siteId, "/early.txt", "early");
+                    during[7] = refusedIn(() -> addressMoveAsked(String.valueOf(siteId), "Kuifje"));
+                } catch (Exception unasked) {
+                    during[2] = "unasked " + unasked;
+                }
+                during[5] = MovingApps.siteChange(siteId, "/index.html", "/renamed.html");
+                during[6] = MovingApps.siteChange(siteId, "/docs/a/b.txt", "-");
+            };
+            McpHttpSession assistant = assistant();
+            String run;
+            try {
+                run = moved(assistant, code, ROBBEDOES, "step 2");
+            } finally {
+                AppMoveReceiver.checkpointLandOrder = transfer -> {
+                };
+                AppMoveReceiver.checkpointArriving = siteId -> {
+                };
+            }
+            assertThat(run).as("step 2: the run, what the servers said:\n%s", moveLines())
+                .contains("status: succeeded")
+                .contains("step 1: Check the address (done): The address can move: 3 files")
+                .contains("step 3: Hold new uploads (done): New uploads to " + name + " wait for the move; it is"
+                    + " served as before")
+                .contains("step 6: Land it there (done): " + code + " is served on Robbedoes")
+                .contains("outcome: " + code + " is served on Robbedoes now, with the same code.")
+                .contains(code + " is in the trash of Kuifje without its files, which were removed there; it cannot"
+                    + " be restored there.")
+                .contains(guardedWords(name, ROBBEDOES, KUIFJE));
+            String held = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_uploads_held")
+                .withArg("name", name).withArg("server", ROBBEDOES.name()));
+            assertThat(during[0]).as("step 2: an upload during the move").isEqualTo("site-upload refused " + held);
+            assertThat(during[3]).as("step 2: a rename during the move").isEqualTo("site-change refused " + held);
+            assertThat(during[4]).as("step 2: a delete during the move").isEqualTo("site-change refused " + held);
+            assertThat(during[1]).as("step 2: the arriving record on the master").isEqualTo("not routed");
+            String arriving = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving")
+                .withArg("name", name));
+            assertThat(during[2]).as("step 2: a write to it while it arrives").isEqualTo("site-upload refused "
+                + arriving);
+            assertThat(during[5]).as("step 2: a rename in it while it arrives").isEqualTo("site-change refused "
+                + arriving);
+            assertThat(during[6]).as("step 2: a delete in it while it arrives").isEqualTo("site-change refused "
+                + arriving);
+            assertThat(during[7]).as("step 2: a move of it onward while it arrives").isEqualTo(arriving);
+
+            // 3. The master holds it, landed, under its code: every file byte for byte, its redirect and protected
+            //    path with their codes, its name served with its certificate.
+            assertThat(place(ROBBEDOES).ask("site-holds " + name)).as("step 3: on the master")
+                .endsWith(" " + code + " none");
+            assertThat(place(ROBBEDOES).ask("site-files " + name)).as("step 3: its files").isEqualTo(files);
+            assertThat(place(ROBBEDOES).ask("site-codes " + name)).as("step 3: its codes").isEqualTo(codes);
+            assertThat(place(ROBBEDOES).ask("serves " + hostname)).as("step 3: served there")
+                .isEqualTo("serves " + name + " " + certificate);
+            assertThat(MovingApps.routed(Integer.parseInt(after("site-holds ", place(ROBBEDOES).ask("site-holds "
+                + name)).split(" ")[0]))).as("step 3: in the route table the master's proxy builds")
+                .isEqualTo("routed");
+
+            // 4. Kuifje serves it no more, forwards its name, holds none of its files and refuses to restore it.
+            assertThat(kuifje.ask("site-holds " + name)).as("step 4: no live address on Kuifje")
+                .isEqualTo("site-holds none");
+            assertThat(kuifje.ask("serves " + hostname)).as("step 4: Kuifje serves it no site")
+                .startsWith("serves none ");
+            assertThat(kuifje.ask("site-stored " + name)).as("step 4: none of its files").isEqualTo("site-stored 0");
+            assertThat(kuifje.ask("site-facts " + name)).as("step 4: its record forwards to the master, moved away")
+                .isEqualTo("site-facts forward_to,forward_until,move_to_name,moved_to");
+            assertThat(kuifje.ask("untrash-site " + name)).as("step 4: its trash refuses to restore it")
+                .isEqualTo("untrash-site " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_address_moved_away").withArg("name", name).withArg("server", ROBBEDOES.name())));
+
+            // 5. The master's zone points the name at the master, and the code lives there.
+            assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
+                .first().get(DnsRecordModel.VALUE)).as("step 5: repointed").isEqualTo(MASTER_IP);
+            settleLinked();
+            assertThat(CodeHomes.peerOf(code)).as("step 5: the code lives on the master").isNull();
+
+            // 6. The upload refused during the move succeeds on the master now.
+            assertThat(place(ROBBEDOES).ask("site-upload " + name + " /late.txt late")).as("step 6: uploaded")
+                .isEqualTo("site-upload uploaded");
+
+            // 7. Its move facts are the move's alone: a tool's save of its settings and a stale write keep them as
+            //    stored, and no read shows them.
+            assertThat(place(ROBBEDOES).ask("site-facts " + name)).as("step 7: landed from Kuifje")
+                .isEqualTo("site-facts moved_from");
+            McpHttpSession.Answer saved = assistant.call("address_static_files_set", Map.of("code", code,
+                "own_files_limit_mb", 60));
+            assertThat(saved.error()).as("step 7: " + saved.text()).isFalse();
+            assertThat(place(ROBBEDOES).ask("site-facts " + name)).as("step 7: kept through the tool's save")
+                .isEqualTo("site-facts moved_from");
+            assertThat(place(ROBBEDOES).ask("plant-facts " + name)).isEqualTo("ok");
+            assertThat(place(ROBBEDOES).ask("site-facts " + name)).as("step 7: a stale write neither drops nor sets"
+                + " them").isEqualTo("site-facts moved_from");
+            String read = assistant.call("read", Map.of("codes", List.of(code))).text();
+            assertThat(read).as("step 7: its read: " + read).contains(name).doesNotContain("moved_from")
+                .doesNotContain("move_to");
+
+            // 8. It moves back by the master's Move tab: Kuifje is offered, the master serves it, and the form
+            //    Kuifje's row draws, posted as the browser posts it, runs the move. Kuifje lands it with every file,
+            //    the late one too, and its codes, and replaces what its move away left there; the master keeps exactly
+            //    that leftover now, and the outcome says which list guards its path on Kuifje.
+            String filesThen = place(ROBBEDOES).ask("site-files " + name);
+            assertThat(filesThen).as("step 8: four files now").startsWith("site-files 4 ");
+            List<MoveServerView> back = addressMoveRows(after("site-holds ", place(ROBBEDOES).ask("site-holds "
+                + name)).split(" ")[0]);
+            assertThat(serverRow(back, ROBBEDOES).state()).as("step 8: the master serves it").isEqualTo(MovingApps
+                .english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_served_here").withArg("name", name)));
+            PageFormState form = serverRow(back, KUIFJE).form();
+            assertThat(form).as("step 8: Kuifje can take it").isNotNull();
+            PanelResourceCalls.submitTabForm(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, form, Map.of(),
+                TenantConduits.operator());
+            OperationRun started = OperationRuns.ofInvocation(UUID.fromString(form.hidden().stream()
+                .filter(hidden -> hidden.name().equals(CmsEndpoints.INVOCATION_PARAM.getName())).findFirst()
+                .orElseThrow().value()), TenantConduits.operator());
+            assertThat(started).as("step 8: the tab started a run").isNotNull();
+            OperationRun ended = ended(started.id());
+            assertThat(ended.status()).as("step 8: the run back, what the servers said:\n%s", moveLines())
+                .isEqualTo(OperationRunStatus.SUCCEEDED);
+            assertThat(MovingApps.english(ended.outcome())).as("step 8: its outcome")
+                .contains(code + " is served on Kuifje now, with the same code.")
+                .contains(guardedWords(name, KUIFJE, ROBBEDOES));
+            assertThat(kuifje.ask("site-holds " + name)).as("step 8: on Kuifje").endsWith(" " + code + " none");
+            assertThat(kuifje.ask("site-files " + name)).as("step 8: its files").isEqualTo(filesThen);
+            assertThat(kuifje.ask("site-codes " + name)).as("step 8: its codes").isEqualTo(codes);
+            assertThat(kuifje.ask("site-leftovers " + name)).as("step 8: Kuifje's leftover replaced")
+                .isEqualTo("site-leftovers 0");
+            assertThat(place(ROBBEDOES).ask("site-leftovers " + name)).as("step 8: the master's")
+                .isEqualTo("site-leftovers 1");
+            assertThat(place(ROBBEDOES).ask("site-stored " + name)).as("step 8: none of its files on the master")
+                .isEqualTo("site-stored 0");
+            assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
+                .first().get(DnsRecordModel.VALUE)).as("step 8: repointed back").isEqualTo(KUIFJE_IP);
+
+            // 9. It moves to the master a second time, by the tool: the master replaces what its move away left there,
+            //    every file and code lands again, and each server keeps the address's own slug, no suffix grown.
+            String filesAgain = kuifje.ask("site-files " + name);
+            assertThat(moved(assistant, code, ROBBEDOES, "step 9")).as("step 9: the run, what the servers said:\n%s",
+                moveLines()).contains("status: succeeded")
+                .contains("outcome: " + code + " is served on Robbedoes now, with the same code.");
+            assertThat(place(ROBBEDOES).ask("site-files " + name)).as("step 9: its files").isEqualTo(filesAgain);
+            assertThat(place(ROBBEDOES).ask("site-codes " + name)).as("step 9: its codes").isEqualTo(codes);
+            assertThat(place(ROBBEDOES).ask("site-slugs " + name)).as("step 9: the master's leftover replaced")
+                .isEqualTo("site-slugs " + name + " none");
+            assertThat(kuifje.ask("site-slugs " + name)).as("step 9: Kuifje keeps one leftover, its slug its own")
+                .isEqualTo("site-slugs none " + name);
+
+            // 10. And back to Kuifje a second time, by the tool once the servers synced: Kuifje replaces its
+            //     leftover, the master keeps one.
+            settleLinked();
+            assertThat(moved(assistant, code, KUIFJE, "step 10")).as("step 10: the run, what the servers said:\n%s",
+                moveLines()).contains("status: succeeded")
+                .contains("outcome: " + code + " is served on Kuifje now, with the same code.");
+            assertThat(kuifje.ask("site-files " + name)).as("step 10: its files").isEqualTo(filesAgain);
+            assertThat(kuifje.ask("site-codes " + name)).as("step 10: its codes").isEqualTo(codes);
+            assertThat(kuifje.ask("site-slugs " + name)).as("step 10: Kuifje's leftover replaced")
+                .isEqualTo("site-slugs " + name + " none");
+            assertThat(place(ROBBEDOES).ask("site-slugs " + name)).as("step 10: the master keeps one leftover")
+                .isEqualTo("site-slugs none " + name);
+        } finally {
+            kuifje.ask("local-ip none");
+            place(ROBBEDOES).ask("local-ip none");
+        }
+    }
+
+    /** An address move that cannot go, or whose landing answer is lost, each a row of the address rows table. */
+    enum AddressRow {
+        /** Kuifje's site that serves an app, asked alone: it moves with its app. */
+        SERVES_APP,
+        /** The master's static site serving a folder of its host. */
+        HOST_FOLDER,
+        /** Kuifje, the target, has no room for the master's address: the numbers in the words, nothing changed. */
+        NO_ROOM,
+        /**
+         * Kuifje, the target, runs a build that does not know the call an address's ticket is: refused in words naming
+         * Kuifje, nothing changed.
+         */
+        OLDER_TARGET,
+        /** Asked on Kuifje's own panel: it is moved from the master. */
+        ON_ITS_OWN_PANEL,
+        /** The master landed Kuifje's address and its answer was lost: settled landed. */
+        LANDED_ANSWER_LOST,
+        /** Kuifje never asked the master to land it: settled not landed, served on Kuifje again. */
+        UNLANDED_ANSWER_LOST,
+        /** Kuifje stops right after it ordered the landing; its boot settles the move: landed, it leaves Kuifje. */
+        SOURCE_RESTARTS_AFTER_LAND_ORDER,
+        /**
+         * As SOURCE_RESTARTS_AFTER_LAND_ORDER, and a person trashed the landed copy on the master meanwhile: a landing is
+         * evidence in the trash too, so Kuifje still takes it out of service, never serving it beside a restorable copy.
+         */
+        LANDED_COPY_TRASHED,
+        /**
+         * Kuifje's retire breaks right after it took the address out of service: none of it is served there and its
+         * files are still there; its boot, finding it leaving in the trash, finishes it.
+         */
+        RETIRE_BREAKS_OUT_OF_SERVICE,
+        /** Kuifje's retire breaks right after it removed the files: its boot finishes it as well. */
+        RETIRE_BREAKS_FILES_REMOVED,
+        /**
+         * Kuifje's storage refuses a file the retire removes: the outcome says the files stay and Kuifje removes them
+         * again; the address stays leaving, out of service, until its boot removes them and ends it.
+         */
+        FILES_KEPT,
+        /**
+         * Kuifje reads no access list the master's plan names, as from a master that did not pass them on: the
+         * master's address with a guarded path is refused before anything starts, never landed with a path dropped.
+         */
+        ACCESS_LISTS_UNREAD,
+        /**
+         * A file lands on the master changed after its records landed: the landing takes back exactly what it made and
+         * nothing that was there before, no file left in its place; Kuifje serves it again and takes uploads again.
+         */
+        LANDING_FAILS_AFTER_RECORDS,
+        /**
+         * As LANDING_FAILS_AFTER_RECORDS, and the take-back breaks once after the record went to the trash: the settle
+         * Kuifje asks finds it arriving in the trash and finishes the take-back, so the move ends not landed.
+         */
+        TAKE_BACK_BREAKS_AFTER_TRASH,
+        /**
+         * Moving back to Kuifje, Kuifje restarts once the records landed: its boot takes them back and gives what the
+         * move away left there its slug back; the master serves it again.
+         */
+        TARGET_RESTARTS_WHILE_LANDING
+    }
+
+    /**
+     * An address that cannot move is refused in words naming it and what to do before anything of the move starts,
+     * and it is served where it was; a landing whose answer was lost ends with the address on exactly one server.
+     */
+    @ParameterizedTest
+    @EnumSource(AddressRow.class)
+    void anAddressMoveIsRefusedInWordsOrSettledOnOneServer(AddressRow row) throws Exception {
+        String name = "address-" + row.name().toLowerCase().replace('_', '-');
+        ADDRESSES.add(name);
+        MADE.add(name);
+        String hostname = name + "." + ZONE;
+        switch (row) {
+            case SERVES_APP -> {
+                // 1. Kuifje's app's site, asked alone, is refused in words naming the app; the app runs on.
+                String appKey = after("app ", kuifje.ask("moving-app " + name + " " + KUIFJE_IP + " " + hostname))
+                    .split(" ")[0];
+                String started = kuifje.ask("started " + appKey);
+                String siteKey = after("site-holds ", kuifje.ask("site-holds " + name + "-site")).split(" ")[0];
+                settleLinked();
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + siteKey, "Robbedoes")))
+                    .as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_address_serves_app").withArg("name", name + "-site").withArg("app", name)));
+                assertThat(kuifje.ask("started " + appKey)).as("step 1: its app runs on").isEqualTo(started);
+            }
+            case HOST_FOLDER -> {
+                // 1. The master's site serving a folder of its host is refused in words naming the folder.
+                Row site = Models.get(SiteModel.class).createEmptyRow();
+                site.set(SiteModel.NAME, name);
+                site.set(SiteModel.SLUG, name);
+                site.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
+                site.set(SiteModel.UPSTREAM_KIND, StaticUpstreamKind.ID.toString());
+                site.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of(StaticUpstreamKind.ROOT_PATH.getName(),
+                    "/srv/" + name)));
+                site.set(SiteModel.ENABLED, true);
+                Models.get(SiteModel.class).save(site);
+                assertThat(refusedIn(() -> addressMoveAsked(String.valueOf((Object) site.get(SiteModel.ID)),
+                    "Kuifje"))).as("step 1: refused in words").isEqualTo(MovingApps.english(HohenheimMicrocopy
+                        .INSTANCE_MIGRATE.of("move_address_host_folder").withArg("name", name)
+                        .withArg("folder", "/srv/" + name)));
+            }
+            case NO_ROOM, OLDER_TARGET -> {
+                // 1. Kuifje counts no byte free, or knows no address landing: the master's address is refused at its
+                //    ticket in Kuifje's numbers or in words naming Kuifje, and nothing changed on either server.
+                boolean older = row == AddressRow.OLDER_TARGET;
+                String code = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ")[1];
+                String files = place(ROBBEDOES).ask("site-files " + name);
+                assertThat(kuifje.ask(older ? "older-receive on" : "address-room 0")).isEqualTo("ok");
+                String refused;
+                try {
+                    refused = refusedIn(() -> addressMoveAsked(after("site-holds ", place(ROBBEDOES).ask(
+                        "site-holds " + name)).split(" ")[0], "Kuifje"));
+                } finally {
+                    kuifje.ask(older ? "older-receive off" : "address-room off");
+                }
+                if (older) {
+                    assertThat(refused).as("step 1: in words naming Kuifje").isEqualTo(MovingApps.english(
+                        HohenheimMicrocopy.LINKED_SERVER.of("linked_server_tool_not_known").withArg("name", "Kuifje")));
+                } else {
+                    String said = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_room")
+                        .withArg("server", "Kuifje").withArg("free", 0L).withArg("needed", 0L));
+                    assertThat(refused).as("step 1: in Kuifje's numbers")
+                        .startsWith(said.substring(0, said.indexOf("needs") + "needs".length()))
+                        .doesNotEndWith("needs 0 B.");
+                }
+                assertThat(place(ROBBEDOES).ask("site-holds " + name)).as("step 1: served on the master as it was")
+                    .endsWith(" " + code + " none");
+                assertThat(place(ROBBEDOES).ask("site-facts " + name)).as("step 1: no move stored")
+                    .isEqualTo("site-facts none");
+                assertThat(place(ROBBEDOES).ask("site-files " + name)).as("step 1: its files").isEqualTo(files);
+                assertThat(kuifje.ask("site-holds " + name)).as("step 1: nothing on Kuifje")
+                    .isEqualTo("site-holds none");
+            }
+            case ON_ITS_OWN_PANEL -> {
+                // 1. Asked on Kuifje's own panel, the move is refused in words naming the master.
+                String siteKey = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ")[0];
+                assertThat(kuifje.ask("move-address-here " + siteKey + " Robbedoes")).as("step 1: refused")
+                    .endsWith(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_from_master")
+                        .withArg("master", "Robbedoes")));
+                assertThat(kuifje.ask("site-facts " + name)).as("step 1: no move stored").isEqualTo("site-facts none");
+            }
+            case LANDED_ANSWER_LOST, UNLANDED_ANSWER_LOST -> {
+                // 1. The landing's answer goes missing; the move ends as the master settles it.
+                boolean landed = row == AddressRow.LANDED_ANSWER_LOST;
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String files = kuifje.ask("site-files " + name);
+                settleLinked();
+                assertThat(kuifje.ask("lose-land " + (landed ? "dropped" : "unsent"))).isEqualTo("ok");
+                String ended = refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                if (landed) {
+                    assertThat(ended).as("step 1: settled landed").isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                } else {
+                    assertThat(ended).as("step 1: settled not landed").isEqualTo(MovingApps.english(
+                        HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_not_landed").withArg("name", name)
+                            .withArg("server", "Robbedoes")));
+                }
+
+                // 2. It is served on exactly one server, with all its files.
+                Place on = place(landed ? ROBBEDOES : KUIFJE);
+                Place off = place(landed ? KUIFJE : ROBBEDOES);
+                assertThat(on.ask("site-holds " + name)).as("step 2: served there").endsWith(" " + made[1] + " none");
+                assertThat(on.ask("site-files " + name)).as("step 2: with its files").isEqualTo(files);
+                assertThat(off.ask("site-holds " + name)).as("step 2: and nowhere else").isEqualTo("site-holds none");
+            }
+            case SOURCE_RESTARTS_AFTER_LAND_ORDER, LANDED_COPY_TRASHED -> {
+                // 1. Kuifje stops right after it ordered the landing: its run ends unknown, and the master lands it.
+                boolean trashed = row == AddressRow.LANDED_COPY_TRASHED;
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String files = kuifje.ask("site-files " + name);
+                settleLinked();
+                assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes")))
+                    .as("step 1: its landing unknown").isEqualTo(OperationRunStatus.ABANDONED.name());
+                assertThat(Poll.value("the landing on the master", Duration.ofSeconds(30), Duration.ofMillis(50),
+                    () -> MovingApps.siteHolds(name).endsWith(" " + made[1] + " none") ? "landed" : null))
+                    .as("step 1: landed on the master").isEqualTo("landed");
+                assertThat(MovingApps.siteFiles(name)).as("step 1: with its files").isEqualTo(files);
+
+                // 2. In the trashed row, a person trashes the landed copy on the master.
+                if (trashed) {
+                    SiteOperationHandlers.deleteSite(Objects.requireNonNull(Models.get(SiteModel.class).find()
+                        .noCache().where(SiteModel.NAME.eq(name)).first()));
+                    assertThat(MovingApps.siteHolds(name)).as("step 2: in the master's trash")
+                        .isEqualTo("site-holds none");
+                }
+
+                // 3. Kuifje's boot settles the move as landed and takes it out of service there, its files too.
+                assertThat(kuifje.ask("address-recover " + name)).as(() -> "step 3: Kuifje said:\n" + kuifje.tail())
+                    .isEqualTo("address-recovered trashed");
+                assertThat(kuifje.ask("site-stored " + name)).as("step 3: none of its files on Kuifje")
+                    .isEqualTo("site-stored 0");
+                assertThat(kuifje.ask("site-holds " + name)).as("step 3: served on Kuifje no more")
+                    .isEqualTo("site-holds none");
+            }
+            case RETIRE_BREAKS_OUT_OF_SERVICE, RETIRE_BREAKS_FILES_REMOVED, FILES_KEPT -> {
+                // 1. Kuifje's address lands on the master; Kuifje's retire breaks once right after a step of it, or
+                //    its storage refuses the first file the retire removes.
+                boolean kept = row == AddressRow.FILES_KEPT;
+                boolean filesGone = row == AddressRow.RETIRE_BREAKS_FILES_REMOVED;
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String files = kuifje.ask("site-files " + name);
+                settleLinked();
+                assertThat(kuifje.ask(kept ? "remove-break on" : "retire-break " + (filesGone ? "FILES_REMOVED"
+                    : "OUT_OF_SERVICE"))).isEqualTo("ok");
+                OperationRun ended;
+                try {
+                    ended = ended(addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                } finally {
+                    kuifje.ask(kept ? "remove-break off" : "retire-break off");
+                }
+                assertThat(ended.status()).as("step 1: it landed").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(MovingApps.siteFiles(name)).as("step 1: served on the master").isEqualTo(files);
+                if (kept) {
+                    assertThat(MovingApps.english(ended.outcome())).as("step 1: its outcome")
+                        .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_files_kept")
+                            .withArg("storage", SiteFiles.STORAGE).withArg("folder", "sites/" + made[0])
+                            .withArg("server", "Kuifje").withArg("reason", "the storage refused the delete")));
+                }
+
+                // 2. Kuifje took it out of service first: no live record of it is there, its files or not, and it is
+                //    still stored as leaving, in the trash, which refuses to restore it while it leaves.
+                assertThat(kuifje.ask("site-holds " + name)).as("step 2: out of service on Kuifje")
+                    .isEqualTo("site-holds none");
+                assertThat(kuifje.ask("site-stored " + name)).as("step 2: its files on Kuifje")
+                    .isEqualTo(filesGone ? "site-stored 0" : "site-stored 3");
+                assertThat(kuifje.ask("site-facts " + name)).as("step 2: still leaving")
+                    .contains("move_to,move_to_name").doesNotContain("moved_to");
+                assertThat(kuifje.ask("untrash-site " + name)).as("step 2: its trash refuses to restore it")
+                    .isEqualTo("untrash-site " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_address_moving").withArg("name", name).withArg("server", ROBBEDOES.name())));
+
+                // 3. Kuifje's boot finds it leaving in the trash and finishes the retire: its files gone, it moved away.
+                assertThat(kuifje.ask("address-recover " + name)).as(() -> "step 3: Kuifje said:\n" + kuifje.tail())
+                    .isEqualTo("address-recovered trashed");
+                assertThat(kuifje.ask("site-stored " + name)).as("step 3: no file").isEqualTo("site-stored 0");
+                assertThat(kuifje.ask("site-facts " + name)).as("step 3: moved away")
+                    .endsWith("move_to_name,moved_to").doesNotContain("move_to,");
+                assertThat(kuifje.ask("untrash-site " + name)).as("step 3: its trash refuses to restore it")
+                    .isEqualTo("untrash-site " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_address_moved_away").withArg("name", name).withArg("server", ROBBEDOES.name())));
+            }
+            case ACCESS_LISTS_UNREAD -> {
+                // 1. Kuifje reads no access list the plan names: the master's address, its path guarded by a list, is
+                //    refused before anything starts in words naming the list, and nothing changed on either server.
+                String code = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ")[1];
+                String files = place(ROBBEDOES).ask("site-files " + name);
+                assertThat(kuifje.ask("access-lists unread")).isEqualTo("ok");
+                String refused;
+                try {
+                    refused = refusedIn(() -> addressMoveAsked(after("site-holds ", place(ROBBEDOES).ask(
+                        "site-holds " + name)).split(" ")[0], "Kuifje"));
+                } finally {
+                    kuifje.ask("access-lists read");
+                }
+                assertThat(refused).as("step 1: refused in words naming the list").isEqualTo(MovingApps.english(
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_lacks_access_list")
+                        .withArg("server", "Kuifje").withArg("list", MovingApps.STAFF_LIST)
+                        .withArg("path", "/releases").withArg("site", name)));
+                assertThat(place(ROBBEDOES).ask("site-holds " + name)).as("step 1: served on the master as it was")
+                    .endsWith(" " + code + " none");
+                assertThat(place(ROBBEDOES).ask("site-facts " + name)).as("step 1: no move stored")
+                    .isEqualTo("site-facts none");
+                assertThat(place(ROBBEDOES).ask("site-files " + name)).as("step 1: its files").isEqualTo(files);
+                assertThat(kuifje.ask("site-holds " + name)).as("step 1: nothing on Kuifje")
+                    .isEqualTo("site-holds none");
+            }
+            case LANDING_FAILS_AFTER_RECORDS, TAKE_BACK_BREAKS_AFTER_TRASH -> {
+                // 1. A byte of every file changes on its way into the master's place: the first file put is caught.
+                //    In the take-back row, the take-back that follows breaks once after the record went to the trash.
+                boolean breaks = row == AddressRow.TAKE_BACK_BREAKS_AFTER_TRASH;
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String files = kuifje.ask("site-files " + name);
+                settleLinked();
+                String before = MovingApps.recordCounts();
+                int[] arriving = {0};
+                AppMoveReceiver.checkpointArriving = siteId -> arriving[0] = siteId;
+                if (breaks) {
+                    AppMoveReceiver.checkpointTakenBack = siteId -> {
+                        AppMoveReceiver.checkpointTakenBack = id -> {
+                        };
+                        throw new IllegalStateException("the take-back broke");
+                    };
+                }
+                MovedAddress.landing = in -> new FilterInputStream(in) {
+                    private boolean changed;
+
+                    @Override
+                    public int read(byte[] buffer, int offset, int length) throws IOException {
+                        int read = super.read(buffer, offset, length);
+                        if (read > 0 && !this.changed) {
+                            buffer[offset] ^= 1;
+                            this.changed = true;
+                        }
+                        return read;
+                    }
+                };
+                String ended;
+                try {
+                    ended = refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                } finally {
+                    MovedAddress.landing = UnaryOperator.identity();
+                    AppMoveReceiver.checkpointArriving = siteId -> {
+                    };
+                    AppMoveReceiver.checkpointTakenBack = siteId -> {
+                    };
+                }
+                if (breaks) {
+                    assertThat(ended).as("step 1: settled not landed").isEqualTo(MovingApps.english(
+                        HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_not_landed").withArg("name", name)
+                            .withArg("server", "Robbedoes")));
+                } else {
+                    assertThat(ended).as("step 1: refused, naming the file").contains("did not land as it was sent");
+                }
+
+                // 2. The master took back exactly what the landing made: its record, names, redirect, protected path
+                //    and certificate, no file of it in its site-files place, and nothing that was there before.
+                assertThat(arriving[0]).as("step 2: its records had landed").isPositive();
+                assertThat(MovingApps.recordCounts()).as("step 2: what the master stores").isEqualTo(before);
+                assertThat(MovingApps.siteHolds(name)).as("step 2: no record on the master").isEqualTo("site-holds none");
+                assertThat(MovingApps.placeHolds(arriving[0])).as("step 2: no file of it in the master's place")
+                    .isEqualTo("place-holds 0");
+
+                // 3. Kuifje serves it as it was, its move undone, and takes uploads again.
+                assertThat(kuifje.ask("site-holds " + name)).as("step 3: on Kuifje").endsWith(" " + made[1] + " none");
+                assertThat(kuifje.ask("site-files " + name)).as("step 3: its files").isEqualTo(files);
+                assertThat(kuifje.ask("site-facts " + name)).as("step 3: no move stored").isEqualTo("site-facts none");
+                assertThat(kuifje.ask("site-upload " + name + " /after.txt after")).as("step 3: an upload")
+                    .isEqualTo("site-upload uploaded");
+            }
+            case TARGET_RESTARTS_WHILE_LANDING -> {
+                // 1. Kuifje's address moves to the master; what its move away left stays in Kuifje's trash.
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                settleLinked();
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"))).as("step 1: moved")
+                    .isEqualTo(OperationRunStatus.SUCCEEDED.name());
+                String files = MovingApps.siteFiles(name);
+                assertThat(kuifje.ask("site-slugs " + name)).as("step 1: Kuifje's leftover")
+                    .isEqualTo("site-slugs none " + name);
+
+                // 2. Moving it back, Kuifje restarts once its records landed: its boot takes them back.
+                assertThat(kuifje.ask("restart-while-landing on")).isEqualTo("ok");
+                String ended;
+                try {
+                    ended = refusedIn(() -> addressMoveAsked(after("site-holds ", MovingApps.siteHolds(name))
+                        .split(" ")[0], "Kuifje"));
+                } finally {
+                    kuifje.ask("restart-while-landing off");
+                }
+                assertThat(ended).as("step 2: settled not landed").isEqualTo(MovingApps.english(
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_not_landed").withArg("name", name)
+                        .withArg("server", "Kuifje")));
+                assertThat(kuifje.ask("landing-restarted"))
+                    .as(() -> "step 2: its boot took it back; Kuifje said:\n" + kuifje.tail())
+                    .isEqualTo("landing-restarted taken-back");
+
+                // 3. Kuifje holds no live record of it, and its leftover has its slug back, its own.
+                assertThat(kuifje.ask("site-holds " + name)).as("step 3: nothing live on Kuifje")
+                    .isEqualTo("site-holds none");
+                assertThat(kuifje.ask("site-slugs " + name)).as("step 3: the leftover's slug")
+                    .isEqualTo("site-slugs none " + name);
+
+                // 4. The master serves it again, as it was, and takes uploads again.
+                assertThat(MovingApps.siteHolds(name)).as("step 4: on the master").endsWith(" " + made[1] + " none");
+                assertThat(MovingApps.siteFiles(name)).as("step 4: its files").isEqualTo(files);
+                assertThat(MovingApps.siteFacts(name)).as("step 4: no move stored").isEqualTo("site-facts moved_from");
+                assertThat(MovingApps.siteUpload(name, "/after.txt", "after")).as("step 4: an upload")
+                    .isEqualTo("site-upload uploaded");
+            }
+            default -> throw new IllegalStateException("no row " + row);
+        }
+    }
+
+    /** @return the run the master starts for a move of the address of that key, asked as its operator */
+    private static Long addressMoveAsked(String subject, String server) {
+        return OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_ADDRESS_TO_SERVER,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(subject))
+            .form(Map.of(InstanceOperations.TARGET_SERVER.getName(), server)).invocation(Uuids.v7())).run();
     }
 
     /**
@@ -1089,8 +1728,8 @@ class AppMoveJourneyTest {
         SCHEDULE,
         /** The app has a running preview. */
         PREVIEW,
-        /** A site of the app has a redirect. */
-        REDIRECT,
+        /** A protected path of the app's site is guarded by an access list the server it goes to has no namesake of. */
+        ACCESS_LIST,
         /** The app backs up to a target the server it goes to has no target of that name for: judged there. */
         BACKUP_TARGET
     }
@@ -1166,19 +1805,24 @@ class AppMoveJourneyTest {
                     words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_previews").withArg("name", name)
                         .withArg("count", 1L);
                 }
-                case REDIRECT -> {
+                case ACCESS_LIST -> {
                     Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
                         .where(SiteModel.INSTANCE_ID.eq(appId)).first(), "the app's site");
-                    Row redirect = Models.get(SiteRedirectModel.class).createEmptyRow();
-                    redirect.set(SiteRedirectModel.SITE_ID, site.get(SiteModel.ID));
-                    redirect.set(SiteRedirectModel.FROM_PATH, "/old");
-                    redirect.set(SiteRedirectModel.MATCH, SiteRedirectModel.MATCH_EXACT);
-                    redirect.set(SiteRedirectModel.TARGET, "/");
-                    Models.get(SiteRedirectModel.class).save(redirect);
-                    undo.add(() -> HardDeletes.where(Models.get(SiteRedirectModel.class),
-                        SiteRedirectModel.ID.eq(redirect.get(SiteRedirectModel.ID))));
-                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_keeps_redirects").withArg("name", name)
-                        .withArg("count", 1L);
+                    int list = MovingApps.guardedList(name + "-list");
+                    Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
+                    path.set(ProtectedPathModel.SITE_ID, site.get(SiteModel.ID));
+                    path.set(ProtectedPathModel.PATH, "/private");
+                    path.set(ProtectedPathModel.ACCESS_LIST_ID, list);
+                    Models.get(ProtectedPathModel.class).save(path);
+                    undo.add(() -> {
+                        HardDeletes.where(Models.get(ProtectedPathModel.class),
+                            ProtectedPathModel.ID.eq(path.get(ProtectedPathModel.ID)));
+                        HardDeletes.where(Models.get(AccessRuleModel.class), AccessRuleModel.ACCESS_LIST_ID.eq(list));
+                        HardDeletes.where(Models.get(AccessListModel.class), AccessListModel.ID.eq(list));
+                    });
+                    words = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_lacks_access_list")
+                        .withArg("server", "Kuifje").withArg("list", name + "-list").withArg("path", "/private")
+                        .withArg("site", name + "-site");
                 }
                 case BACKUP_TARGET -> {
                     Row target = Models.get(BackupTargetModel.class).createEmptyRow();
@@ -1652,8 +2296,12 @@ class AppMoveJourneyTest {
                     if (failure == Failure.TAKE_BACK_FAILS) {
                         assertThat(kuifje.ask("fail-start on")).isEqualTo("ok");
                     }
-                    expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
-                        .withArg("reason", "the daemon refused the start"));
+                    // A start failing there and the restart failing here: it is known to be here, stopped, and said.
+                    Microcopy failed = HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
+                        .withArg("reason", "the daemon refused the start");
+                    expected = MovingApps.english(failure == Failure.START_FAILS ? failed
+                        : CmsMicrocopy.sentences(List.of(failed, HohenheimMicrocopy.INSTANCE_MIGRATE
+                            .of("move_server_stopped_here").withArg("name", name))));
                 }
                 case CODE_HELD, CODE_HELD_TRASHED -> {
                     planted = Models.get(InstanceModel.class).createEmptyRow();
@@ -1722,8 +2370,8 @@ class AppMoveJourneyTest {
             Long runId = moveAsked(appKey, failure.to.name(), TenantConduits.operator(), invocation);
             assertThat(runId).as("step 2: a run").isNotNull();
             String[] steps = after("run ", kuifje.ask("run " + invocation)).split(" \\| ");
-            OperationRunStatus status = failure == Failure.TAKE_BACK_FAILS || failure == Failure.ABORT_UNANSWERED
-                ? OperationRunStatus.ABANDONED : OperationRunStatus.REFUSED;
+            OperationRunStatus status = failure == Failure.ABORT_UNANSWERED ? OperationRunStatus.ABANDONED
+                : OperationRunStatus.REFUSED;
             assertThat(ended(runId).status()).as("step 2: the master's run (%s)", String.join(" | ", steps))
                 .isEqualTo(status);
             assertThat(steps[0]).as("step 2: Kuifje's run").isEqualTo(status.name());
@@ -2356,7 +3004,7 @@ class AppMoveJourneyTest {
                 AppMoveOrders.Target toHaddock = Objects.requireNonNull(AppMoveOrders.target("Haddock"), "Haddock");
                 AppMoveOrders.Order order = new AppMoveOrders.Order("", TenantConduits.operator().detach(),
                     Now.instant().plus(AppMoveOrders.LIFE), code, name, String.valueOf(plan.get("kind")),
-                    "source-server", toHaddock, Set.of(), new AtomicBoolean());
+                    "source-server", toHaddock, Set.of(), new AtomicBoolean(), false);
                 Map<String, Object> asked = new LinkedHashMap<>(plan);
                 asked.put("op", AppMoveOrders.OP_TICKET);
                 asked.put("server", "Haddock");
@@ -3366,5 +4014,27 @@ class AppMoveJourneyTest {
         assertThat(start).as("a row for %s", server).isNotNegative();
         int end = page.indexOf("</pl-table-row>", start);
         return page.substring(start, end < 0 ? page.length() : end);
+    }
+
+    /** @return the Move tab's servers on the master's page of the address of that key, as its operator opens it */
+    @SuppressWarnings("unchecked")
+    private static List<MoveServerView> addressMoveRows(String key) {
+        PanelResourceCalls.Answer opened = PanelResourceCalls.tab(HohenheimSlugs.ADMIN, HohenheimSlugs.SITES, key,
+            HohenheimSlugs.Tab.MIGRATE, TenantConduits.operator());
+        assertThat(opened.result()).as("the Move tab of the address %s answers", key).isNotNull();
+        return (List<MoveServerView>) ((Map<String, Object>) opened.result().get()).get("servers");
+    }
+
+    /** @return the row of the Move tab's servers for {@code server} */
+    private static MoveServerView serverRow(List<MoveServerView> rows, Server server) {
+        return rows.stream().filter(row -> row.name().equals(server.name())).findFirst()
+            .orElseThrow(() -> new AssertionError("no row for " + server.name() + " in " + rows));
+    }
+
+    /** @return the English words of a move's outcome saying the address's protected path is guarded on {@code to} */
+    private static String guardedWords(String name, Server to, Server from) {
+        return MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_path_guarded")
+            .withArg("path", "/releases").withArg("site", name).withArg("list", MovingApps.STAFF_LIST)
+            .withArg("server", to.name()).withArg("from", from.name()));
     }
 }

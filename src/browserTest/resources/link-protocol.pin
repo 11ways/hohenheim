@@ -16,6 +16,7 @@
 # surface); and an op a class reads that linkShapes does not list (a new op constant must be added there).
 decided ef79178602da7558 first the protocol of the builds linked on 2026-12-10, which compared builds and sent no number
 decided b0df018e0edf081e ignores a new call, sftp: a managed server asks its master whether an SFTP login no account there matched is one of its people; an older master answers it 404 unknown call, which the asking server reads as a no
+decided a8e382f2f4a9d4b4 ignores a new op receive_address of the move surface (an older target answers it 404 unknown call, which refuses that one move in words: update it), a new plan of an address of its own, a plan key access_lists sent only when protected paths move (an older target ignores it), and the ticket answer's carries and access_lists_lacking (an older source ignores them)
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -73,12 +74,14 @@ shape link failure refused
 shape link failure silent
 shape link failure unreachable
 shape link header Hohenheim-Link-Protocol
+shape move address plan file_bytes file_count half
 shape move archive formats 1-5
 shape move plan backup_target database_bytes database_server databases declares_volumes folder_bytes half manifest runtime_image settings
+shape move plan when given access_lists
 shape move repoint body op from_host from_v4 from_v6 names to_host to_v4 to_v6
 shape move settle body code op server
 shape move target settle body code source
-shape move ticket answer address half host ipv4 ipv6 prepared reads server ticket token
+shape move ticket answer access_lists_lacking address carries half host ipv4 ipv6 prepared reads server ticket token
 shape op /api/cluster/challenge cleanup
 shape op /api/cluster/challenge holds
 shape op /api/cluster/challenge publish
@@ -95,6 +98,7 @@ shape op /api/cluster/move settle
 shape op /api/cluster/move ticket
 shape op /api/cluster/move/settle repoint
 shape op surface hohenheim:app_move receive
+shape op surface hohenheim:app_move receive_address
 shape other protocol answer protocol refusal refusal=other_protocol
 shape sftp answer again locale name person vouched +word
 shape sftp body address credential

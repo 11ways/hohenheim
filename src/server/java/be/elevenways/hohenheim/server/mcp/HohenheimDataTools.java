@@ -128,7 +128,8 @@ public final class HohenheimDataTools {
             .build();
         // A move to another Hohenheim of the cluster is the same tool: "to": "hohenheim" with the Hohenheim's name. It
         // runs on the app's own Hohenheim at the master's order (cluster AppMoves) and answers its run's code. copy=true
-        // copies the app as a new one on its own server instead of moving it; the answer is the copy's run.
+        // copies the app as a new one on its own server instead of moving it; the answer is the copy's run. An address
+        // of its own's code (S29) moves that address to another Hohenheim by the same move, its files with it.
         McpHostTool move = McpCodeTool.builder(MOVE_TOOL, HohenheimTools.words("mcp_tool_app_move"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_app_move"))
@@ -138,6 +139,7 @@ public final class HohenheimDataTools {
             .flag(COPY, HohenheimTools.words("mcp_copy_app"))
             .route(InstanceOperations.MIGRATE, HohenheimDataTools::moved, COPY, "false")
             .route(InstanceOperations.MOVE_TO_SERVER, null, ACROSS, ACROSS_HOHENHEIM, COPY, "false")
+            .route(InstanceOperations.MOVE_ADDRESS_TO_SERVER, null, ACROSS, ACROSS_HOHENHEIM, COPY, "false")
             .route(InstanceOperations.COPY, null, COPY, "true")
             .build();
         McpHostTool databaseSet = McpCodeTool.builder("database_set", HohenheimTools.words("mcp_tool_database_set"),

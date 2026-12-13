@@ -1,11 +1,17 @@
 package be.elevenways.hohenheim.model;
 
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
+import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.util.function.Function;
 
 /**
  * THE read of a record as it stands in storage, soft-deleted rows included.
@@ -49,6 +55,33 @@ public final class StoredRows {
     /** {@link #byId}, locked like {@link #lockedOf}. */
     public static @Nullable Row lockedById(@NonNull Model model, @Nullable Object id) {
         return id == null ? null : stored(model, id).forUpdateWhenLockable().first();
+    }
+
+    /** @return the stored record a save takes out of the trash, as it stands there; null for any other save */
+    public static @Nullable Row restoredBy(@NonNull SaveToDatasource context, @NonNull Model model,
+                                           @NonNull DateTimeField deletedAt) {
+        Row row = context.getRow();
+        if (row == null || !row.isWritten(deletedAt) || row.get(deletedAt.getName()) != null) {
+            return null;
+        }
+        Row stored = of(model, row);
+        return stored == null || stored.get(deletedAt) == null ? null : stored;
+    }
+
+    /**
+     * Refuses a save that takes a record out of the trash while {@code refusal} has words for it as it stands there.
+     *
+     * @param refusal why the stored record stays in the trash, null when it may leave it
+     * @throws Violations those words
+     */
+    public static void refuseRestore(@NonNull SaveToDatasource context, @NonNull Model model,
+                                     @NonNull DateTimeField deletedAt,
+                                     @NonNull Function<Row, @Nullable Microcopy> refusal) {
+        Row stored = restoredBy(context, model, deletedAt);
+        Microcopy words = stored == null ? null : refusal.apply(stored);
+        if (words != null) {
+            throw Violations.ofForm(words);
+        }
     }
 
     @SuppressWarnings("unchecked")

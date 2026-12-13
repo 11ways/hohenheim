@@ -2,7 +2,8 @@
     carries the migrate operation's own form preset with that host, so its confirmation names BOTH
     the source and the destination) and, on a cluster's master, to another server (one preset form
     per server that can take it now, FO119 screen 9). What a move would lose stands first: an app
-    holding devices of its server is refused before any destination (FO157 screen 5). -#}
+    holding devices of its server is refused before any destination (FO157 screen 5). On an address
+    of its own (hostMove false) only the card "to another server" is drawn, its note the address's. -#}
 {% declare title: String %}
 {% declare instanceName: String %}
 {% declare instanceId: Integer %}
@@ -19,6 +20,8 @@
 {% declare devicesTitle: String = null %}
 {% declare devicesBody: String = null %}
 {% declare devicesTarget: RouteTarget = null %}
+{% declare hostMove: Boolean = true %}
+{% declare serversNote: Microcopy %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -42,6 +45,7 @@
     </pl-card>
     {% /if %}
 
+    {% if hostMove %}
     <pl-card class="hh-overview-card">
         <pl-card-header>
             <pl-card-title>{{ t("to_another_host", scope: "instance_migrate", server: server) }}</pl-card-title>
@@ -65,7 +69,9 @@
         </pl-card-content>
     </pl-card>
 
-    {% if !held %}
+    {% /if %}
+
+    {% if hostMove && !held %}
     <pl-card class="hh-overview-card">
         <pl-card-header>
             <pl-card-title>{{ t("destinations", scope: "instance_migrate") }}</pl-card-title>
@@ -122,7 +128,7 @@
     <pl-card class="hh-overview-card" data-move-servers="1">
         <pl-card-header>
             <pl-card-title>{{ t("to_another_server", scope: "instance_migrate") }}</pl-card-title>
-            <pl-card-description>{{ t("move_server_note", scope: "instance_migrate") }}</pl-card-description>
+            <pl-card-description>{{ serversNote }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
             <pl-table>

@@ -3,21 +3,25 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
-import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
-import be.elevenways.hohenheim.server.instance.InstancePurges;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.MoveWork;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -26,7 +30,6 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.diagnostic.FileTrees;
-import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.bootstrap.RuntimeJobs;
 import be.elevenways.zenit.common.conduit.Conduit;
@@ -40,9 +43,6 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
-import be.elevenways.zenit.server.operation.OperationPipeline;
-import be.elevenways.zenit.server.operation.OperationRequest;
-import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.PeerCalls;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -56,13 +56,16 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /**
  * The side of a move between servers on the server the app moves to: it checks the app may land here and mints the
@@ -130,6 +133,12 @@ final class AppMoveReceiver {
     static final String OP_RECEIVE = "receive";
 
     /**
+     * The op of a master ordering this server to check the move of an address of its own may land here and mint its
+     * ticket: its own op, so a server on a build before it refuses that one call ("does not know this call yet").
+     */
+    static final String OP_RECEIVE_ADDRESS = "receive_address";
+
+    /**
      * What a move's staging folders here and on the server it leaves are named after, which the sweeps match; a
      * received transfer's folder adds the app's code ({@link #stagingPrefixOf}).
      */
@@ -183,7 +192,22 @@ final class AppMoveReceiver {
     /** Test seam: told once a landing's transaction committed: from there on the app has landed. */
     static volatile Consumer<Transfer> checkpointLanded = transfer -> {
     };
+    /** Test seam: false answers a master's address ticket ({@link #OP_RECEIVE_ADDRESS}) as a build before it did. */
+    static volatile boolean knowsAddressReceive = true;
 
+    /**
+     * Test seam: false reads a plan as if its master did not pass on the access lists it names (a master of a build
+     * before them), so the ticket answers none of them.
+     */
+    static volatile boolean relaysAccessLists = true;
+
+    /** Test seam: told of an arriving address a take-back put in the trash, before it is deleted for good. */
+    static volatile IntConsumer checkpointTakenBack = siteId -> {
+    };
+
+    /** Test seam: told of an arriving address once its records landed (disabled), before its files are put. */
+    static volatile IntConsumer checkpointArriving = siteId -> {
+    };
 
     private AppMoveReceiver() {
     }
@@ -198,10 +222,14 @@ final class AppMoveReceiver {
         final String sourceHalf;
         final AccessContext person;
         final int serverId;
+        /** Whether it moves an address of its own, with the files the source named; false for an app. */
+        final boolean address;
+        final long fileCount;
+        final long fileBytes;
         boolean spent;
 
         private Ticket(String code, String source, Instant until, MoveKeys.Half half, String sourceHalf,
-                       AccessContext person, int serverId) {
+                       AccessContext person, int serverId, boolean address, long fileCount, long fileBytes) {
             this.code = code;
             this.source = source;
             this.until = until;
@@ -209,6 +237,9 @@ final class AppMoveReceiver {
             this.sourceHalf = sourceHalf;
             this.person = person;
             this.serverId = serverId;
+            this.address = address;
+            this.fileCount = fileCount;
+            this.fileBytes = fileBytes;
         }
     }
 
@@ -379,10 +410,19 @@ final class AppMoveReceiver {
         PeerCalls.serve(SURFACE, AppMoveReceiver.class, AppMoveReceiver::carried);
     }
 
-    /** The surface's answer: the receive check and ticket. */
+    /** The surface's answer: the receive check and ticket of an app, or of an address of its own. */
     private static @Nullable Map<String, Object> carried(@NonNull Map<String, Object> body,
                                                          @NonNull AccessContext person) {
+        if (OP_RECEIVE_ADDRESS.equals(body.get("op")) && knowsAddressReceive) {
+            return receiveAddress(body, person);
+        }
         return OP_RECEIVE.equals(body.get("op")) ? receive(body, person) : null;
+    }
+
+    /** {@link #receive} of an address of its own: its names free here, room for its files, the numbers in the words. */
+    static @NonNull Map<String, Object> receiveAddress(@NonNull Map<String, Object> plan,
+                                                       @NonNull AccessContext person) {
+        return receive(plan, person, true);
     }
 
     /**
@@ -395,25 +435,108 @@ final class AppMoveReceiver {
      *         {@code refusal}: the words
      */
     static @NonNull Map<String, Object> receive(@NonNull Map<String, Object> plan, @NonNull AccessContext person) {
+        return receive(plan, person, false);
+    }
+
+    /** What a subject's own checks of a receive left: the host it lands on, or the answer that ends it now. */
+    private record Landable(@Nullable Map<String, Object> notYet, int serverId, @NonNull Object prepared,
+                            long fileCount, long fileBytes) {
+
+        /** @return the receive ended now, answering {@code value} under {@code key} alone */
+        static @NonNull Landable ends(@NonNull String key, @Nullable Object value) {
+            Map<String, Object> answer = new LinkedHashMap<>();
+            answer.put(key, value);
+            return new Landable(answer, 0, List.of(), 0, 0);
+        }
+    }
+
+    /**
+     * The one receive of a move: the person's rank, the plan's shape (an app's name, kind and archive format with it),
+     * then, every failure answered as a refusal, the moved names free here (what a move away left of this very subject
+     * here aside), what only the subject checks, and the ticket minted and answered.
+     *
+     * @param address whether it receives an address of its own (its files' count and bytes in the plan) or an app
+     */
+    private static @NonNull Map<String, Object> receive(@NonNull Map<String, Object> plan,
+                                                        @NonNull AccessContext person, boolean address) {
         Map<String, Object> answer = new LinkedHashMap<>();
         if (!HohenheimAccess.isAdmin(person)) {
             answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
                 "move_server_not_administrator")));
             return answer;
         }
-        if (!(plan.get("code") instanceof String code) || !(plan.get("name") instanceof String name)
-                || !(plan.get("kind") instanceof String kind) || !(plan.get("source") instanceof String source)
-                || !(plan.get("half") instanceof String sourceHalf)) {
+        if (!(plan.get("code") instanceof String code) || !(plan.get("source") instanceof String source)
+                || !(plan.get("half") instanceof String sourceHalf)
+                || !address && (!(plan.get("name") instanceof String) || !(plan.get("kind") instanceof String))) {
             answer.put("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
                 "move_server_other_build")));
             return answer;
         }
         // An archive this build does not read is refused before anything is made here or stops there.
-        Microcopy unread = archiveUnread(LinkedServers.ownName(), plan.get(MANIFEST), BackupManifest.FORMAT_VERSION);
+        Microcopy unread = address ? null : archiveUnread(LinkedServers.ownName(), plan.get(MANIFEST),
+            BackupManifest.FORMAT_VERSION);
         if (unread != null) {
             answer.put("refusal", StoredRefusalWords.line(unread));
             return answer;
         }
+        try {
+            Landable landable = ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
+                () -> {
+                    MoveSubject left = MoveSubject.byCode(code);
+                    Integer leftover = left == null || left.leftover() == null ? null : left.id();
+                    for (String hostname : Tree.stringList(plan, "hostnames", "receive")) {
+                        AppMoveRepoints.requireAddressFree(hostname, address ? null : leftover,
+                            address ? leftover : null);
+                    }
+                    return address ? landableAddress(plan) : landableApp(code, source, plan, person, leftover);
+                });
+            if (landable.notYet() != null) {
+                answer.putAll(landable.notYet());
+                return answer;
+            }
+            String ticket = SecureTokens.randomToken(32);
+            MoveKeys.Half half = MoveKeys.half();
+            Instant until = Now.instant().plus(LIFE);
+            TICKETS.put(SecureTokens.sha256Hex(ticket), new Ticket(code, source, until, half, sourceHalf,
+                person.detach(), landable.serverId(), address, landable.fileCount(), landable.fileBytes()));
+            prune();
+            // The ticket's end, and its transfer's after it, sweep what they left without waiting for a next move.
+            EXPIRY.get().scheduleAt(AppMoveReceiver::prune, until.plus(LIFE).plusSeconds(1));
+            Map<String, Object> host = hostOf(landable.serverId());
+            answer.putAll(ticketAnswer(ticket, half.wire(), (String) host.get("host"), (String) host.get("ipv4"),
+                (String) host.get("ipv6"), landable.prepared(), relaysAccessLists ? plan.get(MovedSites.ACCESS_LISTS)
+                    : null));
+            return answer;
+        } catch (RuntimeException refused) {
+            answer.put("refusal", wordsLine(refused));
+            return answer;
+        }
+    }
+
+    /** The checks of an address of its own: the plan names its files, and room for them and their archive is here. */
+    private static @NonNull Landable landableAddress(@NonNull Map<String, Object> plan) {
+        if (!(plan.get(MovedAddress.FILE_COUNT) instanceof Number count)
+                || !(plan.get(MovedAddress.FILE_BYTES) instanceof Number bytes)) {
+            return Landable.ends("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
+                "move_server_other_build")));
+        }
+        MovedAddress.requireRoom(bytes.longValue(), true);
+        return new Landable(null, HostModel.localHostId(), List.of(), count.longValue(), bytes.longValue());
+    }
+
+    /**
+     * The checks of an app: the host it lands on, its databases and backup targets, the staging room; what it lands on
+     * that the host does not hold yet is made there now, the app still running where it is, and the next asks say how
+     * that stands.
+     *
+     * @param plan     its plan, whose name and kind {@link #receive} read already
+     * @param leftover what a move away left of this very app here, null for none
+     */
+    private static @NonNull Landable landableApp(@NonNull String code, @NonNull String source,
+                                                 @NonNull Map<String, Object> plan, @NonNull AccessContext person,
+                                                 @Nullable Integer leftover) {
+        String name = (String) plan.get("name");
+        String kind = (String) plan.get("kind");
         @SuppressWarnings("unchecked")
         Map<String, Object> settings = plan.get("settings") instanceof Map<?, ?> map ? (Map<String, Object>) map
             : Map.of();
@@ -421,52 +544,23 @@ final class AppMoveReceiver {
         Map<String, Object> image = plan.get("runtime_image") instanceof Map<?, ?> map ? (Map<String, Object>) map
             : null;
         long folderBytes = plan.get("folder_bytes") instanceof Number number ? number.longValue() : 0L;
-        AppMovePreparations.Standing[] standing = {null};
-        try {
-            int serverId = ExecutionIdentity.supply(ExecutionIdentity.caller(person, CallerChannel.of(person)),
-                () -> {
-                    Row leftover = leftoverOf(code);
-                    for (String hostname : Tree.stringList(plan, "hostnames", "receive")) {
-                        AppMoveRepoints.requireAddressFree(hostname,
-                            leftover == null ? null : leftover.get(InstanceModel.ID));
-                    }
-                    int chosen = InstanceBackups.requireMovable(kind, name, settings,
-                        Boolean.TRUE.equals(plan.get("declares_volumes")), folderBytes, image);
-                    List<Map<String, Object>> databases =
-                        CarriedDatabases.listed(plan.get(CarriedDatabases.DATABASES));
-                    CarriedDatabases.requireReceivable(databases, chosen,
-                        text(plan.get(CarriedDatabases.DATABASE_SERVER)), leftover, name);
-                    requireStagingRoom(Math.addExact(folderBytes, CarriedDatabases.bytesOf(databases)));
-                    // The backup targets it and its databases back up to, by name: refused now when not held here.
-                    MoveLosses.requireBackupTargets(name, plan.get("backup_target"), databases);
-                    // What the app lands on that the host does not hold yet is made there now, the app still running
-                    // where it is: this check orders it, and the next ones say how it stands.
-                    standing[0] = AppMovePreparations.stand(code, source, chosen,
-                        () -> AppMovePreparations.missingOn(kind, chosen, settings, image, databases), person);
-                    return chosen;
-                });
-            if (!standing[0].ready()) {
-                answer.put(standing[0].refusal() != null ? "refusal" : "preparing",
-                    standing[0].refusal() != null ? standing[0].refusal() : standing[0].preparing());
-                return answer;
-            }
-            String ticket = SecureTokens.randomToken(32);
-            MoveKeys.Half half = MoveKeys.half();
-            Instant until = Now.instant().plus(LIFE);
-            TICKETS.put(SecureTokens.sha256Hex(ticket), new Ticket(code, source, until, half, sourceHalf,
-                person.detach(), serverId));
-            prune();
-            // The ticket's end, and its transfer's after it, sweep what they left without waiting for a next move.
-            EXPIRY.get().scheduleAt(AppMoveReceiver::prune, until.plus(LIFE).plusSeconds(1));
-            Row host = Models.get(HostModel.class).findById(serverId);
-            answer.putAll(ticketAnswer(ticket, half.wire(), HostModel.nameOf(serverId),
-                host == null ? null : host.get(HostModel.PUBLIC_IPV4), host == null ? null
-                    : host.get(HostModel.PUBLIC_IPV6), standing[0].prepared()));
-            return answer;
-        } catch (RuntimeException refused) {
-            answer.put("refusal", wordsLine(refused));
-            return answer;
+        Row leftoverApp = leftover == null ? null : Models.get(InstanceModel.class).find().withTrashed().noCache()
+            .where(InstanceModel.ID.eq(leftover)).first();
+        int chosen = InstanceBackups.requireMovable(kind, name, settings,
+            Boolean.TRUE.equals(plan.get("declares_volumes")), folderBytes, image);
+        List<Map<String, Object>> databases = CarriedDatabases.listed(plan.get(CarriedDatabases.DATABASES));
+        CarriedDatabases.requireReceivable(databases, chosen, text(plan.get(CarriedDatabases.DATABASE_SERVER)),
+            leftoverApp, name);
+        requireStagingRoom(Math.addExact(folderBytes, CarriedDatabases.bytesOf(databases)));
+        // The backup targets it and its databases back up to, by name: refused now when not held here.
+        MoveLosses.requireBackupTargets(name, plan.get("backup_target"), databases);
+        AppMovePreparations.Standing standing = AppMovePreparations.stand(code, source, chosen,
+            () -> AppMovePreparations.missingOn(kind, chosen, settings, image, databases), person);
+        if (!standing.ready()) {
+            return Landable.ends(standing.refusal() != null ? "refusal" : "preparing",
+                standing.refusal() != null ? standing.refusal() : standing.preparing());
         }
+        return new Landable(null, chosen, standing.prepared(), 0, 0);
     }
 
     /**
@@ -476,6 +570,14 @@ final class AppMoveReceiver {
      * @throws Violations {@code move_server_staging_room}
      */
     static void requireStagingRoom(long size) {
+        requireStagingRoom(size, 2);
+    }
+
+    /**
+     * {@link #requireStagingRoom(long)} for an archive staged {@code copies} times: an address's archive is never
+     * opened into a plain copy beside it (MovedAddress), so it is held once.
+     */
+    static void requireStagingRoom(long size, int copies) {
         Path root = InstanceBackups.stagingRoot();
         long free;
         try {
@@ -484,7 +586,7 @@ final class AppMoveReceiver {
         } catch (IOException unreadable) {
             free = 0;
         }
-        long needed = Math.addExact(Math.multiplyExact(size, 2), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+        long needed = Math.addExact(Math.multiplyExact(size, copies), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
         if (needed > free) {
             throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_staging_room")
                 .withArg("server", LinkedServers.ownName()).withArg("free", Math.max(free, 0))
@@ -529,7 +631,7 @@ final class AppMoveReceiver {
                 return refused(conduit, 403, "proof");
             }
             try {
-                requireStagingRoom(size);
+                requireStagingRoom(size, ticket.address ? 1 : 2);
             } catch (RuntimeException noRoom) {
                 return refused(conduit, 507, "room");
             }
@@ -663,24 +765,25 @@ final class AppMoveReceiver {
                 // What it creates keeps the reach its home gave it, never the rank of the person moving it.
                 OperatorTrustedWrites.landing(() -> {
                     try {
-                        return landHere(transfer);
+                        return transfer.ticket.address ? landAddress(transfer) : landHere(transfer);
                     } catch (IOException unreadable) {
                         throw new UncheckedIOException(unreadable);
                     }
                 })));
         } catch (IOException | RuntimeException failed) {
             Blast.log("CLUSTER: a move's landing failed -", HohenheimViolations.reasonOf(failed));
+            MoveSubject subject = MoveSubject.byCode(transfer.ticket.code);
             Row landed = landedOf(transfer.ticket.code, transfer.ticket.source);
-            if (landed != null) {
+            if (landed != null && subject != null) {
                 // Its landing's transaction committed: it IS landed, and what failed after it is a finding on the
                 // landed app, never a failed landing its source would start the app again for.
                 answer.put("landed", true);
                 answer.put("code", transfer.ticket.code);
-                answer.putAll(hostOf(landed.get(InstanceModel.HOST_ID)));
+                answer.putAll(hostOf(subject.hostId(landed)));
                 answer.put("finding", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE
                     .of("move_server_landed_finding").withArg("server", LinkedServers.ownName())
                     .withArg("reason", HohenheimViolations.reasonOf(failed))));
-            } else if (arrivalOf(transfer.ticket.code, transfer.ticket.source) != null) {
+            } else if (MoveSubject.arrival(transfer.ticket.code, transfer.ticket.source) != null) {
                 // What it made here was not all taken back: said neither failed nor abandoned, so its source never
                 // starts the app beside it; the record stays arriving and the settle takes it back (settled).
                 Blast.log("MOVE: the landing that failed here left its record; it is taken back when its source"
@@ -729,9 +832,11 @@ final class AppMoveReceiver {
      * failed: ask again). Asking again changes nothing more.
      *
      * AIDEV-NOTE: only what came from {@code source} is touched, and only {@code source} hears where the app landed
-     * (the record keeps it, {@link InstanceModel#MOVED_FROM}): the master names the source by the link that asked,
-     * never by a body, so a server can settle its own moves alone. After a restart the open tickets and transfers are
-     * gone, so the stored {@link InstanceModel#MOVE_FROM} is what tells an arrival that never finished.
+     * (the record keeps it, {@link InstanceModel#MOVED_FROM}): the master names the source by the link that asked it
+     * to settle (AppMoveOrders.settle reads that link's identity, never a body), and passes it in its own call, whose
+     * body this server reads only from its master (ClusterHandlers), so a server can settle its own moves alone. After
+     * a restart the open tickets and transfers are gone, so the stored {@link InstanceModel#MOVE_FROM} is what tells
+     * an arrival that never finished, in the trash or not (MoveSubject.arrival).
      */
     static @NonNull Map<String, Object> settled(@NonNull String code, @NonNull String source) {
         for (Transfer transfer : List.copyOf(TRANSFERS.values())) {
@@ -753,19 +858,19 @@ final class AppMoveReceiver {
         }
         TICKETS.values().removeIf(ticket -> ticket.code.equals(code) && ticket.source.equals(source));
         Row landed = landedOf(code, source);
-        if (landed != null) {
+        MoveSubject subject = MoveSubject.byCode(code);
+        if (landed != null && subject != null) {
             Map<String, Object> answer = new LinkedHashMap<>();
             answer.put("state", "landed");
-            answer.putAll(hostOf(landed.get(InstanceModel.HOST_ID)));
+            answer.putAll(hostOf(subject.hostId(landed)));
             return answer;
         }
-        Row arrival = arrivalOf(code, source);
+        MoveSubject arrival = MoveSubject.arrival(code, source);
         if (arrival == null) {
             return Map.of("state", "none");
         }
-        int arrivalId = arrival.get(InstanceModel.ID);
         boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
-            () -> abandonWithDatabases(arrivalId));
+            () -> arrival.takeBack(null));
         return Map.of("state", removed ? "none" : "pending");
     }
 
@@ -775,15 +880,14 @@ final class AppMoveReceiver {
      */
     static void recoverInterrupted() {
         DatabaseBackups.sweepLeftovers(InstanceBackups.stagingRoot(), STAGING_PREFIX);
-        for (Row arrival : Models.get(InstanceModel.class).find().noCache()
-                .where(InstanceModel.MOVE_FROM.isNotNull()).all()) {
-            if (BootSettle.writtenByThisProcess(arrival.get(InstanceModel.CREATED_AT))) {
+        for (MoveSubject arrival : MoveSubject.arrivals()) {
+            Row row = arrival.row();
+            if (row == null || BootSettle.writtenByThisProcess(arrival.createdAt(row))) {
                 continue;
             }
-            int id = arrival.get(InstanceModel.ID);
             boolean removed = ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
-                () -> abandonWithDatabases(id));
-            Blast.log("MOVE: an arrival an earlier process left half landed,", arrival.get(InstanceModel.NAME),
+                () -> arrival.takeBack(null));
+            Blast.log("MOVE: an arrival an earlier process left half landed,", arrival.name(row),
                 removed ? "was taken back" : "could not be taken back yet; its source settles it again");
         }
     }
@@ -792,7 +896,7 @@ final class AppMoveReceiver {
      * Takes back an arrival and then the databases and Git connection copies it landed with: what a failed landing
      * would have removed.
      */
-    private static boolean abandonWithDatabases(int arrivalId) {
+    static boolean abandonWithDatabases(int arrivalId) {
         List<Integer> databases = CarriedDatabases.arrivedWith(arrivalId);
         boolean removed = new InstanceBackups().abandonArrival(arrivalId);
         if (removed) {
@@ -803,21 +907,10 @@ final class AppMoveReceiver {
         return removed;
     }
 
-    /** @return the record here of the app {@code code} still arriving from {@code source}, null for none */
-    private static @Nullable Row arrivalOf(@NonNull String code, @NonNull String source) {
-        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
-        Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
-            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
-        return app != null && source.equals(app.get(InstanceModel.MOVE_FROM)) ? app : null;
-    }
-
-    /** @return the record here of the app {@code code} that landed from {@code source}, null for none */
+    /** @return the record here of the app or address {@code code} that landed from {@code source}, null for none */
     private static @Nullable Row landedOf(@NonNull String code, @NonNull String source) {
-        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
-        Row app = key == null ? null : Models.get(InstanceModel.class).find().noCache()
-            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
-        return app != null && app.get(InstanceModel.MOVE_FROM) == null
-            && source.equals(app.get(InstanceModel.MOVED_FROM)) ? app : null;
+        MoveSubject subject = MoveSubject.byCode(code);
+        return subject == null ? null : subject.landedFrom(source);
     }
 
     /** {@link #land}'s body, as the person the master spoke for. */
@@ -835,7 +928,8 @@ final class AppMoveReceiver {
                 : Map.of();
             Map<String, Object> answer = new LinkedHashMap<>();
             // What a move away left of this very app here, read before the landing adopts its code again.
-            Row leftover = leftoverOf(transfer.ticket.code);
+            MoveSubject left = leftoverOf(transfer.ticket.code);
+            Row leftover = left == null ? null : left.row();
             CarriedDatabases.Landing databases = new CarriedDatabases.Landing();
             MovedConnections.Landing connections = new MovedConnections.Landing();
             List<Map<String, Object>> carried = CarriedDatabases.listed(moved.get(CarriedDatabases.DATABASES));
@@ -906,7 +1000,8 @@ final class AppMoveReceiver {
                 throw failed;
             }
             if (leftover != null) {
-                answer.put("replaced", replaceLeftover(leftover, transfer.ticket.person));
+                answer.put("replaced", replaceLeftover(Objects.requireNonNull(left), leftover,
+                    transfer.ticket.person));
             }
             // The pool it landed on when this server lacks the one it had there (InstancePlacement.poolOnArrival).
             if (restored.poolMoved() != null) {
@@ -923,43 +1018,182 @@ final class AppMoveReceiver {
     }
 
     /**
-     * @return the record a move away left of the app {@code code} in this server's trash, null for none: its code's
-     *         earlier spelling still names it until the app lands here again
+     * @return what a move away left of the app or address {@code code} in this server's trash, null for none: its
+     *         code's earlier spelling still names it until it lands here again
      */
-    static @Nullable Row leftoverOf(@NonNull String code) {
-        String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, code);
-        if (key == null) {
-            return null;
-        }
-        Row row = Models.get(InstanceModel.class).find().withTrashed().noCache()
-            .where(InstanceModel.ID.eq(Integer.valueOf(key))).first();
-        return row != null && InstanceModel.SOFT_DELETE.isTrashed(row) && row.get(InstanceModel.MOVE_TO) != null
-            ? row : null;
+    static @Nullable MoveSubject leftoverOf(@NonNull String code) {
+        MoveSubject subject = MoveSubject.byCode(code);
+        return subject != null && subject.leftover() != null ? subject : null;
     }
 
     /**
-     * Deletes for good what a move away left of the app that just landed here again: its trashed sites with their
-     * addresses, then the record with its folders and snapshots, its backups kept, as the trash's own delete for good.
+     * {@link #land}'s body for an address of its own, as the person the master spoke for: the archive read to its end
+     * first, so nothing is made of one that does not hold what was named, and the room for its files judged again;
+     * its records land arriving (not served), its files land in this server's own site-files place, are counted, and
+     * only then does it end arriving, its codes adopted in that same last transaction: landed.
+     *
+     * AIDEV-NOTE: two transactions, never one lasting as long as the files take: the records, then the codes and the
+     * end of the arrival (MovedSites.landAddress). Anything failing between takes the arriving address back, its
+     * files with it (its purge, SiteFiles.removeAllOf), and its leftover here keeps its codes and gets its slug back.
+     */
+    private static @NonNull Map<String, Object> landAddress(@NonNull Transfer transfer) throws IOException {
+        BackupKeys keys = transfer.keys.archive(transfer.ticketText);
+        String code = transfer.ticket.code;
+        String source = transfer.ticket.source;
+        // The count and bytes its source named in the archive; those at the ticket were its room, judged then.
+        MovedAddress.Verified verified = MovedAddress.verify(transfer.file, keys, code);
+        // An upload its source admitted after the ticket is in the archive and was in no count then: judged now.
+        MovedAddress.requireRoomForFiles(verified.bytes());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> carried = verified.moved().get("sites") instanceof Map<?, ?> map
+            ? new LinkedHashMap<>((Map<String, Object>) map) : new LinkedHashMap<>();
+        List<Map<String, Object>> sites = new ArrayList<>();
+        for (Object wire : carried.get("sites") instanceof List<?> listed ? listed : List.of()) {
+            if (wire instanceof Map<?, ?> site) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> landed = new LinkedHashMap<>((Map<String, Object>) site);
+                landed.put(SiteModel.SETTINGS.getName(), MovedAddress.landedSettings(landed.get(
+                    SiteModel.SETTINGS.getName())));
+                sites.add(landed);
+            }
+        }
+        carried.put("sites", sites);
+        MoveSubject left = leftoverOf(code);
+        Row leftover = left == null ? null : left.row();
+        transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_landing_files")
+            .withArg("server", LinkedServers.ownName()).withArg("count", verified.sizes().size())
+            .withArg("size", verified.bytes()), AppMoves.patienceFor(verified.bytes()));
+        Map<String, Object> arriving = new LinkedHashMap<>();
+        arriving.put(SiteMoveFacts.MOVE_FROM, source);
+        arriving.put(SiteMoveFacts.MOVE_CODE, code);
+        MovedSites.AddressLanding[] landing = new MovedSites.AddressLanding[1];
+        Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction ->
+            landing[0] = MovedSites.landAddress(carried, leftover, arriving));
+        int siteId = landing[0].siteId();
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("left_behind", landing[0].leftBehind());
+        // Its records are here, not served (disabled) and arriving: a write to its files is refused in the move's words.
+        checkpointArriving.accept(siteId);
+        try {
+            MovedAddress.land(transfer.file, keys, verified, siteId, path -> {
+                if (transfer.abandoned()) {
+                    throw new Abandoned();
+                }
+            });
+            transfer.pass();
+            checkpointPast.accept(transfer);
+            Map<String, Object> landed = new LinkedHashMap<>();
+            landed.put(SiteMoveFacts.MOVE_FROM, null);
+            landed.put(SiteMoveFacts.MOVE_CODE, null);
+            landed.put(SiteMoveFacts.MOVE_CERTIFICATES, null);
+            landed.put(SiteMoveFacts.MOVED_FROM, source);
+            // Its codes, its leftover's forward and the end of its arrival together: from here on it has landed.
+            Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction ->
+                SiteMoveFacts.byMove(() -> {
+                    landing[0].finish().forEach(Runnable::run);
+                    return SiteMoveFacts.write(siteId, landed);
+                }));
+            checkpointLanded.accept(transfer);
+        } catch (IOException | RuntimeException failed) {
+            if (landedOf(code, source) == null) {
+                takeBackAddress(siteId, transfer.ticket.person);
+            }
+            throw failed;
+        }
+        answer.put("landed", true);
+        answer.put("code", code);
+        answer.putAll(hostOf(HostModel.localHostId()));
+        if (leftover != null) {
+            answer.put("replaced", replaceLeftover(Objects.requireNonNull(left), leftover, transfer.ticket.person));
+        }
+        return answer;
+    }
+
+    /**
+     * Takes back an address that never finished arriving: exactly what its landing made here (the record with its
+     * addresses, redirects and protected paths, the certificates it noted it made, its files) and nothing that was here
+     * before it; the leftover of an earlier move away gets its slug back, whoever takes it back.
+     *
+     * AIDEV-NOTE: always as the system, whoever asks: it is the move's own work, which its gate authorized when the
+     * move was asked, and the person a landing runs for (on a managed server, the master's operator spoken for) may
+     * not reach by its scoped reads a record still arriving; read so, the take-back found nothing and said it was done.
+     *
+     * @param person the person the move runs for, null for the system's settle and the boot
+     * @return whether it is gone
+     */
+    static boolean takeBackAddress(int siteId, @Nullable AccessContext person) {
+        return ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
+            () -> takeBackArriving(siteId, person));
+    }
+
+    /** {@link #takeBackAddress}'s body, as the system. */
+    private static boolean takeBackArriving(int siteId, @Nullable AccessContext person) {
+        String code;
+        try {
+            code = MoveWork.supplySite(siteId, () -> {
+                Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
+                if (site == null) {
+                    return null;
+                }
+                String arrivedAs = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_CODE);
+                List<Integer> certificates = SiteMoveFacts.certificatesMade(site);
+                if (!SiteModel.SOFT_DELETE.isTrashed(site)) {
+                    SiteOperationHandlers.deleteSite(site);
+                }
+                checkpointTakenBack.accept(siteId);
+                Row trashed = StoredRows.byId(Models.get(SiteModel.class), siteId);
+                Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction -> {
+                    // Its addresses, redirects and protected paths go with it (SiteModel.cascadeDomainRows).
+                    if (trashed != null) {
+                        SiteModel.SOFT_DELETE.forceDelete(trashed);
+                    }
+                    for (Row certificate : certificates.isEmpty() ? List.<Row>of() : Models.get(CertificateModel.class)
+                            .find().noCache().where(CertificateModel.ID.in(certificates)).all()) {
+                        Models.get(CertificateModel.class).delete(certificate);
+                    }
+                });
+                return arrivedAs;
+            });
+        } catch (RuntimeException refused) {
+            Blast.log("MOVE: an arriving address could not be taken back -", HohenheimViolations.reasonOf(refused),
+                person == null ? "" : "(as the person the move runs for)");
+            return false;
+        }
+        if (StoredRows.byId(Models.get(SiteModel.class), siteId) != null) {
+            return false;
+        }
+        MoveSubject left = code == null ? null : leftoverOf(code);
+        Row leftover = left == null ? null : left.row();
+        if (leftover != null) {
+            try {
+                MovedSites.restoreSlug(leftover);
+            } catch (RuntimeException kept) {
+                Blast.log("MOVE: the leftover", leftover.get(SiteModel.NAME), "keeps the slug the landing gave it -",
+                    HohenheimViolations.reasonOf(kept));
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Deletes for good what a move away left of the app or address that just landed here again: an app's trashed
+     * sites with their addresses, then its record with its folders and snapshots, its backups kept; an address's
+     * record with its own; as the trash's own delete for good.
      *
      * AIDEV-NOTE: only once the landing succeeded, so a landing that fails leaves the leftover as it was; as the
      * person the move runs for, whose operator gate the trash's delete asks. A refused delete leaves it in the trash,
      * said in the outcome, and never undoes the landing.
      *
+     * @param left what the leftover is, read before the landing took its code
      * @return whether the leftover is gone
      */
-    private static boolean replaceLeftover(@NonNull Row leftover, @NonNull AccessContext person) {
-        int leftoverId = leftover.get(InstanceModel.ID);
+    private static boolean replaceLeftover(@NonNull MoveSubject left, @NonNull Row leftover,
+                                           @NonNull AccessContext person) {
         try {
-            for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
-                    .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all()) {
-                OperationPipeline.invoke(OperationRequest.of(SiteWrites.PURGE, CmsPlacementSurface.ADMIN_ACTION)
-                    .caller(person).subjects(List.of(site))).value();
-            }
-            OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
-                .caller(person).subjects(List.of(leftover))).value();
+            left.purge(leftover, person);
             return true;
         } catch (RuntimeException refused) {
-            Blast.log("MOVE: the leftover", leftover.get(InstanceModel.NAME), "stays in the trash -",
+            Blast.log("MOVE: the leftover", left.name(leftover), "stays in the trash -",
                 HohenheimViolations.reasonOf(refused));
             return false;
         }
@@ -1083,11 +1317,13 @@ final class AppMoveReceiver {
 
     /**
      * @return a target's ticket: the ticket, this server's half of the keys, the newest archive format it reads, the
-     *         host the app lands on with its addresses, and what was made ready for it
+     *         host the app lands on with its addresses, what was made ready for it, and which of the access lists the
+     *         plan named it lacks
      */
     static @NonNull Map<String, Object> ticketAnswer(@NonNull String ticket, @NonNull String half,
                                                      @Nullable String host, @Nullable String ipv4,
-                                                     @Nullable String ipv6, @NonNull Object prepared) {
+                                                     @Nullable String ipv6, @NonNull Object prepared,
+                                                     @Nullable Object accessListsNamed) {
         Map<String, Object> answer = new LinkedHashMap<>();
         answer.put("ticket", ticket);
         answer.put("half", half);
@@ -1096,6 +1332,8 @@ final class AppMoveReceiver {
         answer.put("ipv4", ipv4);
         answer.put("ipv6", ipv6);
         answer.put("prepared", prepared);
+        answer.put(MovedSites.CARRIES, MovedSites.CARRIED);
+        answer.put(MovedSites.ACCESS_LISTS_LACKING, MovedSites.accessListsLacking(accessListsNamed));
         return answer;
     }
 

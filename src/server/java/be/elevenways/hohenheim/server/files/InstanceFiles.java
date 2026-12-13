@@ -480,80 +480,93 @@ public final class InstanceFiles {
         if (!PermissionBits.TEXT.matcher(mode).matches()) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_mode_refused"));
         }
-        ExistingTarget target = attributeTarget(root, requestedPath);
-        try {
-            target.opened().files().setMode(target.opened().handle(), target.path().absolute(), mode,
-                target.opened().ownerLabels());
-        } catch (IOException e) {
-            throw failure(e);
-        }
+        changing(root, opened -> {
+            ExistingTarget target = attributeTarget(opened, root, requestedPath);
+            opened.files().setMode(opened.handle(), target.path().absolute(), mode, opened.ownerLabels());
+        });
     }
 
     /** Set one file's or directory's modification time. */
     public void setModified(@NonNull FileRoot root, @NonNull String requestedPath, long epochSeconds) {
-        ExistingTarget target = attributeTarget(root, requestedPath);
-        try {
-            target.opened().files().setModified(target.opened().handle(), target.path().absolute(),
-                epochSeconds, target.opened().ownerLabels());
-        } catch (IOException e) {
-            throw failure(e);
-        }
+        changing(root, opened -> {
+            ExistingTarget target = attributeTarget(opened, root, requestedPath);
+            opened.files().setModified(opened.handle(), target.path().absolute(), epochSeconds,
+                opened.ownerLabels());
+        });
     }
 
     /** Create one directory; an existing path is a refusal, never a silent success. */
     public void makeDirectory(@NonNull FileRoot root, @NonNull String requestedPath) {
-        Opened opened = open(root, WRITE);
-        InstanceFilePath target = opened.parse(requestedPath);
-        // A directory where a declared config file is staged would make the next deploy's
-        // staging fail (or land INSIDE it): the managed boundary covers mkdir too.
-        requireNotManaged(root, target);
-        if (opened.walk(target) != null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_exists"));
-        }
-        try {
+        changing(root, opened -> {
+            InstanceFilePath target = opened.parse(requestedPath);
+            // A directory where a declared config file is staged would make the next deploy's
+            // staging fail (or land INSIDE it): the managed boundary covers mkdir too.
+            requireNotManaged(root, target);
+            if (opened.walk(target) != null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_exists"));
+            }
             opened.files().makeDirectory(opened.handle(), target.absolute(), opened.ownerLabels());
-        } catch (IOException e) {
-            throw failure(e);
-        }
+        });
     }
 
     /** Rename inside the instance's volumes; both ends are contained independently. */
     public void rename(@NonNull FileRoot root, @NonNull String fromPath, @NonNull String toPath) {
-        Opened opened = open(root, WRITE);
-        InstanceFilePath from = opened.parse(fromPath);
-        InstanceFilePath to = opened.parse(toPath);
-        requireNotManaged(root, from);
-        requireNotManaged(root, to);
-        if (from.isVolumeRoot() || to.isVolumeRoot()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_volume_root"));
-        }
-        if (opened.walk(from) == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
-        }
-        if (opened.walk(to) != null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_exists"));
-        }
-        try {
-            opened.files().rename(opened.handle(), from.absolute(), to.absolute(),
-                opened.ownerLabels());
-        } catch (IOException e) {
-            throw failure(e);
-        } finally {
-            changed(root);
-        }
+        changing(root, opened -> {
+            InstanceFilePath from = opened.parse(fromPath);
+            InstanceFilePath to = opened.parse(toPath);
+            requireNotManaged(root, from);
+            requireNotManaged(root, to);
+            if (from.isVolumeRoot() || to.isVolumeRoot()) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_volume_root"));
+            }
+            if (opened.walk(from) == null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_found"));
+            }
+            if (opened.walk(to) != null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_exists"));
+            }
+            try {
+                opened.files().rename(opened.handle(), from.absolute(), to.absolute(), opened.ownerLabels());
+            } finally {
+                changed(root);
+            }
+        });
     }
 
     /** Delete a file, a symlink, or a directory tree; never the volume root itself. */
     public void delete(@NonNull FileRoot root, @NonNull String requestedPath) {
-        ExistingTarget target = existingTarget(root, requestedPath);
-        Opened opened = target.opened();
-        try {
-            opened.files().delete(opened.handle(), target.path().absolute(),
-                target.leaf().kind() == FilesystemNodeKind.DIRECTORY, opened.ownerLabels());
+        changing(root, opened -> {
+            ExistingTarget target = existingTarget(opened, root, requestedPath);
+            try {
+                opened.files().delete(opened.handle(), target.path().absolute(),
+                    target.leaf().kind() == FilesystemNodeKind.DIRECTORY, opened.ownerLabels());
+            } finally {
+                changed(root);
+            }
+        });
+    }
+
+    /** One change of a tree that adds no bytes, given the tree opened for it. */
+    @FunctionalInterface
+    private interface Change {
+        void apply(@NonNull Opened opened) throws IOException;
+    }
+
+    /**
+     * Runs a change of the tree that adds no bytes (a mode, a time, a folder, a rename, a delete), WRITE asked: a
+     * site's files pass THE gate first (SiteFiles.admitChange), before any look at the target, so a site in a move
+     * refuses in the move's words, and are held as changing until it ended.
+     */
+    private void changing(@NonNull FileRoot root, @NonNull Change change) {
+        Opened opened = open(root, WRITE);
+        try (SiteFiles.Admitted admitted = opened.change(root)) {
+            try {
+                change.apply(opened);
+            } finally {
+                admitted.changed();
+            }
         } catch (IOException e) {
             throw failure(e);
-        } finally {
-            changed(root);
         }
     }
 
@@ -879,6 +892,17 @@ public final class InstanceFiles {
                     replaced);
             };
         }
+
+        /**
+         * Admits a change at the target that adds no bytes (a rename, a delete, a folder, a mode or a time): a site's
+         * files pass THE gate (SiteFiles.admitChange) and are held as changing until it ends; an app's need none.
+         */
+        SiteFiles.@NonNull Admitted change(@NonNull FileRoot root) {
+            return switch (root) {
+                case FileRoot.App app -> SiteFiles.Admitted.NONE;
+                case FileRoot.Site site -> SiteFiles.admitChange(site.siteId());
+            };
+        }
     }
 
     @FunctionalInterface
@@ -955,8 +979,9 @@ public final class InstanceFiles {
     private record ExistingTarget(@NonNull Opened opened, @NonNull InstanceFilePath path,
                                   InstanceFileSupport.@NonNull Entry leaf) {}
 
-    private @NonNull ExistingTarget existingTarget(@NonNull FileRoot root, @NonNull String requestedPath) {
-        Opened opened = open(root, WRITE);
+    /** @return the existing entry at the path of a tree already opened for WRITE */
+    private @NonNull ExistingTarget existingTarget(@NonNull Opened opened, @NonNull FileRoot root,
+                                                   @NonNull String requestedPath) {
         InstanceFilePath target = opened.parse(requestedPath);
         requireNotManaged(root, target);
         if (target.isVolumeRoot()) {
@@ -970,8 +995,9 @@ public final class InstanceFiles {
     }
 
     /** {@link #existingTarget}, never a link: the entry whose attributes change. */
-    private @NonNull ExistingTarget attributeTarget(@NonNull FileRoot root, @NonNull String requestedPath) {
-        ExistingTarget target = existingTarget(root, requestedPath);
+    private @NonNull ExistingTarget attributeTarget(@NonNull Opened opened, @NonNull FileRoot root,
+                                                    @NonNull String requestedPath) {
+        ExistingTarget target = existingTarget(opened, root, requestedPath);
         FilesystemNodeKind kind = target.leaf().kind();
         if (kind != FilesystemNodeKind.FILE && kind != FilesystemNodeKind.DIRECTORY) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_link_refused"));

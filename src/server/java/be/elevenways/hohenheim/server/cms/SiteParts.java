@@ -212,7 +212,9 @@ public final class SiteParts {
             .actions(SiteActions.operator())
             .tabs(ResourceTabs.<Row>of(List.of(AppOverview.siteTab(), DOMAINS, InstanceFilesPage.onSites(),
                     protectedPaths(ProtectedPathParts.admin()), redirects(SiteRedirectParts.admin()),
-                    new SiteTrafficPage(), new SiteAccessLogPage(), new SiteDevSessionsPage()))
+                    new SiteTrafficPage(), new SiteAccessLogPage(), new SiteDevSessionsPage(),
+                    // Operators only, as on an app: the manage twin never lists it.
+                    InstanceMigratePage.onSites()))
                 .withHistory().historyInStrip().withContributions())
             .relatedPages(
                 // The hostname catalog itself: nav-hidden, so without this entry the only way to the cross-site

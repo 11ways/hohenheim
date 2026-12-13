@@ -431,8 +431,9 @@ class LinkedServersJourneyTest {
                 .contains("Kuifje").doesNotContain(OWN_SITE)
                 .contains("Protection, Traffic, Access log, Revisions, History and Access wait");
             assertThat(pagesLinked(typed.body(), "/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made))
-                .as("step 2: the overview, the Addresses tab and the kept redirects, no other")
-                .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS);
+                .as("step 2: the overview, the Addresses tab, the kept redirects and the Move tab, no other")
+                .containsExactlyInAnyOrder(RecordOverview.SLUG, SiteParts.DOMAINS_TAB, HohenheimSlugs.REDIRECTS,
+                    HohenheimSlugs.Tab.MIGRATE);
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.SITES + "/" + peer + "-" + made).statusCode())
                 .as("step 2: the master serves no form of Kuifje's site").isEqualTo(404);
             //    Its state settles: with nothing changed on Kuifje, two reads answer the same generations, so a
@@ -3219,9 +3220,13 @@ class LinkedServersJourneyTest {
         shapes.add("shared row " + components(SharedRow.class));
         shapes.add("shared rows page " + components(SharedRowsPage.class));
         shapes.add("move plan " + String.join(" ", AppMoveOrders.FROM_SOURCE.stream().sorted().toList()));
+        shapes.add("move address plan " + String.join(" ", AppMoveOrders.FROM_ADDRESS_SOURCE.stream().sorted()
+            .toList()));
+        shapes.add("move plan when given " + String.join(" ", AppMoveOrders.FROM_SOURCE_WHEN_GIVEN.stream().sorted()
+            .toList()));
         shapes.add("move archive formats " + BackupManifest.VERSION_WITHOUT_PROFILE + "-" + BackupManifest.FORMAT_VERSION);
         shapes.add("move ticket answer " + keys(AppMoveOrders.passedOn(AppMoveReceiver.ticketAnswer("ticket", "half",
-            "host", null, null, List.of()), null, "token", "name")));
+            "host", null, null, List.of(), null), null, "token", "name")));
         shapes.add("move settle body " + keys(AppMoves.settleBody("code", "server")));
         shapes.add("move target settle body " + keys(AppMoveOrders.settleAsked("code", "source")));
         shapes.add("move repoint body op " + keys(AppMoveOrders.repointAsked(List.of(), null, null, null, null, null,
@@ -3234,6 +3239,7 @@ class LinkedServersJourneyTest {
         }
         shapes.add("op " + ClusterEndpoints.MOVE_SETTLE.toUrl() + " " + AppMoveOrders.OP_REPOINT);
         shapes.add("op surface " + AppMoveReceiver.SURFACE + " " + AppMoveReceiver.OP_RECEIVE);
+        shapes.add("op surface " + AppMoveReceiver.SURFACE + " " + AppMoveReceiver.OP_RECEIVE_ADDRESS);
         for (String op : List.of(ConnectionHandOvers.BRING, ConnectionHandOvers.RENEW, ConnectionHandOvers.HOLDER_LEFT,
                 ConnectionHandOvers.HOLDER_ADDED)) {
             shapes.add("op " + ClusterEndpoints.CONNECTION.toUrl() + " " + op);

@@ -122,6 +122,17 @@ Use `protected_path_set code=<code> signed_link_secret=replace` alone to rotate;
 the new secret waits for the requesting account on the Signed link tab. Use
 `signed_link_secret=end_old` to invalidate links signed with the previous secret.
 
+## Moving to another server
+
+`app_move code=AP33 to=hohenheim hohenheim=<server>` moves an app to another Hohenheim of the cluster;
+`app_move code=S14 to=hohenheim hohenheim=<server>` moves an address of its own (one serving no app) the same
+way, with its names, certificates, redirects, protected paths and every file it serves, keeping its code. Both
+answer the move's run code; follow it with `run code=RUN..`. Ask it on the master: a managed server's own tools
+say to move it from the master. An address that serves an app moves with its app. A protected path lands guarded
+by the access list of the same name on the other server; when that server has none, the move is refused first.
+The signing secret of a signed link stays with the access list here: links signed here work there only when the
+namesake list there holds the same secret.
+
 ## Trash and permanent deletion
 
 `delete code=AP33` or `delete code=S14` moves the record to the trash.

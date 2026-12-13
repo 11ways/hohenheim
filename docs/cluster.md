@@ -349,13 +349,57 @@ again first drops the let-go not yet heard. The words waiting to be told again l
 restart before the home heard one leaves its name in `held_by`, never in "Used on".
 
 A move between servers takes along the app's folders, settings, variables, files, sites, addresses, certificates,
-databases and Git connections. What it does not take along refuses it in words before anything of the app stops,
-naming the thing and what to do (`MoveLosses`): an environment grouping, being made by another record here, schedules,
-build hooks, running previews, certificates handed to it, and its sites' redirects and protected paths. The backup
-target of the app and of
-each database it takes along travels by its name; the server it goes to refuses at its ticket, still before anything
-stops, when it holds no target of that name. A template link binds to one server's catalog, so it is dropped by
-design and the run's outcome says so ("... runs without one").
+redirects, protected paths, databases and Git connections. What it does not take along refuses it in words before
+anything of the app stops, naming the thing and what to do (`MoveLosses`): an environment grouping, being made by
+another record here, schedules, build hooks, running previews and certificates handed to it. The backup target of
+the app and of each database it takes along travels by its name; the server it goes to refuses at its ticket, still
+before anything stops, when it holds no target of that name. A protected path travels the same way: it lands guarded
+by the access list of the same name there. The plan names the lists the moved paths need (`access_lists`), and the
+server it goes to answers which of those it lacks (`access_lists_lacking` in its ticket answer), never its other list
+names; a move to a server lacking one is refused before anything stops. The run's outcome names, path by path, the
+list of which server guards it now, since that list holds that server's people. A server of an earlier build does
+not say it lands redirects and protected paths (`carries` in its ticket answer), so a move of sites holding them is
+refused there in words. A
+template link binds to one server's catalog, so it is dropped by design and the run's outcome says so ("... runs
+without one").
+
+A move that has not established where its app or address is (the landing's answer lost, a take-back the other server
+did not confirm, an app that would not start here again) ends its run abandoned, in its words followed by "The outcome
+is unknown. Check what changed. Do not repeat this operation.": nobody repeats it blindly, and the settle finishes
+it. A move taken back, or refused before anything stopped, stays a refusal.
+
+An address of its own (a site serving no app) moves by the same move: the same order, ticket, keys, transfer, landing,
+settle of a lost answer, forward, repoint and retire (`AppMoves.Run` with the address as its subject,
+`InstanceOperations.MOVE_ADDRESS_TO_SERVER`, the tool `app_move` given its code, or the Move tab on the address's page,
+operators only, its "to another server" card alone; on the master the tab opens for a managed server's address too).
+the op `receive_address` of the move surface; a target of an earlier build answers it as an unknown call and the move
+is refused before anything changes. It carries its record and settings, names, certificates, redirects and protected
+paths, and every file it serves from every storage it reads (`MovedAddress`): packed once on the source's staging disk
+(its room checked first, refused in words with the numbers), streamed from the storages, every file's sha256 inside
+the encrypted archive. Nothing stops: it is served on the source until it is served on the target, and from the
+move's last look at its files on, a new upload is refused in words naming the move and the server (`SiteFiles`, then
+its record's facts `SiteMoveFacts`, which every write but the move's keeps as stored). The target checks its room at
+the ticket and again before it lands the files, lands the records arriving (disabled, so no build routes them, and
+refusing every write to their files in the move's words), puts every file in its own site-files place, each digested as
+it is put and held to the checksum the archive's whole read verified, counts them against what was sent, and only then,
+in one transaction, enables the record, adopts the codes and ends the arrival: landed. A landing that fails, and the
+settle or the boot of one a stop cut off, takes back exactly what it made (the record with its names, redirects and
+protected paths, the certificates it noted it made, its files) and nothing that was there before; a leftover of an
+earlier move away keeps its codes and gets back its slug, which a landing suffixes once, never twice. A landed copy is
+evidence of the landing whether or not a person trashed it since, for an app and an address alike. The source then
+forwards the names and retires the address in the one safe order: out of service first (no live record ever routes
+to an emptied site), then its files from every storage it read them from (the point of the move is that the room
+comes free), then its certificates, and last one transaction giving up its codes and turning its leaving fact
+(`move_to`) into its moved-away fact (`moved_to`). Until that last write it is stored as leaving, and the settle and
+the boot find leaving and arriving records in the trash too, so whatever failed in between is finished: a storage
+that refuses a delete keeps it leaving, the outcome says the files are still there and that the server removes them
+again, and the settle's backoff and each boot do so. Its record stays in the trash, which refuses to restore it while
+it leaves and once it moved away. Every change of its files (a write, rename, delete, folder, unpack, pack into it, a
+move of them to another storage; the panel, SFTP and the tools alike) passes one gate (`SiteFiles`) that refuses it
+in the move's words while it moves away or still arrives; reads never wait. Refused before anything starts, naming
+what to do: an address that is still arriving or already moving, a site that serves an app (it moves with its app), a
+static root that is a folder of the host, the panel's own address, and a move asked on a managed server's own panel
+(it is moved from the master).
 
 ## What the master is told of how things are doing
 

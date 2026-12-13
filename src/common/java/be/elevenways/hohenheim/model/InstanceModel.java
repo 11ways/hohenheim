@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.model;
 
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 
 import be.elevenways.protoblast.common.i18n.wording.Noun;
@@ -21,7 +22,6 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.behaviour.SoftDeleteBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.*;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
@@ -34,7 +34,6 @@ import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.text.Texts;
-import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -1143,26 +1142,14 @@ public class InstanceModel extends Model {
         // the ports would be permanently unclaimable.
         PortLedger.parkClaimsOnRemove(SCHEMA);
         // A record whose app moved to another server of the cluster is never untrashed here: its code lives there.
-        SCHEMA.addBeforeValidateHook(InstanceModel::refuseRestoreOfMovedAway);
+        SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context, Models.get(InstanceModel.class),
+            DELETED_AT, InstanceModel::movedAway));
     }
 
-    /**
-     * Refuses to take out of the trash an app that moved to another server of the cluster ({@link #MOVE_TO}).
-     *
-     * @throws Violations {@code move_server_moved_away} naming that server
-     */
-    private static void refuseRestoreOfMovedAway(@NonNull SaveToDatasource context) {
-        Row row = context.getRow();
-        if (row == null || !row.isWritten(DELETED_AT) || row.get(DELETED_AT.getName()) != null) {
-            return;
-        }
-        Row stored = StoredRows.of(Models.get(InstanceModel.class), row);
-        if (stored == null || stored.get(DELETED_AT) == null || stored.get(MOVE_TO) == null) {
-            return;
-        }
-        throw Violations.ofForm(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
-            .withArg("name", String.valueOf((Object) stored.get(NAME)))
-            .withArg("server", movedToName(stored)));
+    /** @return the words an app that moved to another server of the cluster ({@link #MOVE_TO}) stays in the trash in */
+    private static @Nullable Microcopy movedAway(@NonNull Row app) {
+        return app.get(MOVE_TO) == null ? null : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moved_away")
+            .withArg("name", String.valueOf((Object) app.get(NAME))).withArg("server", movedToName(app));
     }
 
     /** @return the name of the server a record moves or moved to, its identity when no name was kept */

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.instance.MoveWork;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -38,19 +39,23 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * The forward a server keeps for the addresses of an app that moved away from it: until every DNS answer that still
- * sends visitors here can have run out, its proxy passes each moved address on to the server the app runs on.
+ * The forward a server keeps for the addresses of an app or of an address of its own that moved away from it: until
+ * every DNS answer that still sends visitors here can have run out, its proxy passes each moved address on to the
+ * server it is served on now.
  *
- * AIDEV-NOTE: the forward is the record the move left (InstanceModel.FORWARD_UNTIL, FORWARD_TO) with its sites'
- * addresses, trashed ones included; the proxy routes them while the end lies ahead (RouteTableBuilder), and its end
- * ends it for good: a timer at the nearest end, and every boot, clear the record and drop the certificates that named
- * only moved addresses, which a move keeps here until then for the forward's TLS (MovedSites.retire). A move back and
- * the leftover's delete for good end it at once. How long: the TTL of each repointed name's records as the master
- * reported them, counted from the repoint; a name nothing repointed gets {@link #UNPOINTED}.
+ * AIDEV-NOTE: the forward is the record the move left (an app's InstanceModel.FORWARD_UNTIL, FORWARD_TO; an
+ * address's SiteMoveFacts of the same names) with its sites' addresses, trashed ones included; the proxy routes them
+ * while the end lies ahead (RouteTableBuilder), and its end ends it for good: a timer at the nearest end, and every
+ * boot, clear the record and drop the certificates that named only moved addresses, which a move keeps here until
+ * then for the forward's TLS (MovedSites.retire). A move back and the leftover's delete for good end it at once. How
+ * long: the TTL of each repointed name's records as the master reported them, counted from the repoint; a name
+ * nothing repointed gets {@link #UNPOINTED}. Every step below is one for both subjects; only where the two facts are
+ * stored differs ({@link MoveSubject}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -76,9 +81,9 @@ public final class MoveForwards {
     /**
      * One forward the proxy routes.
      *
-     * @param sites the sites of the app, trashed ones included, whose addresses it forwards
+     * @param sites the sites it forwards the addresses of, trashed ones included: an app's, or the address itself
      */
-    public record Forward(int appId, @NonNull InetAddress address, @NonNull Instant until, @NonNull List<Row> sites) {
+    public record Forward(@NonNull InetAddress address, @NonNull Instant until, @NonNull List<Row> sites) {
     }
 
     /**
@@ -90,29 +95,86 @@ public final class MoveForwards {
     record Started(@Nullable Microcopy words, boolean forwarding) {
     }
 
-    /** @return every forward whose end lies ahead, with its sites, in two queries */
+    /** @return every forward whose end lies ahead, with its sites, in three queries */
     public static @NonNull List<Forward> active() {
+        List<Forward> forwards = new ArrayList<>();
         List<Row> apps = Models.get(InstanceModel.class).find().withTrashed().noCache()
             .where(InstanceModel.FORWARD_UNTIL.gt(Now.instant())).all();
-        if (apps.isEmpty()) {
-            return List.of();
+        if (!apps.isEmpty()) {
+            List<Integer> ids = apps.stream().map(app -> (Integer) app.get(InstanceModel.ID)).toList();
+            Map<Integer, List<Row>> sites = new HashMap<>();
+            for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                    .where(SiteModel.INSTANCE_ID.in(ids)).all()) {
+                sites.computeIfAbsent(site.get(SiteModel.INSTANCE_ID), app -> new ArrayList<>()).add(site);
+            }
+            for (Row app : apps) {
+                InetAddress address = addressOf(app.get(InstanceModel.FORWARD_TO));
+                int id = app.get(InstanceModel.ID);
+                if (address != null) {
+                    forwards.add(new Forward(address, app.get(InstanceModel.FORWARD_UNTIL),
+                        List.copyOf(sites.getOrDefault(id, List.of()))));
+                }
+            }
         }
-        List<Integer> ids = apps.stream().map(app -> (Integer) app.get(InstanceModel.ID)).toList();
-        Map<Integer, List<Row>> sites = new HashMap<>();
-        for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
-                .where(SiteModel.INSTANCE_ID.in(ids)).all()) {
-            sites.computeIfAbsent(site.get(SiteModel.INSTANCE_ID), app -> new ArrayList<>()).add(site);
-        }
-        List<Forward> forwards = new ArrayList<>();
-        for (Row app : apps) {
-            InetAddress address = addressOf(app.get(InstanceModel.FORWARD_TO));
-            int id = app.get(InstanceModel.ID);
-            if (address != null) {
-                forwards.add(new Forward(id, address, app.get(InstanceModel.FORWARD_UNTIL),
-                    List.copyOf(sites.getOrDefault(id, List.of()))));
+        for (Row site : forwardedAddresses()) {
+            InetAddress address = addressOf(SiteMoveFacts.of(site, SiteMoveFacts.FORWARD_TO));
+            Instant until = SiteMoveFacts.forwardUntil(site);
+            if (address != null && until != null && until.isAfter(Now.instant())) {
+                forwards.add(new Forward(address, until, List.of(site)));
             }
         }
         return forwards;
+    }
+
+    /**
+     * The addresses of their own here that hold or held a forward: read once per process, then kept by every forward
+     * started here, so a route build on an install where no address ever moved asks nothing more of the database.
+     *
+     * AIDEV-NOTE: never pruned (a forward's end may roll back with the transaction around it); an address whose
+     * forward ended costs one more key in {@link #forwardedAddresses}'s one read, and only until the next process.
+     */
+    private static volatile @Nullable Set<Integer> addressForwards;
+
+    /** @return the addresses of their own here that may hold a forward, read on first use */
+    private static @NonNull Set<Integer> addressForwards() {
+        Set<Integer> known = addressForwards;
+        if (known != null) {
+            return known;
+        }
+        synchronized (MoveForwards.class) {
+            if (addressForwards == null) {
+                Set<Integer> read = ConcurrentHashMap.newKeySet();
+                for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                        .where(SiteModel.INSTANCE_ID.isNull()).all()) {
+                    if (holdsForward(site)) {
+                        read.add(site.get(SiteModel.ID));
+                    }
+                }
+                addressForwards = read;
+            }
+            return Objects.requireNonNull(addressForwards);
+        }
+    }
+
+    /** @return the addresses of their own here that hold a forward, its end passed or not; no read when none may */
+    private static @NonNull List<Row> forwardedAddresses() {
+        Set<Integer> ids = addressForwards();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        List<Row> forwarded = new ArrayList<>();
+        for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.ID.in(List.copyOf(ids))).all()) {
+            if (holdsForward(site)) {
+                forwarded.add(site);
+            }
+        }
+        return forwarded;
+    }
+
+    private static boolean holdsForward(@NonNull Row site) {
+        return SiteMoveFacts.of(site, SiteMoveFacts.FORWARD_UNTIL) != null
+            || SiteMoveFacts.of(site, SiteMoveFacts.FORWARD_TO) != null;
     }
 
     /**
@@ -125,7 +187,8 @@ public final class MoveForwards {
      * @param settled   the master's settle answer, which reports the TTL in seconds of each repointed name's records
      * @param target    the name of the server the app runs on
      */
-    static @NonNull Started start(int appId, @NonNull Map<String, Object> landed, @NonNull List<String> hostnames,
+    static @NonNull Started start(@NonNull MoveSubject holder, @NonNull Map<String, Object> landed,
+                                  @NonNull List<String> hostnames,
                                   @Nullable Map<String, Set<AppMoveRepoints.AddressChange>> addresses,
                                   @NonNull Map<String, Object> settled, @NonNull String target) {
         if (hostnames.isEmpty()) {
@@ -156,17 +219,31 @@ public final class MoveForwards {
         }
         Instant until = Now.instant().plus(longest);
         try {
-            write(appId, until, address);
+            write(holder, until, address);
             schedule(null);
         } catch (RuntimeException unwritten) {
-            // The app runs there whatever this says: its sites here go as a move without a forward lets them go.
-            Blast.log("MOVE: the addresses of app", appId, "are not forwarded -",
-                HohenheimViolations.reasonOf(unwritten));
+            // It is served there whatever this says: its sites here go as a move without a forward lets them go.
+            Blast.log("MOVE: the addresses of", holder, "are not forwarded -", HohenheimViolations.reasonOf(unwritten));
             return new Started(null, false);
         }
-        Blast.log("MOVE: the addresses of app", appId, "are forwarded to", target, "at", address, "until", until);
+        Blast.log("MOVE: the addresses of", holder, "are forwarded to", target, "at", address, "until", until);
         return new Started(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_forwarding").withArg("here", here)
             .withArg("server", target).withArg("until", until), true);
+    }
+
+    /** @return whether the record of {@code holder} holds a forward whose end lies ahead: its retire keeps the TLS */
+    static boolean forwards(@NonNull MoveSubject holder) {
+        Row row = holder.row();
+        if (row == null) {
+            return false;
+        }
+        Instant until = switch (holder) {
+            case MoveSubject.App app -> row.get(InstanceModel.FORWARD_TO) == null ? null
+                : row.get(InstanceModel.FORWARD_UNTIL);
+            case MoveSubject.Address address -> SiteMoveFacts.of(row, SiteMoveFacts.FORWARD_TO) == null ? null
+                : SiteMoveFacts.forwardUntil(row);
+        };
+        return until != null && until.isAfter(Now.instant());
     }
 
     /**
@@ -179,10 +256,24 @@ public final class MoveForwards {
         if (app == null || app.get(InstanceModel.FORWARD_UNTIL) == null && app.get(InstanceModel.FORWARD_TO) == null) {
             return;
         }
-        Set<String> moved = new LinkedHashSet<>();
-        List<Integer> sites = Models.get(SiteModel.class).find().withTrashed().noCache()
+        end(new MoveSubject.App(appId), Models.get(SiteModel.class).find().withTrashed().noCache()
             .where(SiteModel.INSTANCE_ID.eq(appId)).all().stream().map(site -> (Integer) site.get(SiteModel.ID))
-            .toList();
+            .toList());
+    }
+
+    /** {@link #end(int)} of the address of its own {@code siteId}. */
+    public static void endAddress(int siteId) {
+        Row site = Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.ID.eq(siteId)).first();
+        if (site == null || SiteMoveFacts.of(site, SiteMoveFacts.FORWARD_UNTIL) == null
+                && SiteMoveFacts.of(site, SiteMoveFacts.FORWARD_TO) == null) {
+            return;
+        }
+        end(new MoveSubject.Address(siteId), List.of(siteId));
+    }
+
+    /** Ends the forward stored on {@code holder}, whose moved names are the addresses of {@code sites}. */
+    private static void end(@NonNull MoveSubject holder, @NonNull List<Integer> sites) {
+        Set<String> moved = new LinkedHashSet<>();
         if (!sites.isEmpty()) {
             for (Row domain : Models.get(SiteDomainModel.class).find().noCache()
                     .where(SiteDomainModel.SITE_ID.in(sites)).all()) {
@@ -213,14 +304,15 @@ public final class MoveForwards {
         // One commit: the route the forward answered and the certificates it kept go together, so no reload between
         // them routes a forward without its certificate, and a record read cleared holds no kept certificate.
         Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
-            write(appId, null, null);
+            write(holder, null, null);
             MovedSites.retireCertificates(moved);
         });
-        Blast.log("MOVE: the forward of app", appId, "ended");
+        Blast.log("MOVE: the forward of", holder, "ended");
     }
 
     /** Boot: ends every forward whose end passed while no process ran, and arms the timer for the next one. */
     static void recover() {
+        addressForwards();
         endDue();
     }
 
@@ -253,17 +345,28 @@ public final class MoveForwards {
         return lines;
     }
 
-    /** Stores the forward on the app's record, a move's own write; its save rebuilds the proxy's routes. */
-    private static void write(int appId, @Nullable Instant until, @Nullable String address) {
-        MoveWork.run(appId, () -> {
-            Row app = Models.get(InstanceModel.class).find().withTrashed().noCache()
-                .where(InstanceModel.ID.eq(appId)).first();
-            if (app != null) {
-                app.set(InstanceModel.FORWARD_UNTIL, until);
-                app.set(InstanceModel.FORWARD_TO, address);
-                Models.get(InstanceModel.class).save(app);
+    /** Stores the forward on its record, a move's own write; its save rebuilds the proxy's routes. */
+    private static void write(@NonNull MoveSubject holder, @Nullable Instant until, @Nullable String address) {
+        switch (holder) {
+            case MoveSubject.App app -> MoveWork.run(app.id(), () -> {
+                Row row = Models.get(InstanceModel.class).find().withTrashed().noCache()
+                    .where(InstanceModel.ID.eq(app.id())).first();
+                if (row != null) {
+                    row.set(InstanceModel.FORWARD_UNTIL, until);
+                    row.set(InstanceModel.FORWARD_TO, address);
+                    Models.get(InstanceModel.class).save(row);
+                }
+            });
+            case MoveSubject.Address site -> {
+                Map<String, Object> facts = new HashMap<>();
+                facts.put(SiteMoveFacts.FORWARD_UNTIL, until);
+                facts.put(SiteMoveFacts.FORWARD_TO, address);
+                SiteMoveFacts.write(site.id(), facts);
+                if (until != null) {
+                    addressForwards().add(site.id());
+                }
             }
-        });
+        }
     }
 
     /** Ends every forward whose end passed, then arms the timer for the next, or for a retry of one that failed. */
@@ -277,6 +380,19 @@ public final class MoveForwards {
                 } catch (RuntimeException refused) {
                     failed = true;
                     Blast.log("MOVE: the forward of app", app.get(InstanceModel.ID), "did not end -",
+                        HohenheimViolations.reasonOf(refused));
+                }
+            }
+            for (Row site : forwardedAddresses()) {
+                Instant until = SiteMoveFacts.forwardUntil(site);
+                if (until != null && until.isAfter(Now.instant())) {
+                    continue;
+                }
+                try {
+                    endAddress(site.get(SiteModel.ID));
+                } catch (RuntimeException refused) {
+                    failed = true;
+                    Blast.log("MOVE: the forward of address", site.get(SiteModel.ID), "did not end -",
                         HohenheimViolations.reasonOf(refused));
                 }
             }
@@ -297,6 +413,12 @@ public final class MoveForwards {
             .where(InstanceModel.FORWARD_UNTIL.gt(Now.instant()))
             .orderBy(InstanceModel.FORWARD_UNTIL, SortOrder.ASC).first();
         Instant due = next == null ? null : next.get(InstanceModel.FORWARD_UNTIL);
+        for (Row site : forwardedAddresses()) {
+            Instant until = SiteMoveFacts.forwardUntil(site);
+            if (until != null && until.isAfter(Now.instant()) && (due == null || until.isBefore(due))) {
+                due = until;
+            }
+        }
         if (retryAt != null && (due == null || retryAt.isBefore(due))) {
             due = retryAt;
         }

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.edit.FormEntry;
@@ -690,10 +691,46 @@ public final class InstanceOperations {
             .register();
 
     /**
+     * Moves an address of its own (a site serving no app) to another server of the cluster, its code kept: its record,
+     * names, certificates, redirects, protected paths and every file it serves, served here until it is served there.
+     *
+     * AIDEV-NOTE: the SAME move between servers as {@link #MOVE_TO_SERVER} (cluster AppMoves, the subject the seam):
+     * its own operation only because an operation names one subject model. Nothing stops: the third step holds new
+     * uploads where an app's stops the app. A site serving an app moves with its app and is refused alone.
+     */
+    public static final Operation<Row, MoveAddressInput, Void> MOVE_ADDRESS_TO_SERVER =
+        Operation.declare(HohenheimIds.id("move_address_to_server"))
+            .happened(OperationSentences.of("move_address_to_server"))
+            .label(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_move"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("move_address_to_server_description"))
+            .icon(Icon.of("truck-fast"))
+            .one(SiteOperations.SITE)
+            .gate(HohenheimSources.OPERATOR)
+            .input(OperationInput.of(FormSpec.builder().add(TARGET_SERVER).build(),
+                MoveAddressInput.class, values -> new MoveAddressInput(values.get(TARGET_SERVER))))
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .background(OperationSteps.of(
+                OperationSteps.step("check", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_step_check")),
+                OperationSteps.step("order", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_order")),
+                OperationSteps.step("hold", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_step_hold")),
+                OperationSteps.step("archive", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_archive")),
+                OperationSteps.step("transfer", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_transfer")),
+                OperationSteps.step("land", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_step_land")),
+                OperationSteps.step("retire", HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_retire")),
+                OperationSteps.step("addresses",
+                    HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_step_addresses"))))
+            .register();
+
+    /**
      * The move between servers' input: the server, by its name or its controller identity, and, where it holds several
      * of a kind, its shared database server that takes the app's shared databases of that kind, by its name or code.
      */
     public record MoveToServerInput(@Nullable String hohenheim, @Nullable String database_server) {
+    }
+
+    /** The move of an address of its own between servers' input: the server, by its name or controller identity. */
+    public record MoveAddressInput(@Nullable String hohenheim) {
     }
 
     /** The name a copy of an app takes; left out, the app's own with {@code -copy} after it. */

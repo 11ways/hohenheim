@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
@@ -19,13 +20,14 @@ import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.CarriedDatabases;
+import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.instance.AppLinks;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.MoveWork;
-import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.protoblast.common.Blast;
@@ -46,6 +48,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.peer.SpokenForPrincipal;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.RefusalReports;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -207,8 +210,8 @@ public final class AppMoves {
         }
         int appId = call.subject().get(InstanceModel.ID);
         // An app already moving away, or still arriving, is in a move of its own: this one is refused before it starts.
-        Microcopy busy = MoveWork.refusal(Models.get(InstanceModel.class).find().noCache()
-            .where(InstanceModel.ID.eq(appId)).first());
+        Row stored = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(appId)).first();
+        Microcopy busy = stored == null ? null : new MoveSubject.App(appId).inMove(stored);
         if (busy != null) {
             throw settledRefusal(busy);
         }
@@ -235,6 +238,41 @@ public final class AppMoves {
         return null;
     }
 
+    /** The addresses of their own whose move runs in this process: a second move or a settle waits for its end. */
+    private static final Set<Integer> ADDRESSES_MOVING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * The move of an address of its own: its handler, the same run as an app's, the address the subject. Nothing of
+     * it stops: from its last look at the files on, a new upload is refused in the move's words, and it is served here
+     * until it is served there.
+     */
+    public static @Nullable Void moveAddress(@NonNull OperationCall<Row, InstanceOperations.MoveAddressInput> call) {
+        String server = call.input() == null ? null : call.input().hohenheim();
+        if (server == null || server.isBlank()) {
+            throw Violations.ofField(InstanceOperations.TARGET_SERVER.getName(), server,
+                HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_required"));
+        }
+        int siteId = call.subject().get(SiteModel.ID);
+        Row site = Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(siteId)).first();
+        if (site == null) {
+            throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_app_unknown"));
+        }
+        // One still moving away or arriving is in a move of its own (the app's refusal, both states).
+        Microcopy busy = new MoveSubject.Address(siteId).inMove(site);
+        if (busy != null || !ADDRESSES_MOVING.add(siteId)) {
+            throw settledRefusal(busy != null ? busy : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_moving")
+                .withArg("name", String.valueOf((Object) site.get(SiteModel.NAME))).withArg("server", server.trim()));
+        }
+        try {
+            MoveWork.runSite(siteId, () -> new AppMoves.Run(call, null, site, server.trim()).move());
+        } catch (Unsettled unsettled) {
+            throw unsettled.refusal;
+        } finally {
+            ADDRESSES_MOVING.remove(siteId);
+        }
+        return null;
+    }
+
     /**
      * Boot recovery: settles every move this server's apps were leaving when an earlier process stopped, and takes
      * back what an earlier process left half landed here, its staging swept.
@@ -243,9 +281,8 @@ public final class AppMoves {
         AppMoveReceiver.recoverInterrupted();
         MoveForwards.recover();
         DatabaseBackups.sweepLeftovers(InstanceBackups.stagingRoot(), "move-out-");
-        for (Row leaving : Models.get(InstanceModel.class).find().noCache()
-                .where(InstanceModel.MOVE_TO.isNotNull()).all()) {
-            settleNow(leaving.get(InstanceModel.ID), 0);
+        for (MoveSubject leaving : MoveSubject.leavingAll()) {
+            settleNow(leaving, 0);
         }
     }
 
@@ -317,27 +354,42 @@ public final class AppMoves {
     }
 
     /**
-     * Settles the move the app {@code appId} was leaving on: as the system, when no operation holds the app; asked
-     * again later while the other server cannot say.
+     * Settles the move the app or address {@code holder} was leaving on: as the system, when no operation holds it;
+     * asked again later while the other server cannot say.
      *
      * @param failed how many asks before this one found no answer
      */
-    private static void settleNow(int appId, int failed) {
+    private static void settleNow(@NonNull MoveSubject holder, int failed) {
         Settling[] outcome = {Settling.UNKNOWN};
         ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> {
-            InstanceService instances = new InstanceService();
-            boolean ran = MoveWork.supply(appId,
-                () -> instances.settleWhenIdle(appId, () -> outcome[0] = settleStranded(instances, appId)));
-            if (!ran && stillLeaving(appId) == null) {
-                outcome[0] = Settling.SETTLED;
+            switch (holder) {
+                case MoveSubject.App app -> {
+                    int appId = app.id();
+                    InstanceService instances = new InstanceService();
+                    boolean ran = MoveWork.supply(appId,
+                        () -> instances.settleWhenIdle(appId, () -> outcome[0] = settleStranded(holder)));
+                    if (!ran && holder.leaving() == null) {
+                        outcome[0] = Settling.SETTLED;
+                    }
+                }
+                case MoveSubject.Address address -> {
+                    // A move of it still running here ends it itself; the settle asks again after it.
+                    if (ADDRESSES_MOVING.add(address.id())) {
+                        try {
+                            outcome[0] = MoveWork.supplySite(address.id(), () -> settleStranded(holder));
+                        } finally {
+                            ADDRESSES_MOVING.remove(address.id());
+                        }
+                    }
+                }
             }
         });
         if (outcome[0] == Settling.LANDING) {
             // A landing that still runs there is no failure: asked again shortly, the backoff left as it was.
-            SETTLES.get().scheduleAt(() -> settleNow(appId, failed), Now.instant().plus(ASK_INTERVAL));
+            SETTLES.get().scheduleAt(() -> settleNow(holder, failed), Now.instant().plus(ASK_INTERVAL));
         } else if (outcome[0] == Settling.UNKNOWN) {
             // Backoff counts failed attempts from 1: this one is the next.
-            SETTLES.get().scheduleAt(() -> settleNow(appId, failed + 1), SETTLE_BACKOFF.nextAt(failed + 1));
+            SETTLES.get().scheduleAt(() -> settleNow(holder, failed + 1), SETTLE_BACKOFF.nextAt(failed + 1));
         }
     }
 
@@ -351,49 +403,50 @@ public final class AppMoves {
         UNKNOWN
     }
 
-    private static @Nullable Row stillLeaving(int appId) {
-        Row row = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(appId)).first();
-        return row == null || row.get(InstanceModel.MOVE_TO) == null ? null : row;
-    }
-
-    /** @return where the settle left the move: the app out of service here or here again, still landing there, or unknown */
-    private static @NonNull Settling settleStranded(@NonNull InstanceService instances, int appId) {
-        Row app = stillLeaving(appId);
-        if (app == null) {
+    /** @return where the settle left the move: out of service here or here again, still landing there, or unknown */
+    private static @NonNull Settling settleStranded(@NonNull MoveSubject subject) {
+        Row record = subject.leaving();
+        if (record == null) {
             return Settling.SETTLED;
         }
-        String code = RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(appId));
-        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        String target = InstanceModel.movedToName(app);
+        String code = subject.code();
+        String name = subject.name(record);
+        String target = subject.movedToName(record);
         if (code == null) {
             return Settling.UNKNOWN;
         }
-        Settled settled = ask(code, String.valueOf((Object) app.get(InstanceModel.MOVE_TO)));
+        if (subject.trashed(record)) {
+            // Out of service already, which its retire does only once it landed: the retire is finished, unasked.
+            try {
+                Map<String, Object> carried = subject.carry();
+                subject.retire(record, code, new LinkedHashSet<>(MovedSites.hostnames(carried)), null,
+                    MoveForwards.forwards(subject), carried, target, new ArrayList<>());
+            } catch (RuntimeException failed) {
+                Blast.log("MOVE: finishing the retire of", name, "here failed -", HohenheimViolations.reasonOf(failed));
+                return Settling.UNKNOWN;
+            }
+            Blast.log("MOVE: the retire of", name, "here is finished;", subject.runs(), "on", target);
+            return Settling.SETTLED;
+        }
+        Settled settled = ask(code, Objects.requireNonNull(subject.fact(record, MoveSubject.Fact.MOVE_TO)));
         try {
             if (settled.landed()) {
                 // The master repointed the addresses as it answered, from its own records (AppMoveOrders.settle).
                 Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(settled.answer());
-                List<String> moved = MovedSites.hostnames(MovedSites.carry(appId));
+                Map<String, Object> carried = subject.carry();
+                List<String> moved = MovedSites.hostnames(carried);
                 // Forwarded before its sites go, as the move itself does it (Run.retire).
-                boolean forwarding = MoveForwards.start(appId, settled.answer(), moved, addresses, settled.answer(),
+                boolean forwarding = MoveForwards.start(subject, settled.answer(), moved, addresses, settled.answer(),
                     target).forwarding();
-                MovedSites.retire(appId, new LinkedHashSet<>(moved), null, forwarding);
-                CarriedDatabases.leaveBehind(app);
-                instances.destroy(appId, UnfinishedDestroys.Policy.REQUESTED);
-                forgetCode(appId);
-                MovedConnections.passedOn(appId, code);
-                MovedConnections.dropUnused(MovedConnections.namedBy(app), appId);
-                Blast.log("MOVE:", name, "runs on", target, "now; it was taken out of service here. Its addresses:",
-                    addresses == null ? "not repointed" : String.valueOf(addresses));
+                subject.retire(record, code, new LinkedHashSet<>(moved), null, forwarding, carried, target,
+                    new ArrayList<>());
+                Blast.log("MOVE:", name, subject.runs(), "on", target, "now; it was taken out of service here. Its"
+                    + " addresses:", addresses == null ? "not repointed" : String.valueOf(addresses));
                 return Settling.SETTLED;
             }
             if (settled.gone()) {
-                boolean restart = Boolean.TRUE.equals(app.get(InstanceModel.MOVE_RESTART));
-                instances.clearMovingAway(appId, InstanceModel.STATUS_STOPPED);
-                if (restart) {
-                    instances.start(appId, DeployTrigger.SYSTEM);
-                }
-                Blast.log("MOVE:", name, "never landed on", target, "and runs here again");
+                subject.hereAgain(record, null);
+                Blast.log("MOVE:", name, "never landed on", target, "and", subject.runs(), "here again");
                 return Settling.SETTLED;
             }
         } catch (RuntimeException failed) {
@@ -409,7 +462,7 @@ public final class AppMoves {
     }
 
     /** Gives up the code the app held here: it is the code of the app on the server it moved to. */
-    private static void forgetCode(int appId) {
+    static void forgetCode(int appId) {
         Model instances = Models.get(InstanceModel.class);
         InstanceModel.CODE.forget(instances, instances.getResolvedDatasource(), List.of(String.valueOf(appId)));
     }
@@ -417,9 +470,17 @@ public final class AppMoves {
     /** One move, its state as it goes. */
     private static final class Run {
 
-        private final OperationCall<Row, InstanceOperations.MoveToServerInput> call;
-        private final InstanceService instances;
+        private final OperationCall<Row, ?> call;
+        /** The shared database server the caller named on the other server for an app, null for none. */
+        private final @Nullable String databaseServerNamed;
+        private final @Nullable InstanceService instances;
         private final int appId;
+        /** The address of its own this run moves, null for an app. */
+        private final @Nullable Row site;
+        /** The record the move's facts and forward are stored on: the app's, or the address's. */
+        private final MoveSubject holder;
+        /** The address's uploads held since the move's last look at its files, null while they are not. */
+        private SiteFiles.@Nullable Moving uploadsHeld;
         private final String server;
         private final AccessContext access;
         private final @Nullable Row master;
@@ -441,16 +502,57 @@ public final class AppMoves {
 
         private Run(OperationCall<Row, InstanceOperations.MoveToServerInput> call, InstanceService instances,
                     int appId, String server) {
+            this(call, instances, appId, null, server);
+        }
+
+        private Run(OperationCall<Row, InstanceOperations.MoveAddressInput> call,
+                    @Nullable InstanceService instances, @NonNull Row site, String server) {
+            this(call, instances, -1, site, server);
+        }
+
+        private Run(OperationCall<Row, ?> call,
+                    @Nullable InstanceService instances, int appId, @Nullable Row site, String server) {
             this.call = call;
+            this.databaseServerNamed = call.input() instanceof InstanceOperations.MoveToServerInput input
+                ? input.database_server() : null;
             this.instances = instances;
             this.appId = appId;
+            this.site = site;
+            this.holder = site == null ? new MoveSubject.App(appId) : new MoveSubject.Address(site.get(SiteModel.ID));
             this.server = server;
             this.access = call.subjectAccess();
             this.master = LinkedServers.master();
             this.order = this.access.principal() instanceof SpokenForPrincipal spoken ? spoken.order() : null;
         }
 
+        /** The move of an address of its own: refused in words before it starts, else carried as an app's is. */
+        private void moveAddress(@NonNull Row site) {
+            this.code = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
+                String.valueOf((Object) site.get(SiteModel.ID))), "an address's code");
+            if (this.master != null && this.order == null) {
+                throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_from_master")
+                    .withArg("master", String.valueOf((Object) this.master.get(LinkedServerModel.NAME))));
+            }
+            try {
+                MovedAddress.refuseBeforeStart(site);
+            } catch (Violations refusal) {
+                throw settledRefusal(refusal.all().get(0).message());
+            }
+            try {
+                this.moveHeld(String.valueOf((Object) site.get(SiteModel.NAME)));
+            } finally {
+                // From its record's move facts on, those refuse its uploads (SiteFiles.requireRoom), a restart too.
+                if (this.uploadsHeld != null) {
+                    this.uploadsHeld.close();
+                }
+            }
+        }
+
         private void move() {
+            if (this.site != null) {
+                this.moveAddress(this.site);
+                return;
+            }
             this.app = Objects.requireNonNull(Models.get(InstanceModel.class).findById(this.appId), "the app");
             this.code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
                 String.valueOf(this.appId)), "an app's code");
@@ -484,14 +586,60 @@ public final class AppMoves {
         /** The move under its databases' leases: ordered there, carried over, landed, and retired here. */
         private void moveHeld(@NonNull String name) {
             if (this.master == null) {
-                AppMoveOrders.Ordered own = AppMoveOrders.own(this.appId, this.server, this.access);
+                AppMoveOrders.Ordered own = this.site != null
+                    ? AppMoveOrders.ownAddress(this.site.get(SiteModel.ID), this.server, this.access)
+                    : AppMoveOrders.own(this.appId, this.server, this.access);
                 if (own.refusal() != null) {
                     throw settledRefusal(own.refusal());
                 }
                 this.ownOrder = AppMoveOrders.of(own.id(), "");
             }
-            Map<String, Object> sites = MovedSites.carry(this.appId);
+            Map<String, Object> sites = this.site != null ? MovedSites.carrySite(this.site.get(SiteModel.ID))
+                : MovedSites.carry(this.appId);
             MoveKeys.Half half = MoveKeys.half();
+            Map<String, Object> plan = this.site != null ? this.addressPlan(half) : this.appPlan(half);
+            // The access lists its protected paths need there, by name: the other server answers which it lacks.
+            List<String> lists = MovedSites.accessListsNeeded(sites);
+            if (!lists.isEmpty()) {
+                plan.put(MovedSites.ACCESS_LISTS, lists);
+            }
+
+            // -- the master orders the other server, which checks the app may land there, makes ready there what the
+            //    app lands on and it does not hold yet while the app still runs here, and mints its ticket ---------
+            Map<String, Object> ticket = askMaster(AppMoveOrders.OP_TICKET, plan);
+            while (text(ticket.get("preparing")) != null) {
+                awaitPreparing(String.valueOf(ticket.get("server")), text(ticket.get("preparing")));
+                ticket = askMaster(AppMoveOrders.OP_TICKET, plan);
+            }
+            continueTicketed(name, sites, half, plan, ticket);
+        }
+
+        /** @return the plan of an address of its own: its files counted, the staging room here checked for them */
+        private @NonNull Map<String, Object> addressPlan(MoveKeys.@NonNull Half half) {
+            Row site = Objects.requireNonNull(this.site);
+            List<MovedAddress.Listed> files;
+            try {
+                files = MovedAddress.files(site);
+                MovedAddress.requireRoom(MovedAddress.bytesOf(files), false);
+            } catch (IOException unread) {
+                throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
+                    .withArg("reason", HohenheimViolations.reasonOf(unread)));
+            } catch (Violations refusal) {
+                throw settledRefusal(refusal.all().get(0).message());
+            }
+            Map<String, Object> plan = new LinkedHashMap<>();
+            plan.put("server", this.server);
+            plan.put("code", this.code);
+            plan.put("half", half.wire());
+            plan.put(MovedAddress.FILE_COUNT, files.size());
+            plan.put(MovedAddress.FILE_BYTES, MovedAddress.bytesOf(files));
+            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_checked")
+                .withArg("count", files.size()).withArg("size", MovedAddress.bytesOf(files)));
+            return plan;
+        }
+
+        /** @return the plan of an app: what only this server knows of it, its databases measured */
+        private @NonNull Map<String, Object> appPlan(MoveKeys.@NonNull Half half) {
             long folderBytes = Objects.requireNonNullElse(InstanceVolumes.usedBytesAll(this.appId,
                 HostModel.canonicalNameOf(this.app.get(InstanceModel.HOST_ID))), 0L);
             Map<String, Object> plan = new LinkedHashMap<>();
@@ -516,14 +664,13 @@ public final class AppMoves {
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_checked_databases")
                     .withArg("size", this.databases.bytes()));
             }
+            return plan;
+        }
 
-            // -- the master orders the other server, which checks the app may land there, makes ready there what the
-            //    app lands on and it does not hold yet while the app still runs here, and mints its ticket ---------
-            Map<String, Object> ticket = askMaster(AppMoveOrders.OP_TICKET, plan);
-            while (text(ticket.get("preparing")) != null) {
-                awaitPreparing(String.valueOf(ticket.get("server")), text(ticket.get("preparing")));
-                ticket = askMaster(AppMoveOrders.OP_TICKET, plan);
-            }
+        /** The move once the other server ticketed it: checked again here, carried over, landed, retired here. */
+        private void continueTicketed(@NonNull String name, @NonNull Map<String, Object> sites,
+                                      MoveKeys.@NonNull Half half, @NonNull Map<String, Object> plan,
+                                      @NonNull Map<String, Object> ticket) {
             String ticketText = text(ticket.get("ticket"));
             this.address = text(ticket.get("address"));
             String target = String.valueOf(ticket.get("server"));
@@ -539,6 +686,12 @@ public final class AppMoves {
                 ticket.get(AppMoveReceiver.READS));
             if (unread != null) {
                 throw settledRefusal(unread);
+            }
+            // Before anything stops: redirects or protected paths a server of an earlier build would drop.
+            Microcopy dropped = MovedSites.notCarried(sites, ticket.get(MovedSites.CARRIES),
+                ticket.get(MovedSites.ACCESS_LISTS_LACKING), target);
+            if (dropped != null) {
+                throw settledRefusal(dropped);
             }
             // Before anything stops: addresses the master cannot point there without the target's IPv4 are said now.
             List<Microcopy> ordered = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
@@ -571,7 +724,8 @@ public final class AppMoves {
             } finally {
                 FileTrees.deleteQuietly(folder);
             }
-            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_landed")
+            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of(this.site != null ? "move_address_landed"
+                    : "move_server_landed")
                 .withArg("code", this.code).withArg("server", target));
             retire(target, targetToken, landed, sites);
         }
@@ -613,6 +767,10 @@ public final class AppMoves {
                                                        @NonNull Map<String, Object> sites, @NonNull String ticket,
                                                        MoveKeys.@NonNull Derived keys, @NonNull Path folder) {
             try {
+                if (this.site != null) {
+                    return this.sendAndLand(name, target, targetToken, ticket, keys,
+                        this.packAddress(name, target, targetToken, sites, ticket, keys, folder));
+                }
                 boolean wasRunning = InstanceModel.STATUS_RUNNING.equals(this.app.get(InstanceModel.STATUS));
                 if (wasRunning) {
                     this.instances.stop(this.appId);
@@ -644,11 +802,80 @@ public final class AppMoves {
                 // From here the app may end up there: the record says where it goes before a byte leaves.
                 this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, wasRunning);
                 this.leaving = true;
+                return this.sendAndLand(name, target, targetToken, ticket, keys, archive);
+            } catch (IOException | RuntimeException failed) {
+                if (failed instanceof Unsettled unsettled) throw unsettled;
+                if (this.landingPossible) {
+                    Blast.log("MOVE: could not follow", name, "on", target, HohenheimViolations.reasonOf(failed));
+                    SETTLES.get().scheduleAt(() -> settleNow(this.holder, 0), Now.instant().plus(ASK_INTERVAL));
+                    throw unknownLanding(name, target);
+                }
+                RuntimeException said = failed instanceof DomainRefusal || failed instanceof Violations
+                    ? (RuntimeException) failed : refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
+                        .withArg("reason", HohenheimViolations.reasonOf(failed)));
+                switch (takeBack(name)) {
+                    case WHOLE -> throw said;
+                    // Here and stopped is known: the move's words, then that it is here stopped, its start a person's.
+                    case STOPPED_HERE -> throw settledRefusal(CmsMicrocopy.sentences(List.of(
+                        said instanceof DomainRefusal refusal ? refusal.shown()
+                            : ((Violations) said).all().get(0).message(),
+                        HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_stopped_here").withArg("name", name))));
+                    // The other server's word that it dropped the transfer, or the record's word that it is here
+                    // again, missing: nothing is established, so the refusal says so and invites no repeat.
+                    case UNKNOWN -> throw outcomeUnknown(said);
+                }
+                throw said;
+            }
+        }
+
+        /**
+         * Packs the address's archive: its uploads held from its last look at its files on (SiteFiles.moveStarts,
+         * refused in the move's words), its files streamed straight from their storages, its record then saying where
+         * it goes.
+         *
+         * @return the archive, sent and landed as an app's is
+         */
+        private @NonNull Path packAddress(@NonNull String name, @NonNull String target, @NonNull String targetToken,
+                                          @NonNull Map<String, Object> sites, @NonNull String ticket,
+                                          MoveKeys.@NonNull Derived keys, @NonNull Path folder) throws IOException {
+            int siteId = Objects.requireNonNull(this.site).get(SiteModel.ID);
+            this.uploadsHeld = SiteFiles.moveStarts(siteId, HohenheimMicrocopy.INSTANCE_MIGRATE
+                .of("move_address_uploads_held").withArg("name", name).withArg("server", target));
+            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_held").withArg("name", name));
+            // Its last look at its files: read as stored now (a storage move before the hold switched where they are),
+            // the room here judged again for what grew since the ticket.
+            Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
+                .where(SiteModel.ID.eq(siteId)).first(), "the moving address");
+            List<MovedAddress.Listed> files = MovedAddress.files(site);
+            MovedAddress.requireRoom(MovedAddress.bytesOf(files), false);
+            Path archive = folder.resolve("archive.hia");
+            Map<String, Object> moved = new LinkedHashMap<>();
+            moved.put("code", this.code);
+            moved.put("sites", sites);
+            MovedAddress.write(archive, keys.archive(ticket), moved, files);
+            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
+                .withArg("size", Files.size(archive)));
+            // From here it may end up there: its record says where it goes before a byte leaves.
+            Map<String, Object> facts = new LinkedHashMap<>();
+            facts.put(SiteMoveFacts.MOVE_TO, targetToken);
+            facts.put(SiteMoveFacts.MOVE_TO_NAME, target);
+            SiteMoveFacts.write(siteId, facts);
+            this.leaving = true;
+            return archive;
+        }
+
+        /** Sends the archive, orders its landing and follows it to its end; the one transfer of every subject. */
+        private @NonNull Map<String, Object> sendAndLand(@NonNull String name, @NonNull String target,
+                                                         @NonNull String targetToken, @NonNull String ticket,
+                                                         MoveKeys.@NonNull Derived keys, @NonNull Path archive)
+                throws IOException {
+            {
+                long size = Files.size(archive);
                 send(ticket, keys, archive, size);
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transferred")
                     .withArg("server", target).withArg("size", size));
                 String lose = LOSE_LAND_ANSWER.getAndSet(null);
-                Duration patience = patienceFor(Math.addExact(size, this.databases.bytes()));
+                Duration patience = patienceFor(Math.addExact(size, this.databaseBytes()));
                 String checksum = SecureTokens.sha256Hex(archive);
                 // AIDEV-NOTE: even an exception sending the order can follow its acceptance.
                 this.landingPossible = true;
@@ -667,21 +894,6 @@ public final class AppMoves {
                 }
                 // Ordered, or its answer lost on the way: either way the landing is followed there.
                 return follow(name, target, targetToken, patience);
-            } catch (IOException | RuntimeException failed) {
-                if (failed instanceof Unsettled unsettled) throw unsettled;
-                if (this.landingPossible) {
-                    Blast.log("MOVE: could not follow", name, "on", target, HohenheimViolations.reasonOf(failed));
-                    SETTLES.get().scheduleAt(() -> settleNow(this.appId, 0), Now.instant().plus(ASK_INTERVAL));
-                    throw unknownLanding(name, target);
-                }
-                if (!takeBack(name) && failed instanceof DomainRefusal report) {
-                    throw refused(report.shown());
-                }
-                if (failed instanceof DomainRefusal || failed instanceof Violations) {
-                    throw (RuntimeException) failed;
-                }
-                throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
-                    .withArg("reason", HohenheimViolations.reasonOf(failed)));
             }
         }
 
@@ -704,8 +916,8 @@ public final class AppMoves {
         }
 
         private @NonNull Unsettled unknownLanding(@NonNull String name, @NonNull String target) {
-            return new Unsettled(refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_land_unknown")
-                .withArg("server", target).withArg("name", name)));
+            return new Unsettled(outcomeUnknown(refused(HohenheimMicrocopy.INSTANCE_MIGRATE
+                .of("move_server_land_unknown").withArg("server", target).withArg("name", name))));
         }
 
         /**
@@ -844,10 +1056,11 @@ public final class AppMoves {
             Blast.log("MOVE: the landing of", name, "on", target, "outlasted", waited, "-",
                 !(told instanceof LinkCalls.Answered) ? "the order to take it back was not answered"
                 : taking ? "it is being taken back" : "it still lands", "; the app stays stopped here");
-            SETTLES.get().scheduleAt(() -> settleNow(this.appId, 0), Now.instant().plus(ASK_INTERVAL));
-            throw new Unsettled(refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of(told instanceof LinkCalls.Answered
-                    ? "move_server_abandon_pending" : "move_server_abandon_unanswered")
-                .withArg("server", target).withArg("name", name).withArg("waited", waited)));
+            SETTLES.get().scheduleAt(() -> settleNow(this.holder, 0), Now.instant().plus(ASK_INTERVAL));
+            throw new Unsettled(outcomeUnknown(refused(HohenheimMicrocopy.INSTANCE_MIGRATE
+                .of(told instanceof LinkCalls.Answered ? "move_server_abandon_pending"
+                    : "move_server_abandon_unanswered")
+                .withArg("server", target).withArg("name", name).withArg("waited", waited))));
         }
 
         /**
@@ -868,7 +1081,7 @@ public final class AppMoves {
                     .withArg("server", target).withArg("name", name)));
             }
             this.transfer = null;
-            SETTLES.get().scheduleAt(() -> settleNow(this.appId, 1), settled.landing()
+            SETTLES.get().scheduleAt(() -> settleNow(this.holder, 1), settled.landing()
                 ? Now.instant().plus(ASK_INTERVAL) : SETTLE_BACKOFF.nextAt(1));
             throw unknownLanding(name, target);
         }
@@ -912,8 +1125,18 @@ public final class AppMoves {
             }
         }
 
+        /** How far a take-back of a move that did not land got. */
+        private enum TakenBack {
+            /** Confirmed whole: the transfer dropped there, and here it is as it was. */
+            WHOLE,
+            /** Here, its record as before and the transfer dropped there, but stopped: its start here failed. */
+            STOPPED_HERE,
+            /** Not established: the other server did not confirm it dropped the transfer, or the record stays leaving. */
+            UNKNOWN
+        }
+
         /** Only confirmed compensation lets a move's refusal stand as a final report. */
-        private boolean takeBack(@NonNull String name) {
+        private @NonNull TakenBack takeBack(@NonNull String name) {
             boolean confirmed = true;
             if (this.transfer != null && this.address != null) {
                 try {
@@ -930,17 +1153,22 @@ public final class AppMoves {
             }
             if (this.leaving) {
                 try {
-                    this.instances.clearMovingAway(this.appId, Objects.requireNonNullElse(this.statusBefore,
-                        InstanceModel.STATUS_STOPPED));
+                    this.holder.hereAgain(Objects.requireNonNull(this.site != null ? this.site : this.app),
+                        Objects.requireNonNullElse(this.statusBefore, InstanceModel.STATUS_STOPPED));
                     this.leaving = false;
                 } catch (RuntimeException uncleared) {
                     // Still stored as leaving: the stranded settle's backoff (and the boot's) asks again and, the
                     // landing gone there, clears and restarts it as this would have.
                     Blast.log("MOVE: could not mark", name, "as here again after a failed move -",
                         HohenheimViolations.reasonOf(uncleared));
-                    SETTLES.get().scheduleAt(() -> settleNow(this.appId, 1), SETTLE_BACKOFF.nextAt(1));
-                    return false;
+                    SETTLES.get().scheduleAt(() -> settleNow(this.holder, 1), SETTLE_BACKOFF.nextAt(1));
+                    return TakenBack.UNKNOWN;
                 }
+            }
+            // A move that did not land gives the address back its uploads at once.
+            if (this.uploadsHeld != null) {
+                this.uploadsHeld.close();
+                this.uploadsHeld = null;
             }
             if (this.stopped) {
                 try {
@@ -950,12 +1178,12 @@ public final class AppMoves {
                         HohenheimViolations.reasonOf(restart));
                     this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_not_restarted")
                         .withArg("name", name));
-                    return false;
+                    return confirmed ? TakenBack.STOPPED_HERE : TakenBack.UNKNOWN;
                 }
                 this.call.reportStepUndone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_restarted")
                     .withArg("name", name));
             }
-            return confirmed;
+            return confirmed ? TakenBack.WHOLE : TakenBack.UNKNOWN;
         }
 
         /**
@@ -978,40 +1206,32 @@ public final class AppMoves {
                 }
             }
             List<Microcopy> outcome = new ArrayList<>();
-            outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_outcome").withArg("code", this.code)
+            outcome.add(this.site != null ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_outcome")
+                .withArg("code", this.code).withArg("server", target)
+                : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_outcome").withArg("code", this.code)
                 .withArg("server", target).withArg("host", String.valueOf(landed.get("host"))));
             // From here no visitor meets neither server: the forward answers the moved names before their sites go.
-            MoveForwards.Started forward = MoveForwards.start(this.appId, landed, hostnames, addresses, repointing,
+            MoveForwards.Started forward = MoveForwards.start(this.holder, landed, hostnames, addresses, repointing,
                 target);
             try {
-                for (String kept : MovedSites.retire(this.appId, new LinkedHashSet<>(hostnames), this.access,
-                        forward.forwarding())) {
-                    outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_certificate_kept")
-                        .withArg("certificate", kept));
-                }
-                outcome.addAll(MovedSites.carriedCopies(sites, target));
-                List<String> databasesKept = CarriedDatabases.leaveBehind(this.app);
-                this.instances.destroy(this.appId, UnfinishedDestroys.Policy.REQUESTED);
-                forgetCode(this.appId);
-                // The homes of its Git connections hear that the server it went to holds them now, and a copy of
-                // another server's connection no app here builds from any more is not kept.
-                MovedConnections.passedOn(this.appId, this.code);
-                MovedConnections.dropUnused(MovedConnections.namedBy(this.app), this.appId);
-                outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_source_trashed")
-                    .withArg("code", this.code).withArg("server", LinkedServers.ownName()));
-                if (!databasesKept.isEmpty()) {
-                    outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_databases_kept")
-                        .withArg("databases", String.join(", ", databasesKept))
-                        .withArg("server", LinkedServers.ownName()));
-                }
+                this.holder.retire(Objects.requireNonNull(this.site != null ? this.site : this.app), this.code,
+                    new LinkedHashSet<>(hostnames), this.access, forward.forwarding(), sites, target, outcome);
                 if (forward.words() != null) {
                     outcome.add(forward.words());
                 }
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_retired")
                     .withArg("server", LinkedServers.ownName()));
+            } catch (MoveSubject.Unfinished unfinished) {
+                // Out of service, still stored as leaving: the settle's backoff and each boot finish it.
+                SETTLES.get().scheduleAt(() -> settleNow(this.holder, 1), SETTLE_BACKOFF.nextAt(1));
+                if (forward.words() != null) {
+                    outcome.add(forward.words());
+                }
+                outcome.add(unfinished.words());
+                this.call.reportStepUndone(unfinished.words());
             } catch (RuntimeException failed) {
                 // Still migrating, its destination stored: the settle finishes what this left.
-                SETTLES.get().scheduleAt(() -> settleNow(this.appId, 1), SETTLE_BACKOFF.nextAt(1));
+                SETTLES.get().scheduleAt(() -> settleNow(this.holder, 1), SETTLE_BACKOFF.nextAt(1));
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_retire_failed")
                     .withArg("server", LinkedServers.ownName())
                     .withArg("reason", HohenheimViolations.reasonOf(failed)));
@@ -1031,7 +1251,7 @@ public final class AppMoves {
                 }
             }
             // A template link binds to one server's catalog: dropped by design, and said (MoveLosses).
-            String template = MoveLosses.templateOf(this.app);
+            String template = this.app == null ? null : MoveLosses.templateOf(this.app);
             if (template != null && !Boolean.TRUE.equals(landed.get("template_bound"))) {
                 outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_template_not_carried")
                     .withArg("name", String.valueOf((Object) this.app.get(InstanceModel.NAME)))
@@ -1062,6 +1282,8 @@ public final class AppMoves {
             String from = text(repointing.get("from_host"));
             outcome.addAll(AppMoveRepoints.lines(said, target, to,
                 Objects.requireNonNullElse(from, LinkedServers.ownName()), false));
+            // A protected path is guarded there by that server's list of the same name: said, path by path.
+            outcome.addAll(MovedSites.guardedPaths(sites, target, LinkedServers.ownName()));
             long repointed = said.values().stream()
                 .filter(changes -> changes.stream().anyMatch(change -> change.repointed)).count();
             if (hostnames.isEmpty()) {
@@ -1071,6 +1293,11 @@ public final class AppMoves {
                     .withArg("count", repointed).withArg("of", hostnames.size()));
             }
             this.call.reportOutcome(CmsMicrocopy.sentences(outcome));
+        }
+
+        /** @return the bytes of the databases the move loads beside its archive, none for an address */
+        private long databaseBytes() {
+            return this.databases == null ? 0 : this.databases.bytes();
         }
 
         /** The refusals of an app that cannot move to another server now, each in the words a host move uses. */
@@ -1092,7 +1319,7 @@ public final class AppMoves {
 
         /** @return the shared database server the caller named on the other server, null for none */
         private @Nullable String databaseServer() {
-            String named = this.call.input() == null ? null : this.call.input().database_server();
+            String named = this.databaseServerNamed;
             return named == null || named.isBlank() ? null : named.trim();
         }
 
@@ -1142,7 +1369,7 @@ public final class AppMoves {
         }
     }
 
-    /** A move whose landing is not known yet: refused in its words, the app left migrating for the settle. */
+    /** A move whose landing is not known yet: an outcome-unknown refusal in its words, left migrating to be settled. */
     private static final class Unsettled extends RuntimeException {
 
         private final DomainRefusal refusal;
@@ -1178,6 +1405,16 @@ public final class AppMoves {
     /** Only a blocked move or a confirmed negative landing ends the invocation. */
     private static @NonNull DomainRefusal settledRefusal(@NonNull Microcopy words) {
         return refused(words).asFinalReport();
+    }
+
+    /**
+     * The move has not established where its app or address is (a landing's answer lost, a take-back unconfirmed): its
+     * words followed by the outcome-unknown words, so its run ends abandoned and its command is never repeated blindly.
+     *
+     * @param said the move's own refusal or violations
+     */
+    private static @NonNull DomainRefusal outcomeUnknown(@NonNull RuntimeException said) {
+        return RefusalReports.interrupted("move between servers", said);
     }
 
     private static @NonNull DomainRefusal refused(@NonNull Microcopy words) {

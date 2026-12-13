@@ -1,17 +1,23 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SiteRedirectModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.auth.OperatorTrustedWrites;
 import be.elevenways.hohenheim.server.cms.SiteOperationHandlers;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
 import be.elevenways.hohenheim.server.instance.MoveWork;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -24,6 +30,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -43,20 +50,44 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * What a move between servers carries of an app beside the app itself: the sites that serve it, their addresses and
- * the certificates those are served with, each keeping its code.
+ * What a move between servers carries of the sites it moves (those serving the app, or the address of its own that
+ * moves): the sites, their addresses, the certificates those are served with, their redirects and their protected
+ * paths, each keeping its code.
  *
  * AIDEV-NOTE: every column a row stores travels (Schema.getFields), but its id, its timestamps, the keys renumbered
  * on the other server and the bookkeeping that server stamps itself (a site's quota bucket); a column added to one of
  * these models travels without an edit here. An encrypted column travels as its plaintext inside the move's
  * encrypted archive and is encrypted again by the receiving server's keyring at its save. A site's access list and
- * login are records of this server alone: the site lands without them, and the outcome names it. Its trusted-target
- * mark travels as the reach this server gives it (OperatorTrustedWrites.carriedMark), never as the mover's rank.
+ * login are records of this server alone: the site lands without them, and the outcome names it. A protected path
+ * cannot land without its access list (the column is required): it lands guarded by the access list of the same
+ * name on the receiving server, as a backup target is found there by its name, and a move to a server holding no
+ * list of that name is refused before anything changes, naming the list: the plan names the lists its paths need
+ * ({@link #ACCESS_LISTS}) and the ticket answers which of those the server lacks ({@link #ACCESS_LISTS_LACKING}), so
+ * no server learns another's other list names. Its
+ * trusted-target mark travels as the reach this server gives it (OperatorTrustedWrites.carriedMark), never as the
+ * mover's rank. A site's move facts (SiteMoveFacts) are this server's, never the copy's. Redirects and protected
+ * paths are carried only to a server that says it takes them ({@link #CARRIES} in its ticket), so an older one never
+ * drops them in silence.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 final class MovedSites {
+
+    /** The ticket answer's key naming what of a site the server lands beside its record, names and certificates. */
+    static final String CARRIES = "carries";
+
+    /** The plan's key listing the names of the access lists the carried protected paths are guarded by. */
+    static final String ACCESS_LISTS = "access_lists";
+
+    /** The ticket answer's key listing which of the lists the plan named the receiving server holds none of. */
+    static final String ACCESS_LISTS_LACKING = "access_lists_lacking";
+
+    /** A protected path's wire key naming its access list here, which the receiving server binds it to by name. */
+    private static final String PATH_LIST = "@access_list";
+
+    /** What this build lands beside a site's record, names and certificates, as its ticket answers it. */
+    static final List<String> CARRIED = List.of("redirects", "protected_paths");
 
     private static final Set<String> SITE_KEPT_HERE = Set.of("id", "created_at", "updated_at", "deleted_at",
         SiteModel.INSTANCE_ID.getName(), SiteModel.ACCESS_LIST_ID.getName(), SiteModel.AUTH_PROVIDER_ID.getName(),
@@ -66,6 +97,12 @@ final class MovedSites {
         SiteDomainModel.SITE_ID.getName(), SiteDomainModel.CERTIFICATE_ID.getName());
 
     private static final Set<String> CERTIFICATE_KEPT_HERE = Set.of("id", "created_at", "updated_at", "deleted_at");
+
+    private static final Set<String> REDIRECT_KEPT_HERE = Set.of("id", "created_at", "updated_at",
+        SiteRedirectModel.SITE_ID.getName());
+
+    private static final Set<String> PATH_KEPT_HERE = Set.of("id", "created_at", "updated_at",
+        ProtectedPathModel.SITE_ID.getName(), ProtectedPathModel.ACCESS_LIST_ID.getName());
 
     private static final MoveWork.Coded SITES = new MoveWork.Coded(SiteModel.CODE, Models.get(SiteModel.class),
         MovedSites::siteInTrash, site -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_site")
@@ -85,12 +122,38 @@ final class MovedSites {
             .of("move_server_holder_certificate").withArg("name", String.valueOf((Object) certificate.get(
                 CertificateModel.NICE_NAME))));
 
+    private static final MoveWork.Coded REDIRECTS = new MoveWork.Coded(SiteRedirectModel.CODE,
+        Models.get(SiteRedirectModel.class), redirect -> siteGoneOrTrashed(redirect.get(SiteRedirectModel.SITE_ID)),
+        redirect -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_redirect")
+            .withArg("name", String.valueOf((Object) redirect.get(SiteRedirectModel.FROM_PATH))));
+
+    private static final MoveWork.Coded PATHS = new MoveWork.Coded(ProtectedPathModel.CODE,
+        Models.get(ProtectedPathModel.class), path -> siteGoneOrTrashed(path.get(ProtectedPathModel.SITE_ID)),
+        path -> HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_holder_protected_path")
+            .withArg("name", String.valueOf((Object) path.get(ProtectedPathModel.PATH))));
+
     private MovedSites() {
     }
 
-    /** @return the sites serving the app, their addresses and certificates, as the move's archive carries them */
+    /** @return the sites serving the app, as the move's archive carries them ({@link #carry(List)}) */
     static @NonNull Map<String, Object> carry(int appId) {
-        List<Row> sites = Models.get(SiteModel.class).find().where(SiteModel.INSTANCE_ID.eq(appId)).all();
+        return carry(Models.get(SiteModel.class).find().where(SiteModel.INSTANCE_ID.eq(appId)).all());
+    }
+
+    /**
+     * @return the address of its own {@code siteId} as the move's archive carries it ({@link #carry(List)}), trashed
+     *         or not: a retire the settle finishes reads the names of the record it took out of service
+     */
+    static @NonNull Map<String, Object> carrySite(int siteId) {
+        Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
+        return carry(site == null ? List.of() : List.of(site));
+    }
+
+    /**
+     * @return the sites, their addresses and certificates, and the redirects and protected paths they have (those
+     *         keys only when there are any, so a carry of sites without them is the shape it always was)
+     */
+    private static @NonNull Map<String, Object> carry(@NonNull List<Row> sites) {
         List<Integer> siteIds = sites.stream().map(site -> (Integer) site.get(SiteModel.ID)).toList();
         List<Row> domains = siteIds.isEmpty() ? List.of()
             : Models.get(SiteDomainModel.class).find().where(SiteDomainModel.SITE_ID.in(siteIds)).all();
@@ -118,12 +181,32 @@ final class MovedSites {
             domainWire.add(wire);
         }
         List<Map<String, Object>> siteWire = new ArrayList<>();
+        List<Map<String, Object>> redirectWire = new ArrayList<>();
+        List<Map<String, Object>> pathWire = new ArrayList<>();
         for (Row site : sites) {
             Map<String, Object> wire = wire(site, SiteModel.SCHEMA, SITE_KEPT_HERE);
+            if (wire.containsKey(SiteModel.SETTINGS.getName())) {
+                wire.put(SiteModel.SETTINGS.getName(), SiteMoveFacts.without(site.get(SiteModel.SETTINGS)));
+            }
             wire.put(SiteModel.TARGET_TRUSTED.getName(), OperatorTrustedWrites.carriedMark(SiteModel.class, site));
             wire.put("@key", site.get(SiteModel.ID));
             wire.put("@code", RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf((Object) site.get(
                 SiteModel.ID))));
+            for (Row path : Models.get(ProtectedPathModel.class).find().noCache()
+                    .where(ProtectedPathModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {
+                Map<String, Object> part = part(path, ProtectedPathModel.SCHEMA, PATH_KEPT_HERE,
+                    ProtectedPathModel.MODEL_ID, path.get(ProtectedPathModel.ID), site.get(SiteModel.ID));
+                Row list = path.get(ProtectedPathModel.ACCESS_LIST_ID) == null ? null
+                    : Models.get(AccessListModel.class).findById(path.get(ProtectedPathModel.ACCESS_LIST_ID));
+                part.put(PATH_LIST, list == null ? null : list.get(AccessListModel.NAME));
+                part.put("@site_name", site.get(SiteModel.NAME));
+                pathWire.add(part);
+            }
+            for (Row redirect : Models.get(SiteRedirectModel.class).find().noCache()
+                    .where(SiteRedirectModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {
+                redirectWire.add(part(redirect, SiteRedirectModel.SCHEMA, REDIRECT_KEPT_HERE,
+                    SiteRedirectModel.MODEL_ID, redirect.get(SiteRedirectModel.ID), site.get(SiteModel.ID)));
+            }
             wire.put("@left_behind", site.get(SiteModel.ACCESS_LIST_ID) != null
                 || site.get(SiteModel.AUTH_PROVIDER_ID) != null);
             siteWire.add(wire);
@@ -143,7 +226,84 @@ final class MovedSites {
         carried.put("domains", domainWire);
         carried.put("certificates", certificateWire);
         carried.put("hostnames", List.copyOf(hostnames));
+        if (!redirectWire.isEmpty()) {
+            carried.put(CARRIED.get(0), redirectWire);
+        }
+        if (!pathWire.isEmpty()) {
+            carried.put(CARRIED.get(1), pathWire);
+        }
         return carried;
+    }
+
+    /** @return a redirect's or a protected path's wire: its columns, key, code and the site it belongs to */
+    private static @NonNull Map<String, Object> part(@NonNull Row row, @NonNull Schema schema,
+                                                     @NonNull Set<String> keptHere, @NonNull Identifier model,
+                                                     @NonNull Object key, @NonNull Object site) {
+        Map<String, Object> wire = wire(row, schema, keptHere);
+        wire.put("@key", key);
+        wire.put("@code", RecordCodes.codeUnjudged(model, String.valueOf(key)));
+        wire.put("@site", site);
+        return wire;
+    }
+
+    /**
+     * @return the words a move is refused in when its sites have redirects or protected paths and the server it goes
+     *         to does not say it lands them (a build before it did), or a path's access list has no namesake there;
+     *         null when it lands what the carry holds
+     * @param lacking the ticket's list of the named access lists that server lacks ({@link #accessListsLacking})
+     */
+    static @Nullable Microcopy notCarried(@NonNull Map<String, Object> carried, @Nullable Object carries,
+                                          @Nullable Object lacking, @NonNull String server) {
+        for (String part : CARRIED) {
+            if (carried.containsKey(part) && !(carries instanceof List<?> listed && listed.contains(part))) {
+                return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_keeps_" + part)
+                    .withArg("server", server);
+            }
+        }
+        for (Map<String, Object> wire : wires(carried, CARRIED.get(1))) {
+            // A server that did not answer which lists it lacks is judged to lack them all: refused, never dropped.
+            if (!(lacking instanceof List<?> lacks) || lacks.contains(wire.get(PATH_LIST))) {
+                return listMissing(wire, server);
+            }
+        }
+        return null;
+    }
+
+    /** @return the names of the access lists the carry's protected paths are guarded by here, each once */
+    static @NonNull List<String> accessListsNeeded(@NonNull Map<String, Object> carried) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Map<String, Object> wire : wires(carried, CARRIED.get(1))) {
+            names.add(String.valueOf(wire.get(PATH_LIST)));
+        }
+        return List.copyOf(names);
+    }
+
+    /**
+     * @return which of the access lists a plan named this server holds none of, as its ticket answers it; null when
+     *         the plan named no readable list (a master that did not pass them on), which its source reads as every
+     *         list lacking, so a path is refused before anything stops, never dropped
+     */
+    static @Nullable List<String> accessListsLacking(@Nullable Object needed) {
+        if (!(needed instanceof List<?> listed)) {
+            return null;
+        }
+        List<String> named = new ArrayList<>();
+        listed.forEach(name -> named.add(String.valueOf(name)));
+        List<String> lacking = new ArrayList<>(named);
+        if (!named.isEmpty()) {
+            for (Row list : Models.get(AccessListModel.class).find().noCache()
+                    .where(AccessListModel.NAME.in(named)).all()) {
+                lacking.remove(String.valueOf((Object) list.get(AccessListModel.NAME)));
+            }
+        }
+        return lacking;
+    }
+
+    private static @NonNull Microcopy listMissing(@NonNull Map<String, Object> wire, @NonNull String server) {
+        return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_target_lacks_access_list")
+            .withArg("server", server).withArg("list", String.valueOf(wire.get(PATH_LIST)))
+            .withArg("path", String.valueOf(wire.get(ProtectedPathModel.PATH.getName())))
+            .withArg("site", String.valueOf(wire.get("@site_name")));
     }
 
     /**
@@ -181,6 +341,27 @@ final class MovedSites {
     }
 
     /**
+     * What a move's outcome says of each protected path it carried: the access list of the same name on the server it
+     * landed on guards it now, a list of that server's own whose people may differ from this one's.
+     *
+     * @param server the name of the server it moved to
+     * @param from   the name of the server it left
+     * @throws TypedFormatException for a carry this build does not read
+     */
+    static @NonNull List<Microcopy> guardedPaths(@NonNull Map<String, Object> carried, @NonNull String server,
+                                                 @NonNull String from) {
+        List<Microcopy> lines = new ArrayList<>();
+        for (Map<String, Object> wire : wires(carried, CARRIED.get(1))) {
+            lines.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_path_guarded")
+                .withArg("path", String.valueOf(wire.get(ProtectedPathModel.PATH.getName())))
+                .withArg("site", String.valueOf(wire.get("@site_name")))
+                .withArg("list", String.valueOf(wire.get(PATH_LIST)))
+                .withArg("server", server).withArg("from", from));
+        }
+        return lines;
+    }
+
+    /**
      * Stores what {@link #carry} carried for the app {@code appId} landed here, each record keeping its code where it
      * leaves the other server; the caller's transaction takes all of it back on a failure.
      *
@@ -191,18 +372,109 @@ final class MovedSites {
      * @throws DomainRefusal (IN_USE) when another record here holds a code one of them carries, naming it
      */
     static @NonNull List<String> land(@NonNull Map<String, Object> carried, int appId, @Nullable Integer leftoverId) {
-        Set<String> moved = new HashSet<>(hostnames(carried));
-        Set<Integer> leftSites = new HashSet<>();
+        List<Row> left = leftoverId == null ? List.of() : Models.get(SiteModel.class).find().withTrashed().noCache()
+            .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all();
         if (leftoverId != null) {
             // A move back ends the forward the move away left here, before anything of the app lands again.
             MoveForwards.end(leftoverId);
-            // AIDEV-NOTE: a slug is unique among trashed sites too; the leftover is deleted for good once the landing
-            // succeeded (AppMoveReceiver.replaceLeftover), and a landing that fails rolls this back with the rest.
-            for (Row left : Models.get(SiteModel.class).find().withTrashed().noCache()
-                    .where(SiteModel.INSTANCE_ID.eq(leftoverId)).all()) {
-                leftSites.add(left.get(SiteModel.ID));
-                left.set(SiteModel.SLUG, left.get(SiteModel.SLUG) + "-left-" + left.get(SiteModel.ID));
-                MoveWork.run(leftoverId, () -> Models.get(SiteModel.class).save(left));
+        }
+        return land(carried, appId, left, Map.of(), null).leftBehind();
+    }
+
+    /**
+     * What an address of its own's records left of its landing: the site landed arriving, the sites landed without
+     * their access list or login, and what its landing's last transaction does once its files are here.
+     *
+     * @param finish ends the forward its leftover here kept and adopts every code it carries, its leftover's included
+     */
+    record AddressLanding(int siteId, @NonNull List<String> leftBehind, @NonNull List<Runnable> finish) {
+    }
+
+    /**
+     * {@link #land(Map, int, Integer)} of an address of its own: it serves no app, what a move away left of it is its
+     * own trashed record, and it lands arriving ({@code facts}, SiteMoveFacts.MOVE_FROM) until its files are here.
+     *
+     * AIDEV-NOTE: its codes are NOT adopted here: its files land between these records and the end of its arrival,
+     * and a landing that fails there must cost no record its code. The leftover's codes, and the forward it keeps,
+     * pass to the landed records only in the landing's last transaction ({@link AddressLanding#finish}), with the end
+     * of the arrival, as an app's sites land in its last one. Only the leftover's slug is taken now (a slug is unique
+     * among trashed sites too): a landing taken back gives it back ({@link #restoreSlug}).
+     */
+    static @NonNull AddressLanding landAddress(@NonNull Map<String, Object> carried, @Nullable Row leftover,
+                                               @NonNull Map<String, Object> facts) {
+        List<Runnable> finish = new ArrayList<>();
+        if (leftover != null) {
+            int leftId = leftover.get(SiteModel.ID);
+            finish.add(() -> MoveForwards.endAddress(leftId));
+        }
+        Landed landed = SiteMoveFacts.byMove(() -> land(carried, null,
+            leftover == null ? List.of() : List.of(leftover), facts, finish));
+        if (landed.sites().size() != 1) {
+            throw new IllegalStateException("An address lands as one site; the archive carried "
+                + landed.sites().size());
+        }
+        return new AddressLanding(landed.sites().getFirst(), landed.leftBehind(), List.copyOf(finish));
+    }
+
+    /**
+     * Gives the leftover of an address back the slug a landing that was taken back took from it: its slug without the
+     * suffix the landing gave it ({@link #land}); one without it is left as it is, so asking again changes nothing.
+     */
+    static void restoreSlug(@NonNull Row leftover) {
+        int leftId = leftover.get(SiteModel.ID);
+        Row stored = StoredRows.byId(Models.get(SiteModel.class), leftId);
+        String slug = stored == null ? null : stored.get(SiteModel.SLUG);
+        String suffix = LEFT_SLUG + leftId;
+        if (slug != null && slug.endsWith(suffix)) {
+            stored.set(SiteModel.SLUG, slug.substring(0, slug.length() - suffix.length()));
+            MoveWork.runSite(leftId, () -> Models.get(SiteModel.class).save(stored));
+        }
+    }
+
+    /** What a leftover's slug ends in, with its key, while a site landing here again holds its slug. */
+    private static final String LEFT_SLUG = "-left-";
+
+    /** Serves the site that landed arriving as its carry said: enabled, or not, as it was there. */
+    private static void enable(int siteId, boolean enabled) {
+        Row site = StoredRows.byId(Models.get(SiteModel.class), siteId);
+        if (site != null) {
+            site.set(SiteModel.ENABLED, enabled);
+            MoveWork.runSite(siteId, () -> Models.get(SiteModel.class).save(site));
+        }
+    }
+
+    /** The sites a landing stored, by their new keys, and those that landed without their access list or login. */
+    private record Landed(@NonNull List<String> leftBehind, @NonNull List<Integer> sites) {
+    }
+
+    /**
+     * @param leftovers the trashed sites an earlier move away left of what lands: they give up their slugs and codes
+     * @param facts     the move facts each landed site's settings take (SiteMoveFacts), none for an app's sites
+     * @param later     where the code adoptions go to run in a later transaction; null adopts them here
+     */
+    private static @NonNull Landed land(@NonNull Map<String, Object> carried, @Nullable Integer appId,
+                                        @NonNull List<Row> leftovers, @NonNull Map<String, Object> facts,
+                                        @Nullable List<Runnable> later) {
+        Set<String> moved = new HashSet<>(hostnames(carried));
+        Set<Integer> leftSites = new HashSet<>();
+        // AIDEV-NOTE: a slug is unique among trashed sites too; the leftover is deleted for good once the landing
+        // succeeded (AppMoveReceiver.replaceLeftover), and a landing that fails rolls this back with the rest.
+        for (Row left : leftovers) {
+            int leftId = left.get(SiteModel.ID);
+            leftSites.add(leftId);
+            Row renamed = Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.ID.eq(leftId))
+                .first();
+            if (renamed == null) {
+                continue;
+            }
+            String slug = left.get(SiteModel.SLUG);
+            // Once, however often a landing was taken back before: a repeated move there and back adds no second.
+            renamed.set(SiteModel.SLUG, slug.endsWith(LEFT_SLUG + leftId) ? slug : slug + LEFT_SLUG + leftId);
+            Integer leftApp = renamed.get(SiteModel.INSTANCE_ID);
+            if (leftApp != null) {
+                MoveWork.run(leftApp, () -> Models.get(SiteModel.class).save(renamed));
+            } else {
+                MoveWork.runSite(leftId, () -> Models.get(SiteModel.class).save(renamed));
             }
         }
         String here = LinkedServers.ownName();
@@ -212,7 +484,7 @@ final class MovedSites {
                 Map.of());
             certificates.put(key(wire), row.get(CertificateModel.ID));
             if (Boolean.TRUE.equals(wire.get("@moves"))) {
-                adopt(CERTIFICATES, row.get(CertificateModel.ID), wire, here, held -> false);
+                adopt(later, CERTIFICATES, row.get(CertificateModel.ID), wire, here, held -> false);
             } else {
                 // A copy of a certificate that stays there too: it serves the moved names at once, and its renewal,
                 // due now and ordered by this server as its own, orders only them; issued, it replaces the copy.
@@ -221,12 +493,30 @@ final class MovedSites {
             }
         }
         Map<Object, Integer> sites = new HashMap<>();
+        List<Integer> landed = new ArrayList<>();
         List<String> leftBehind = new ArrayList<>();
         for (Map<String, Object> wire : wires(carried, "sites")) {
-            Row row = stored(Models.get(SiteModel.class), SiteModel.SCHEMA, SITE_KEPT_HERE, wire,
-                Map.of(SiteModel.INSTANCE_ID.getName(), appId));
+            Map<String, Object> keys = new HashMap<>();
+            keys.put(SiteModel.INSTANCE_ID.getName(), appId);
+            if (!facts.isEmpty()) {
+                Map<String, Object> settings = SiteMoveFacts.without(wire.get(SiteModel.SETTINGS.getName()));
+                settings.putAll(facts);
+                // What a take-back of this landing deletes: the certificates it made, none that were here before.
+                settings.put(SiteMoveFacts.MOVE_CERTIFICATES, List.copyOf(certificates.values()));
+                keys.put(SiteModel.SETTINGS.getName(), settings);
+                // Not served until its files are here, by this build or one that knows no move facts: no build
+                // routes a disabled site (RouteTableBuilder reads findEnabled). The last transaction enables it.
+                keys.put(SiteModel.ENABLED.getName(), false);
+            }
+            Row row = stored(Models.get(SiteModel.class), SiteModel.SCHEMA, SITE_KEPT_HERE, wire, keys);
             sites.put(key(wire), row.get(SiteModel.ID));
-            adopt(SITES, row.get(SiteModel.ID), wire, here, held -> leftSites.contains(held.get(SiteModel.ID)));
+            if (!facts.isEmpty() && later != null) {
+                int landedId = row.get(SiteModel.ID);
+                boolean enabled = !Boolean.FALSE.equals(wire.get(SiteModel.ENABLED.getName()));
+                later.add(() -> enable(landedId, enabled));
+            }
+            landed.add(row.get(SiteModel.ID));
+            adopt(later, SITES, row.get(SiteModel.ID), wire, here, held -> leftSites.contains(held.get(SiteModel.ID)));
             if (Boolean.TRUE.equals(wire.get("@left_behind"))) {
                 leftBehind.add(String.valueOf((Object) row.get(SiteModel.NAME)));
             }
@@ -237,10 +527,38 @@ final class MovedSites {
             keys.put(SiteDomainModel.CERTIFICATE_ID.getName(), wire.get("@certificate") == null ? null
                 : certificates.get(canonical(wire.get("@certificate"))));
             Row row = stored(Models.get(SiteDomainModel.class), SiteDomainModel.SCHEMA, DOMAIN_KEPT_HERE, wire, keys);
-            adopt(ADDRESSES, row.get(SiteDomainModel.ID), wire, here,
+            adopt(later, ADDRESSES, row.get(SiteDomainModel.ID), wire, here,
                 held -> leftSites.contains(held.get(SiteDomainModel.SITE_ID)));
         }
-        return leftBehind;
+        for (Map<String, Object> wire : wires(carried, CARRIED.get(0))) {
+            Row row = stored(Models.get(SiteRedirectModel.class), SiteRedirectModel.SCHEMA, REDIRECT_KEPT_HERE, wire,
+                Map.of(SiteRedirectModel.SITE_ID.getName(), sites.get(canonical(wire.get("@site")))));
+            adopt(later, REDIRECTS, row.get(SiteRedirectModel.ID), wire, here,
+                held -> leftSites.contains(held.get(SiteRedirectModel.SITE_ID)));
+        }
+        for (Map<String, Object> wire : wires(carried, CARRIED.get(1))) {
+            // Its access list is this server's namesake of the one it had there; none refuses the landing in words.
+            Row list = wire.get(PATH_LIST) == null ? null : Models.get(AccessListModel.class).find().noCache()
+                .where(AccessListModel.NAME.eq(String.valueOf(wire.get(PATH_LIST)))).first();
+            if (list == null) {
+                throw Violations.ofForm(listMissing(wire, here));
+            }
+            Map<String, Object> keys = new HashMap<>();
+            keys.put(ProtectedPathModel.SITE_ID.getName(), sites.get(canonical(wire.get("@site"))));
+            keys.put(ProtectedPathModel.ACCESS_LIST_ID.getName(), list.get(AccessListModel.ID));
+            Row row = stored(Models.get(ProtectedPathModel.class), ProtectedPathModel.SCHEMA, PATH_KEPT_HERE, wire,
+                keys);
+            adopt(later, PATHS, row.get(ProtectedPathModel.ID), wire, here,
+                held -> leftSites.contains(held.get(ProtectedPathModel.SITE_ID)));
+        }
+        return new Landed(leftBehind, landed);
+    }
+
+    /** @return whether the site {@code siteId} is gone, in the trash or a move away's leftover */
+    private static boolean siteGoneOrTrashed(@Nullable Integer siteId) {
+        Row site = siteId == null ? null : Models.get(SiteModel.class).find().withTrashed().noCache()
+            .where(SiteModel.ID.eq(siteId)).first();
+        return site == null || siteInTrash(site);
     }
 
     /**
@@ -269,22 +587,57 @@ final class MovedSites {
     static @NonNull List<String> retire(int appId, @NonNull Set<String> moved, @Nullable AccessContext caller,
                                         boolean forwarding) {
         for (Row site : Models.get(SiteModel.class).find().where(SiteModel.INSTANCE_ID.eq(appId)).all()) {
-            List<String> domains = new ArrayList<>();
-            for (Row domain : Models.get(SiteDomainModel.class).find()
-                    .where(SiteDomainModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {
-                domains.add(String.valueOf((Object) domain.get(SiteDomainModel.ID)));
-            }
-            String siteKey = String.valueOf((Object) site.get(SiteModel.ID));
-            if (caller == null) {
-                SiteOperationHandlers.deleteSite(site);
-            } else {
-                OperationPipeline.invoke(OperationRequest.of(SiteWrites.DELETE, CmsPlacementSurface.ADMIN_ACTION)
-                    .caller(caller).subjectKeys(List.of(siteKey))).value();
-            }
-            forget(SiteDomainModel.CODE, Models.get(SiteDomainModel.class), domains);
-            forget(SiteModel.CODE, Models.get(SiteModel.class), List.of(siteKey));
+            Codes codes = codesOf(site);
+            takeOutOfService(site, caller);
+            codes.forget();
         }
         return certificates(moved, forwarding);
+    }
+
+    /**
+     * Takes the site out of service here through the site delete every surface uses: in the trash, routed no more;
+     * as the person whose move it is, or, for the settle the system runs, through the delete's own body.
+     */
+    static void takeOutOfService(@NonNull Row site, @Nullable AccessContext caller) {
+        if (caller == null) {
+            SiteOperationHandlers.deleteSite(site);
+        } else {
+            OperationPipeline.invoke(OperationRequest.of(SiteWrites.DELETE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(caller).subjectKeys(List.of(String.valueOf((Object) site.get(SiteModel.ID))))).value();
+        }
+    }
+
+    /** The codes a site and its addresses, redirects and protected paths hold here, by key, read while they are. */
+    record Codes(@NonNull String site, @NonNull List<String> domains, @NonNull List<String> redirects,
+                 @NonNull List<String> paths) {
+
+        /** Gives them up: they name the copies that landed on the other server ({@link MovedSites#forget}). */
+        void forget() {
+            MovedSites.forget(SiteDomainModel.CODE, Models.get(SiteDomainModel.class), this.domains);
+            MovedSites.forget(SiteRedirectModel.CODE, Models.get(SiteRedirectModel.class), this.redirects);
+            MovedSites.forget(ProtectedPathModel.CODE, Models.get(ProtectedPathModel.class), this.paths);
+            MovedSites.forget(SiteModel.CODE, Models.get(SiteModel.class), List.of(this.site));
+        }
+    }
+
+    /** @return the codes the site's records hold here; its addresses, redirects and paths stay with it in the trash */
+    static @NonNull Codes codesOf(@NonNull Row site) {
+        List<String> domains = new ArrayList<>();
+        for (Row domain : Models.get(SiteDomainModel.class).find()
+                .where(SiteDomainModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {
+            domains.add(String.valueOf((Object) domain.get(SiteDomainModel.ID)));
+        }
+        List<String> redirects = new ArrayList<>();
+        for (Row redirect : Models.get(SiteRedirectModel.class).find().noCache()
+                .where(SiteRedirectModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {
+            redirects.add(String.valueOf((Object) redirect.get(SiteRedirectModel.ID)));
+        }
+        List<String> paths = new ArrayList<>();
+        for (Row path : Models.get(ProtectedPathModel.class).find().noCache()
+                .where(ProtectedPathModel.SITE_ID.eq(site.get(SiteModel.ID))).all()) {
+            paths.add(String.valueOf((Object) path.get(ProtectedPathModel.ID)));
+        }
+        return new Codes(String.valueOf((Object) site.get(SiteModel.ID)), domains, redirects, paths);
     }
 
     /** Deletes each certificate naming only moved addresses and takes the moved names off the others, at once. */
@@ -296,7 +649,7 @@ final class MovedSites {
      * @param keep whether a certificate naming only moved addresses stays, renewing nothing, its code given up
      * @return the certificates naming other addresses too, by name
      */
-    private static @NonNull List<String> certificates(@NonNull Set<String> moved, boolean keep) {
+    static @NonNull List<String> certificates(@NonNull Set<String> moved, boolean keep) {
         List<String> kept = new ArrayList<>();
         if (moved.isEmpty()) {
             return kept;
@@ -402,11 +755,19 @@ final class MovedSites {
         return app != null && InstanceModel.SOFT_DELETE.isTrashed(app);
     }
 
-    /** Adopts the code the wire carries for the stored record, taken from this app's leftover when that holds it. */
-    private static void adopt(MoveWork.@NonNull Coded kind, int id, @NonNull Map<String, Object> wire,
-                              @NonNull String here, @NonNull Predicate<Row> leftover) {
+    /**
+     * Adopts the code the wire carries for the stored record, taken from this app's leftover when that holds it: now,
+     * or in {@code later}'s transaction.
+     */
+    private static void adopt(@Nullable List<Runnable> later, MoveWork.@NonNull Coded kind, int id,
+                              @NonNull Map<String, Object> wire, @NonNull String here,
+                              @NonNull Predicate<Row> leftover) {
         if (wire.get("@code") instanceof String code && !code.isBlank()) {
-            MoveWork.adoptCode(kind, id, code, leftover, here);
+            if (later == null) {
+                MoveWork.adoptCode(kind, id, code, leftover, here);
+            } else {
+                later.add(() -> MoveWork.adoptCode(kind, id, code, leftover, here));
+            }
         }
     }
 

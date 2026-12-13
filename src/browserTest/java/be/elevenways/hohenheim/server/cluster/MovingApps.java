@@ -1,8 +1,17 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
+import be.elevenways.hohenheim.server.BootSettle;
+import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.FileVerbs;
+import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.tls.AcmeService;
 import be.elevenways.hohenheim.server.tls.UpstreamTrust;
@@ -11,12 +20,15 @@ import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.source.GitAccess;
 import be.elevenways.hohenheim.server.source.GitProviders;
@@ -24,6 +36,7 @@ import be.elevenways.hohenheim.server.source.SourceOwnership;
 import be.elevenways.hohenheim.server.source.SshProviderKind;
 import be.elevenways.hohenheim.server.tls.CertificateStore;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
+import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -35,6 +48,7 @@ import be.elevenways.protoblast.common.i18n.MessageResolvers;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -49,8 +63,11 @@ import be.elevenways.zenit.common.orm.code.RecordCodeModel;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.session.InMemorySessionStore;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.security.SecureTokens;
+import be.elevenways.zenit.server.storage.PutOptions;
+import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -75,6 +92,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
@@ -83,12 +101,15 @@ import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -190,17 +211,7 @@ final class MovingApps {
         List<String> named = new ArrayList<>(hostnames);
         named.addAll(kept);
         Issued issued = issue(named);
-        Row certificate = Models.get(CertificateModel.class).createEmptyRow();
-        certificate.set(CertificateModel.NICE_NAME, name + "-cert");
-        certificate.set(CertificateModel.DOMAIN_NAMES_TEXT, String.join(",", named));
-        certificate.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
-        certificate.set(CertificateModel.STATUS, CertificateModel.STATUS_ACTIVE);
-        certificate.set(CertificateModel.AUTO_RENEW, true);
-        certificate.set(CertificateModel.ERROR_COUNT, 0);
-        certificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(60)));
-        certificate.set(CertificateModel.CERTIFICATE_PEM, issued.certificatePem());
-        CertificateModel.keepKey(certificate, issued.keyPem());
-        Models.get(CertificateModel.class).save(certificate);
+        Row certificate = certificate(name + "-cert", named, issued);
         for (String hostname : hostnames) {
             Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
             domain.set(SiteDomainModel.SITE_ID, site.get(SiteModel.ID));
@@ -212,6 +223,376 @@ final class MovingApps {
         }
         return "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
             + issued.sha();
+    }
+
+    /** @return the certificate of that name for the names, active and renewing, its key kept, stored */
+    private static @NonNull Row certificate(@NonNull String niceName, @NonNull List<String> named,
+                                            @NonNull Issued issued) {
+        Row certificate = Models.get(CertificateModel.class).createEmptyRow();
+        certificate.set(CertificateModel.NICE_NAME, niceName);
+        certificate.set(CertificateModel.DOMAIN_NAMES_TEXT, String.join(",", named));
+        certificate.set(CertificateModel.PROVIDER, CertificateModel.PROVIDER_LETSENCRYPT);
+        certificate.set(CertificateModel.STATUS, CertificateModel.STATUS_ACTIVE);
+        certificate.set(CertificateModel.AUTO_RENEW, true);
+        certificate.set(CertificateModel.ERROR_COUNT, 0);
+        certificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(60)));
+        certificate.set(CertificateModel.CERTIFICATE_PEM, issued.certificatePem());
+        CertificateModel.keepKey(certificate, issued.keyPem());
+        Models.get(CertificateModel.class).save(certificate);
+        return certificate;
+    }
+
+    /** The access list every server of the journeys holds by this name, which a moved protected path lands guarded by. */
+    static final String STAFF_LIST = "move-staff";
+
+    /** Stores an access list of that name letting in one network, which a protected path may be guarded by. */
+    static int guardedList(@NonNull String name) {
+        Row list = Models.get(AccessListModel.class).createEmptyRow();
+        list.set(AccessListModel.NAME, name);
+        Models.get(AccessListModel.class).save(list);
+        Row rule = Models.get(AccessRuleModel.class).createEmptyRow();
+        rule.set(AccessRuleModel.ACCESS_LIST_ID, list.get(AccessListModel.ID));
+        rule.set(AccessRuleModel.TYPE, AccessRuleModel.TYPE_IP_ALLOW);
+        rule.set(AccessRuleModel.ENABLED, true);
+        rule.set(AccessRuleModel.DATA, Map.of(AccessRuleModel.NETWORK.getName(), "10.0.0.0/8"));
+        Models.get(AccessRuleModel.class).save(rule);
+        return list.get(AccessListModel.ID);
+    }
+
+    /** The files an address of its own is made with: a page, a nested text and a release of a few MB. */
+    private static final List<String> ADDRESS_FILES = List.of("index.html", "docs/a/b.txt", "releases/v1/big.bin");
+
+    /**
+     * Makes an address of its own: a static-files site serving its own files under its own limit of {@code limitMb},
+     * holding {@link #ADDRESS_FILES}, a redirect from /old, and a protected path /releases guarded by the access list
+     * {@link #STAFF_LIST}, its hostnames served with one certificate.
+     *
+     * @return "site", its id, its code and the sha256 of its certificate, space-separated
+     */
+    static @NonNull String ownFilesSite(@NonNull String name, @NonNull List<String> hostnames, int limitMb) {
+        Row site = Models.get(SiteModel.class).createEmptyRow();
+        site.set(SiteModel.NAME, name);
+        site.set(SiteModel.SLUG, name);
+        site.set(SiteModel.STATUS, SiteModel.STATUS_ACTIVE);
+        site.set(SiteModel.UPSTREAM_KIND, StaticUpstreamKind.ID.toString());
+        site.set(SiteModel.SETTINGS, new LinkedHashMap<>(Map.of(StaticUpstreamKind.OWN_FILES.getName(), true,
+            StaticUpstreamKind.OWN_FILES_LIMIT_MB.getName(), limitMb)));
+        site.set(SiteModel.ENABLED, true);
+        Models.get(SiteModel.class).save(site);
+        int id = site.get(SiteModel.ID);
+        Issued issued = issue(hostnames);
+        Row certificate = certificate(name + "-cert", hostnames, issued);
+        for (String hostname : hostnames) {
+            Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+            domain.set(SiteDomainModel.SITE_ID, id);
+            domain.set(SiteDomainModel.HOSTNAME, hostname);
+            domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+            domain.set(SiteDomainModel.FORCE_SSL, false);
+            domain.set(SiteDomainModel.CERTIFICATE_ID, certificate.get(CertificateModel.ID));
+            Models.get(SiteDomainModel.class).save(domain);
+        }
+        StorageAdapter storage = SiteFiles.storageNamed(SiteFiles.STORAGE);
+        Random bytes = new Random(name.hashCode());
+        for (String path : ADDRESS_FILES) {
+            byte[] content = path.endsWith(".bin") ? new byte[3 * 1024 * 1024 + 17]
+                : (path + " of " + name).getBytes(StandardCharsets.UTF_8);
+            if (path.endsWith(".bin")) {
+                bytes.nextBytes(content);
+            }
+            storage.put(SiteFiles.keysOf(id) + path, new ByteArrayInputStream(content), PutOptions.NONE);
+        }
+        guard(id);
+        return "site " + id + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(id)) + " "
+            + issued.sha();
+    }
+
+    /** Gives the site a redirect from /old and a protected path /releases guarded by the access list STAFF_LIST. */
+    static void guard(int siteId) {
+        Row list = Objects.requireNonNull(Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.NAME.eq(STAFF_LIST)).first(), "the journeys' staff list");
+        Row redirect = Models.get(SiteRedirectModel.class).createEmptyRow();
+        redirect.set(SiteRedirectModel.SITE_ID, siteId);
+        redirect.set(SiteRedirectModel.FROM_PATH, "/old");
+        redirect.set(SiteRedirectModel.MATCH, SiteRedirectModel.MATCH_EXACT);
+        redirect.set(SiteRedirectModel.TARGET, "/index.html");
+        Models.get(SiteRedirectModel.class).save(redirect);
+        Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
+        path.set(ProtectedPathModel.SITE_ID, siteId);
+        path.set(ProtectedPathModel.PATH, "/releases");
+        path.set(ProtectedPathModel.ACCESS_LIST_ID, list.get(AccessListModel.ID));
+        Models.get(ProtectedPathModel.class).save(path);
+    }
+
+    /** @return the live address of its own of that name here, null for none */
+    private static @Nullable Row liveSite(@NonNull String name) {
+        return Models.get(SiteModel.class).find().noCache().where(SiteModel.NAME.eq(name)).first();
+    }
+
+    /** @return the newest record of that name here, live or in the trash, null for none */
+    private static @Nullable Row anySite(@NonNull String name) {
+        return Models.get(SiteModel.class).find().noCache().withTrashed().where(SiteModel.NAME.eq(name))
+            .orderBy(SiteModel.ID, SortOrder.DESC).first();
+    }
+
+    /**
+     * @return "site-holds", then the live address of that name here: its id, code and the server it still arrives
+     *         from ("none" once it landed); "site-holds none" without one
+     */
+    static @NonNull String siteHolds(@NonNull String name) {
+        Row site = liveSite(name);
+        if (site == null) {
+            return "site-holds none";
+        }
+        String from = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_FROM);
+        return "site-holds " + site.get(SiteModel.ID) + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
+            String.valueOf((Object) site.get(SiteModel.ID))) + " " + (from == null ? "none" : from);
+    }
+
+    /**
+     * @return "site-files", then the files the live address of that name serves, as a move reads them: their count,
+     *         bytes and one sha256 over every path and content; "site-files none" without one
+     */
+    static @NonNull String siteFiles(@NonNull String name) {
+        try {
+            return filesOf(name);
+        } catch (IOException unread) {
+            throw new UncheckedIOException(unread);
+        }
+    }
+
+    private static @NonNull String filesOf(@NonNull String name) throws IOException {
+        Row site = liveSite(name);
+        if (site == null) {
+            return "site-files none";
+        }
+        List<MovedAddress.Listed> files = new ArrayList<>(MovedAddress.files(site));
+        files.sort(Comparator.comparing(MovedAddress.Listed::path));
+        MessageDigest digest = DigestAlgorithm.SHA_256.digest();
+        for (MovedAddress.Listed file : files) {
+            digest.update(file.path().getBytes(StandardCharsets.UTF_8));
+            try (var in = file.storage().get(file.key())) {
+                digest.update(in.readAllBytes());
+            }
+        }
+        return "site-files " + files.size() + " " + MovedAddress.bytesOf(files) + " "
+            + HexFormat.of().formatHex(digest.digest()).substring(0, 16);
+    }
+
+    /** @return "site-stored <n>", the objects every storage the newest record of that name reads holds of it */
+    static @NonNull String siteStored(@NonNull String name) {
+        Row site = Objects.requireNonNull(anySite(name), "a record of that name");
+        long stored = 0;
+        for (String storage : SiteFiles.readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
+            stored += SiteFiles.storageNamed(storage).objects(SiteFiles.keysOf(site.get(SiteModel.ID))).size();
+        }
+        return "site-stored " + stored;
+    }
+
+    /** @return "site-upload uploaded", or "site-upload refused" and the refusal's words, of a file put as a person */
+    static @NonNull String siteUpload(@NonNull String name, @NonNull String path, @NonNull String text) {
+        try {
+            return uploaded(name, path, text);
+        } catch (IOException unwritten) {
+            throw new UncheckedIOException(unwritten);
+        }
+    }
+
+    private static @NonNull String uploaded(@NonNull String name, @NonNull String path, @NonNull String text)
+            throws IOException {
+        return uploadedInto(Objects.requireNonNull(liveSite(name), "a live address of that name").get(SiteModel.ID),
+            path, text);
+    }
+
+    /** @return {@link #siteUpload} into the site {@code siteId}, whatever its name or state */
+    static @NonNull String uploadedInto(int siteId, @NonNull String path, @NonNull String text) throws IOException {
+        Path upload = Files.createTempFile("site-upload", ".txt");
+        try {
+            Files.writeString(upload, text);
+            new FileVerbs().uploadFrom(FileRoot.site(siteId), path, upload, true);
+            return "site-upload uploaded";
+        } catch (Violations refused) {
+            return "site-upload refused " + HohenheimViolations.reasonOf(refused);
+        } finally {
+            Files.deleteIfExists(upload);
+        }
+    }
+
+    /**
+     * @return "site-codes", then the current codes of the newest record of that name here, its first address, its
+     *         redirect and its protected path; "none" for each that is not here
+     */
+    static @NonNull String siteCodes(@NonNull String name) {
+        Row site = anySite(name);
+        if (site == null) {
+            return "site-codes none";
+        }
+        int id = site.get(SiteModel.ID);
+        Row domain = Models.get(SiteDomainModel.class).find().noCache().where(SiteDomainModel.SITE_ID.eq(id)).first();
+        Row redirect = Models.get(SiteRedirectModel.class).find().noCache().where(SiteRedirectModel.SITE_ID.eq(id))
+            .first();
+        Row path = Models.get(ProtectedPathModel.class).find().noCache().where(ProtectedPathModel.SITE_ID.eq(id))
+            .first();
+        return "site-codes " + String.join(" ", codeOrKey(SiteModel.MODEL_ID, id, false),
+            domain == null ? "none" : codeOrKey(SiteDomainModel.MODEL_ID, domain.get(SiteDomainModel.ID), false),
+            redirect == null ? "none" : codeOrKey(SiteRedirectModel.MODEL_ID, redirect.get(SiteRedirectModel.ID),
+                false),
+            path == null ? "none" : codeOrKey(ProtectedPathModel.MODEL_ID, path.get(ProtectedPathModel.ID), false));
+    }
+
+    /** @return "untrash-site restored", or the refusal's words, of the newest record of that name taken out of the trash */
+    static @NonNull String untrashSite(@NonNull String name) {
+        Row site = Objects.requireNonNull(anySite(name), "a record of that name");
+        try {
+            SiteModel.SOFT_DELETE.restore(site);
+            return "untrash-site restored";
+        } catch (Violations refused) {
+            return "untrash-site " + HohenheimViolations.reasonOf(refused);
+        }
+    }
+
+    /** @return "site-facts", then the move facts the newest record of that name holds, sorted; "none" for none */
+    static @NonNull String siteFacts(@NonNull String name) {
+        Row site = Objects.requireNonNull(anySite(name), "a record of that name");
+        List<String> held = new ArrayList<>();
+        for (String key : SiteMoveFacts.KEYS) {
+            if (SiteMoveFacts.of(site, key) != null) {
+                held.add(key);
+            }
+        }
+        held.sort(null);
+        return "site-facts " + (held.isEmpty() ? "none" : String.join(",", held));
+    }
+
+    /**
+     * Saves the live address of that name as a writer posting stale settings does: its move facts left out and one
+     * of them set; the save keeps the stored facts.
+     */
+    static void plantFacts(@NonNull String name) {
+        Row site = Objects.requireNonNull(liveSite(name), "a live address of that name");
+        Map<String, Object> settings = SiteMoveFacts.without(site.get(SiteModel.SETTINGS));
+        settings.put(SiteMoveFacts.MOVE_TO, "planted");
+        site.set(SiteModel.SETTINGS, settings);
+        Models.get(SiteModel.class).save(site);
+    }
+
+    /**
+     * @return "records", then how many sites (trashed included), addresses, redirects, protected paths and certificates
+     *         this server stores
+     */
+    static @NonNull String recordCounts() {
+        return "records " + Models.get(SiteModel.class).find().noCache().withTrashed().count() + " "
+            + Models.get(SiteDomainModel.class).find().noCache().count() + " "
+            + Models.get(SiteRedirectModel.class).find().noCache().count() + " "
+            + Models.get(ProtectedPathModel.class).find().noCache().count() + " "
+            + Models.get(CertificateModel.class).find().noCache().count();
+    }
+
+    /** @return "site-leftovers <n>", the records of that name a finished move away left in this server's trash */
+    static @NonNull String siteLeftovers(@NonNull String name) {
+        return "site-leftovers " + Models.get(SiteModel.class).find().noCache().withTrashed()
+            .where(SiteModel.NAME.eq(name)).all().stream().filter(site -> SiteModel.SOFT_DELETE.isTrashed(site)
+                && SiteMoveFacts.of(site, SiteMoveFacts.MOVED_TO) != null).count();
+    }
+
+    /**
+     * @return "live" once the address of that name is served here again, "trashed" once its retire here is done; null
+     *         while it is still leaving, in the trash or not
+     */
+    static @Nullable String addressSettled(@NonNull String name) {
+        Row site = anySite(name);
+        if (site != null && SiteMoveFacts.of(site, SiteMoveFacts.MOVE_TO) != null) {
+            return null;
+        }
+        return liveSite(name) != null ? "live" : "trashed";
+    }
+
+    /**
+     * @return "site-change done", or "site-change refused" and the refusal's words, of a person's rename of
+     *         {@code from} to {@code to} in the files of the site {@code siteId}, or a delete of {@code from} when
+     *         {@code to} is "-"
+     */
+    static @NonNull String siteChange(int siteId, @NonNull String from, @NonNull String to) {
+        try {
+            if ("-".equals(to)) {
+                new FileVerbs().delete(FileRoot.site(siteId), from);
+            } else {
+                new FileVerbs().rename(FileRoot.site(siteId), from, to);
+            }
+            return "site-change done";
+        } catch (Violations refused) {
+            return "site-change refused " + HohenheimViolations.reasonOf(refused);
+        }
+    }
+
+    /** @return {@link #siteChange} in the live address of that name */
+    static @NonNull String siteChange(@NonNull String name, @NonNull String from, @NonNull String to) {
+        return siteChange(Objects.requireNonNull(liveSite(name), "a live address of that name").get(SiteModel.ID),
+            from, to);
+    }
+
+    /**
+     * @return "routed" when the route table this server's proxy builds now serves the site {@code siteId}, else
+     *         "not routed": the table itself, built as a reload builds it
+     */
+    static @NonNull String routed(int siteId) {
+        CertificateStore certificates = new CertificateStore();
+        certificates.loadFromDatabase();
+        SiteDispatcher dispatcher = new SiteDispatcher(new AcmeService(certificates), new InMemorySessionStore(60),
+            certificates);
+        try {
+            dispatcher.reloadRoutes();
+            return dispatcher.servedNamesOn("127.0.0.1").names().stream().anyMatch(served -> served.siteId() == siteId)
+                ? "routed" : "not routed";
+        } finally {
+            dispatcher.shutdown();
+        }
+    }
+
+    /** @return "place-holds <n>", the objects this server's own site-files place keeps of the site {@code siteId} */
+    static @NonNull String placeHolds(int siteId) {
+        return "place-holds " + SiteFiles.storageNamed(SiteFiles.STORAGE).objects(SiteFiles.keysOf(siteId)).size();
+    }
+
+    /**
+     * Stops the landing of the arriving site {@code siteId} as a restart of this server does: its record made before
+     * this process, the boot recovery, and every ticket and transfer forgotten; as the system, as a boot runs, never as
+     * the person the landing runs for.
+     *
+     * @return "taken-back" when the boot took it back, else "kept"
+     */
+    static @NonNull String restartedWhileLanding(int siteId) {
+        return ExecutionIdentity.supplyDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> {
+            Row arriving = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
+                .where(SiteModel.ID.eq(siteId)).first(), "the arriving site");
+            arriving.set(SiteModel.CREATED_AT, BootSettle.processStart().minus(Duration.ofHours(1)));
+            Models.get(SiteModel.class).save(arriving);
+            // The boot's take-back first, then the transfers forgotten: no settle asked meanwhile races the boot.
+            AppMoveReceiver.recoverInterrupted();
+            AppMoveReceiver.forgetAll();
+            return Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.ID.eq(siteId))
+                .first() == null ? "taken-back" : "kept";
+        });
+    }
+
+    /**
+     * @return "site-slugs", the slug of the live address of that name here ("none" without one), and the slugs of
+     *         what moves away left of it in the trash, comma-joined ("none" for none)
+     */
+    static @NonNull String siteSlugs(@NonNull String name) {
+        Row live = liveSite(name);
+        List<String> left = Models.get(SiteModel.class).find().noCache().withTrashed()
+            .where(SiteModel.NAME.eq(name)).all().stream().filter(site -> SiteModel.SOFT_DELETE.isTrashed(site)
+                && SiteMoveFacts.of(site, SiteMoveFacts.MOVED_TO) != null)
+            .map(site -> String.valueOf((Object) site.get(SiteModel.SLUG))).sorted().toList();
+        return "site-slugs " + (live == null ? "none" : live.get(SiteModel.SLUG)) + " "
+            + (left.isEmpty() ? "none" : String.join(",", left));
+    }
+
+    /** Sets this server's own host's public IPv4, which a moved address's names point at. */
+    static void localIp(@NonNull String ipv4) {
+        Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+        local.set(HostModel.PUBLIC_IPV4, "none".equals(ipv4) ? null : ipv4);
+        Models.get(HostModel.class).save(local);
     }
 
     /** @return the id of the host of the fake runtime of that name, admitted with {@code ipv4} on first use */

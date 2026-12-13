@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
@@ -47,7 +48,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -97,8 +97,8 @@ public final class SiteFiles {
         final Cache<Integer, Usage> usage = new Cache<>(10_000, USAGE_TTL.toMillis());
         /** The writes admitted and still in flight, per site: kept apart from the count, which may expire. */
         final Map<Integer, Reserved> reserved = new ConcurrentHashMap<>();
-        /** The sites whose files are moving ({@link #moveStarts}): every new write to them is refused. */
-        final Set<Integer> moving = ConcurrentHashMap.newKeySet();
+        /** The sites whose files are moving ({@link #moveStarts}), each with the words a new write is refused in. */
+        final Map<Integer, Microcopy> moving = new ConcurrentHashMap<>();
     }
 
     /** What a site with no write in flight holds reserved. */
@@ -219,7 +219,7 @@ public final class SiteFiles {
     }
 
     /** A move of one site's files under way: every new write to the site is refused until it closes. */
-    static final class Moving implements AutoCloseable {
+    public static final class Moving implements AutoCloseable {
 
         private final @NonNull Counts counts;
         private final int siteId;
@@ -561,7 +561,7 @@ public final class SiteFiles {
 
     /**
      * Refuses a write that would take the site's files past the site's limit, else reserves its room until the
-     * returned admission ends.
+     * returned admission ends; THE gate's refusals first ({@link #refuseWhileMoving}).
      *
      * AIDEV-NOTE: the site's lock covers this check and the reservation only, never the transfer, extract, pack or
      * storage move that follows (the audit of 2026-12-12 held it for whole uploads). Two puts at once are judged
@@ -569,17 +569,15 @@ public final class SiteFiles {
      *
      * @param replaced the size of the stored object the write replaces, 0 for none
      * @throws Violations {@code site_files_full}, naming the limit, what the files would hold after it and who raises
-     *         it; {@code site_files_moving} while the site's files move to another storage
+     *         it; or the gate's words
      */
     static @NonNull Admitted requireRoom(StoredFileTree tree, int siteId, long incoming, long replaced)
             throws IOException {
-        long limit = limitBytesOf(RawValues.map(requireSite(siteId).get(SiteModel.SETTINGS)));
+        Row site = requireSite(siteId);
+        long limit = limitBytesOf(RawValues.map(site.get(SiteModel.SETTINGS)));
         Counts counts = counts();
         try (var held = counts.sites.hold(siteId)) {
-            if (counts.moving.contains(siteId)) {
-                // Never a write the move would leave behind in the storage it switches away from.
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_moving"));
-            }
+            refuseWhileMoving(counts, site, siteId);
             Usage used = usedBytes(counts, tree, siteId);
             if (replaced > used.bytes) {
                 // An outside write made even the one object larger than the last count.
@@ -601,6 +599,45 @@ public final class SiteFiles {
     }
 
     /**
+     * Admits a change of the site's files that adds no bytes (a rename, a delete, a folder, a file's mode or time):
+     * THE gate's refusals ({@link #refuseWhileMoving}), then held as a write in flight until the admission ends, so a
+     * move of its files waits for it as it waits for an upload.
+     *
+     * @throws Violations in the gate's words
+     */
+    static @NonNull Admitted admitChange(int siteId) {
+        Row site = requireSite(siteId);
+        Counts counts = counts();
+        try (var held = counts.sites.hold(siteId)) {
+            refuseWhileMoving(counts, site, siteId);
+            counts.reserved.merge(siteId, new Reserved(0, 1), Reserved::plus);
+            return new Admitted(counts, siteId, 0, 0, null);
+        }
+    }
+
+    /**
+     * THE gate every change of a site's own files passes, whatever asks it (the panel, SFTP, the file tools, a move of
+     * its files to another storage): refused in the words of the move while the address moves to another server or
+     * still arrives here (its record's facts, SiteMoveFacts, a restart included), and while a move of its files runs
+     * ({@link #moveStarts}). A read never passes it, so it never waits. Asked under the site's lock.
+     *
+     * @param site the site's record, null for none
+     * @throws Violations {@code move_address_uploads_held}, {@code move_server_arriving}, or the running move's words
+     */
+    private static void refuseWhileMoving(@NonNull Counts counts, @Nullable Row site, int siteId) {
+        // An address moving away takes no change the archive lacks; a landing taken back takes its files with it.
+        Microcopy inMove = site == null ? null : SiteMoveFacts.inMove(site, "move_address_uploads_held");
+        if (inMove != null) {
+            throw Violations.ofForm(inMove);
+        }
+        Microcopy moving = counts.moving.get(siteId);
+        if (moving != null) {
+            // Never a write the move would leave behind in the storage it switches away from.
+            throw Violations.ofForm(moving);
+        }
+    }
+
+    /**
      * Announces a move of the site's files: from now on every new write to the site is refused in words, and the
      * writes admitted before it are waited for, so none lands in the storage the move switches away from after its
      * last look there. Page reads never wait.
@@ -610,11 +647,20 @@ public final class SiteFiles {
      *         when the writes admitted before it did not end within {@link #MOVE_WAITS_FOR_WRITES}: nothing moved
      */
     static @NonNull Moving moveStarts(int siteId) {
+        return moveStarts(siteId, HohenheimMicrocopy.VIOLATIONS.of("site_files_moving"));
+    }
+
+    /**
+     * {@link #moveStarts(int)} for a move whose words differ: the move of the address to another server names that
+     * server ({@code refusal}).
+     */
+    public static @NonNull Moving moveStarts(int siteId, @NonNull Microcopy refusal) {
         Counts counts = counts();
+        Row site = Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(siteId)).first();
         try (var held = counts.sites.hold(siteId)) {
-            if (!counts.moving.add(siteId)) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_moving"));
-            }
+            // THE gate: a move of files the address's move to another server holds is refused in that move's words.
+            refuseWhileMoving(counts, site, siteId);
+            counts.moving.put(siteId, refusal);
         }
         Moving moving = new Moving(counts, siteId);
         try {

@@ -10,7 +10,6 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -46,6 +45,9 @@ public final class MoveWork {
 
     private static final ThreadLocal<Set<Integer>> OWN = new ThreadLocal<>();
 
+    /** The addresses of their own whose move's steps this thread runs ({@link #supplySite}). */
+    private static final ThreadLocal<Set<Integer>> OWN_SITES = new ThreadLocal<>();
+
     private static volatile boolean installed;
 
     private MoveWork() {
@@ -61,21 +63,44 @@ public final class MoveWork {
 
     /** {@link #run} with a result. */
     public static <T> T supply(int appId, @NonNull Supplier<T> step) {
-        Set<Integer> own = OWN.get();
+        return scoped(OWN, appId, step);
+    }
+
+    /** {@link #supply} for a step of the move of the address of its own {@code siteId} (SiteMoveFacts). */
+    public static <T> T supplySite(int siteId, @NonNull Supplier<T> step) {
+        return scoped(OWN_SITES, siteId, step);
+    }
+
+    /** {@link #supplySite} without a result. */
+    public static void runSite(int siteId, @NonNull Runnable step) {
+        supplySite(siteId, () -> {
+            step.run();
+            return null;
+        });
+    }
+
+    /** @return whether this thread runs a step of the move of the address {@code siteId} */
+    static boolean ownSite(@Nullable Integer siteId) {
+        Set<Integer> own = OWN_SITES.get();
+        return own != null && siteId != null && own.contains(siteId);
+    }
+
+    private static <T> T scoped(@NonNull ThreadLocal<Set<Integer>> scope, int id, @NonNull Supplier<T> step) {
+        Set<Integer> own = scope.get();
         boolean outer = own == null;
         if (outer) {
             own = new HashSet<>();
-            OWN.set(own);
+            scope.set(own);
         }
-        boolean added = own.add(appId);
+        boolean added = own.add(id);
         try {
             return step.get();
         } finally {
             if (added) {
-                own.remove(appId);
+                own.remove(id);
             }
             if (outer) {
-                OWN.remove();
+                scope.remove();
             }
         }
     }
@@ -89,15 +114,25 @@ public final class MoveWork {
         if (own != null && own.contains(app.get(InstanceModel.ID))) {
             return null;
         }
-        String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        if (app.get(InstanceModel.MOVE_TO) != null) {
-            return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moving").withArg("name", name)
-                .withArg("server", InstanceModel.movedToName(app));
+        return inMove(String.valueOf((Object) app.get(InstanceModel.NAME)),
+            app.get(InstanceModel.MOVE_TO) != null ? InstanceModel.movedToName(app) : null, "move_server_moving",
+            app.get(InstanceModel.MOVE_FROM) != null);
+    }
+
+    /**
+     * THE words of a record in a move, an app's and an address's alike.
+     *
+     * @param movingTo  the name of the server it moves to, null when it does not
+     * @param movingKey the words said of one that moves away, given its name and that server's
+     * @param arriving  whether it still arrives here
+     * @return null for a record in no move
+     */
+    static @Nullable Microcopy inMove(@NonNull String name, @Nullable String movingTo, @NonNull String movingKey,
+                                      boolean arriving) {
+        if (movingTo != null) {
+            return HohenheimMicrocopy.INSTANCE_MIGRATE.of(movingKey).withArg("name", name).withArg("server", movingTo);
         }
-        if (app.get(InstanceModel.MOVE_FROM) != null) {
-            return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving").withArg("name", name);
-        }
-        return null;
+        return arriving ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving").withArg("name", name) : null;
     }
 
     /** @throws Violations in the words of {@link #refusal} */
@@ -196,10 +231,22 @@ public final class MoveWork {
             }
         });
         SiteModel.SCHEMA.addBeforeValidateHook(context -> {
-            if (byPerson()) {
-                requireAppFree(siteRow(context));
+            Row row = context.getRow();
+            if (row == null || !byPerson()) {
+                return;
             }
+            // One read of the stored site judges both: the app it serves, and its own move.
+            Row stored = StoredRows.of(Models.get(SiteModel.class), row);
+            Row judged = new Row(row);
+            judged.set(SiteModel.INSTANCE_ID, row.afterWrite(SiteModel.INSTANCE_ID, stored));
+            requireAppFree(judged);
+            requireSiteFree(row.get(SiteModel.ID) == null ? null : stored);
         });
+        // An address of its own that moved away is never untrashed here: its code and files live there.
+        SiteModel.SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context,
+            Models.get(SiteModel.class), SiteModel.DELETED_AT, SiteMoveFacts::movedAway));
+        // A site's move facts are the move's alone: every other write keeps them as stored.
+        SiteModel.SCHEMA.addBeforeValidateHook(SiteMoveFacts::keepFacts);
         SiteDomainModel.SCHEMA.addBeforeValidateHook(context -> {
             Row row = context.getRow();
             if (row == null || !byPerson()) {
@@ -207,30 +254,27 @@ public final class MoveWork {
             }
             Row stored = StoredRows.of(Models.get(SiteDomainModel.class), row);
             Object siteId = row.afterWrite(SiteDomainModel.SITE_ID, stored);
-            requireAppFree(siteId == null ? null : Models.get(SiteModel.class).findById(siteId));
+            Row site = siteId == null ? null : Models.get(SiteModel.class).findById(siteId);
+            requireAppFree(site);
+            requireSiteFree(site);
         });
         SiteModel.SCHEMA.addBeforeRemoveHook(context -> {
             if (byPerson()) {
-                context.eachDoomedRow(MoveWork::requireAppFree);
+                context.eachDoomedRow(doomed -> {
+                    requireAppFree(doomed);
+                    requireSiteFree(doomed);
+                });
             }
         });
         SiteDomainModel.SCHEMA.addBeforeRemoveHook(context -> {
             if (byPerson()) {
-                context.eachDoomedRow(doomed -> requireAppFree(Models.get(SiteModel.class)
-                    .findById(doomed.get(SiteDomainModel.SITE_ID))));
+                context.eachDoomedRow(doomed -> {
+                    Row site = Models.get(SiteModel.class).findById(doomed.get(SiteDomainModel.SITE_ID));
+                    requireAppFree(site);
+                    requireSiteFree(site);
+                });
             }
         });
-    }
-
-    private static @Nullable Row siteRow(@NonNull SaveToDatasource context) {
-        Row row = context.getRow();
-        if (row == null) {
-            return null;
-        }
-        Row stored = StoredRows.of(Models.get(SiteModel.class), row);
-        Row judged = new Row(row);
-        judged.set(SiteModel.INSTANCE_ID, row.afterWrite(SiteModel.INSTANCE_ID, stored));
-        return judged;
     }
 
     /** @throws Violations when the site serves an app in a move */
@@ -238,6 +282,14 @@ public final class MoveWork {
         Integer appId = site == null ? null : site.get(SiteModel.INSTANCE_ID);
         if (appId != null) {
             require(Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(appId)).first());
+        }
+    }
+
+    /** @throws Violations when the site is an address of its own in a move */
+    private static void requireSiteFree(@Nullable Row site) {
+        Microcopy refused = SiteMoveFacts.refusal(site);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
         }
     }
 

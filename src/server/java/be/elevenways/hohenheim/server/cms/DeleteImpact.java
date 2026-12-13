@@ -596,7 +596,7 @@ public final class DeleteImpact {
      * @param conduit the request to read the arrival hostname off; null when there is none
      * @return the hostname, or null when this site does not serve it or it is unknowable
      */
-    static @Nullable String adminHostnameOfSite(@Nullable Integer siteId,
+    public static @Nullable String adminHostnameOfSite(@Nullable Integer siteId,
                                                 @Nullable Conduit conduit) {
         String hostname = arrivalHostname(conduit);
         if (siteId == null || hostname == null) {
