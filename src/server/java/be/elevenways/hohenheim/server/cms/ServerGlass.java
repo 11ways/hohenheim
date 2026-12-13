@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.traffic.UsageView;
 import be.elevenways.plumage.component.StatusDotStatus;
@@ -188,8 +189,8 @@ final class ServerGlass {
             case CREATED -> new Shown(app, glass("glass_app_created"), StatusDotStatus.OFFLINE, false, false, false);
             case STOPPED -> new Shown(app, glass(upSince == null ? "glass_app_stopped" : "glass_app_stays_stopped"),
                 StatusDotStatus.OFFLINE, false, false, false);
-            case ERROR -> new Shown(app, stopped(app, "glass_app_"), StatusDotStatus.DESTRUCTIVE, false, false,
-                true);
+            case ERROR -> new Shown(app, stopped(app, "glass_app_"), StatusDotStatus.DESTRUCTIVE,
+                InstanceStatusReconciler.runningAfterError(app), false, true);
             case CAPTURING -> new Shown(app, glass("glass_app_capturing"), StatusDotStatus.ONLINE, true, false,
                 false);
             case RESTORING -> new Shown(app, glass("glass_app_restoring"), StatusDotStatus.OFFLINE, false, false,
@@ -206,6 +207,9 @@ final class ServerGlass {
      * @return what stopped an app in ERROR, by its stored stoppage (WorkloadErrors), at the moment it was stamped
      */
     private static @NonNull Microcopy stopped(@NonNull Row app, @NonNull String prefix) {
+        if (InstanceStatusReconciler.runningAfterError(app)) {
+            return glass(prefix + "running_after_error").withArg("app", app.get(InstanceModel.NAME));
+        }
         String kind = switch (WorkloadErrors.stoppageOf(app)) {
             case AFTER_ERROR -> "stopped_itself";
             case START_FAILED -> "not_started";

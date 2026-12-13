@@ -63,6 +63,7 @@ final class DnsOperationHandlers {
                 .project(DnsZoneModel.ID, DnsZoneModel.ORIGIN, DnsZoneModel.ROLE, DnsZoneModel.PRIMARY_PEER_ID)
                 .permission(HohenheimPanel.ACCESS).build())
             .applies(row -> DnsZoneModel.ROLE_SECONDARY.equals(DnsZoneModel.roleOf(row)))
+            .preflight((zone, input) -> DnsZoneRecordsPage.remoteRecordId(input))
             .handle(call -> DnsZoneRecordsPage.forward(call.subject(), call.input()));
         OperationHandlers.attach(DnsOperations.IMPORT_ZONE).authorize(admin())
             .handle(call -> importZone(call.subject(), Objects.requireNonNull(call.input()),

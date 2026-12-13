@@ -313,13 +313,16 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
         return new AppNetworkView(spans,
             HohenheimMicrocopy.APP_NETWORK.of("app_network_range").withArg("from", read.query().from())
                 .withArg("until", read.query().to()),
-            size(read.totals().bytesReceived()).asString(conduit), size(read.totals().bytesSent()).asString(conduit),
+            size(read.totals().exactBytesReceived()).asString(conduit),
+            size(read.totals().exactBytesSent()).asString(conduit),
             size(read.toVisitors()).asString(conduit), chart, chartLead(read.query().granularity()),
-            read.counted(), sites);
+            read.counted(), sites, read.totals().coverage().warning(), read.sitesWarning(),
+            read.totals().coverage().periodsComplete());
     }
 
     /** @return a size in the reader's words */
-    static @NonNull Microcopy size(long bytes) {
+    static @NonNull Microcopy size(@Nullable Long bytes) {
+        if (bytes == null) return HohenheimMicrocopy.HOHENHEIM.of("measurement_unknown");
         return HohenheimMicrocopy.APP_NETWORK.of("app_network_size").withArg("bytes", bytes);
     }
 

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -68,6 +69,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
+import be.elevenways.zenit.auth.CapabilityScopes;
 import be.elevenways.zenit.auth.model.ApiKeyPrincipal;
 import be.elevenways.zenit.auth.model.SshKeyModel;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -114,6 +116,7 @@ import be.elevenways.zenit.common.peer.SharedModels;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
+import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CredentialPresets;
@@ -127,6 +130,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.delivery.DeliveryChannel;
 import be.elevenways.zenit.delivery.server.transport.DsnOrigin;
 import be.elevenways.zenit.delivery.server.transport.TransportTypes;
+import be.elevenways.zenit.forms.common.render.FormState;
 import be.elevenways.zenit.notifications.server.NotificationDispatcher;
 import be.elevenways.zenit.notifications.server.Notifications;
 import be.elevenways.zenit.server.http.RateLimitMiddleware;
@@ -162,6 +166,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestReporter;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -559,7 +564,9 @@ class LinkedServersJourneyTest {
             for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
                 assertThat(manyApps.executedNaming(table)).as("step 3: the list's reads on %s stay flat", table)
                     .isEqualTo(fewApps.executedNaming(table)).isPositive();
-                assertThat(threeServers.executedNaming(table)).as("step 3: %s read as often for three servers", table)
+                assertThat(threeServers.executedNaming(table))
+                    .as("step 3: %s read as often for three servers: %s, where one server read %s", table,
+                        naming(threeServers, table), naming(fewApps, table))
                     .isEqualTo(fewApps.executedNaming(table));
             }
             //    The Sites, Addresses and Certificates lists read the same statements on the kept records and the
@@ -594,7 +601,9 @@ class LinkedServersJourneyTest {
                         .as("step 3: the %s list's reads on %s stay flat as rows grow", list, table)
                         .isEqualTo(fewThings.get(list).executedNaming(table)).isPositive();
                     assertThat(threeServersThings.get(list).executedNaming(table))
-                        .as("step 3: the %s list reads %s as often for three servers", list, table)
+                        .as("step 3: the %s list reads %s as often for three servers: %s, where one server read %s",
+                            list, table, naming(threeServersThings.get(list), table),
+                            naming(fewThings.get(list), table))
                         .isEqualTo(fewThings.get(list).executedNaming(table));
                 }
             }
@@ -1052,6 +1061,24 @@ class LinkedServersJourneyTest {
             assertThat(relay.accepted()).as("step 5: nothing was sent for it").isEqualTo(before);
             assertThat(kuifje.ask("variables " + appKey)).as("step 5: Kuifje wrote nothing")
                 .isEqualTo("variables GREETING=carried");
+
+            // 5a. A view-only key of the administrator cannot write directly or gain a write through the link.
+            List<String> viewOnly = List.of(McpScopes.server(HohenheimMcpModule.SERVER_NAME),
+                CapabilityScopes.format(InstanceModel.MODEL_ID, HohenheimCapabilities.VIEW));
+            McpHttpSession narrowMaster = McpHttpSession.open(McpHttpSession.endpoint(APP.port(),
+                HohenheimMcpModule.SERVER_NAME), bearer(ApiKeyService.create(operatorId, "cluster-view",
+                    viewOnly, null).plaintext()));
+            McpHttpSession narrowOwn = McpHttpSession.open(McpHttpSession.endpoint(kuifje.port(),
+                HohenheimMcpModule.SERVER_NAME), bearer(after("mcp-key ", kuifje.ask("mcp-key "
+                    + String.join(",", viewOnly)))));
+            for (McpHttpSession session : List.of(narrowOwn, narrowMaster)) {
+                McpHttpSession.Answer denied = session.call("variable_set", Map.of("owner", appCode,
+                    "set", List.of(Map.of("key", "GREETING", "value", "view-key"))));
+                assertThat(denied.error()).as("step 5a: refused at either endpoint").isTrue();
+                assertThat(kuifje.ask("variables " + appKey)).isEqualTo("variables GREETING=carried");
+            }
+
+            int beforePanel = relay.accepted();
             //    By panel too: the same person's Restart, pressed on the master's page of Kuifje's app and asked on the
             //    panel's own surface, is refused before anything is sent, and Kuifje's app did not start again.
             AccessContext strangerAccess = AccessContext.of(TenantConduits.stubFor(
@@ -1064,7 +1091,7 @@ class LinkedServersJourneyTest {
             assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
                 .of(InstanceOperations.RESTART, CmsPlacementSurface.ADMIN_ACTION).caller(strangerAccess)
                 .subjectKeys(List.of(peer + "-" + appKey))), "step 5: refused on the panel's surface");
-            assertThat(relay.accepted()).as("step 5: nothing was sent for either").isEqualTo(before);
+            assertThat(relay.accepted()).as("step 5: nothing was sent for the stranger's panel").isEqualTo(beforePanel);
             assertThat(startedOn(kuifje, appKey, "step 5")).as("step 5: Kuifje's app did not start again")
                 .isEqualTo(runningSince);
 
@@ -1327,13 +1354,24 @@ class LinkedServersJourneyTest {
 
             // 11g. Back up, which Kuifje refuses while the app names no backup target there, reads on the master as
             //      the master refuses its own: the same reason and words.
-            DomainRefusal backup = assertThrows(DomainRefusal.class, () -> OperationPipeline.invoke(OperationRequest
+            UUID backupInvocation = Uuids.v7();
+            Executable backupCall = () -> OperationPipeline.invoke(OperationRequest
                 .of(InstanceOperations.BACKUP, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
-                .subjectKeys(List.of(listKey))));
+                .subjectKeys(List.of(listKey)).invocation(backupInvocation));
+            int beforeBackup = relay.accepted();
+            DomainRefusal backup = assertThrows(DomainRefusal.class, backupCall);
+            int afterBackup = relay.accepted();
+            assertThat(afterBackup).as("step 11g: Kuifje judged the backup").isGreaterThan(beforeBackup);
             assertThat(backup.reason()).as("step 11g: unavailable there")
                 .isEqualTo(ZenitRefusalReason.OPERATION_UNAVAILABLE);
             assertThat(english(backup.shown())).as("step 11g: in the words of a local refusal").isEqualTo(english(
                 HohenheimMicrocopy.VIOLATIONS.of("instance_backup_target_none").withArg("name", "carried-app")));
+            assertThat(backup.externalReceiptKey()).as("step 11g: the master settled the refusal").isNotNull();
+            DomainRefusal backupReplay = assertThrows(DomainRefusal.class, backupCall);
+            assertThat(backupReplay.reason()).isEqualTo(backup.reason());
+            assertThat(english(backupReplay.shown())).isEqualTo(english(backup.shown()));
+            assertThat(backupReplay.externalReceiptKey()).isEqualTo(backup.externalReceiptKey());
+            assertThat(relay.accepted()).as("step 11g: replay never asks Kuifje again").isEqualTo(afterBackup);
 
             // 11h. Delete pressed on the master's page of another of Kuifje's apps: its dialog names the app and
             //      Kuifje from what the master keeps, the app is deleted ON Kuifje, and the master's list loses the
@@ -1608,6 +1646,8 @@ class LinkedServersJourneyTest {
                 .of(InstanceOperations.MIGRATE, CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
                 .subjectKeys(List.of(moverKey))
                 .form(Map.of(InstanceOperations.TARGET_HOST.name(), String.valueOf(kuifjeHost)))));
+            assertThat(sameHost.all()).as("step 11p: correct the destination on the form").extracting(Violation::path)
+                .containsExactly(InstanceOperations.TARGET_HOST.name());
             assertThat(relay.accepted()).as("step 11p: asked of Kuifje").isGreaterThan(beforeMove);
             assertThat(words(sameHost)).as("step 11p: refused in Kuifje's words").isEqualTo(english(
                 HohenheimMicrocopy.VIOLATIONS.of("migrate_same_host").withArg("name", "carried-mover")));
@@ -1804,7 +1844,9 @@ class LinkedServersJourneyTest {
             // 11t. A name Kuifje refuses comes back on the name field, in Kuifje's words, on the form drawn for
             //      Kuifje again (board FO136 Refusal); Kuifje makes nothing.
             Map<String, Object> database = new LinkedHashMap<>();
-            database.put(DatabaseModel.NAME.getName(), "-bad name-");
+            // The child looks up one space-delimited name; the leading dash alone makes this one invalid.
+            String rejectedName = "-bad-name-";
+            database.put(DatabaseModel.NAME.getName(), rejectedName);
             database.put(DatabaseModel.ENGINE.getName(), "postgres");
             database.put(DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED);
             database.put(DatabaseModel.DB_NAME.getName(), "shop_stats");
@@ -1812,7 +1854,15 @@ class LinkedServersJourneyTest {
             PanelResourceCalls.Answer refusedDatabase = PanelResourceCalls.submitCreateForm(HohenheimSlugs.ADMIN,
                 HohenheimSlugs.DATABASES, Map.of(PlacedCreates.PARAM, peer), database, TenantConduits.operator());
             assertThat(refusedDatabase.status()).as("step 11t: refused on the form").isEqualTo(422);
-            assertThat(kuifje.ask("database -bad")).as("step 11t: nothing made on Kuifje").isEqualTo("none");
+            assertThat(refusedDatabase.redirectedTo()).as("step 11t: still editing the draft").isNull();
+            FormState refusedForm = (FormState) ((RenderTemplateResult) Objects.requireNonNull(refusedDatabase.result()))
+                .get().get("form");
+            var nameEntry = refusedForm.entries().stream().filter(field -> DatabaseModel.NAME.getName()
+                .equals(field.name())).findFirst().orElseThrow();
+            assertThat(nameEntry.value()).as("step 11t: the submitted name survives").isEqualTo(rejectedName);
+            assertThat(nameEntry.violations()).extracting(violation -> violation.message().key())
+                .containsExactly("database_name_invalid");
+            assertThat(kuifje.ask("database " + rejectedName)).as("step 11t: nothing made on Kuifje").isEqualTo("none");
             //      A create of a list Kuifje does not keep (its sites role is off) carried there anyway is refused
             //      there in words, never as another version, and nothing is made.
             DomainRefusal unkept = assertThrows(DomainRefusal.class, () -> CarriedOperations.answered(PeerCalls.carry(
@@ -1983,7 +2033,10 @@ class LinkedServersJourneyTest {
             relay.retarget(kuifje.port());
             assertThat(silentCatalog).as("step 12: the catalog keeps Kuifje's template").contains("carried-template")
                 .doesNotContain(InstanceTemplateOperations.CREATE_INSTANCE_FROM_TEMPLATE.id().getPath());
-            //     Kuifje is known silent, so the change is refused up front rather than sent unanswered.
+            // The operation's preflight gets the same dated refusal as a live view, before any create is sent.
+            assertThat(silentCreate.reason()).as("step 12: refused before dispatch")
+                .isEqualTo(ZenitRefusalReason.OPERATION_UNAVAILABLE);
+            assertThat(silentCreate.externalReceiptKey()).as("step 12: no receipt spent on validation").isNull();
             assertThat(english(silentCreate.shown())).as("step 12: a create says Kuifje does not answer")
                 .startsWith("Kuifje does not answer since ").endsWith(". Nothing can be changed until Kuifje answers.");
             assertThat(kuifje.ask("named silent-on-kuifje")).as("step 12: nothing made there").isEqualTo("none");
@@ -2097,7 +2150,9 @@ class LinkedServersJourneyTest {
                 "path", "/private", "signed_link", true));
             assertThat(carriedPath.error()).as("step 3: refused through the master").isTrue();
             assertThat(carriedPath.text()).as("step 3: in words")
-                .contains("A signed link's secret is shown only to the account that made it");
+                .contains("A signed link's secret is shown only to the account that made it",
+                    "a local account that manages the address on the installation that holds it",
+                    "sign links for an existing signed path through the master");
             String sftpPort = after("sftp ", kuifje.ask("sftp sftp.kuifje.test"));
             McpHttpSession.Answer read = master.call("read", Map.of("codes", List.of(siteCode)));
             assertThat(read.text()).as("step 3: read " + read.text()).contains(SiteFiles.ROOM_LINE)
@@ -2464,6 +2519,11 @@ class LinkedServersJourneyTest {
         awaitSyncs();
         read.run();
         return probe.statementsOf(read);
+    }
+
+    /** @return the statements a measure executed that name {@code table}, so a count that differs says which read */
+    private static List<String> naming(DatasourceProbe.Statements statements, String table) {
+        return statements.executed().stream().filter(sql -> sql.contains(table)).toList();
     }
 
     /** @return what the master keeps of a linked server, kind by kind, as Kuifje's "counts" answers its own */
@@ -2961,13 +3021,20 @@ class LinkedServersJourneyTest {
             awaitSyncs();
             String[] lostApp = after("app ", kuifje.ask("app lost-answer-app")).split(" ");
             String lost = codeOf(kuifje.ask("offer"));
+            UUID lostAttempt = Uuids.v7();
             relay.dropAnswers(true);
             try {
-                assertThat(refusedAdd(lost)).as("step 10: the master heard no answer")
+                DomainRefusal uncertain = assertThrows(DomainRefusal.class, () -> add(lost, lostAttempt));
+                assertThat(uncertain.reason()).isEqualTo(ZenitRefusalReason.OUTCOME_UNKNOWN);
+                assertThat(english(uncertain.shown())).as("step 10: the master heard no answer")
                     .startsWith(CHILD_ADDRESS + " did not answer.");
             } finally {
                 relay.dropAnswers(false);
             }
+            int afterLoss = relay.accepted();
+            assertThat(assertThrows(DomainRefusal.class, () -> add(lost, lostAttempt)).reason())
+                .as("step 10: replay still needs reconciliation").isEqualTo(ZenitRefusalReason.OUTCOME_UNKNOWN);
+            assertThat(relay.accepted()).as("step 10: no second join").isEqualTo(afterLoss);
             assertThat(LinkedServers.all()).as("step 10: the master holds no link").isEmpty();
             String joining = "rows Robbedoes|managed_by|" + LinkState.JOINING.token() + "|";
             assertThat(kuifje.ask("rows")).as("step 10: Kuifje is joining, not confirmed").startsWith(joining);
@@ -3293,13 +3360,20 @@ class LinkedServersJourneyTest {
     }
 
     private static String add(String code) {
+        return add(code, Uuids.v7());
+    }
+
+    private static String add(String code, UUID invocation) {
         return OperationPipeline.invoke(OperationRequest.of(LinkedServerParts.ADD, CmsPlacementSurface.ADMIN_ACTION)
-            .caller(TestAccessContexts.allAllowed())
+            .caller(TestAccessContexts.allAllowed()).invocation(invocation)
             .form(Map.of("name", "Kuifje", "address", CHILD_ADDRESS, "join_code", code))).value();
     }
 
     private static String refusedAdd(String code) {
-        return words(assertThrows(Violations.class, () -> add(code)));
+        DomainRefusal refused = assertThrows(DomainRefusal.class, () -> add(code));
+        assertThat(refused.field()).isEqualTo("join_code");
+        assertThat(refused.externalReceiptKey()).isNotNull();
+        return english(refused.shown());
     }
 
     /** @return what an add answered: the name it linked, or "refused" and its words */
@@ -3308,6 +3382,10 @@ class LinkedServersJourneyTest {
             return add(code);
         } catch (Violations refused) {
             return "refused " + words(refused);
+        } catch (DomainRefusal refused) {
+            assertThat(refused.field()).isEqualTo("name");
+            assertThat(refused.externalReceiptKey()).isNotNull();
+            return "refused " + english(refused.shown());
         }
     }
 

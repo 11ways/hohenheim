@@ -1725,6 +1725,7 @@
       "target": "task_description"
     }
   ],
+  "hung_checks_queued": {"text": "Herstartcontrole ingepland voor {$count} werklasten die niet antwoorden", "scope": "instance"},
   "restart_hung_workloads": [
     {
       "text": "Vastgelopen apps herstarten",
@@ -1877,6 +1878,11 @@
     "text": "De uitvoering tonen",
     "scope": "attention_action"
   },
+  "task_unknown": {"text": "Het resultaat van {$task} is onbekend", "scope": "attention_title"},
+  "task_partial": {"text": "{$task} is maar gedeeltelijk voltooid", "scope": "attention_title"},
+  "last_run_unknown": {"text": "Het resultaat van de laatste uitvoering is niet bevestigd.", "scope": "attention_detail"},
+  "last_run_partial": {"text": "Een deel van het werk is niet voltooid.", "scope": "attention_detail"},
+  "backup_batch": {"text": "Databases met een reservekopie: {$done}. Mislukt: {$failed}. {$reasons}", "scope": "hohenheim"},
   "task_failed": {
     "text": "{$task} is mislukt",
     "scope": "attention_title"
@@ -3196,7 +3202,7 @@
       "scope": "backup_target"
     },
     {
-      "text": "Providertest mislukt: {$reason}",
+      "text": "De provider was niet bereikbaar of weigerde de gegevens ({$reason}). Controleer de basis-URL en het token en test daarna opnieuw.",
       "scope": "git_provider"
     },
     {
@@ -7068,8 +7074,13 @@
     "text": "{$name} volgt de server {$host}: waar het heen gaat en hoe het aanmeldt, wijzigt u bij die server. Wilt u back-ups ergens anders heen sturen, voeg dan een nieuwe opslag toe.",
     "scope": "violations"
   },
+  "backup_storage_unavailable": {"text": "Controleer de verbinding, de aanmeldgegevens en de toegang tot de bestanden van het back-updoel.", "scope": "violations"},
+  "database_backup_check": {"text": "Controleer of de database draait en of het back-updoel ruimte heeft en schrijven toelaat.", "scope": "violations"},
+  "database_restore_check": {"text": "Controleer de indeling van de dump en de bereikbaarheid van de databaseserver.", "scope": "violations"},
+  "database_dump_missing": {"text": "De opgeslagen dump ontbreekt op het back-updoel.", "scope": "violations"},
+  "backup_read_check": {"text": "Controleer het back-updoel en de integriteit van het archief.", "scope": "violations"},
   "backup_target_unusable": {
-    "text": "{$name} is niet bewaard: {$reason} ({$diagnostic})",
+    "text": "{$name} is niet bewaard: {$reason}",
     "scope": "violations"
   },
   "backup_target_unhealthy": {
@@ -11885,6 +11896,10 @@
     "text": "De eigenaar-peer weigerde de wijziging: {$reason}",
     "scope": "dns_remote"
   },
+  "download_busy": {"text": "De database is bezig. Probeer de back-up opnieuw te downloaden zodra de huidige bewerking klaar is.", "scope": "database_tab"},
+  "download_failed": {"text": "De back-up van de database kon niet worden gedownload. Controleer of de database draait en probeer het opnieuw.", "scope": "database_tab"},
+  "database_target_changed": {"text": "De gekozen database is gewijzigd of bestaat niet meer. Controleer de database voordat u het opnieuw probeert.", "scope": "violations"},
+  "database_mongo_partial": {"text": "MongoDB meldt dat sommige documenten niet konden worden hersteld.", "scope": "violations"},
   "dump_required": {
     "text": "Kies een dumpbestand om terug te zetten.",
     "scope": "database_tab"
@@ -15430,10 +15445,10 @@
     "text": "De provider was niet bereikbaar of weigerde de gegevens. Controleer de basis-URL en het token en test daarna opnieuw.",
     "scope": "git_provider"
   },
-  "instance_operation_in_progress": {
-    "text": "Er loopt nog een andere bewerking op app {$name}; probeer het opnieuw wanneer die klaar is",
-    "scope": "violations"
-  },
+  "instance_operation_in_progress": [
+    {"text": "Er loopt nog een andere bewerking op app {$name}; probeer het opnieuw wanneer die klaar is", "scope": "violations"},
+    {"text": "Er loopt nog een andere bewerking op de databaseserver. Wacht tot die klaar is voordat u de database herstelt.", "scope": "database_dump"}
+  ],
   "repository_url_local_refused": {
     "text": "Een repository op de Hohenheim-server zelf kan alleen door een bron van een beheerder gebruikt worden; gebruik een externe repository-URL (https, ssh of git)",
     "scope": "violations"
@@ -15530,6 +15545,7 @@
     "text": "de schijf waarop de dump wordt klaargezet ({$folder}) heeft {$free :bytes} vrij, en de dump heeft daar {$needed :bytes} nodig zodat de schijf niet volloopt. Er is niets geschreven; maak ruimte vrij of verplaats oude back-ups van deze host.",
     "scope": "alert"
   },
+  "database_backup_target_required": {"text": "Stel {$setting} in op de naam van een back-updoel.", "scope": "violations"},
   "dump_target_no_room": {
     "text": "het back-updoel heeft {$free :bytes} vrij, en de dump heeft daar {$needed :bytes} nodig zodat de schijf niet volloopt. Er is niets opgeslagen; maak ruimte vrij op het back-updoel, bewaar minder dumps of kies een ander back-updoel.",
     "scope": "alert"
@@ -16576,6 +16592,11 @@
     "text": "Er loopt een build of release.",
     "scope": "app_health"
   },
+  "running_after_error": [
+    {"text": "Draait met een geregistreerde fout", "scope": "app_health"},
+    {"text": "{$name} draait met een geregistreerde fout", "scope": "attention_title"},
+    {"text": "De server meldt dat de app draait. Dat bevestigt niet dat de uitrol is gelukt. Geregistreerde fout: {$cause}", "scope": "attention_detail"}
+  ],
   "stopped_after_error": [
     {
       "text": "Gestopt na een fout",
@@ -17175,7 +17196,7 @@
   "rule_signed_link_old_made_by_help": {"text": "De account-id die het oude geheim maakte; Hohenheim schrijft het.", "scope": "help"},
   "rule_signed_link_old_until_help": {"text": "Wanneer het oude geheim stopt met werken, als ISO-tijdstip; Hohenheim schrijft het.", "scope": "help"},
   "access_rule_signed_link_secret_missing": {"text": "Een ondertekende link heeft zijn geheim nodig: vervang het geheim op het tabblad Ondertekende link van het beschermde pad.", "scope": "violations"},
-  "signed_link_no_account": {"text": "Het geheim van een ondertekende link wordt alleen getoond aan het account dat het maakte, en achter deze aanroep staat geen account.", "scope": "violations"},
+  "signed_link_no_account": {"text": "Alleen het account dat het geheim heeft gemaakt, krijgt het te zien. Wilt u het geheim maken of vervangen? Meld u dan op de installatie waar het adres staat aan met een lokaal account dat het adres beheert. Voor een bestaand ondertekend pad kunt u via de master links ondertekenen.", "scope": "violations"},
   "signed_link_path_outside": {"text": "Geef het volledige pad van het bestand in de site, beginnend met {$prefix}, zoals {$example}.", "scope": "violations"},
   "signed_link_minutes_range": {"text": "Een link werkt van 1 tot {$longest} minuten.", "scope": "violations"},
   "signed_link_path_help": {"text": "Het volledige pad van het bestand in de site, zoals de bestandstools het nemen: het begint met het beschermde pad (/beta/mijn bestand.txt voor /beta). Zoals het bestand heet (een spatie als spatie) of procent-gecodeerd: beide geven een link.", "scope": "help"},
@@ -20621,9 +20642,9 @@
   "database_dump_source_gone": {"text": "De database waarvan deze dump komt, bestaat niet meer; herstel hem in een nieuwe database.", "scope": "violations"},
   "database_restore_failed": {"text": "Het herstel is mislukt.", "scope": "violations"},
   "database_restore_failed_unchanged_detail": {"text": "Het herstel van {$name} is mislukt en teruggedraaid: de database is zoals ze was. {$reason}", "scope": "violations"},
-  "database_restore_failed_mixed_detail": {"text": "Het herstel van {$name} is halverwege mislukt: de database kan nu een mengeling bevatten van de herstelde back-up en haar vorige inhoud. Herstel de back-up van net ervoor, van {$before :datetime} (#{$dump}), om de database terug te zetten. {$reason}", "scope": "violations"},
-  "database_restore_failed_dropped_detail": {"text": "Het herstel van {$name} is halverwege mislukt. Het verwijdert elke tabel of collectie voor het ze opnieuw laadt, dus de tabellen en collecties die het bereikte kunnen nu leeg zijn of een deel van de back-up bevatten, en de andere zijn zoals ze waren. Herstel de back-up van net ervoor, van {$before :datetime} (#{$dump}), om de database terug te zetten. {$reason}", "scope": "violations"},
-  "database_restore_failed_swap_detail": {"text": "Het herstel van {$name} is mislukt. {$reason} Als de database niet bevat wat ze zou moeten bevatten, herstel dan de back-up van net ervoor, van {$before :datetime} (#{$dump}).", "scope": "violations"},
+  "database_restore_failed_mixed_detail": {"text": "Controleer de inhoud van {$name} na het herstel. De database kan een mengeling bevatten van de back-up en haar vorige inhoud. Om terug te keren naar de vorige inhoud herstelt u de back-up van net ervoor, van {$before :datetime} (#{$dump}). {$reason}", "scope": "violations"},
+  "database_restore_failed_dropped_detail": {"text": "Controleer de inhoud van {$name} na het herstel. Elke tabel of collectie wordt verwijderd voor ze opnieuw wordt geladen. Sommige kunnen dus leeg of slechts gedeeltelijk geladen zijn. Om terug te keren naar de vorige inhoud herstelt u de back-up van net ervoor, van {$before :datetime} (#{$dump}). {$reason}", "scope": "violations"},
+  "database_restore_failed_swap_detail": {"text": "Controleer de inhoud van {$name} na het herstel. {$reason} Als de database niet bevat wat ze zou moeten bevatten, herstel dan de back-up van net ervoor, van {$before :datetime} (#{$dump}).", "scope": "violations"},
   "database_restore_backup_failed_check": {"text": "De back-up faalde voor de integriteitscontrole nadat het laden ervan begonnen was, dus het laden werd daar gestopt.", "scope": "violations"},
   "database_restore_dump_unreadable": {"text": "De dump kon niet tot het einde gelezen worden nadat het laden ervan begonnen was, dus het laden werd daar gestopt.", "scope": "violations"},
   "database_restore_dump_changed": {"text": "Het dumpbestand veranderde terwijl het geladen werd: het heeft niet meer de lengte die het had toen het laden begon, dus het laden werd voor het einde gestopt.", "scope": "violations"},
@@ -20633,14 +20654,19 @@
   "database_restore_redis_aside_remains": {"text": "Een eerder herstel liet {$file} achter in het datavolume: de gegevens die Redis ervoor had. Hernoem het terug naar {$current} of verwijder het voor u opnieuw herstelt; er werd niets gewijzigd.", "scope": "violations"},
   "database_dump_failed_check": {"text": "het faalde voor de integriteitscontrole: het werd gewijzigd of beschadigd sinds het bewaard werd, dus er werd niets van gebruikt", "scope": "violations"},
   "database_dump_own_transaction": {"text": "regel {$line :number} voert {$statement} uit, wat een transactie afsluit of opent of psql een eigen opdracht geeft, terwijl een herstel de hele dump laadt als een transactie die het zelf vastlegt; verwijder het uit de dump. Er werd niets gewijzigd.", "scope": "violations"},
+  "database_dump_psql_command": {"text": "regel {$line :number} bevat een psql-opdracht die niet in de hersteltransactie kan worden uitgevoerd. Verwijder die opdracht en probeer het opnieuw. Er werd niets gewijzigd.", "scope": "violations"},
   "database_dump_extensions_mixed": {"text": "regel {$line :number} verwijdert {$provided}, dat Hohenheim zelf levert, in een opdracht samen met {$others}; een herstel laat een opdracht over {$provided} in haar geheel weg en kan geen deel van een opdracht weglaten, dus zet het verwijderen van {$others} in een eigen opdracht in de dump. Er werd niets gewijzigd.", "scope": "violations"},
+  "database_dump_extensions_split": {"text": "Splits de DROP EXTENSION-opdracht op regel {$line :number} zodat de extensies die Hohenheim levert apart worden verwijderd. Er werd niets gewijzigd.", "scope": "violations"},
+  "database_dump_interrupted": {"text": "De databaseserver antwoordde niet meer tijdens de back-up. Er werd niets bewaard. Maak opnieuw een back-up zodra de server antwoordt.", "scope": "violations"},
+  "database_dump_staging": {"text": "tijdelijke map voor dumps", "scope": "violations"},
+  "database_dump_permissions": {"text": "Beperk de toegang tot de tijdelijke map voor dumps tot de eigenaar voordat u opnieuw een back-up maakt.", "scope": "violations"},
   "database_dump_statement_head_long": {"text": "de opdracht op regel {$line :number} loopt langer dan {$limit :bytes} door voor haar eerste woorden zeggen wat ze doet, verder dan een herstel vooruit leest; kort in de dump in wat ervoor staat, bijvoorbeeld een lang commentaar. Er werd niets gewijzigd.", "scope": "violations"},
   "database_dump_strings_not_standard": {"text": "regel {$line :number} zet standard_conforming_strings, of noemt het, op een manier die een herstel niet als on kan lezen; met een andere waarde betekent een backslash in een tekenreeks iets dat een herstel niet veilig kan lezen. Maak de dump opnieuw met standard_conforming_strings on, zoals pg_dump sinds 9.1 doet. Er werd niets gewijzigd.", "scope": "violations"},
   "database_restore_memory_short_detail": {"text": "{$name} draait met {$cap :bytes} geheugen, en een dump van {$size :bytes} erin herstellen vraagt minstens {$need :bytes}. Zet {$setting} op minstens {$needMb :integer} en herstel opnieuw. Er is niets gedumpt of hersteld.", "scope": "violations"},
   "database_memory_setting_own": {"text": "haar geheugengrens (memory_limit_mb)", "scope": "violations"},
   "database_memory_setting_server": {"text": "de geheugengrens (memory_limit_mb) van haar databaseserver {$server}", "scope": "violations"},
   "database_restore_out_of_memory_detail": {"text": "Het herstel van {$name} is halverwege gestopt: haar engine had geen geheugen meer binnen haar grens van {$cap :bytes} en werd gestopt (exit 137, geheugen op). Verhoog {$setting} en herstel opnieuw; de back-up van net ervoor, van {$before :datetime} (#{$dump}), zet de database terug zoals ze was.", "scope": "violations"},
-  "database_restore_new_cleanup_failed_detail": {"text": "Het herstel in de nieuwe database {$name} is mislukt ({$reason}), en de half herstelde database kon niet verwijderd worden ({$cleanup}); verwijder ze voor je de naam opnieuw gebruikt.", "scope": "violations"},
+  "database_restore_new_cleanup_failed_detail": {"text": "Controleer of {$name} nog bestaat voordat u de naam opnieuw gebruikt. De verwijdering is niet bevestigd. {$reason}", "scope": "violations"},
   "database_busy": {"text": "Er loopt al een back-up, herstel of inrichting van deze database; probeer het opnieuw zodra die klaar is.", "scope": "violations"},
   "database_dump_ended": {"text": "De dump van {$name} stopte voor hij klaar was: {$server}, de server die hem draait, antwoordde niet meer terwijl hij liep, zoals tijdens een herstart of een wijziging. Er werd niets bewaard; maak opnieuw een back-up zodra die server weer werkt.", "scope": "violations"},
   "database_dump_whole_server": {"text": "Een dump gemaakt met --create of pg_dumpall kan niet in een enkele database hersteld worden.", "scope": "violations"},
@@ -20875,7 +20901,7 @@
   "install_instance_description": {"text": "Voert de installatiestap van het sjabloon van de app uit, of hervat of herhaalt die, zolang die installatie niet klaar is.", "scope": "hohenheim"},
   "reinstall_instance_description": {"text": "Voert de installatiestap van het sjabloon opnieuw uit zoals het gegevensbeleid van het sjabloon zegt: bewaren voert hem uit over de bestaande volumes; wissen verwijdert eerst de app en de gegevens (de volumes en mappen, ook de volumes die het image bewaart), wat niet ongedaan kan worden.", "scope": "hohenheim"},
   "destroy_instance_data_description": {"text": "Verwijdert de app en wist de volumes en hun gegevens van de host. Dit kan niet ongedaan worden; verwijderen bewaart de gegevens.", "scope": "hohenheim"},
-  "delete_instance_description": {"text": "Verwijdert de app: de container verdwijnt en de poorten komen vrij. De volumes en hun gegevens blijven op de host, waar de reconciler ze meldt; verwijderen met gegevens wist die ook.", "scope": "hohenheim"},
+  "delete_instance_description": {"text": "Verplaatst de app naar de prullenbak, verwijdert de container, databasekoppelingen en schema's en geeft de poorten vrij. Een beheerder kan de app gestopt terugzetten. De volumes blijven op de host tenzij u met gegevens verwijdert. Dan verdwijnt hun inhoud voorgoed.", "scope": "hohenheim"},
   "attach_install_media_description": {"text": "Plaatst een ISO van de host van de machine in het station van de machine, om een installatieprogramma van op te starten. Alleen voor een virtuele machine zonder ISO.", "scope": "hohenheim"},
   "detach_install_media_description": {"text": "Haalt elke ISO uit de stations van de machine; de ISO-bestanden blijven op de host.", "scope": "hohenheim"},
   "console_command_instance_description": {"text": "Stuurt één regel naar het hoofdproces van de app, alsof die in de console getypt werd. Verder verandert er niets.", "scope": "hohenheim"},
@@ -20945,7 +20971,7 @@
   "app_thing_static_site": {"text": "een statische-site-app", "scope": "hohenheim"},
   "mcp_tool_logs": {"text": "Leest een log. De code van een app (AP12): de nieuwste regels die ze schreef, elke geheime waarde van de app gemaskeerd; dit werkt ook op een gestopte app. De code van een build (BU60): het hele bewaarde log van die build. De code van een deploy (RL77): het hele stappenlog van die deploy, dat servers en paden noemt en dus alleen voor beheerders is. app_deploy_list noemt ze. Het log is de eigen tekst van de app, gemarkeerd als niet vertrouwd.", "scope": "hohenheim"},
   "mcp_code_logs": {"text": "Wiens log te lezen: een app (AP12), een build (BU60) of een deploy (RL77). Een code van een andere soort wordt geweigerd.", "scope": "hohenheim"},
-  "mcp_tool_delete": {"text": "Verwijdert een record op zijn code; geweigerd zolang het record in gebruik is, met de reden. Een verwijdering kan niet ongedaan gemaakt worden, behalve een adres (S20), dat naar de prullenbak gaat (address_restore haalt het terug; permanent verwijdert een adres uit de prullenbak voorgoed). Voorgoed weg: een database (DB12) of databaseserver (DE3) met haar gegevens, een volume (VO5) of schijfapparaat (DV3) met zijn gegevens, een back-up (BK30), snapshot (SN14) of dump (DD41) met zijn bestand. Een app gaat naar de prullenbak, haar volumes blijven tenzij with_data; permanent verwijdert een app uit de prullenbak voorgoed, met haar mappen en hun gegevens, terwijl haar back-ups blijven; een server verlaat alleen het paneel; een persoon (U4) gaat samen met elke sessie, een rol (RO2) pas zonder leden, en een van uw eigen API-sleutels (AK3) wordt ingetrokken. Een meldingskanaal (NC2) gaat meteen weg en zijn meldingen stoppen stil. Antwoordt wat verwijderd werd.", "scope": "hohenheim"},
+  "mcp_tool_delete": {"text": "Verwijdert een record op zijn code; geweigerd zolang het record in gebruik is, met de reden. Een adres (S20) of app (AP12) gaat naar de prullenbak. Met address_restore of app_restore haalt u het terug; permanent verwijdert een record uit de prullenbak voorgoed. Voorgoed weg: een database (DB12) of databaseserver (DE3) met haar gegevens, een volume (VO5) of schijfapparaat (DV3) met zijn gegevens, een back-up (BK30), snapshot (SN14) of dump (DD41) met zijn bestand. Een app gaat naar de prullenbak, haar volumes blijven tenzij with_data; permanent verwijdert een app uit de prullenbak voorgoed, met haar mappen en hun gegevens, terwijl haar back-ups blijven; een server verlaat alleen het paneel; een persoon (U4) gaat samen met elke sessie, een rol (RO2) pas zonder leden, en een van uw eigen API-sleutels (AK3) wordt ingetrokken. Een meldingskanaal (NC2) gaat meteen weg en zijn meldingen stoppen stil. Antwoordt wat verwijderd werd.", "scope": "hohenheim"},
   "mcp_code_delete": {"text": "Het te verwijderen record, op de code die de tools ervoor tonen.", "scope": "hohenheim"},
   "mcp_with_data": {"text": "Verwijdert ook de volumes van de app en hun gegevens van haar server, wat niet ongedaan kan worden; zonder dit toont de controle van de server ze als restanten.", "scope": "hohenheim"},
   "mcp_force": {"text": "Verwijdert het record zonder na te gaan of zijn container en volume weg zijn, voor een onbereikbare server. De controle van de server toont wat overblijft als restanten.", "scope": "hohenheim"},
@@ -21071,7 +21097,7 @@
   "stop_forcing_https_description": {"text": "Stopt het doorsturen naar HTTPS op de adressen van de site zonder werkend certificaat, zodat ze over HTTP antwoorden. Adressen met een werkend certificaat blijven ongewijzigd.", "scope": "hohenheim"},
   "clone_site_description": {"text": "Maakt een uitgeschakelde kopie van de site onder een nieuwe naam, met haar upstream, instellingen, aanmeldprovider en toegangslijst.", "scope": "hohenheim"},
   "manage_update_site_description": {"text": "Wijzigt de naam, de beschrijving, de aan/uit-stand van de site en de instellingen van haar soort die haar beheerder wijzigt: wat ze deelt en wat haar mappen tonen. Alleen de opgegeven velden veranderen.", "scope": "hohenheim"},
-  "delete_site_description": {"text": "Verwijdert de site en haar previewdeployments; haar adressen antwoorden niet meer. De certificaten en de app erachter blijven.", "scope": "hohenheim"},
+  "delete_site_description": {"text": "Verplaatst de site naar de prullenbak en verwijdert de previews. De adressen antwoorden niet meer. De app en certificaten blijven. Een beheerder kan de site terugzetten als de namen en poorten beschikbaar zijn. Bij definitieve verwijdering verdwijnen ook de eigen bestanden van de site.", "scope": "hohenheim"},
   "rollback_release_description": {"text": "Zet de site terug naar de bewaarde release van haar application, via dezelfde gezondheidscontrole als een deploy; dit loopt op de achtergrond. Geweigerd als er geen eerdere release bewaard is.", "scope": "hohenheim"},
   "check_address_reach_description": {"text": "Controleert opnieuw of het adres deze server van buitenaf bereikt, en vergeet het vorige antwoord.", "scope": "hohenheim"},
   "delete_access_rule_description": {"text": "Verwijdert de toegangsregel; een groep verwijderen verwijdert elke regel erin.", "scope": "hohenheim"},
@@ -21089,7 +21115,7 @@
   "delete_project_description": {"text": "Verwijdert het project en de rollen die het bezit. Geweigerd zolang het project nog records bezit.", "scope": "hohenheim"},
   "remove_orphan_description": {"text": "Verwijdert de achtergebleven container die de reconciler op de host vond. Volumes worden zo nooit verwijderd.", "scope": "hohenheim"},
   "refresh_stack_description": {"text": "Leest de live toestand van de stack op de host en antwoordt met de status; er verandert niets.", "scope": "hohenheim"},
-  "test_git_provider_description": {"text": "Test de git-verbinding door de repositories op te sommen, en antwoordt hoeveel of waarom het mislukte; er verandert niets.", "scope": "hohenheim"},
+  "test_git_provider_description": {"text": "Vraagt de repositories op en meldt het aantal of wat u kunt controleren als de verbinding mislukt. Er verandert niets.", "scope": "hohenheim"},
   "test_backup_target_description": {"text": "Controleert of het back-updoel bereikbaar is, en antwoordt waarom niet als het niet kan; er verandert niets.", "scope": "hohenheim"},
   "test_channel_description": {"text": "Stuurt een testmelding via het meldingskanaal.", "scope": "hohenheim"},
   "cordon_server_description": {"text": "Zet de host apart: er wordt geen nieuw werk op geplaatst, terwijl wat er al draait blijft draaien.", "scope": "hohenheim"},
@@ -21203,7 +21229,7 @@
   "mcp_spam_list_of_unknown": {"text": "Geen spamclient heet {$code}.", "scope": "hohenheim"},
   "mcp_tool_certificate_renew": {"text": "Vernieuwt een Let's Encrypt-certificaat nu voor dezelfde namen, zoals de nachtelijke vernieuwing zou doen, of rondt de wachtende manuele DNS-bestelling af zodra de TXT-records gepubliceerd zijn; welke van de twee volgt uit het certificaat. Een manuele bestelling die een herstart van Hohenheim overwachtte, is vervallen: bestel opnieuw met certificate_order. Let's Encrypt moet aan staan; telt mee voor de 5 bestellingen en vernieuwingen per uur, tenzij ze eerst geweigerd wordt. Geuploade certificaten worden hier niet vernieuwd. Antwoordt met de code van het certificaat, of de fout, die ook op het certificaat bewaard wordt.", "scope": "hohenheim"},
   "mcp_code_certificate_renew": {"text": "Het certificaat (C8) om te vernieuwen of af te ronden.", "scope": "hohenheim"},
-  "mcp_tool_test": {"text": "Controleert iets nu. Een hostnaam (D4): of de naam van buitenaf deze Hohenheim bereikt, met het vorige antwoord vergeten; lees de hostnaam voor de uitkomst. Een domein (Z7): zijn gezondheid, zoals de pagina van het domein die controleert; een secundair domein heeft er geen. Een back-updoel (BT1): of het bereikbaar is, en waarom niet. Een meldingskanaal (NC2): stuurt het een testmelding en zegt of die afgeleverd, alleen doorgegeven of niet verstuurd werd. Een git-verbinding (G3): somt haar repository's op en zegt hoeveel, of waarom niet. Een stack (ST2): leest zijn live toestand terug en antwoordt zijn status. Het wijzigt verder niets.", "scope": "hohenheim"},
+  "mcp_tool_test": {"text": "Controleert iets nu. Een hostnaam (D4): of de naam van buitenaf deze Hohenheim bereikt, met het vorige antwoord vergeten; lees de hostnaam voor de uitkomst. Een domein (Z7): zijn gezondheid, zoals de pagina van het domein die controleert; een secundair domein heeft er geen. Een back-updoel (BT1): of het bereikbaar is, en waarom niet. Een meldingskanaal (NC2): stuurt het een testmelding en zegt of die afgeleverd, alleen doorgegeven of niet verstuurd werd. Een git-verbinding (G3): meldt het aantal repositories of wat u kunt controleren als de verbinding mislukt. Een stack (ST2): leest zijn live toestand terug en antwoordt zijn status. Het wijzigt verder niets.", "scope": "hohenheim"},
   "mcp_code_test": {"text": "De hostnaam, het domein, het back-updoel, het meldingskanaal, de git-verbinding of de stack om te controleren.", "scope": "hohenheim"},
   "mcp_tool_dns_record_list": {"text": "Leest de records van een domein, alle of die van een naam of type: naam, type, TTL (of de standaard van het domein die het gebruikt), de waarde zoals een resolver ze toont, en of het uitgeschakeld is, door Hohenheim zelf gemaakt (een certificaatbewijs) of bijgewerkt via dynamische DNS. as_zone_text antwoordt in plaats daarvan met het hele domein als zonebestand, alleen voor beheerders. Wie geen beheerder is, ziet de records van namen die hij beheert en de records die met hem gedeeld zijn om te bekijken. De records van een secundair domein worden gelezen bij de Hohenheim of naamserver die ze bewaart, of uit de kopie op deze Hohenheim als die niet bereikbaar is; de eerste regel zegt welke.", "scope": "hohenheim"},
   "mcp_code_dns_zone_read": {"text": "Het domein (Z7, of zijn origin zoals example.com) waarvan u de records leest.", "scope": "hohenheim"},
@@ -23399,7 +23425,7 @@
   "move_server_retired": {"text": "Uit dienst genomen op {$server}", "scope": "instance_migrate"},
   "move_server_repointed": {"text": "{$count :integer} van {$of :integer} adressen omgezet", "scope": "instance_migrate"},
   "move_server_restarted": {"text": "{$name} draait hier opnieuw", "scope": "instance_migrate"},
-  "move_server_not_restarted": {"text": "{$name} blijft hier gestopt: het startte niet opnieuw", "scope": "instance_migrate"},
+  "move_server_not_restarted": {"text": "De herstart van {$name} hier is niet bevestigd", "scope": "instance_migrate"},
   "move_server_outcome": {"text": "{$code} draait nu op {$server}, op {$host}, met dezelfde code.", "scope": "instance_migrate"},
   "move_server_certificate_kept": {"text": "Het certificaat {$certificate} blijft hier voor zijn andere adressen; de verhuisde adressen werden eraf gehaald.", "scope": "instance_migrate"},
   "move_server_source_trashed": {"text": "{$code} staat in de prullenbak van {$server} met haar mappen; Definitief verwijderen daar haalt ze weg.", "scope": "instance_migrate"},
@@ -23411,10 +23437,10 @@
   "move_server_other_build": {"text": "De andere server kent deze stap van een verhuizing niet, of deze server kent zijn antwoord niet: werk de oudste van de twee bij. Er is niets gewijzigd.", "scope": "instance_migrate"},
   "move_server_master_silent": {"text": "{$master} antwoordde niet. De app is zoals ze was.", "scope": "instance_migrate"},
   "move_server_land_unknown": {"text": "{$server} zei niet of {$name} daar nu draait: ze blijft hier gestopt, en deze server vraagt het {$server} opnieuw tot die antwoordt, en haalt ze dan hier uit dienst of start ze hier opnieuw.", "scope": "instance_migrate"},
-  "move_server_failed": {"text": "De verhuizing mislukte ({$reason}). De app is zoals ze was.", "scope": "instance_migrate"},
-  "move_server_transfer_refused": {"text": "De andere server weigerde de overdracht. De app is zoals ze was.", "scope": "instance_migrate"},
-  "move_server_transfer_broke": {"text": "De overdracht brak af na {$sent :bytes}. Er bleef niets op de andere server en de app is zoals ze was.", "scope": "instance_migrate"},
-  "move_server_checksum": {"text": "Wat op de andere server aankwam verschilt van wat verstuurd werd. Er bleef daar niets en de app is zoals ze was.", "scope": "instance_migrate"},
+  "move_server_failed": {"text": "De verhuizing mislukte ({$reason}).", "scope": "instance_migrate"},
+  "move_server_transfer_refused": {"text": "De andere server bevestigde de opening van de overdracht niet.", "scope": "instance_migrate"},
+  "move_server_transfer_broke": {"text": "De overdracht stopte nadat de andere server {$sent :bytes} had bevestigd.", "scope": "instance_migrate"},
+  "move_server_checksum": {"text": "Wat op de andere server aankwam verschilt van wat verstuurd werd.", "scope": "instance_migrate"},
   "move_server_not_administrator": {"text": "Enkel een beheerder verplaatst een app naar een andere server.", "scope": "instance_migrate"},
   "move_server_unknown": {"text": "Er is geen server {$server} in deze cluster.", "scope": "instance_migrate"},
   "move_server_same": {"text": "De app draait al op {$server}.", "scope": "instance_migrate"},
@@ -23444,7 +23470,7 @@
   "move_server_left_elsewhere": {"text": "{$address} wijst naar geen van beide servers en bleef zoals het was.", "scope": "instance_migrate"},
   "move_server_make_alias": {"text": "{$address} is een alias van {$from}: maak het een alias van een naam van {$server}, of laat het naar {$to} wijzen.", "scope": "instance_migrate"},
   "move_server_staging_room": {"text": "{$server} heeft {$free :bytes} vrij om de app te ontvangen en heeft {$needed :bytes} nodig.", "scope": "instance_migrate"},
-  "move_server_land_not_landed": {"text": "{$name} is nooit op {$server} aangekomen: wat daar ontvangen werd, is verwijderd, en de app is hier zoals ze was.", "scope": "instance_migrate"},
+  "move_server_land_not_landed": {"text": "{$server} bevestigde dat {$name} daar niet is aangekomen.", "scope": "instance_migrate"},
   "move_server_code_held": {"text": "{$code} is de code van {$holder} op {$server}, dus het verhuisde record kan die niet houden. Geef {$holder} een andere code of verwijder het op {$server}, en verhuis dan opnieuw.", "scope": "instance_migrate"},
   "move_server_code_held_trashed": {"text": "{$code} is de code van {$holder}, dat in de prullenbak van {$server} staat, dus het verhuisde record kan die niet houden. Verwijder {$holder} definitief uit die prullenbak, en verhuis dan opnieuw.", "scope": "instance_migrate"},
   "move_server_holder_app": {"text": "de app {$name}", "scope": "instance_migrate"},
@@ -23640,7 +23666,7 @@
   "move_server_landing_since": {"text": "{$step}, sinds {$since :time}", "scope": "instance_migrate"},
   "move_server_landing_late": {"text": "{$step}, sinds {$since :time}: dat duurt langer dan verwacht. De verhuizing neemt zichzelf terug om {$until :time}.", "scope": "instance_migrate"},
   "move_server_abandoning": {"text": "{$server} neemt de aankomst van {$name} terug", "scope": "instance_migrate"},
-  "move_server_landing_abandoned": {"text": "{$server} liet {$name} niet aankomen binnen {$waited :duration style=hours precision=second}, dus nam de verhuizing zichzelf terug: er blijft niets van over op {$server}.", "scope": "instance_migrate"},
+  "move_server_landing_abandoned": {"text": "{$server} bevestigde dat de aankomst van {$name} na {$waited :duration style=hours precision=second} is geannuleerd.", "scope": "instance_migrate"},
   "move_server_abandon_unanswered": {"text": "{$server} liet {$name} niet aankomen binnen {$waited :duration style=hours precision=second} en antwoordde niet op de opdracht om de aankomst terug te nemen, dus blijft {$name} hier gestopt: een app mag nooit op twee servers draaien. Ze start hier vanzelf opnieuw zodra {$server} antwoordt dat er daar niets meer van over is; tot dan moet u naar {$server} kijken, want die moet deze server opnieuw antwoorden.", "scope": "instance_migrate"},
   "move_server_abandon_pending": {"text": "{$server} liet {$name} niet aankomen binnen {$waited :duration style=hours precision=second} en kreeg de opdracht de aankomst terug te nemen, maar zei nog niet dat er daar niets meer van over is, dus blijft {$name} hier gestopt: een app mag nooit op twee servers draaien. Ze start hier vanzelf opnieuw zodra {$server} dat zegt; gebeurt dat niet, kijk dan op {$server} wat de aankomst tegenhoudt.", "scope": "instance_migrate"},
   "column_recent": {"text": "Recent", "scope": "outside_check"},
@@ -24266,6 +24292,8 @@
   "screen_app_stopped_lead": {"text": "Zijn scherm verschijnt hier zodra het start.", "scope": "server_overview"},
   "screen_address": [{"text": "Een webadres", "scope": "server_overview"}, {"text": "Een http- of https-adres: een pagina opent schermvullend; een video speelt herhaald af, zonder geluid.", "scope": "help"}],
   "screen_address_lead": {"text": "Een pagina, of een video die blijft herhalen", "scope": "server_overview"},
+  "screen_pending": {"text": "Wachten op de controle van {$address}", "scope": "server_overview"},
+  "screen_pending_lead": {"text": "De server heeft nog niet bevestigd wat dit adres toont.", "scope": "server_overview"},
   "screen_unreachable": {"text": "Kan {$address} niet bereiken", "scope": "server_overview"},
   "screen_unreachable_lead": {"text": "{$server} probeert het elke minuut opnieuw. Het antwoordde het laatst op {$at :date} om {$at :time}.", "scope": "server_overview"},
   "screen_unreachable_never": {"text": "{$server} probeert het elke minuut opnieuw. Het heeft nog niet geantwoord.", "scope": "server_overview"},
@@ -24276,7 +24304,9 @@
   "screen_shows_head": {"text": "Dit scherm toont", "scope": "server_overview"},
   "screen_waits_programs": {"text": "Het scherm van {$server} toont {$shows} zodra {$programs} daar geinstalleerd is: {$action} op de pagina van {$server} installeert het. Er herstart niets.", "scope": "server_overview"},
   "screen_waits_helper": {"text": "Het scherm van {$server} is ingesteld op {$shows}, maar toont dat nog niet: {$said}", "scope": "server_overview"},
-  "screen_now_shows": {"text": "Het scherm van {$server} toont vanaf nu {$shows}. Er herstart niets.", "scope": "server_overview"},
+  "screen_now_shows": {"text": "Het scherm van {$server} toont vanaf nu {$shows}.", "scope": "server_overview"},
+  "screen_superseded": {"text": "De schermkeuze is tijdens dit verzoek gewijzigd.", "scope": "server_overview"},
+  "screen_unconfirmed": {"text": "Hohenheim kon niet bevestigen wat het scherm van {$server} toont.", "scope": "server_overview"},
   "screen_now": {"text": "Het scherm van {$server} toont {$shows}.", "scope": "server_overview"},
   "screen_note": {"text": "Wat vaste uren heeft gaat voor wat altijd getoond wordt. Wat op hetzelfde moment geldt wisselt elkaar af. De uren zijn die van de klok van het kantoor. Er is niemand op het scherm aangemeld, en het toetsenbord en de muis bij {$server} doen er niets in: alleen de console neemt het toetsenbord. Een adres dat antwoordt met een video speelt die herhaald af, zonder geluid.", "scope": "server_overview"},
   "device_held_screen_shows": {"text": "Het eigen scherm van {$server}, dat toont:", "scope": "server_overview"},
@@ -24311,6 +24341,8 @@
   "mcp_code_usage_read": {"text": "De server (SR3) of de app (AP12) waarvan het gebruik gelezen wordt.", "scope": "hohenheim"},
   "usage_read_processor": {"text": "{$cores :number} van zijn {$count :integer} cores gemiddeld bezet over de laatste minuut", "scope": "hohenheim"},
   "usage_read_load": {"text": "{$load :number} over de laatste 5 minuten", "scope": "hohenheim"},
+  "measurement_unknown": {"text": "Onbekend", "scope": "hohenheim"},
+  "usage_read_memory_unattributed": {"text": "{$used :bytes} in gebruik van {$total :bytes} (geheugengebruik van apps onbekend); {$available :bytes} vrij, waarvan {$cache :bytes} schijfcache; swap {$swap :bytes} van {$swap_total :bytes} in gebruik", "scope": "hohenheim"},
   "usage_read_memory": {"text": "{$used :bytes} in gebruik van {$total :bytes} (apps {$apps :bytes}, de server zelf {$itself :bytes}); {$available :bytes} vrij, waarvan {$cache :bytes} schijfcache; swap {$swap :bytes} van {$swap_total :bytes} in gebruik", "scope": "hohenheim"},
   "usage_read_network": {"text": "{$received :bytes} per seconde ontvangen, {$sent :bytes} per seconde verzonden, over de laatste minuut", "scope": "hohenheim"},
   "usage_read_since": {"text": "{$since :datetime}", "scope": "hohenheim"},
@@ -24353,6 +24385,7 @@
   "swap_used": {"text": "{$share :bytes}", "scope": "usage"},
   "cache_in_free": {"text": "Vrij omvat {$cache :bytes} schijfcache.", "scope": "usage"},
   "itself": {"text": "{$name} zelf", "scope": "usage"},
+  "unattributed": {"text": "Gebruik niet toe te wijzen aan een app of de server zelf", "scope": "usage"},
   "nothing_kept": {"text": "In deze periode werd niets bijgehouden.", "scope": "usage"},
   "vm_cache_counted": {"text": "Incus telt de schijfcache in een virtuele machine als geheugen in gebruik, dus een virtuele machine lijkt voller dan ze is.", "scope": "usage"},
   "kept_there": {"text": "Haar cijfers door de tijd worden bijgehouden op de server waarop ze draait.", "scope": "usage"},
@@ -24612,6 +24645,16 @@
   "vpn_address_not_https": {"text": "Het adres van het VPN moet met https:// beginnen: over gewoon http zou het token onversleuteld reizen, ook op een privenetwerk.", "scope": "vpn"},
   "vpn_token_required": {"text": "Geef een token: voor dit adres is er geen bewaard.", "scope": "vpn"},
   "vpn_saved": {"text": ".match {$devices :integer}\none {{Opgeslagen: het VPN op {$host} antwoordde en kent 1 apparaat.}}\n* {{Opgeslagen: het VPN op {$host} antwoordde en kent {$devices :integer} apparaten.}}", "scope": "vpn"},
+  "vpn_replaced": {"text": "{$address} is opgeslagen. Uitgaande wijzigingen staan uit. Sla opnieuw op om ze voor dit VPN in te schakelen.", "scope": "vpn"},
+  "vpn_replaced_left": {"text": "{$address} is opgeslagen. Uitgaande wijzigingen staan uit. Sla opnieuw op om ze voor dit VPN in te schakelen. De objecten van Hohenheim staan nog op het vorige VPN op {$previous}. Verwijder ze daar als u ze niet meer nodig hebt.", "scope": "vpn"},
+  "vpn_connection_changed": {"text": "De VPN-verbinding is tijdens de controle gewijzigd. Controleer de verbinding en probeer het opnieuw.", "scope": "vpn"},
+  "vpn_poll_failed": {"text": "De lijst met VPN-apparaten kon niet worden gelezen. De vorige namen zijn bewaard.", "scope": "vpn"},
+  "vpn_connection_revision": {"text": "Gecontroleerde VPN-instellingen", "scope": "vpn"},
+  "vpn_connection_revision_help": {"text": "Laat dit weg bij een directe opdracht. Het paneel stuurt de versie van de getoonde instellingen mee zodat u bij het opslaan geen latere wijzigingen overschrijft.", "scope": "vpn"},
+  "vpn_way_in_failed": {"text": "De VPN-toegang voor netwerk {$network} kon niet worden bijgewerkt.", "scope": "vpn"},
+  "vpn_way_ins_failed": {"text": "Het VPN was niet bereikbaar of gaf geen toegang om netwerken bij te werken.", "scope": "vpn"},
+  "vpn_lan_cleanup_failed": {"text": "De vorige route naar het lokale netwerk kon niet uit het VPN worden verwijderd.", "scope": "vpn"},
+  "mirror_failed": {"text": "De DNS-zones konden niet worden gespiegeld naar: {$peers}.", "scope": "dns_peer"},
   "vpn_answered": {"text": ".match {$devices :integer}\none {{Het VPN op {$host} antwoordde en kent 1 apparaat.}}\n* {{Het VPN op {$host} antwoordde en kent {$devices :integer} apparaten.}}", "scope": "vpn"},
   "vpn_token_set_line": {"text": "Het token werd bewaard op {$at :datetime}.", "scope": "vpn"},
   "vpn_answered_line": {"text": ".match {$devices :integer}\none {{Het antwoordde laatst op {$at :datetime} en kende toen 1 apparaat.}}\n* {{Het antwoordde laatst op {$at :datetime} en kende toen {$devices :integer} apparaten.}}", "scope": "vpn"},
@@ -24623,6 +24666,8 @@
   "vpn_failure_no_answer": {"text": "Het VPN antwoordde niet: {$detail}", "scope": "vpn"},
   "vpn_failure_private_network": {"text": "Het adres van het VPN ligt op een privenetwerk, dat deze server pas bereikt wanneer zijn host {$detail} = true declareert.", "scope": "vpn"},
   "vpn_failure_not_netbird": {"text": "Het adres antwoordde met iets dat geen NetBird is ({$detail}).", "scope": "vpn"},
+  "vpn_failure_write_unknown": {"text": "Het VPN heeft de wijziging niet bevestigd ({$detail}). Mogelijk is ze al uitgevoerd. Controleer het VPN voordat u het opnieuw probeert.", "scope": "vpn"},
+  "vpn_failure_incomplete_policy": {"text": "Het VPN heeft mogelijk brongroepen weggelaten uit beleid {$detail}. Geef alle regels op als u dit beleid wilt wijzigen.", "scope": "vpn"},
   "vpn_op_read": {"text": "Een VPN-{$subject} lezen", "scope": "vpn"},
   "vpn_op_read_description": {"text": "Leest één {$subject} van het VPN met de id, of somt ze zonder id allemaal op.", "scope": "vpn"},
   "vpn_op_set": {"text": "Een VPN-{$subject} wijzigen", "scope": "vpn"},
@@ -24722,7 +24767,7 @@
   "settings.hohenheim.networks.vpn_interface.label": "VPN-interface",
   "settings.hohenheim.networks.vpn_interface.help": "De netwerkinterface van de eigen VPN-client van deze server (wt0 voor NetBird). De apparaten van het VPN vragen zijn adres, op de poort van de naamserver binnen, naar hun namen; Hohenheim leest hem alleen. Leeg beantwoordt ze nergens.",
   "poll_vpn_names": [{"text": "De namen van het VPN bijhouden", "scope": "hohenheim", "target": "task_label"}, {"text": "De namen van de apparaten uit het VPN, en het VPN verteld welke servers ze beantwoorden en, als dat aanstaat, uw sites", "scope": "hohenheim", "target": "task_description"}],
-  "vpn_mcp_tool_connection_set": {"text": "Slaat de ene VPN-verbinding (NetBird) op: adres en token. Het VPN wordt eerst gevraagd; er wordt niets bewaard tenzij het antwoordt en het token aanvaardt. Laat u het token weg, dan blijft het bewaarde voor hetzelfde adres. Antwoordt hoeveel apparaten het VPN kent. send_private_names zet of de apparaten van het VPN voor de prive-namen naar Hohenheim gestuurd worden (standaard uit: dan wordt er niets naar het VPN geschreven); false verwijdert de regel die Hohenheim daar maakte, weggelaten blijft hij zoals hij is. open_networks zet of een netwerk dat bereikbaar via het VPN is aangevinkt, ervoor geopend wordt (standaard uit: dan schrijft een vinkje niets naar het VPN); false verwijdert alles wat Hohenheim voor netwerken in het VPN maakte, weggelaten blijft het zoals het is. lan_route zet of een server zijn lokale netwerk naar het VPN routeert als een eigen NetBird-apparaat (standaard uit: er wordt daarvoor niets geinstalleerd of geschreven); false neemt het terug: wat Hohenheim daarvoor in het VPN maakte wordt verwijderd, het doorsturen teruggezet en de client weggehaald waar Hohenheim hem installeerde, en false wordt bewaard ook als het VPN het token weigert. lan_server noemt die server (alleen gegeven zet hij de route aan). lan_ranges somt de IPv4-blokken op die hij routeert (leeg met een server gegeven: zijn eigen lokale netwerk), lan_groups de groepen van het VPN bij naam die ze mogen bereiken (leeg: nog geen; nooit All). Weggelaten blijven ze zoals ze zijn. send_site_names zet of de apparaten van het VPN naar Hohenheim gestuurd worden voor de namen van de sites op een lokaal netwerk dat het VPN bereikt (standaard uit: dan wordt er daarvoor niets naar het VPN geschreven); false verwijdert de regel die Hohenheim daarvoor maakte, weggelaten blijft hij zoals hij is.", "scope": "vpn"},
+  "vpn_mcp_tool_connection_set": {"text": "Slaat de ene VPN-verbinding (NetBird) op: adres en token. Het VPN wordt eerst gevraagd; er wordt niets bewaard tenzij het antwoordt en het token aanvaardt. Laat u het token weg, dan blijft het bewaarde voor hetzelfde adres. Als u het adres wijzigt, gaan alle schakelaars uit en worden routekeuzes genegeerd (zet ze voor het nieuwe VPN aan in een aparte opslag); een nieuw token voor hetzelfde adres behoudt ze. send_private_names zet of de apparaten van het VPN voor de prive-namen naar Hohenheim gestuurd worden (standaard uit: dan wordt er niets naar het VPN geschreven); false verwijdert de regel die Hohenheim daar maakte, weggelaten blijft hij zoals hij is. open_networks zet of een netwerk dat bereikbaar via het VPN is aangevinkt, ervoor geopend wordt (standaard uit: dan schrijft een vinkje niets naar het VPN); false verwijdert alles wat Hohenheim voor netwerken in het VPN maakte, weggelaten blijft het zoals het is. lan_route zet of een server zijn lokale netwerk naar het VPN routeert als een eigen NetBird-apparaat (standaard uit: er wordt daarvoor niets geinstalleerd of geschreven); false neemt het terug: wat Hohenheim daarvoor in het VPN maakte wordt verwijderd, het doorsturen teruggezet en de client weggehaald waar Hohenheim hem installeerde, en false wordt bewaard ook als het VPN het token weigert. lan_server noemt die server (alleen gegeven zet hij de route aan). lan_ranges somt de IPv4-blokken op die hij routeert (leeg met een server gegeven: zijn eigen lokale netwerk), lan_groups de groepen van het VPN bij naam die ze mogen bereiken (leeg: nog geen; nooit All). Weggelaten blijven ze zoals ze zijn. send_site_names zet of de apparaten van het VPN naar Hohenheim gestuurd worden voor de namen van de sites op een lokaal netwerk dat het VPN bereikt (standaard uit: dan wordt er daarvoor niets naar het VPN geschreven); false verwijdert de regel die Hohenheim daarvoor maakte, weggelaten blijft hij zoals hij is.", "scope": "vpn"},
   "vpn_mcp_tool_connection_test": {"text": "Vraagt het bewaarde VPN, met het bewaarde token, hoeveel apparaten het kent. Antwoordt dat aantal, of waarom het VPN niet antwoordde.", "scope": "vpn"},
   "vpn_mcp_tool_read": {"text": "Leest het VPN (NetBird). about=connection leest de bewaarde verbinding, nooit het token; elke andere about somt die dingen op, of leest er één met id. De sleutel van een setup key wordt nooit getoond.", "scope": "vpn"},
   "vpn_mcp_tool_set": {"text": "Wijzigt één ding in het VPN met de id: enkel de gegeven waarden, de rest zoals het is. Zonder id maakt het er een waar het VPN dat toelaat; apparaten en setup keys worden hier nooit gemaakt. Antwoordt wat er wijzigde of de nieuwe id.", "scope": "vpn"},
@@ -25020,9 +25065,9 @@
   "vpn_lan_range_refused": {"text": "{$range} reikt tot in {$block}, waar geen route naartoe mag leiden.", "scope": "vpn"},
   "vpn_lan_group_all": {"text": "De groep All bevat elk apparaat van het VPN; kies een groep.", "scope": "vpn"},
   "vpn_lan_address_locked": {"text": "Zet de route van het lokale netwerk eerst uit, en wacht tot de pagina zegt dat er niets meer van over is: wat Hohenheim ervoor maakte, staat in dit VPN.", "scope": "vpn"},
-  "vpn_lan_off_saved_unanswered": {"text": "De route van het lokale netwerk staat uit. Het VPN aanvaardt het token nu niet: de server wordt meteen afgebouwd, en wat Hohenheim ervoor in het VPN maakte wordt verwijderd zodra een token aanvaard wordt.", "scope": "vpn"},
-  "vpn_lan_objects_waiting_line": {"text": "Wat Hohenheim in het VPN maakte om een lokaal netwerk te routeren, blijft staan tot het VPN weer een token aanvaardt; dan wordt het verwijderd.", "scope": "vpn"},
-  "vpn_lan_token_refused_line": {"text": "Het VPN aanvaardt het token niet: er wordt niets gemaakt of ingeschreven voor de route tot het er een aanvaardt.", "scope": "vpn"},
+  "vpn_lan_off_saved_unanswered": {"text": "De route van het lokale netwerk staat uit. Het VPN aanvaardt het token nu niet: de server wordt meteen afgebouwd, en wat Hohenheim ervoor in het VPN maakte wordt verwijderd zodra het bewaarde token aanvaard wordt.", "scope": "vpn"},
+  "vpn_lan_objects_waiting_line": {"text": "Wat Hohenheim in het VPN maakte om een lokaal netwerk te routeren, blijft staan tot het VPN het bewaarde token weer aanvaardt; dan wordt het verwijderd.", "scope": "vpn"},
+  "vpn_lan_token_refused_line": {"text": "Zolang het VPN het bewaarde token weigert, wordt er niets gemaakt of ingeschreven voor de route.", "scope": "vpn"},
   "vpn_lan_left_line": {"text": "{$server} moet nog afgebouwd worden (de client en zijn doorsturen eraf): {$words} Het wordt elke ronde opnieuw geprobeerd.", "scope": "vpn"},
   "vpn_lan_left_untried": {"text": "het wordt bij de volgende ronde geprobeerd.", "scope": "vpn"},
   "vpn_lan_trouble_key_unfetched": {"text": "De sleutel van NetBirds repository kon op {$server} niet opgehaald worden, dus er werd niets geinstalleerd.", "scope": "vpn"},
@@ -25834,6 +25879,7 @@
   "glass_app_stopped_itself": {"text": ".match {$known :string}\nyes {{uit zichzelf gestopt om {$at :time}}}\n* {{uit zichzelf gestopt}}", "scope": "server_overview"},
   "glass_app_not_started": {"text": ".match {$known :string}\nyes {{kon niet starten om {$at :time}}}\n* {{kon niet starten}}", "scope": "server_overview"},
   "glass_app_deploy_failed": {"text": ".match {$known :string}\nyes {{zijn uitrol mislukte om {$at :time}}}\n* {{zijn uitrol mislukte}}", "scope": "server_overview"},
+  "glass_app_running_after_error": {"text": "draait met een geregistreerde fout", "scope": "server_overview"},
   "glass_app_capturing": {"text": "draait, er wordt een back-up gemaakt", "scope": "server_overview"},
   "glass_app_restoring": {"text": "wordt hersteld", "scope": "server_overview"},
   "glass_app_moving": {"text": "verhuist naar een andere server", "scope": "server_overview"},
@@ -25841,6 +25887,7 @@
   "glass_trouble_stopped_itself": {"text": ".match {$known :string}\nyes {{{$app} is om {$at :time} uit zichzelf gestopt.}}\n* {{{$app} is uit zichzelf gestopt.}}", "scope": "server_overview"},
   "glass_trouble_not_started": {"text": ".match {$known :string}\nyes {{{$app} kon om {$at :time} niet gestart worden.}}\n* {{{$app} kon niet gestart worden.}}", "scope": "server_overview"},
   "glass_trouble_deploy_failed": {"text": ".match {$known :string}\nyes {{De uitrol van {$app} is om {$at :time} mislukt.}}\n* {{De uitrol van {$app} is mislukt.}}", "scope": "server_overview"},
+  "glass_trouble_running_after_error": {"text": "{$app} draait met een geregistreerde fout.", "scope": "server_overview"},
   "glass_trouble_disk": {"text": "{$disk} is bijna vol.", "scope": "server_overview"},
   "glass_trouble_backups": {"text": "De nieuwste back-up van {$apps} is mislukt.", "scope": "server_overview"},
   "glass_backups_none": {"text": "Nog geen enkele app heeft een back-up.", "scope": "server_overview"},
@@ -25919,6 +25966,9 @@
   "screen_brightness": {"text": "Helderheid", "scope": "server_overview"},
   "screen_bright_left": {"text": "Hohenheim laat de achtergrondverlichting van {$server} voortaan zoals ze is.", "scope": "server_overview"},
   "screen_bright_waits": {"text": "De helderheid van het scherm van {$server} is bewaard, maar nog niet ingesteld: {$said}", "scope": "server_overview"},
+  "screen_bright_unread": {"text": "Er is geen meting van de schermverlichting beschikbaar.", "scope": "server_overview"},
+  "screen_bright_held": {"text": "Een app gebruikt de grafische kaart.", "scope": "server_overview"},
+  "screen_bright_denied": {"text": "De beheerhulp heeft de wijziging van de helderheid geweigerd.", "scope": "server_overview"},
   "screen_bright_now": {"text": "Het scherm van {$server} staat nu op {$percent :percent}.", "scope": "server_overview"},
   "screen_today": {"text": "Vandaag op het scherm van {$server}", "scope": "server_overview"},
   "screen_whole_time": {"text": "De hele tijd", "scope": "server_overview"},
@@ -25979,5 +26029,7 @@
   "screen_bright_refused": {"text": "De helderheid van {$server} werd niet ingesteld: {$said}", "scope": "server_overview"},
   "screen_line_unread": {"text": "Een regel die deze versie van Hohenheim niet kan lezen. Ze blijft bewaard zoals ze is; verwijder ze om ze kwijt te raken.", "scope": "server_overview"},
   "screen_read_row_unread": {"text": "{$number}. een regel die deze versie niet kan lezen, bewaard zoals ze is", "scope": "server_overview"},
-  "screen_minutes_suffix": {"text": "minuten", "scope": "server_overview"}
+  "screen_minutes_suffix": {"text": "minuten", "scope": "server_overview"},
+  "site_files_moving": {"text": "De bestanden van de site worden naar een andere opslag verplaatst; probeer het opnieuw wanneer de verplaatsing klaar is", "scope": "violations"},
+  "site_files_move_busy": {"text": "Er lopen nog uploads naar deze site, dus zijn de bestanden niet verplaatst; probeer het opnieuw wanneer ze klaar zijn", "scope": "violations"}
 }

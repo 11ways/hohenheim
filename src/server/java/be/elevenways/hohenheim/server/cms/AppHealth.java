@@ -535,6 +535,13 @@ final class AppHealth {
         // contradicting what it does now.
         Microcopy refusal = OwnedInstances.placementReasonOf(instance, delegated, viewer, facts.placements());
         InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+        WorkloadErrors.Reading failure = status == InstanceStatus.ERROR
+            ? WorkloadErrors.readingOf(runtime, !delegated) : null;
+        if (failure != null && failure.observedRunning()) {
+            // A power observation warrants neither Open site nor a suggested restart.
+            return Verdict.notServing(RecordHealth.attention(HohenheimMicrocopy.APP_HEALTH.of("running_after_error"))
+                .detail(failure.worded()).technical(failure.technical()));
+        }
         if (refusal != null && status != InstanceStatus.RUNNING) {
             RecordHealth blocked = RecordHealth.attention(Headline.CANNOT_START.copy()).detail(refusal);
             RecordHealth broken = siteBrokenOnItsOwn(facts.sitesByInstance.get(instance.get(InstanceModel.ID)),
@@ -560,9 +567,8 @@ final class AppHealth {
             // What stopped it, as its recorded cause says (the dashboard item's detail too), the failure's own message
             // as the band's technical line; a tenant reads the sentence without the daemon's own message.
             case ERROR -> {
-                WorkloadErrors.Reading reading = WorkloadErrors.readingOf(runtime, !delegated);
                 RecordHealth stopped = RecordHealth.broken(WorkloadErrors.stoppageOf(runtime).headline())
-                    .detail(reading.worded()).technical(reading.technical());
+                    .detail(failure.worded()).technical(failure.technical());
                 // Restart is its fix, unless its root is another record's (the host that refuses its start, the
                 // database whose old engine it is): a restart would be refused or bring back what should go. On
                 // /manage it is offered to a holder of power; everyone else reads who can (spokenTo).

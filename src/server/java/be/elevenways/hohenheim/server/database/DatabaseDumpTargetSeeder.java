@@ -70,11 +70,11 @@ public final class DatabaseDumpTargetSeeder implements Seeder {
             check = StorageKinds.trial(new DeclaredStorage(TARGET_NAME, TARGET_NAME, LocalFolderStorageKind.ID,
                 settings, StorageOwner.OPERATOR, StorageReach.PRIVATE_NETWORKS)).check();
         } catch (RuntimeException refused) {
-            check = StorageCheck.found(CommonStorageProblem.REFUSED, String.valueOf(refused.getMessage()));
+            check = StorageCheck.found(CommonStorageProblem.REFUSED, "Storage trial failed");
         }
         if (!check.isUsable()) {
             Blast.log("DUMP: no backup target was created at", root, "for the managed-database dumps:",
-                check.diagnostic(), "- they fail until", HohenheimSettings.Database.BACKUP_TARGET.getPath(),
+                check.problem(), "- they fail until", HohenheimSettings.Database.BACKUP_TARGET.getPath(),
                 "names a target");
             return;
         }

@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.database.PsqlInputScan;
 import be.elevenways.hohenheim.server.database.RestoreFailure;
+import be.elevenways.zenit.common.Zenit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;

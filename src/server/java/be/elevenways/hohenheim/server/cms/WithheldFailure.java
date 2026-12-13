@@ -58,15 +58,19 @@ public final class WithheldFailure {
      *         for work that does not act as the operator
      */
     public static @Nullable String operatorDetail(@NonNull Throwable failure) {
-        Conduit conduit = RouteScope.currentConduit();
-        if (conduit != null && CmsSupport.isDelegatedPanel(conduit)) {
-            return null;
-        }
-        if (!TenantWrites.actsAsOperator()) {
+        if (!showsDetail(RouteScope.currentConduit())) {
             return null;
         }
         String message = failure.getMessage();
         return message != null && !message.isBlank() ? message : failure.getClass().getSimpleName();
+    }
+
+    /** @return whether a reader on {@code conduit} reads the operator's detail: never on /manage, else as work acts */
+    static boolean showsDetail(@Nullable Conduit conduit) {
+        if (conduit != null && CmsSupport.isDelegatedPanel(conduit)) {
+            return false;
+        }
+        return TenantWrites.actsAsOperator();
     }
 
     /** The rule for the panel this conduit is rendering. */

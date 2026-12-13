@@ -657,19 +657,8 @@ public final class DnsZoneParts {
                                  @NonNull Model model) {
         boolean creating = existing == null;
         if (creating || coerced.containsKey(DnsZoneModel.ORIGIN.getName())) {
-            Object originValue = coerced.get(DnsZoneModel.ORIGIN.getName());
-            String rawOrigin = originValue != null ? String.valueOf(originValue) : "";
-            String origin = DnsNames.normalizeOrigin(rawOrigin);
-            if (origin == null) {
-                throw Violations.ofField("origin", rawOrigin, HohenheimMicrocopy.VIOLATIONS.of("dns_origin_format"));
-            }
-            coerced.put(DnsZoneModel.ORIGIN.getName(), origin);
-
-            Row duplicate = model.find().where(DnsZoneModel.ORIGIN.eq(origin)).first();
-            if (duplicate != null
-                && (existing == null || !duplicate.get(DnsZoneModel.ID).equals(existing.get(DnsZoneModel.ID)))) {
-                throw Violations.ofField("origin", origin, HohenheimMicrocopy.VIOLATIONS.of("dns_origin_taken"));
-            }
+            String field = DnsZoneModel.ORIGIN.getName();
+            coerced.put(field, availableOrigin(coerced.get(field), existing, model));
         }
 
         if (creating || coerced.containsKey(DnsZoneModel.SOA_PRIMARY_NS.getInputName())) {
@@ -700,6 +689,22 @@ public final class DnsZoneParts {
         checkDuration(coerced, DnsZoneModel.SOA_REFRESH.getInputName(), MAX_INTERVAL, "dns_interval_range");
         checkDuration(coerced, DnsZoneModel.SOA_RETRY.getInputName(), MAX_INTERVAL, "dns_interval_range");
         checkDuration(coerced, DnsZoneModel.SOA_EXPIRE.getInputName(), MAX_INTERVAL, "dns_interval_range");
+    }
+
+    /** @return the canonical origin unless another zone already owns it */
+    static @NonNull String availableOrigin(@Nullable Object value, @Nullable Row existing, @NonNull Model model) {
+        String raw = Objects.toString(value, "");
+        String origin = DnsNames.normalizeOrigin(raw);
+        String field = DnsZoneModel.ORIGIN.getInputName();
+        if (origin == null) {
+            throw Violations.ofField(field, raw, HohenheimMicrocopy.VIOLATIONS.of("dns_origin_format"));
+        }
+        Row duplicate = model.find().where(DnsZoneModel.ORIGIN.eq(origin)).first();
+        if (duplicate != null
+            && (existing == null || !duplicate.get(DnsZoneModel.ID).equals(existing.get(DnsZoneModel.ID)))) {
+            throw Violations.ofField(field, origin, HohenheimMicrocopy.VIOLATIONS.of("dns_origin_taken"));
+        }
+        return origin;
     }
 
     private static void checkDuration(@NonNull Map<String, Object> coerced, @NonNull String field,

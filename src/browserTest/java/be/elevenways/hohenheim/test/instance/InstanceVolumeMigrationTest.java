@@ -312,6 +312,43 @@ class InstanceVolumeMigrationTest {
     }
 
     @Test
+    void sourceVolumesSurviveAnUnverifiedImportUntilRecoveryCanSettleIt() {
+        Db.run(datasource, () -> {
+            int src = HostFixtures.admittedIncusHost("uncertain-src");
+            int dst = HostFixtures.admittedIncusHost("uncertain-dst");
+            InstanceService service = new InstanceService();
+            int id = volumeInstance("vol-uncertain", src);
+            String handle = FakeNativeDaemons.handleOf(id);
+            service.deploy(id);
+            volumeOn(src, id, "data").data.put("marker", "original");
+
+            // 1. The target accepts the restore but cannot be inspected, even by the in-process settle.
+            InstanceMigrations interrupted = new InstanceMigrations(service, step -> {
+                if ("imported".equals(step)) {
+                    var copy = FakeNativeDaemons.daemonOf(dst).get(handle);
+                    copy.statusUnavailable = true;
+                    copy.claimUnavailable = true;
+                }
+            }, (server, bytes) -> {});
+            assertRefusal(() -> interrupted.migrateTo(id, dst), "instance_migrate_failed", "step 1: unknown");
+            assertThat(FakeNativeDaemons.daemonOf(src)).containsKey(handle);
+            assertThat(volumeOn(src, id, "data").data).containsEntry("marker", "original");
+            assertThat((String) Models.get(InstanceModel.class).findById(id).get(InstanceModel.STATUS))
+                .isEqualTo(InstanceModel.STATUS_MIGRATING);
+
+            // 2. Ownership answers again. Recovery rolls back only the target and closes the window.
+            FakeNativeDaemons.daemonOf(dst).get(handle).claimUnavailable = false;
+            InstanceMigrations.recoverInterrupted();
+            assertThat(volumeOn(dst, id, "data")).isNull();
+            assertThat(volumeOn(src, id, "data").data).containsEntry("marker", "original");
+            Row recovered = Models.get(InstanceModel.class).findById(id);
+            assertThat((Integer) recovered.get(InstanceModel.HOST_ID)).isEqualTo(src);
+            assertThat((String) recovered.get(InstanceModel.STATUS)).isEqualTo(InstanceModel.STATUS_STOPPED);
+            service.destroy(id);
+        });
+    }
+
+    @Test
     void killedControllerSettlesBothVolumeCrashWindowsWithoutSplitOwnership() {
         Db.run(datasource, () -> {
             int src = HostFixtures.admittedIncusHost("vcrash-src");
@@ -368,6 +405,12 @@ class InstanceVolumeMigrationTest {
 
             // 4. Recovery completes FORWARD: rolling back would aim the record at a
             //    host holding nothing and delete the only copy.
+            FakeNativeDaemons.daemonOf(dst).get(handle).statusUnavailable = true;
+            InstanceMigrations.recoverInterrupted();
+            assertThat((String) Models.get(InstanceModel.class).findById(id).get(InstanceModel.STATUS))
+                .as("step 4: forward recovery also waits for positive presence")
+                .isEqualTo(InstanceModel.STATUS_MIGRATING);
+            FakeNativeDaemons.daemonOf(dst).get(handle).statusUnavailable = false;
             InstanceMigrations.recoverInterrupted();
             row = Models.get(InstanceModel.class).findById(id);
             assertThat((Object) row.get(InstanceModel.HOST_ID))

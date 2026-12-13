@@ -33,7 +33,8 @@ import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
-import be.elevenways.hohenheim.server.database.RestoreFailure;
+import be.elevenways.hohenheim.server.database.RestoreRunWords;
+import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -45,6 +46,8 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.thread.Racers;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunModel;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.RegistryMemberField;
 import be.elevenways.zenit.common.orm.field.StringField;
@@ -52,6 +55,9 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.orm.storedid.StoredIdReconciler;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.RefusalReports;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Proposal;
@@ -267,6 +273,8 @@ class DatabaseDumpTargetTest {
                     .isEqualTo(BackupStatus.FAILED.key());
                 assertThat((String) refused.get(DatabaseDumpModel.ERROR))
                     .contains("backup target has too little free space");
+                assertThat(DatabaseBackups.failureOf(refused).key()).as("step 3c: a tenant reads the safe words")
+                    .isEqualTo("database_backup_check");
 
                 // 4. A failed dump leaves a FAILED row with its reason and no artifact, and lists nothing.
                 assertThat(DatabaseBackups.backUpOrAlert(service, "brokendump", InstanceOperationLock.Contention.QUEUE))
@@ -275,7 +283,12 @@ class DatabaseDumpTargetTest {
                 Row failed = Models.get(DatabaseDumpModel.class).find()
                     .where(DatabaseDumpModel.DATABASE_ID.eq(broken.get(DatabaseModel.ID))).first();
                 assertThat((String) failed.get(DatabaseDumpModel.STATUS)).isEqualTo(BackupStatus.FAILED.key());
-                assertThat((String) failed.get(DatabaseDumpModel.ERROR)).contains("pg_dump exited 1");
+                assertThat((String) failed.get(DatabaseDumpModel.ERROR)).as("step 4: stored as plain text, as before")
+                    .contains("pg_dump exited 1");
+                assertThat(DatabaseBackups.causeOf(failed).key()).as("step 4: the administrator reads the cause")
+                    .contains("pg_dump exited 1");
+                assertThat(DatabaseBackups.failureOf(failed).key()).as("step 4: a tenant the safe words")
+                    .isEqualTo("database_backup_check");
                 assertThat(DatabaseBackups.stored(broken.get(DatabaseModel.ID))).as("step 4: never listed").isEmpty();
 
                 // 4b. (R10 Q5) A dump its engine ended under it, saying nothing (it was recreated while the dump ran):
@@ -328,14 +341,21 @@ class DatabaseDumpTargetTest {
                 //     engine and before the pre-restore dump.
                 Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(dumpId))
                     .assign(DatabaseDumpModel.SHA256, SecureTokens.sha256Hex(artifact)).updateAll();
+                assertThatThrownBy(() -> DumpTargetFixture.restoredText(Models.get(DatabaseDumpModel.class)
+                    .findById(dumpId))).hasMessageContaining("fails authentication");
                 assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, dumpId)))
                     .as("step 6a: THE ASSERTION, refused by its tag").isInstanceOfSatisfying(DomainRefusal.class,
                         refusal -> {
                             assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue();
-                            assertThat(RestoreFailure.wordsOf(refusal)).as("step 6a: in the words of a failed check")
-                                .isNotNull().satisfies(words -> assertThat(words.key())
-                                    .isEqualTo("database_dump_failed_check"));
-                            assertThat(refusal.getMessage()).contains("fails authentication");
+                            assertThat(((Microcopy) refusal.words().args().get("reason")).key())
+                                .isEqualTo("database_dump_failed_check");
+                            assertThat(refusal.isFinalReport()).isTrue();
+                            assertThat(refusal.getCause()).as("only the sanitized refusal backs the final report")
+                                .isInstanceOfSatisfying(DomainRefusal.class, original -> {
+                                    assertThat(original.reason()).isEqualTo(refusal.reason());
+                                    assertThat(original.words()).isEqualTo(refusal.words());
+                                    assertThat(original.getCause()).isNull();
+                                });
                         });
                 assertThat(service.loaded()).as("step 6a: nothing reached the engine").isEqualTo(loadedBefore);
                 assertThat(Models.get(DatabaseDumpModel.class).find().count()).as("step 6a: no pre-restore dump")
@@ -346,7 +366,10 @@ class DatabaseDumpTargetTest {
                 Throwable missing = catchThrowable(() -> DatabaseRestores.restoreToNew(service,
                     dump.get(DatabaseDumpModel.ID), "dumpshop-copy"));
                 assertThat(missing).as("step 7: refused as unusable").isInstanceOfSatisfying(DomainRefusal.class,
-                    refusal -> assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue());
+                    refusal -> {
+                        assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE)).isTrue();
+                        assertThat(MicrocopyText.say(refusal.words())).contains("missing from its backup target");
+                    });
                 assertThat(Models.get(DatabaseModel.class).findByName("dumpshop-copy"))
                     .as("step 7: no database was created for it").isNull();
 
@@ -542,6 +565,7 @@ class DatabaseDumpTargetTest {
         static final Identifier ID = HohenheimIds.id("storage_test_crate");
 
         private final Schema schema = new Schema();
+        private Runnable onOpen = () -> {};
 
         CrateKind() {
             this.schema.addField(StringField.builder().name("folder").label(Microcopy.literal("Folder")).required()
@@ -581,12 +605,101 @@ class DatabaseDumpTargetTest {
         @Override
         public @NonNull LocalDiskStorageAdapter open(@NonNull String name, @NonNull Map<String, Object> settings,
                                                      @NonNull OutboundUrlGuard guard) {
+            onOpen.run();
             return new LocalDiskStorageAdapter(Path.of((String) settings.get("folder")));
         }
 
         @Override
         public @NonNull List<StorageFact> facts(@NonNull Map<String, Object> settings) {
             return List.of(new StorageFact(Microcopy.literal("Folder"), (String) settings.get("folder")));
+        }
+    }
+
+    @Test
+    void aReusedNameDoesNotRedirectEitherInPlaceRestore() throws Exception {
+        DumpTargetFixture.Scripted service = DumpTargetFixture.scriptedDumps(new AtomicInteger());
+        String name = "reusedshop";
+        Row original = DumpTargetFixture.databaseRow(name, DatabaseModel.ENGINE_POSTGRES);
+        CrateKind crate = new CrateKind();
+        StorageKinds.register(crate);
+        try (DumpTargetFixture target = DumpTargetFixture.install("staging-race")) {
+            // 1. The source still exists at selection. Opening storage to fetch its dump replaces it under us.
+            int dumpId = DatabaseBackups.backUp(service, name).get(DatabaseDumpModel.ID);
+            Row storage = Models.get(BackupTargetModel.class).findById(target.targetId());
+            storage.set(BackupTargetModel.KIND, CrateKind.ID.toString());
+            storage.set(BackupTargetModel.SETTINGS, Map.of("folder", target.root().toString()));
+            Models.get(BackupTargetModel.class).save(storage);
+            crate.onOpen = () -> {
+                assertThat(HardDeletes.row(Models.get(DatabaseModel.class), original)).isTrue();
+                Row replacement = DumpTargetFixture.databaseRow(name, DatabaseModel.ENGINE_POSTGRES);
+                assertThat((Integer) replacement.get(DatabaseModel.ID)).isNotEqualTo(original.get(DatabaseModel.ID));
+            };
+            assertChanged(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, dumpId)));
+
+            // 2. A file staged for the same original selection must not even announce the start of replacement.
+            Path file = DatabaseBackups.stagingDirectory("upload-").resolve("upload.sql");
+            Files.writeString(file, "CREATE TABLE incoming (id integer);\n");
+            AtomicInteger announced = new AtomicInteger();
+            assertChanged(catchThrowable(() -> DatabaseRestores.restoreOutsideInPlace(service, original,
+                new DatabaseRestores.OutsideDump.Staged(file), announced::incrementAndGet)));
+            assertThat(announced.get()).isZero();
+            assertThat(Files.exists(file)).isFalse();
+            assertThat(service.staged()).as("only the original backup, no safety dumps").hasSize(1);
+            assertThat(service.loaded()).isEmpty();
+        } finally {
+            StorageKindRegistry.REGISTRY.remove(CrateKind.ID);
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq(name));
+        }
+    }
+
+    private static void assertChanged(Throwable failure) {
+        assertThat(failure).isInstanceOfSatisfying(Violations.class, refused ->
+            assertThat(refused.all().getFirst().message().key()).isEqualTo("database_target_changed"));
+    }
+
+    @Test
+    void aMongoClientReportingLostDocumentsCannotCompleteARestore() throws Exception {
+        DumpTargetFixture.Scripted service = DumpTargetFixture.scriptedDumps(new AtomicInteger());
+        String name = "partialmongo";
+        Row database = DumpTargetFixture.databaseRow(name, DatabaseModel.ENGINE_MONGO);
+        byte[] archive = Files.readAllBytes(DumpTargetFixture.MONGO_ARCHIVES.resolve("one-database.archive"));
+        ScriptedDumpDocker client = new ScriptedDumpDocker(archive);
+        service.restoreClient = client;
+        try (DumpTargetFixture target = DumpTargetFixture.install("mongo-result")) {
+            // 1. Only the recognised document counts survive a successful load.
+            String success = "3 document(s) restored successfully. 0 document(s) failed to restore.";
+            client.restoreResult = new DockerClient.ExecResult(0, "", "fixture-secret " + success);
+            assertThat(restoreUpload(service, name, archive).clientSaid()).isEqualTo(success);
+            assertThat(client.commands.getLast().get(2)).contains("mongorestore", "--stopOnError", "--drop",
+                "--nsInclude", "--nsFrom", "--nsTo");
+            int first = DatabaseBackups.newest(database.get(DatabaseModel.ID)).id();
+
+            // 2. A partial load followed by another line and exit zero still names the fresh recovery dump.
+            client.restoreResult = new DockerClient.ExecResult(0, "",
+                "2 document(s) restored successfully. 1 document(s) failed to restore.\nfinished\n");
+            Throwable partial = catchThrowable(() -> DatabaseRestores.restoreInPlace(service, first));
+            int before = DatabaseBackups.newest(database.get(DatabaseModel.ID)).id();
+            assertThat(before).isGreaterThan(first);
+            assertThat(target.artifactOf(Models.get(DatabaseDumpModel.class).findById(before))).isRegularFile();
+            assertThat(partial).isInstanceOfSatisfying(DomainRefusal.class, refused -> {
+                assertThat(refused.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
+                assertThat(refused.isFinalReport()).as("the client confirmed failed documents").isTrue();
+                assertThat(refused.words().key()).isEqualTo("database_restore_failed_dropped_detail");
+                assertThat(refused.words().args().get("dump")).isEqualTo(String.valueOf(before));
+                assertThat(MicrocopyText.say(refused.words())).contains("some documents could not be restored");
+            });
+
+            // 3. Even a failed command quoting data names only the recovery dump and safe next steps.
+            client.restoreResult = new DockerClient.ExecResult(1, "", "fixture-secret");
+            assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, first)))
+                .isInstanceOfSatisfying(DomainRefusal.class, refused -> {
+                    assertThat(refused.getMessage() + MicrocopyText.say(refused.words()))
+                        .contains("Check the dump format").doesNotContain("fixture-secret");
+                    assertThat(refused.words().args().get("dump")).isEqualTo(String.valueOf(
+                        DatabaseBackups.newest(database.get(DatabaseModel.ID)).id()));
+                });
+        } finally {
+            HardDeletes.row(Models.get(DatabaseModel.class), database);
         }
     }
 
@@ -631,15 +744,10 @@ class DatabaseDumpTargetTest {
             assertThat(service.loaded()).as("step 3: then loaded the upload")
                 .endsWith("lockshop: CREATE TABLE uploaded (x integer);\n");
 
-            // 3a. What the engine's client ended its load with is in the line the restore's run shows: a client can
-            //     exit 0 having loaded less than the dump holds.
+            // 3a. A client notice quoting input is not part of a successful run.
             DumpTargetFixture.databaseRow("talkingshop", DatabaseModel.ENGINE_POSTGRES);
             Microcopy told = restoreUpload(service, "talkingshop", "CREATE TABLE said (x integer);\n").line(done);
-            assertThat(told.key()).as("step 3a: the done line is followed by the client's").isEqualTo(
-                "dump_restore_client_said");
-            assertThat(List.of(told.args().get("done"), told.args().get("said")))
-                .as("step 3a: with the done line and the client's own words")
-                .containsExactly(done, DumpTargetFixture.Scripted.CLIENT_SAID);
+            assertThat(told).as("step 3a: no raw client output").isEqualTo(done);
 
             // 3b. An upload that creates or connects to a database of its own (pg_dump --create, pg_dumpall) is
             //     refused by name before the pre-restore dump, and nothing is loaded.
@@ -653,6 +761,9 @@ class DatabaseDumpTargetTest {
                         refusal -> {
                             assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER)).isTrue();
                             assertThat(refusal.words().key()).isEqualTo("database_dump_whole_server_detail");
+                            assertThat(String.valueOf(refusal.words().args().get("statement")))
+                                .as("step 3b: quoting the uploader's own statement").isNotBlank()
+                                .isNotEqualTo("null");
                         });
             }
             assertThat(DatabaseBackups.stored(lockshop.get(DatabaseModel.ID))).as("step 3b: no pre-restore dump")
@@ -677,6 +788,8 @@ class DatabaseDumpTargetTest {
                         assertThat(refusal.is(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER)).isTrue();
                         assertThat(refusal.words().key()).isEqualTo("database_dump_several_databases_detail");
                         assertThat(String.valueOf(refusal.words().args().get("count"))).isEqualTo("4");
+                        assertThat(refusal.getMessage()).isEqualTo("the dump for mongoshop holds 4 databases");
+                        assertThat(MicrocopyText.say(refusal.words())).contains("--db").doesNotContain("srcdb");
                     });
             assertThat(DatabaseBackups.stored(mongoshop.get(DatabaseModel.ID))).as("step 3b2: no pre-restore dump")
                 .isEmpty();
@@ -704,7 +817,22 @@ class DatabaseDumpTargetTest {
             assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, pgDump)))
                 .as("step 4: refused as rolled back").isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
+                    assertThat(refusal.isFinalReport()).as("step 4: psql confirmed a script error").isTrue();
                     assertThat(refusal.words().key()).isEqualTo("database_restore_failed_unchanged_detail");
+                });
+
+            // 4b. A lost connection can follow COMMIT: keep the way back instead of claiming rollback.
+            Row lost = DumpTargetFixture.databaseRow("halfwaypglost", DatabaseModel.ENGINE_POSTGRES);
+            int lostDump = DatabaseBackups.backUp(service, "halfwaypglost").get(DatabaseDumpModel.ID);
+            assertThat(catchThrowable(() -> DatabaseRestores.restoreInPlace(service, lostDump)))
+                .isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
+                    assertThat(refusal.isFinalReport()).isFalse();
+                    assertThat(refusal.words().args().get("dump")).isEqualTo(String.valueOf(
+                        DatabaseBackups.newest(lost.get(DatabaseModel.ID)).id()));
+                    assertThat(assertInterruptedHistory(refusal)).as("step 4b: COMMIT may have succeeded")
+                        .startsWith("Check the contents of halfwaypglost after the restore.")
+                        .contains("restore the backup taken just before it", "(#" + refusal.words().args().get("dump") + ")")
+                        .doesNotContain("failed", "rolled back", "as it was");
                 });
 
             // 5. A MySQL load drops each table before it loads it and commits as it goes: its failure says so, and
@@ -716,6 +844,7 @@ class DatabaseDumpTargetTest {
             assertThat(mixed).as("step 5: refused as dropped table by table").isInstanceOfSatisfying(DomainRefusal.class,
                 refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
+                    assertThat(refusal.isFinalReport()).as("step 5: no reply confirms the write").isFalse();
                     assertThat(refusal.words().key()).isEqualTo("database_restore_failed_dropped_detail");
                     assertThat(MicrocopyText.say(refusal.words())).as("step 5: in words that say it drops first")
                         .contains("drops each table or collection before it loads it again");
@@ -738,6 +867,7 @@ class DatabaseDumpTargetTest {
                     new DatabaseRestores.OutsideDump.Staged(sizable), () -> { })))
                 .as("step 6: refused for its engine's memory").isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_MEMORY_SHORT)).isTrue();
+                    assertThat(refusal.isFinalReport()).as("step 6: refused before loading").isTrue();
                     assertThat(refusal.words().key()).isEqualTo("database_restore_memory_short_detail");
                     assertThat(List.of(refusal.words().args().get("cap"), refusal.words().args().get("need"),
                             refusal.words().args().get("size"), ((Microcopy) refusal.words().args().get("setting"))
@@ -768,6 +898,7 @@ class DatabaseDumpTargetTest {
             assertThat(starved).as("step 7: refused as killed for memory").isInstanceOfSatisfying(DomainRefusal.class,
                 refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
+                    assertThat(refusal.isFinalReport()).as("step 7: confirmed OOM kill").isTrue();
                     assertThat(refusal.words().key()).as("step 7: THE ASSERTION, named as out of memory")
                         .isEqualTo("database_restore_out_of_memory_detail");
                     assertThat(List.of(refusal.words().args().get("cap"), refusal.words().args().get("dump")))
@@ -775,6 +906,23 @@ class DatabaseDumpTargetTest {
                         .containsExactly(DumpTargetFixture.Scripted.STARVED_CAP_BYTES, String.valueOf(beforeStarved));
                     assertThat(refusal.getMessage()).contains("for want of memory").contains("OOMKilled");
                 });
+            for (Throwable failure : List.of(mixed, starved)) {
+                Row history = Models.get(OperationRunModel.class).createEmptyRow();
+                history.set(OperationRunModel.OUTCOME, StoredRefusalWords.store(failure));
+                history.set(OperationRunModel.ERROR, "fixture-secret");
+                RestoreRunWords.read(history);
+                Microcopy recorded = StoredRefusalWords.read(history.get(OperationRunModel.OUTCOME));
+                Microcopy original = ((DomainRefusal) failure).words();
+                assertThat(recorded.key()).as("step 7: history names how the load ended").isEqualTo(original.key());
+                assertThat(recorded.args().asMap()).as("step 7: recovery point survives history")
+                    .containsEntry("dump", original.args().get("dump"))
+                    .containsEntry("before", original.args().get("before"));
+                assertThat((String) history.get(OperationRunModel.ERROR)).isNull();
+                if (failure == mixed) {
+                    assertThat(assertInterruptedHistory((DomainRefusal) failure))
+                        .contains("Check the contents of halfwaymy").doesNotContain("failed part way");
+                }
+            }
 
             // 8. The cap on an outside dump counts what a .gz unpacks to (Kumulus rehearsal: a 231 MB .gz refused as
             //    "grew past the 2 GB"): the refusal says so, naming the file's own size and the unpacked limit.
@@ -811,8 +959,27 @@ class DatabaseDumpTargetTest {
                     () -> HardDeletes.row(Models.get(InstanceModel.class), engineRow));
             }
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.in(List.of("lockshop", "talkingshop",
-                "halfwaypg", "halfwaymy", "ephemeralredis", "mongoshop", "smallmongo", "starvedmongo")));
+                "halfwaypg", "halfwaypglost", "halfwaymy", "ephemeralredis", "mongoshop", "smallmongo", "starvedmongo")));
         }
+    }
+
+    private static String assertInterruptedHistory(DomainRefusal failure) {
+        DomainRefusal unknown = RefusalReports.interrupted("restore", failure);
+        DomainRefusal replay = RefusalReports.replayInterruption(RefusalReports.storeInterruption(unknown), "restore");
+        Row history = Models.get(OperationRunModel.class).createEmptyRow();
+        history.set(OperationRunModel.STATUS, OperationRunStatus.ABANDONED.storageKey());
+        history.set(OperationRunModel.OUTCOME, StoredRefusalWords.line(Microcopy.concat(
+            replay.shown(), Microcopy.literal("fixture-secret"))));
+        RestoreRunWords.read(history);
+        Microcopy recorded = StoredRefusalWords.read(history.get(OperationRunModel.OUTCOME));
+        // The tenant's projection keeps the safe instructions; a raw cause an operator read beside them is left out.
+        Microcopy kept = recorded.parts().getFirst();
+        assertThat(List.of(kept.key(), String.valueOf(kept.args().get("name"))))
+            .as("safe recovery instructions survive replay")
+            .containsExactly(failure.words().key(), String.valueOf(failure.words().args().get("name")));
+        assertThat(recorded.parts()).hasSize(3);
+        assertThat(recorded.parts().getLast()).isEqualTo(ZenitRefusalReason.OUTCOME_UNKNOWN.message());
+        return MicrocopyText.say(recorded);
     }
 
     @Test
@@ -824,7 +991,8 @@ class DatabaseDumpTargetTest {
 
             // 1. A provision that fails after its record exists leaves no record holding the name.
             assertThat(catchThrowable(() -> DatabaseRestores.restoreToNew(service, dumpId, "unprovisionable-copy")))
-                .as("step 1: the provision's failure is the answer").hasMessageContaining("provision failed");
+                .as("step 1: the provision's failure is the answer").hasMessageContaining("restore into new database failed")
+                .isInstanceOfSatisfying(DomainRefusal.class, refusal -> assertThat(refusal.isFinalReport()).isTrue());
             assertThat(Models.get(DatabaseModel.class).findByName("unprovisionable-copy"))
                 .as("step 1: nothing blocks the name").isNull();
 
@@ -833,10 +1001,12 @@ class DatabaseDumpTargetTest {
             assertThat(stuck).as("step 2: the cleanup's failure is surfaced").isInstanceOfSatisfying(
                 DomainRefusal.class, refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_RESTORE_FAILED)).isTrue();
+                    assertThat(refusal.isFinalReport()).as("step 2: teardown was not confirmed").isFalse();
+                    assertThat(assertInterruptedHistory(refusal)).contains("Check whether stuck-copy still exists");
                     assertThat(refusal.words().key()).isEqualTo("database_restore_new_cleanup_failed_detail");
-                    assertThat(String.valueOf(refusal.words().args().get("cleanup")))
-                        .contains("the daemon did not answer");
-                    assertThat(String.valueOf(refusal.words().args().get("reason"))).contains("psql exited 3");
+                    assertThat(MicrocopyText.say(refusal.words())).contains("removal was not confirmed")
+                        .contains("the daemon did not answer").contains("psql exited 3");
+                    assertThat(refusal.getSuppressed()).isEmpty();
                 });
 
             // 3. A name another record holds is refused by the create itself, and that record survives with what it

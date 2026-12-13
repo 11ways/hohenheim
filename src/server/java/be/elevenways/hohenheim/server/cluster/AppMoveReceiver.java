@@ -117,6 +117,9 @@ final class AppMoveReceiver {
     /** The largest part of an archive one call carries, before its base64. */
     static final int PART_BYTES = 4 * 1024 * 1024;
 
+    static final String RECEIVED = "received";
+    static final String ABORTED = "aborted";
+
     /** The plan's key of the archive format the source writes the app as (BackupManifest). */
     static final String MANIFEST = "manifest";
 
@@ -575,7 +578,7 @@ final class AppMoveReceiver {
                 return refused(conduit, 503, "staging");
             }
             transfer.received += data.length;
-            return new JsonResult<>(Map.of("received", transfer.received));
+            return new JsonResult<>(Map.of(RECEIVED, transfer.received));
         }
     }
 
@@ -716,7 +719,7 @@ final class AppMoveReceiver {
             return new JsonResult<>(transfer.abandon());
         }
         FileTrees.deleteQuietly(transfer.folder);
-        return new JsonResult<>(Map.of("aborted", true));
+        return new JsonResult<>(Map.of(ABORTED, Files.notExists(transfer.folder)));
     }
 
     /**

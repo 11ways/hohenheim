@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.application;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.ports.PortLedger;
@@ -19,6 +20,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The NON-release-managed half of the instance upstream: a site pointing straight at a
@@ -288,6 +291,28 @@ class InstanceUpstreamStalenessTest {
                 assertThat(handler.current())
                     .as("step 6: and nothing about the upstream moved")
                     .isEqualTo(beforeSweep);
+
+                // 7. A failed Stop parks the claims but leaves Docker running. Observing that container
+                //    cannot turn the failed operation into a deploy or publish its old address again.
+                daemon.refuseStopOf(handle);
+                try {
+                    assertThatThrownBy(() -> service.stop(instanceId)).isInstanceOf(Violations.class);
+                } finally {
+                    daemon.allowStopOf(handle);
+                }
+                assertThat(reconciler.reconcile(instanceId).verdict()).as("step 7: observed only")
+                    .isEqualTo(Verdict.OBSERVED);
+                Row failed = Models.get(InstanceModel.class).findById(instanceId);
+                assertThat(InstanceStatusReconciler.runningAfterError(failed)).as("step 7: still running").isTrue();
+                assertThat(InstanceModel.stoppageCauseOf(failed)).as("step 7: Stop still failed")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_STOP_FAILED);
+                assertThat(handler.current()).as("step 7: no address adopted from the observation").isNull();
+
+                // 8. Docker reports Running even during its own restart loop. That is not recovery.
+                daemon.reportRestarting(handle);
+                reconciler.reconcile(instanceId);
+                assertThat(InstanceStatusReconciler.runningAfterError(failed))
+                    .as("step 8: the daemon is restarting it").isFalse();
             } finally {
                 Row row = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
                 if (row != null && row.get(InstanceModel.DELETED_AT) == null) {

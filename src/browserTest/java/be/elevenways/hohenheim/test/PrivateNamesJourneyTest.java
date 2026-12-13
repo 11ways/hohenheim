@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.InternalDnsTxtPublisher;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.task.PollVpnNames;
 import be.elevenways.hohenheim.server.tls.DnsTxtRecord;
 import be.elevenways.hohenheim.server.tls.OrderPreCheck;
 import be.elevenways.hohenheim.server.util.Json;
@@ -29,6 +30,9 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.task.TaskStatus;
+import be.elevenways.zenit.common.validation.Violations;
 import org.junit.jupiter.api.Test;
 import org.xbill.DNS.DClass;
 import org.xbill.DNS.Message;
@@ -37,7 +41,9 @@ import org.xbill.DNS.Record;
 import org.xbill.DNS.SimpleResolver;
 import org.xbill.DNS.Type;
 
+import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -49,6 +55,7 @@ import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The private names (design DESIGN-own-networks section 5 and 6) through the real MCP endpoint, the panel and the
@@ -190,7 +197,8 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
                 "description", "Kept by Hohenheim", "nameservers", List.of(server("127.0.0.1", port)), "enabled", true,
                 "groups", List.of(FakeNetbird.GROUP_ALL), "primary", false, "domains", List.of(ending),
                 "search_domains_enabled", false));
-            VpnDeviceNames.poll();
+            PollVpnNames task = new PollVpnNames();
+            task.executor(new DefaultTaskContext(task));
             assertThat(writes(vpn)).as("step 4: the label, the switch off: only reads").isZero();
             McpHttpSession.Answer saved = admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS,
                 "send_private_names", true));
@@ -261,6 +269,24 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
                     + "\".*?href=\"[^\"]*/networks/\\d+/page/summary\"><pb-microcopy[^>]*>" + Pattern.quote(lab) + "<")
                 .containsPattern("(?s)data-hh-private-zone-name=\"" + Pattern.quote(laptop)
                     + "\".*?href=\"[^\"]*/vpn\"><pb-microcopy[^>]*>The VPN<");
+
+            // 4b. A positive port change moves both transports and the VPN's group together.
+            int moved = FreePorts.tcpAndUdp();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, moved);
+            assertThat(VpnDnsListener.answersOn()).isEqualTo("127.0.0.1:" + port);
+            task.executor(new DefaultTaskContext(task));
+            assertThat(VpnDnsListener.answersOn()).isEqualTo("127.0.0.1:" + moved);
+            assertThat(udp(moved, laptop)).isEqualTo("NOERROR A:100.92.0.1");
+            assertThat(query(moved, laptop, true)).isEqualTo("NOERROR A:100.92.0.1");
+            body.put("nameservers", List.of(server("127.0.0.1", moved)));
+            assertThat(Json.stringify(vpn.last("PUT", "/dns/nameservers/" + group).body()))
+                .isEqualTo(Json.stringify(body));
+            try (ServerSocket tcp = new ServerSocket(port, 1, InetAddress.getLoopbackAddress());
+                 DatagramSocket datagram = new DatagramSocket(port, InetAddress.getLoopbackAddress())) {
+                assertThat(tcp.getLocalPort()).isEqualTo(datagram.getLocalPort());
+            }
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
+            task.executor(new DefaultTaskContext(task));
 
             // 5. Colliding names: a device named like the network or way-in gets no name and the VPN's read says why;
             //    a network named like a device is refused in words.
@@ -367,7 +393,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             long before = writes(vpn);
             for (Object instead : new Object[] {object("message", "maintenance"), null}) {
                 vpn.answerInstead("/peers", instead);
-                VpnDeviceNames.poll();
+                assertThatThrownBy(() -> task.executor(new DefaultTaskContext(task))).isInstanceOf(Violations.class);
                 assertThat(PrivateNamesWorld.deviceNames()).as("step 9: no list of devices, the names stay")
                     .containsExactly("kumulus-phone=100.92.0.2", "lambik-laptop=100.92.0.1");
             }
@@ -382,7 +408,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             });
             try {
                 vpn.answerInstead("/dns/nameservers", object("message", "maintenance"));
-                VpnDeviceNames.poll();
+                assertThat(partialPoll()).contains("The VPN's rule for the private names could not be kept in step on");
                 VpnDeviceNames.poll();
             } finally {
                 BlastLog.setLogSink(sinkBefore);
@@ -395,7 +421,7 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 9: the read")
                 .contains("The VPN's rule for the private names could not be kept in step on");
             vpn.answerTruly("/dns/nameservers");
-            VpnDeviceNames.poll();
+            task.executor(new DefaultTaskContext(task));
             assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 9: in step again")
                 .doesNotContain("could not be kept in step");
 
@@ -417,6 +443,34 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
             assertThat(admin.call("vpn_read", Map.of("about", "connection")).text()).as("step 10: the read")
                 .contains("Private-name questions are not sent to Hohenheim")
                 .doesNotContain("The VPN sends questions for").doesNotContain("keeps its rule there as");
+
+            // 10b. TCP occupied after UDP bound: no half-listener, no advertised address, retry once released.
+            VpnConnections.save(FakeNetbird.ADDRESS, null, true, null);
+            task.executor(new DefaultTaskContext(task));
+            String advertised = Objects.requireNonNull(VpnConnections.nameserverGroup());
+            int blocked = FreePorts.tcpAndUdp();
+            try (ServerSocket occupied = new ServerSocket(blocked, 1, InetAddress.getLoopbackAddress())) {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, occupied.getLocalPort());
+                String bindFailure = partialPoll();
+                assertThat(VpnDnsListener.startupFailure()).isNotNull();
+                assertThat(bindFailure).contains(MicrocopyText.say(VpnDnsListener.startupFailure()));
+                assertThat(VpnDnsListener.answersOn()).isNull();
+                assertThat(VpnDnsListener.port()).isZero();
+                assertThat(vpn.held("/dns/nameservers", advertised)).isNull();
+                assertThat(VpnConnections.nameserverGroup()).isNull();
+                try (DatagramSocket free = new DatagramSocket(blocked, InetAddress.getLoopbackAddress())) {
+                    assertThat(free.getLocalPort()).isEqualTo(blocked);
+                }
+            }
+            task.executor(new DefaultTaskContext(task));
+            assertThat(udp(blocked, "lambik-laptop." + lan)).isEqualTo("NOERROR A:100.92.0.1");
+            assertThat(VpnConnections.nameserverGroup()).isNotNull();
+            VpnConnections.save(FakeNetbird.ADDRESS, null, false, null);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, 0);
+            task.executor(new DefaultTaskContext(task));
+            assertThat(VpnDnsListener.answersOn()).isNull();
+            assertThat(VpnDnsListener.startupFailure()).isNull();
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Networks.INSIDE_DNS_PORT, port);
 
             // 11. The VPN goes silent: the last names stay answered.
             vpn.close();
@@ -450,6 +504,14 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
+    private static String partialPoll() {
+        PollVpnNames round = new PollVpnNames();
+        round.executor(new DefaultTaskContext(round));
+        round.markCompleted(null);
+        assertThat(round.getStatus()).isEqualTo(TaskStatus.PARTIAL);
+        return MicrocopyText.say(round.partialReason());
+    }
+
     private static Map<String, Object> server(String ip, int port) {
         return object("ip", ip, "ns_type", "udp", "port", port);
     }
@@ -461,8 +523,13 @@ class PrivateNamesJourneyTest extends HohenheimHttpTestBase {
 
     /** @return the answer of the listener on 127.0.0.1:{@code port} over UDP, as PrivateNamesWorld words it */
     private static String udp(int port, String name) throws Exception {
+        return query(port, name, false);
+    }
+
+    private static String query(int port, String name, boolean tcp) throws Exception {
         SimpleResolver resolver = new SimpleResolver(InetAddress.getLoopbackAddress());
         resolver.setPort(port);
+        resolver.setTCP(tcp);
         resolver.setTimeout(Duration.ofSeconds(3));
         Message query = Message.newQuery(Record.newRecord(Name.fromString(name + "."), Type.A, DClass.IN));
         return PrivateNamesWorld.answerOf(resolver.send(query));

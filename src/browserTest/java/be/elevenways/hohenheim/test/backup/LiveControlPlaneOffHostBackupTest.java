@@ -21,6 +21,7 @@ import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.orm.crypto.KeyringGuard;
 import be.elevenways.zenit.server.orm.migration.MigrationRunner;
+import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -65,6 +66,7 @@ class LiveControlPlaneOffHostBackupTest {
     /** The JVM's default registration before this class replaced it, handed back in tearDown. */
     private static Datasource previousDefault;
     private static String previousBackupTarget;
+    private static String previousDataPath;
     private static Path dbFile;
     private static Path keyringFile;
 
@@ -72,7 +74,11 @@ class LiveControlPlaneOffHostBackupTest {
     static void setUp() throws Exception {
         remote = LiveRemoteHost.requireAvailable();
 
+        previousDefault = Datasources.getDefault();
+        previousBackupTarget = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
+        previousDataPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
         workspace = Files.createTempDirectory("hh-offhost-control-plane");
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, workspace.resolve("data").toString());
         dbFile = workspace.resolve("live/hohenheim.db");
         keyringFile = workspace.resolve("live/field-encryption.keys");
         Files.createDirectories(dbFile.getParent());
@@ -80,14 +86,9 @@ class LiveControlPlaneOffHostBackupTest {
         FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(keyringFile));
         datasource = new SqliteDatasource("jdbc:sqlite:" + dbFile.toAbsolutePath());
         new MigrationRunner(datasource).migrate().requireSuccess();
-        previousDefault = Datasources.getDefault();
-        previousBackupTarget = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET);
         Datasources.replace(Datasources.DEFAULT, datasource);
         controlPlane = datasource;
 
-        // A per-run remote directory, so a crashed run can never make a later one pass on
-        // somebody else's artifact.
-        remoteBase = remote.backupPath() + "/cp-run-" + System.nanoTime();
         shell = remote.verifiedShell();
 
         Db.run(datasource, () -> {
@@ -114,13 +115,16 @@ class LiveControlPlaneOffHostBackupTest {
      */
     @AfterAll
     static void tearDown() throws IOException {
+        if (workspace == null) {
+            return;
+        }
         try {
             if (remote != null && remoteBase != null) {
                 if (controlPlane != null) {
                     IOException[] failed = new IOException[1];
                     Db.run(controlPlane, () -> {
                         try {
-                            shell.exec("rm -rf " + HostShell.quote(remoteBase));
+                            shell.removeBackupDirectory();
                         } catch (IOException e) {
                             failed[0] = e;
                         }
@@ -150,6 +154,7 @@ class LiveControlPlaneOffHostBackupTest {
             // The destination setting is JVM-global: left set, it changes every later class's attention items.
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET,
                 previousBackupTarget);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, previousDataPath);
             deleteTree(workspace);
         }
     }
@@ -172,6 +177,9 @@ class LiveControlPlaneOffHostBackupTest {
 
         // 2. The destination is the ENROLLED remote host, walked through the real ceremony in
         //    setUp: scan, out-of-band confirm, pin. Never a typed-in user@host.
+        remoteBase = shell.createBackupDirectory();
+        // The archive contains the enrolled client identity AND its keyring. Only sealed bytes may leave the test.
+        char[] passphrase = SecureTokens.randomToken(32).toCharArray();
         String[] key = new String[1];
         String[] recordedSha = new String[1];
         Path staging = workspace.resolve("staging");
@@ -195,7 +203,7 @@ class LiveControlPlaneOffHostBackupTest {
 
             // 3. Back up. Completion means the REMOTE re-hashed the committed artifact.
             ControlPlaneBackups.Archive archive = run(() -> ControlPlaneBackups.backupNow(
-                datasource, keyring, target, staging, 2, "control-plane-offhost"));
+                datasource, keyring, target, staging, 2, "control-plane-offhost", passphrase));
             key[0] = archive.key();
             recordedSha[0] = archive.sha256();
             assertThat(recordedSha[0]).as("step 3: with a remote-computed sha256")
@@ -222,9 +230,11 @@ class LiveControlPlaneOffHostBackupTest {
             .isEqualTo(recordedSha[0]);
         assertThat(Long.parseLong(answer[2]))
             .as("step 4: with real bytes, not an empty committed name").isGreaterThan(0L);
-        assertThat(shell.exec("test -f " + HostShell.quote(remoteFile + ".part")
-            + " && echo YES || echo NO"))
-            .as("step 4: and no staging debris survived the commit").isEqualTo("NO");
+        assertThat(shell.backupFiles())
+            .as("step 4: only the committed archive, no staging debris").isEqualTo(key[0]);
+
+        // 5. Materialise the independent SSH pin while the controller identity is still available.
+        LiveRemoteHost.Fetch fetch = shell.prepareFetch(remoteFile);
 
         // 6. Total loss of the controller: database, sidecars and keyring.
         datasource.close();
@@ -243,26 +253,30 @@ class LiveControlPlaneOffHostBackupTest {
         //    on restoreFromTarget) -- and it makes the bytes provably free of any local state.
         String originalPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.PATH);
         String originalUrl = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.URL);
+        String originalZenitUrl = ServerSettings.VALUES.getValue(ServerSettings.Database.URL);
         String originalKeyFile = ServerSettings.VALUES.getValue(
             ServerSettings.Database.Encryption.KEY_FILE);
         Path fetched = workspace.resolve("fetched.zrec");
         try {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.PATH, dbFile.toString());
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL, "");
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, null);
             ServerSettings.VALUES.setValue(
                 ServerSettings.Database.Encryption.KEY_FILE, keyringFile.toString());
-            shell.fetch(remoteFile, fetched);
-            assertThat(Files.size(fetched))
-                .as("step 7: the archive came back across the wire with real bytes")
-                .isGreaterThan(0L);
-            ControlPlaneBackups.restore(fetched);
+            fetch.into(fetched);
+            assertThat(SecureTokens.sha256Hex(fetched)).as("step 7: the same bytes came back").isEqualTo(recordedSha[0]);
+            assertThat(ControlPlaneBackups.isSealed(fetched)).as("step 7: the archive is sealed").isTrue();
+            assertThat(ControlPlaneBackups.databaseFile()).isEqualTo(dbFile);
+            assertThat(ControlPlaneBackups.keyringFile()).isEqualTo(keyringFile);
+            ControlPlaneBackups.restore(fetched, passphrase);
         } finally {
-            Files.deleteIfExists(fetched);
+            ServerSettings.VALUES.setValue(ServerSettings.Database.URL, originalZenitUrl);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.PATH, originalPath);
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.URL,
                 originalUrl == null ? "" : originalUrl);
             ServerSettings.VALUES.setValue(
                 ServerSettings.Database.Encryption.KEY_FILE, originalKeyFile);
+            Files.deleteIfExists(fetched);
         }
 
         FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(keyringFile));

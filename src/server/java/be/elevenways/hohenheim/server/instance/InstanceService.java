@@ -392,6 +392,9 @@ public final class InstanceService {
     private void admitDeploy(int instanceId, @NonNull DeployTrigger trigger, @NonNull Bring bring) {
         requireDeployAdmitted(instanceId);
         Row row = liveRow(instanceId);
+        if (row != null && InstanceModel.INSTALL_FAILED.equals(row.get(InstanceModel.INSTALL_STATE))) {
+            InstanceOperationGuard.requireInstalled(row);
+        }
         if (row != null && ContainerVolumeMoves.unmoved(row)) {
             Resolved resolved = resolve(instanceId);
             switch (bring) {
@@ -410,7 +413,8 @@ public final class InstanceService {
      * was deployed before its database's container existed: DatabaseEnvInjection skipped the family
      * (container_not_running), and the Node apps waited forever on an undefined DATABASE_URL behind a 503. The check
      * runs under the database's own claim, so a database its own restart already brought up is left alone, and the
-     * trigger decides through {@link DeployStartPolicy} whether an operator-stopped database may be started. The start
+     * trigger and the engine's own restart policy decide whether to start it. Only a deliberate request can lift
+     * an explicit stop or suspension. The start
      * runs as declared system work (a tenant holds no power over a shared engine, and starting what its app needs is
      * the installation's convergence), and a start that fails leaves the deploy as it was before: the injection reports
      * the database as unresolved. Which engines those are is {@link StartNeeds}'s answer, the one a server's ordered
@@ -424,15 +428,28 @@ public final class InstanceService {
         for (int servingId : StartNeeds.of(instance).engines()) {
             try {
                 this.operations.exclusive(servingId, InstanceOperationLock.Contention.QUEUE, () -> {
-                    ContainerState state = liveStatus(servingId).state();
+                    ContainerState state = observedStatus(servingId, false).state();
                     Row current = liveRow(servingId);
-                    if ((state != ContainerState.STOPPED && state != ContainerState.ABSENT) || current == null
+                    if (!state.confirmedDown() || current == null
                             || DeployStartPolicy.declineToStartStored(trigger, current, current) != null) {
                         return;
                     }
-                    Blast.log("INSTANCE: starting database workload", servingId, "before instance", instanceId);
-                    ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DATABASE_START,
-                        () -> start(servingId, trigger));
+                    String stored = current.get(InstanceModel.STATUS);
+                    if (!trigger.pressedByPerson() && (InstanceModel.STATUS_STOPPED.equals(stored)
+                            || InstanceModel.STATUS_ERROR.equals(stored)
+                            || InstanceModel.restartWithheldOf(current) != HohenheimActivityAction.RestartWithheld.NONE)) {
+                        return;
+                    }
+                    ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.DATABASE_START, () -> {
+                        if (!trigger.pressedByPerson() && (InstanceModel.STATUS_RUNNING.equals(stored)
+                                || InstanceModel.STATUS_STARTING.equals(stored))) {
+                            // This may be the first observer of the death. Take the engine's turn here,
+                            // before injecting credentials, rather than starting it behind the sweep's back.
+                            new InstanceStatusReconciler(this).recoverAttached(current);
+                        } else {
+                            start(servingId, trigger);
+                        }
+                    });
                 });
             } catch (RuntimeException failed) {
                 Blast.log("INSTANCE: could not start database workload", servingId, "before instance", instanceId,
@@ -574,6 +591,24 @@ public final class InstanceService {
                                                       @NonNull DeployTrigger trigger,
                                                       @Nullable RestoreVolumes restoreVolumes,
                                                       boolean haltFirst, @NonNull Bring bring) {
+        return Objects.requireNonNull(deployWorkloadNow(instanceId, trigger, restoreVolumes, haltFirst, bring, null));
+    }
+
+    /** Recovery admits only the owned running workload, never a build, create or replacement. */
+    boolean restartRunning(int instanceId, @NonNull Predicate<InstanceStatus> admitHalt) {
+        return operation(instanceId, () -> {
+            Row row = liveRow(instanceId);
+            if (row == null || InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))
+                    || MoveWork.waitsOut(row, DeployTrigger.SYSTEM)) return false;
+            requireDeployAdmitted(instanceId);
+            return deployWorkloadNow(instanceId, DeployTrigger.SYSTEM, null, true, Bring.START, admitHalt) != null;
+        });
+    }
+
+    private @Nullable InstanceStatus deployWorkloadNow(int instanceId, @NonNull DeployTrigger trigger,
+                                                       @Nullable RestoreVolumes restoreVolumes, boolean haltFirst,
+                                                       @NonNull Bring bring,
+                                                       @Nullable Predicate<InstanceStatus> admitHalt) {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.POWER);
         // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why), and
         // recorded on the attachments once the workload is up: what its health compares a password change against.
@@ -617,10 +652,30 @@ public final class InstanceService {
             }
             case START -> ContainerVolumeMoves.existingToStart(resolved);
         };
+        InstanceSpec held = null;
+        if (admitHalt != null) {
+            InstanceSpec heldSpec = PortPublications.heldSpec(resolved, instanceId);
+            InstanceStatus running = resolved.runtime().observedStatus(heldSpec, true);
+            if (!running.running() || !admitHalt.test(running)) return null;
+            // A guest whose definition drifted is still restarted, made anew as declared (the bring-up's own path),
+            // never skipped in silence.
+            boolean drifted;
+            try {
+                drifted = !madeOtherwise(resolved, heldSpec).isEmpty();
+            } catch (IOException unknown) {
+                drifted = true;
+            }
+            if (drifted) {
+                Blast.log("INSTANCE: restart of", heldSpec.handle(), "finds it made otherwise than declared;"
+                    + " it is made anew");
+            } else {
+                held = heldSpec;
+            }
+        }
         // A restart's stop half: after every gate above, so a refused restart leaves the workload running. Its own
         // container running is halted too: started again, it runs anew as a deploy would have made it.
         if (haltFirst || (existing != null && existing.running())) {
-            haltForRestart(resolved, instanceId);
+            haltForRestart(resolved, instanceId, held == null);
         }
         // What the workload's claims are before this deploy claims its spec's ports: a failure while the former
         // workload still runs gives back exactly what the attempt changed (PortPublications.undoAttempt).
@@ -636,7 +691,7 @@ public final class InstanceService {
             // Pre-allocation honesty: a UDP/public/fixed-port publication claims its host
             // port in the ledger BEFORE the container exists (and before the image pull
             // that sits inside the create window); record-after specs pass unchanged.
-            InstanceSpec spec = PortPublications.ensureClaimed(resolved, instanceId);
+            InstanceSpec spec = held != null ? held : PortPublications.ensureClaimed(resolved, instanceId);
             // The kind's own host preparation: volume directories materialized with their
             // quota and ownership, the runtime image built if the host does not have it.
             // Before create, because a bind whose source does not exist is silently
@@ -644,7 +699,12 @@ public final class InstanceService {
             // An unmoved app's own container is started as it is: nothing is prepared or made anew for it, unless it
             // was made otherwise than it is declared now (madeOtherwise).
             String handle;
-            if (existing == null) {
+            if (held != null) {
+                handle = held.handle();
+                if (resolved.runtime().observedStatus(held, false).state() != ContainerState.STOPPED) {
+                    throw new IOException("Cannot confirm ownership of the halted workload");
+                }
+            } else if (existing == null) {
                 prepareHost(resolved, instanceId, restoreVolumes == null);
                 handle = createPrepared(resolved, instanceId, spec);
             } else {
@@ -668,7 +728,11 @@ public final class InstanceService {
             // A port this start claimed may still be held by the container it replaces, a moment after its exit.
             PortPublications.startOnClaims(resolved.runtime(), handle, spec);
             settleGuestGroups(resolved, instanceId, handle);
-            InstanceStatus status = resolved.runtime().status(handle);
+            InstanceStatus status = held == null ? resolved.runtime().status(handle)
+                : resolved.runtime().observedStatus(held, true);
+            if (held != null && !status.runningStill()) {
+                throw new IOException("Cannot confirm that the owned workload restarted");
+            }
             // Assert the DAEMON's binding against the declaration BEFORE any outcome
             // write: a mismatch (wrong bind address, wrong pre-allocated number) stops
             // the workload and refuses the deploy -- never a success report over a bind
@@ -689,6 +753,7 @@ public final class InstanceService {
                 watch != null ? watch.initialStatus() : InstanceModel.STATUS_RUNNING,
                 String.valueOf((Object) resolved.row().get(InstanceModel.NAME)));
             started = true;
+            InstanceConsoles.started(instanceId);
             // Every record-after publication's observed port is recorded in ONE call: the
             // ledger supersedes whatever observed claims the owner held that are not in
             // the set, so a call per publication kept only the last one.
@@ -718,7 +783,7 @@ public final class InstanceService {
             // The published port is fresh (loopback publications are ephemeral), so any
             // generated SRV rows riding this proxy re-reconcile now.
             GameDomains.afterInstanceDeploy(instanceId);
-            InstanceDatabaseLinks.stampDeployed(credentials);
+            if (held == null) InstanceDatabaseLinks.stampDeployed(credentials);
             recordPower(instanceId, HohenheimActivityAction.DEPLOYED, resolved);
             return status;
         } catch (IOException e) {
@@ -764,7 +829,10 @@ public final class InstanceService {
             if (claimsBefore != null) {
                 PortPublications.undoAttempt(resolved, instanceId, claimsBefore, still);
             }
-            stampGuarded(resolved, InstanceModel.STATUS_RUNNING);
+            // A second failed attempt is not proof that the previous failure was resolved.
+            if (!InstanceModel.STATUS_ERROR.equals(resolved.row().get(InstanceModel.STATUS))) {
+                stampGuarded(resolved, InstanceModel.STATUS_RUNNING);
+            }
             return refused;
         }
         // Fence first, ledger second: a fenced-out loser must not park the
@@ -793,11 +861,8 @@ public final class InstanceService {
      */
     private static @Nullable InstanceStatus runningStill(@NonNull Resolved resolved) {
         try {
-            InstanceStatus status = resolved.runtime().status(resolved.spec().handle());
-            return status.running() && switch (status.liveness()) {
-                case SERVING, UNKNOWN -> true;
-                case WORKLOAD_DEAD, RESTARTING -> false;
-            } ? status : null;
+            InstanceStatus status = resolved.runtime().observedStatus(resolved.spec(), true);
+            return status.runningStill() ? status : null;
         } catch (RuntimeException unanswered) {
             return null;
         }
@@ -954,8 +1019,9 @@ public final class InstanceService {
      * THE one answer of a power start or stop asked of a record already in that state, an app's and a database
      * engine's alike: nothing runs (no container is made again, nothing restarts) and the caller says it already was.
      * "Already" is the daemon's word: the workload runs (a start) or does not (a stop) AND the record says so; where
-     * the two disagree (a stored running whose container died) the verb runs and brings both to the asked state. Only
-     * when the daemon cannot be asked does the stored status decide alone, and the caller is told it could not check.
+     * the two disagree (a stored running whose container died, a running guest whose record says error) the verb runs
+     * and brings both to the asked state. Only when the daemon cannot be asked does the stored status decide alone,
+     * and the caller is told it could not check.
      *
      * AIDEV-NOTE: judged under the record's operation lock, never before it: a restart keeps the stored running while
      * it holds the record (halt-then-deploy), so a start asked meanwhile must meet the in-progress refusal, not be told
@@ -978,6 +1044,8 @@ public final class InstanceService {
 
     /** {@link #unlessAlready}'s judgement: the daemon's live state with the stored one, the stored alone as fallback. */
     private boolean alreadyIs(int instanceId, @NonNull String asked) {
+        // AIDEV-NOTE: Hohenheim never refuses a person's start or stop for its own doubt (the owner's rule after the
+        // 2026-12-12 audit): an unanswered daemon falls back to the record and says so, it never refuses.
         boolean stored = asked.equals(poweredStatus(instanceId));
         ContainerState live;
         try {
@@ -1062,11 +1130,11 @@ public final class InstanceService {
      *
      * @throws Violations {@code instance_stop_failed}, the record stamped {@code error}, as a Stop refuses
      */
-    private void haltForRestart(@NonNull Resolved resolved, int instanceId) {
+    private void haltForRestart(@NonNull Resolved resolved, int instanceId, boolean mayCreate) {
         try {
             halt(resolved, instanceId);
         } catch (IOException e) {
-            if (e instanceof DockerClient.ApiException answered && answered.isNotFound()) {
+            if (mayCreate && e instanceof DockerClient.ApiException answered && answered.isNotFound()) {
                 Blast.log("INSTANCE: restart of", resolved.spec().handle(), "found no container; creating it");
                 return;
             }
@@ -1325,6 +1393,19 @@ public final class InstanceService {
         }
         Resolved resolved = resolve(instanceId);
         return resolved.liveStatus();
+    }
+
+    /** An automatic decision needs attribution as well as a matching handle. */
+    @NonNull InstanceStatus observedStatus(int instanceId, boolean probe) {
+        if (releaseManaged(instanceId)) {
+            Row serving = ApplicationReleases.ownedServing(instanceId);
+            if (serving == null) {
+                return new InstanceStatus(ContainerState.ABSENT, null);
+            }
+            instanceId = serving.get(InstanceModel.ID);
+        }
+        Resolved resolved = resolve(instanceId);
+        return resolved.runtime().observedStatus(resolved.spec(), probe);
     }
 
     /**

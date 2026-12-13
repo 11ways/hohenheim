@@ -478,16 +478,29 @@ public final class AttentionCollector {
                 continue;
             }
             Row run = latest.get(0);
-            if (TaskStatus.FAILED.name().equals(run.get(SystemTaskHistoryModel.STATUS))) {
-                Microcopy reason = failureOf(run.get(SystemTaskHistoryModel.ERROR));
+            TaskStatus status = TaskStatus.fromStored(run.get(SystemTaskHistoryModel.STATUS));
+            if (needsAttention(status)) {
+                boolean unknown = !reportedFailure(status);
+                boolean partial = status == TaskStatus.PARTIAL;
+                Microcopy reason = unknown ? null : failureOf(run.get(SystemTaskHistoryModel.ERROR));
                 items.add(item(AttentionSeverity.WARNING, "clock",
-                    HohenheimMicrocopy.ATTENTION_TITLE.of("task_failed").withArg("task", descriptor.label()),
-                    reason != null ? reason : HohenheimMicrocopy.ATTENTION_DETAIL.of("last_run_failed"),
+                    HohenheimMicrocopy.ATTENTION_TITLE.of(unknown ? "task_unknown" : partial ? "task_partial"
+                        : "task_failed").withArg("task", descriptor.label()),
+                    reason != null ? reason : HohenheimMicrocopy.ATTENTION_DETAIL.of(unknown ? "last_run_unknown"
+                        : partial ? "last_run_partial" : "last_run_failed"),
                     CmsRoutes.open(ADMIN, TaskAdmin.RUNS_SLUG, run.get(SystemTaskHistoryModel.ID)),
                     HohenheimMicrocopy.ATTENTION_ACTION.of("act_show_run"))
-                    .causedBy(rootOfFailed(descriptor.typePath())));
+                    .causedBy(unknown ? null : rootOfFailed(descriptor.typePath())));
             }
         }
+    }
+
+    private static boolean needsAttention(@Nullable TaskStatus status) {
+        return status == null || status == TaskStatus.ABANDONED || reportedFailure(status);
+    }
+
+    static boolean reportedFailure(@Nullable TaskStatus status) {
+        return status != null && status.hasFailure();
     }
 
     /**

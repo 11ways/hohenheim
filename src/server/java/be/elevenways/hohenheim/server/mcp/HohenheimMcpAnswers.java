@@ -11,10 +11,12 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.cms.AddressWrites;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.CertificateParts;
 import be.elevenways.hohenheim.server.cms.GitConnectionWrites;
+import be.elevenways.hohenheim.server.cms.GitProviderParts;
 import be.elevenways.hohenheim.server.cms.SitePortMoves;
 import be.elevenways.hohenheim.server.cms.SiteRegistrationTokens;
 import be.elevenways.hohenheim.server.game.GameAsk;
@@ -111,7 +113,12 @@ final class HohenheimMcpAnswers {
                                            GitProviderOperations.@Nullable ConnectionTest test) {
         McpResponse response = McpResponse.create();
         if (test == null) return response.line("connection: unknown");
-        if (test.failure() != null) return response.untrustedLine("connection failed: ", "failure", test.failure());
+        if (test.failure() != null) {
+            // The operator reads the client's own reason as plain words; a tenant, who chose the URL, one generic
+            // sentence.
+            return response.line("connection failed: " + context.access().text(
+                GitProviderParts.failureWords(test.failure(), TenantWrites.actsAsOperator())));
+        }
         return response.line("connection: reached"
             + (test.repositories() == null ? "" : ", " + test.repositories() + " repositories"));
     }
@@ -121,7 +128,8 @@ final class HohenheimMcpAnswers {
                                        BackupTargetParts.@Nullable TestOutcome outcome) {
         McpResponse response = McpResponse.create();
         if (outcome == null) return response.line("test: unknown");
-        if (outcome.failure() != null) return response.untrustedLine("test failed: ", "failure", outcome.failure());
+        if (outcome.failure() != null) return response.line("test failed: "
+            + context.access().text(outcome.shown(TenantWrites.actsAsOperator())));
         return response.line("test: passed");
     }
 

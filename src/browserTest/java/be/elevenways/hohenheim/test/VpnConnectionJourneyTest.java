@@ -6,11 +6,13 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
+import be.elevenways.hohenheim.server.cms.VpnOperations;
 import be.elevenways.hohenheim.server.dns.DnsAudience;
 import be.elevenways.hohenheim.server.dns.DnsForwarder;
 import be.elevenways.hohenheim.server.dns.DnsResponder;
@@ -24,13 +26,20 @@ import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
+import be.elevenways.hohenheim.server.task.PollVpnNames;
 import be.elevenways.hohenheim.server.util.Json;
+import be.elevenways.hohenheim.server.vpn.NetbirdSubject;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.network.LocalNetworkWorld;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.protoblast.common.util.Cleanups;
@@ -47,8 +56,15 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.security.Secret;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.task.TaskStatus;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.orm.command.Commands;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -77,9 +93,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The one VPN connection and the tools that replace mcp-netbird, against a NetBird in this process answering the
@@ -230,6 +248,11 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(vpn.last("POST", "/groups").body()).as("step 8: the GroupRequest")
                 .isEqualTo(Map.of("name", "Ops", "peers", List.of(FakeNetbird.PEER_TWO)));
             String made = group.text().substring(group.text().indexOf("cs1new"), group.text().indexOf("cs1new") + 20);
+            McpHttpSession.Answer members = admin.call("vpn_set", Map.of("about", "group", "id", made,
+                "peers", List.of(FakeNetbird.PEER_ONE)));
+            assertThat(members.error()).as("step 8: " + members.text()).isFalse();
+            assertThat(admin.call("vpn_read", Map.of("about", "group", "id", made)).text())
+                .contains("peers: [lambik-desk (" + FakeNetbird.PEER_ONE + ")]");
             McpHttpSession.Answer keyMade = admin.call("vpn_set", Map.of("about", "setup_key", "revoked", false,
                 "auto_groups", List.of(made)));
             assertThat(keyMade.error()).as("step 8: " + keyMade.text()).isTrue();
@@ -247,6 +270,15 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(routers.text()).as("step 9: " + routers.text()).contains(FakeNetbird.ROUTER + ": peer="
                 + FakeNetbird.PEER_ONE);
             assertThat(vpn.last("GET", "/networks/routers")).as("step 9: every network's routers").isNotNull();
+            String resourcesPath = "/networks/" + FakeNetbird.NETWORK + "/resources";
+            vpn.remove(resourcesPath, FakeNetbird.RESOURCE);
+            McpHttpSession.Answer empty = admin.call("vpn_read", Map.of("about", "network_resource",
+                "in_network", FakeNetbird.NETWORK));
+            assertThat(empty.text()).as("step 9: nil resources are an empty list").contains("0 in all");
+            vpn.answerInstead(resourcesPath, null);
+            assertThat(admin.call("vpn_read", Map.of("about", "network_resource", "in_network", FakeNetbird.NETWORK))
+                .error()).as("step 9: a blank resource list is not JSON null").isTrue();
+            vpn.answerTruly(resourcesPath);
 
             // 10. The DNS settings, one object without an id, changed by the value given; the argument has its own
             //    name, the request NetBird's.
@@ -256,6 +288,8 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .contains("Changed the VPN's DNS settings: dns_unmanaged_groups.");
             assertThat(vpn.last("PUT", "/dns/settings").body()).as("step 10: the DNSSettings")
                 .isEqualTo(Map.of("disabled_management_groups", List.of(FakeNetbird.GROUP_ALL)));
+            assertThat(admin.call("vpn_read", Map.of("about", "dns_settings")).text())
+                .contains("disabled_management_groups: [" + FakeNetbird.GROUP_ALL + "]");
 
             // 11. NetBird's own refusal is said in its words.
             McpHttpSession.Answer badRoute = admin.call("vpn_set", Map.of("about", "route", "description", "lan",
@@ -285,6 +319,57 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .noneMatch(request -> request.method().equals("PUT") && request.path().startsWith("/networks"));
             vpn.answerAsSomethingElse(false);
 
+            // 13b. A partial list, an invalid member or a different object gives no answer, even with HTTP 200.
+            vpn.replyOnce("GET", "/peers", 206, List.of());
+            assertThat(admin.call("vpn_connection_test", Map.of()).error()).isTrue();
+            assertThat((Integer) stored().get(VpnConnectionModel.DEVICES)).isEqualTo(2);
+            for (Object wrong : List.of(Map.of(), List.of("peer"), List.of(Map.of("name", "lost id")))) {
+                vpn.replyOnce("GET", "/peers", 200, wrong);
+                assertThat(admin.call("vpn_read", Map.of("about", "peer")).error()).as("step 13b: " + wrong).isTrue();
+            }
+            // Extra, unknown fields and a count that disagrees with the list are NetBird's business: only a missing
+            // field Hohenheim reads refuses an answer.
+            vpn.replyOnce("GET", "/groups", 200, List.of(FakeNetbird.object("id", FakeNetbird.GROUP_ALL, "name", "All",
+                "peers", List.of(), "peers_count", 9, "a_field_netbird_added_later", true)));
+            McpHttpSession.Answer extra = admin.call("vpn_read", Map.of("about", "group"));
+            assertThat(extra.error()).as("step 13b: THE ASSERTION, " + extra.text()).isFalse();
+            vpn.replyOnce("GET", "/dns/settings", 200, List.of());
+            assertThat(admin.call("vpn_read", Map.of("about", "dns_settings")).error()).isTrue();
+            String peerPath = "/peers/" + FakeNetbird.PEER_ONE;
+            vpn.replyOnce("GET", peerPath, 200, vpn.held("/peers", FakeNetbird.PEER_TWO));
+            assertThat(admin.call("vpn_read", Map.of("about", "peer", "id", FakeNetbird.PEER_ONE)).error()).isTrue();
+
+            // 13c. The provider did write. Its lost or unfinished acknowledgement cannot justify another write.
+            int before = vpn.requests().size();
+            vpn.replyOnce("POST", "/groups", 200, Map.of("name", "Unconfirmed", "peers", List.of()));
+            McpHttpSession.Answer lost = admin.call("vpn_set", Map.of("about", "group", "name", "Unconfirmed"));
+            assertThat(lost.error()).isTrue();
+            assertThat(lost.text()).contains("Check the VPN before trying again").doesNotContain("Made the group");
+            assertThat(vpn.heldIn("/groups")).filteredOn(item -> "Unconfirmed".equals(item.get("name"))).hasSize(1);
+            vpn.replyOnce("PUT", peerPath, 202, vpn.held("/peers", FakeNetbird.PEER_ONE));
+            McpHttpSession.Answer accepted = admin.call("vpn_set", Map.of("about", "peer", "id", FakeNetbird.PEER_ONE,
+                "name", "pending"));
+            assertThat(accepted.error()).isTrue();
+            assertThat(accepted.text()).contains("Check the VPN before trying again");
+            assertThat(writes(vpn, before)).containsExactly("POST /groups", "PUT " + peerPath);
+
+            // 13d. A lost response stays unconfirmed on replay of the same invocation, without another POST.
+            var invocation = Uuids.v7();
+            var create = VpnOperations.sets().get(NetbirdSubject.GROUP);
+            vpn.replyOnce("POST", "/groups", 502, null);
+            int sent = vpn.requests().size();
+            for (int delivery = 0; delivery < 2; delivery++) {
+                assertThatThrownBy(() -> OperationPipeline.invoke(OperationRequest.of(create,
+                        CmsPlacementSurface.ADMIN_ACTION).invocation(invocation).caller(TenantConduits.operator())
+                    .form(Map.of("name", "Lost reply"))))
+                    .isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
+                        assertThat(refusal.is(ZenitRefusalReason.OUTCOME_UNKNOWN)).isTrue();
+                        assertThat(MicrocopyText.say(refusal.shown(), LocaleChain.ofTags("nl")))
+                            .contains("Controleer het VPN");
+                    });
+            }
+            assertThat(writes(vpn, sent)).containsExactly("POST /groups");
+
             // 14. The VPN stops accepting the token: a call says so, the connection says since when, and the Settings
             //     tab leads with board FO154 screen 6's alert: since when, and what stays and what waits.
             vpn.accept("nbp_rotated");
@@ -299,6 +384,161 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(refusedPage).as("step 14: the alert").contains("data-hh-vpn-refused")
                 .contains("The VPN has refused the token since").contains("no network can be made reachable or closed")
                 .contains("Kept encrypted. With it Hohenheim adds its own way in and its own rules for names");
+        }
+    }
+
+    @Test
+    void aDifferentVpnNeedsItsOwnConsentEvenWhenItsIdsOverlap() throws Exception {
+        String otherHost = "second-vpn.example.test";
+        String other = "https://" + otherHost + ":33073";
+        String lab = "swap-" + McpCalls.letters();
+        Secret token = Secret.of(FakeNetbird.TOKEN);
+        String privateId = "cs1nsg00000000000001";
+        String siteId = "cs1nsg00000000000002";
+        try (FakeNetbird first = FakeNetbird.start(); FakeNetbird second = FakeNetbird.start(otherHost)) {
+            // 1. Both providers use the same ids. Only the first provider granted us these objects.
+            Secret secondToken = Secret.of(FakeNetbird.TOKEN + "2");
+            second.accept(secondToken.reveal());
+            PrivateNamesWorld.network(lab, "desk");
+            for (FakeNetbird vpn : List.of(first, second)) {
+                vpn.hold("/dns/nameservers", object("id", privateId, "name", "Private"));
+                vpn.hold("/dns/nameservers", object("id", siteId, "name", "Sites"));
+            }
+            // Same-provider outages retain its names, even though no fresh list could be read.
+            first.addPeer("cs1peeroldvpn0000001", "old-vpn-only", "100.81.0.17");
+            VpnConnections.save(FakeNetbird.ADDRESS, token, false, false);
+            VpnDeviceNames.poll();
+            assertThat(VpnDeviceNames.isDevice("old-vpn-only")).isTrue();
+            first.accept("rotated");
+            assertThat(Objects.requireNonNull(VpnDeviceNames.poll()).key()).isEqualTo("vpn_poll_failed");
+            assertThat(VpnDeviceNames.isDevice("old-vpn-only")).isTrue();
+            first.accept(FakeNetbird.TOKEN);
+            VpnConnections.save(FakeNetbird.ADDRESS, token, true, true, null, true);
+            settle();
+            NetworkModel networks = Models.get(NetworkModel.class);
+            int networkId = networks.findFirst(NetworkModel.NAME, lab).get(NetworkModel.ID);
+            networks.find().where(NetworkModel.ID.eq(networkId)).assign(NetworkModel.VPN, true)
+                .assign(NetworkModel.VPN_NETWORK, FakeNetbird.NETWORK).updateAll();
+            VpnConnectionModel connections = Models.get(VpnConnectionModel.class);
+            connections.find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.NAMESERVER_GROUP, privateId)
+                .assign(VpnConnectionModel.SITE_NAMESERVER_GROUP, siteId).updateAll();
+
+            // 2. A route obligation appears after the initial check but before the new VPN answers.
+            second.duringNextPeers(ExecutionContext.wrap(() -> {
+                connections.find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                    .assign(VpnConnectionModel.LAN_LEFT, "7").updateAll();
+            }));
+            assertThatThrownBy(() -> VpnConnections.save(other, secondToken, null, null))
+                .isInstanceOfSatisfying(Violations.class, failure ->
+                    assertThat(failure.all().getFirst().message().key()).isEqualTo("vpn_lan_address_locked"));
+            assertThat(VpnConnections.nameserverGroup()).isEqualTo(privateId);
+            connections.find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.LAN_LEFT, null).updateAll();
+
+            // 3. The old panel submits every switch on. A same-address save still in flight cannot undo the swap.
+            String reviewed = VpnConnections.revision(stored());
+            String oldForm = adminGet(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl()).body();
+            assertThat(oldForm).contains("connection_revision", reviewed).doesNotContain(FakeNetbird.TOKEN);
+            AtomicReference<Microcopy> replacement = new AtomicReference<>();
+            first.duringNextPeers(ExecutionContext.wrap(() -> {
+                replacement.set(VpnConnections.save(other, secondToken, true, true,
+                    new VpnLanRoute.Choice(true, "old-router", null, null), true));
+            }));
+            assertThatThrownBy(() -> VpnConnections.save(FakeNetbird.ADDRESS, null, false, false, null, false))
+                .isInstanceOfSatisfying(Violations.class, failure ->
+                    assertThat(failure.all().getFirst().message().key()).isEqualTo("vpn_connection_changed"));
+            Microcopy saved = Objects.requireNonNull(replacement.get());
+            assertThat(MicrocopyText.say(saved)).contains("Outgoing changes are off", "previous VPN",
+                FakeNetbird.ADDRESS);
+            assertThat(MicrocopyText.say(saved, LocaleChain.ofTags("nl"))).contains("vorige VPN");
+            assertThat((String) stored().get(VpnConnectionModel.ADDRESS)).isEqualTo(other);
+            // A second tab submits the same replacement after the first one finished. Reject before asking it.
+            int exchanges = second.requests().size();
+            var stale = Uuids.v7();
+            assertThatThrownBy(() -> OperationPipeline.invoke(OperationRequest.of(VpnOperations.CONNECTION_SET,
+                    CmsPlacementSurface.ADMIN_ACTION).invocation(stale).caller(TenantConduits.operator()).form(Map.of(
+                        "connection_revision", reviewed, "address", other, "token", secondToken.reveal(),
+                        "send_private_names", true, "open_networks", true, "send_site_names", true))))
+                .isInstanceOfSatisfying(Violations.class, failure ->
+                    assertThat(failure.all().getFirst().message().key()).isEqualTo("vpn_connection_changed"));
+            assertThat(second.requests()).hasSize(exchanges);
+            assertThat(Commands.receiptKept(OperationPipeline.commandDatasource(VpnOperations.CONNECTION_SET), stale))
+                .as("step 3: stale consent never claimed a write").isFalse();
+            second.accept("rotated");
+            assertThat(Objects.requireNonNull(VpnDeviceNames.poll()).key()).isEqualTo("vpn_poll_failed");
+            assertThat(VpnDeviceNames.isDevice("old-vpn-only")).isFalse();
+            second.accept(secondToken.reveal());
+            assertThat(VpnConnections.nameserverGroup()).isNull();
+            assertThat(VpnConnections.siteNameserverGroup()).isNull();
+            assertThat(VpnConnections.sendsPrivateNames()).isFalse();
+            assertThat(VpnConnections.sendsSiteNames()).isFalse();
+            assertThat(VpnWayIns.opensNetworks()).isFalse();
+            Row network = networks.findById(networkId);
+            assertThat((Boolean) network.get(NetworkModel.VPN)).isTrue();
+            assertThat((String) network.get(NetworkModel.VPN_NETWORK)).isNull();
+            VpnWayIns.keepAll();
+            PrivateNamesWorld.removeNetwork(lab);
+            settle();
+            assertThat(writes(first, 0)).isEmpty();
+            assertThat(writes(second, 0)).isEmpty();
+            assertThat(second.held("/networks", FakeNetbird.NETWORK)).isNotNull();
+
+            // 4. A separate opt-in survives a normalized address and the same credential.
+            String fresh = VpnConnections.revision(stored());
+            assertThat(adminGet(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.VPN).toUrl()).body())
+                .contains(fresh).doesNotContain(reviewed);
+            OperationPipeline.invoke(OperationRequest.of(VpnOperations.CONNECTION_SET, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(TenantConduits.operator()).form(Map.of("connection_revision", fresh, "address", other,
+                    "send_private_names", true, "open_networks", true, "send_site_names", true)));
+            settle();
+            VpnConnections.save(other + "/api/", Secret.of(" " + secondToken.reveal() + " "), null, null);
+            settle();
+            assertThat(VpnConnections.sendsPrivateNames()).isTrue();
+            assertThat(VpnConnections.sendsSiteNames()).isTrue();
+            assertThat(VpnWayIns.opensNetworks()).isTrue();
+
+            // 5. A new token at the SAME address is the same provider: nothing is switched off, forgotten or orphaned,
+            //    and an expired token is replaced even while a LAN route stands.
+            connections.find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.NAMESERVER_GROUP, privateId)
+                .assign(VpnConnectionModel.SITE_NAMESERVER_GROUP, siteId)
+                .assign(VpnConnectionModel.LAN_LEFT, "7").updateAll();
+            second.accept(FakeNetbird.TOKEN);
+            Microcopy renewed = VpnConnections.save(other, token, null, null);
+            assertThat(MicrocopyText.say(renewed)).as("step 5: THE ASSERTION, saved as the same VPN")
+                .doesNotContain("Outgoing changes are off", "previous VPN");
+            assertThat((String) stored().get(VpnConnectionModel.ACCESS_TOKEN)).as("step 5: the new token is kept")
+                .isEqualTo(FakeNetbird.TOKEN);
+            assertThat(List.of(String.valueOf(VpnConnections.nameserverGroup()),
+                    String.valueOf(VpnConnections.siteNameserverGroup())))
+                .as("step 5: the groups Hohenheim made stay known").containsExactly(privateId, siteId);
+            assertThat(List.of(VpnConnections.sendsPrivateNames(), VpnConnections.sendsSiteNames(),
+                    VpnWayIns.opensNetworks())).as("step 5: every switch stays on").containsExactly(true, true, true);
+            connections.find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+                .assign(VpnConnectionModel.LAN_LEFT, null).updateAll();
+            VpnWayIns.keepAll();
+            assertThat(second.held("/dns/nameservers", privateId)).isNotNull();
+
+            // 6. The same token at another address is still a replacement, which leaves the groups it made behind.
+            second.duringNextPeers(ExecutionContext.wrap(() ->
+                replacement.set(VpnConnections.save(FakeNetbird.ADDRESS, token, null, null))));
+            assertThat(MicrocopyText.say(VpnConnections.test())).contains(otherHost, "2 devices");
+            assertThat((Integer) stored().get(VpnConnectionModel.DEVICES)).isEqualTo(3);
+            assertThat(MicrocopyText.say(replacement.get())).contains("Outgoing changes are off", "previous VPN");
+            assertThat(VpnConnections.sendsPrivateNames()).isFalse();
+            assertThat(VpnConnections.sendsSiteNames()).isFalse();
+            assertThat(VpnWayIns.opensNetworks()).isFalse();
+
+            // 7. A poll finishing after replacement cannot publish names from the departed connection.
+            first.duringNextPeers(ExecutionContext.wrap(() -> {
+                VpnConnections.save(other, token, null, null);
+            }));
+            assertThat(VpnDeviceNames.pollRound().published()).isFalse();
+            assertThat(VpnDeviceNames.isDevice("old-vpn-only")).isFalse();
+            assertThat((Integer) stored().get(VpnConnectionModel.DEVICES)).isEqualTo(2);
+        } finally {
+            PrivateNamesWorld.removeNetwork(lab);
         }
     }
 
@@ -341,7 +581,8 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 "token", FakeNetbird.TOKEN));
             assertThat(saved.error()).as("step 1: " + saved.text()).isFalse();
             settle();
-            VpnWayIns.keepAll();
+            KeepVpnWayIns task = new KeepVpnWayIns();
+            task.executor(new DefaultTaskContext(task));
             String off = "No server routes its local network into the VPN: nothing is installed or written for it.";
             assertThat(adminGet(vpnPage).body()).as("step 1: the page").contains(off)
                 .contains("A server routes its local network into the VPN").contains("Groups that may reach it");
@@ -441,11 +682,13 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             //    after it, the last key is deleted before the one new key is made.
             asked.clear();
             before = vpn.requests().size();
-            VpnWayIns.keepAll();
+            task.executor(new DefaultTaskContext(task));
             assertThat(writes(vpn, before)).as("step 5: nothing written within the wait").isEmpty();
             assertThat(asked).as("step 5: no server asked within the wait").isEmpty();
             Now.setOffset(Duration.ofMinutes(2));
-            VpnWayIns.keepAll();
+            assertThatThrownBy(() -> task.executor(new DefaultTaskContext(task)))
+                .isInstanceOfSatisfying(Violations.class, failure -> assertThat(failure.all().getFirst().message().key())
+                    .isEqualTo("vpn_lan_trouble_not_up"));
             assertThat(writes(vpn, before)).as("step 5: the last key deleted, then one made")
                 .containsExactly("DELETE /setup-keys/" + firstKey, "POST /setup-keys");
             assertThat((Integer) stored().get(VpnConnectionModel.LAN_FAILURES)).as("step 5: two failures")
@@ -473,8 +716,11 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .contains("vr1-kumulus still has to be taken down (the client and its forwarding off): the NetBird "
                     + "client could not be removed from vr1-kumulus; its forwarding is already as it was found.")
                 .doesNotContain("Last trouble");
+            assertThatThrownBy(() -> task.executor(new DefaultTaskContext(task)))
+                .isInstanceOfSatisfying(Violations.class, failure -> assertThat(failure.all().getFirst().message().key())
+                    .isEqualTo("vpn_lan_trouble_not_removed"));
             kumulus.downFails = false;
-            VpnWayIns.keepAll();
+            task.executor(new DefaultTaskContext(task));
             Row offRow = stored();
             assertThat(offRow.get(VpnConnectionModel.LAN_LEFT)).as("step 6: nothing owed").isNull();
             assertThat(offRow.get(VpnConnectionModel.LAN_HOST)).as("step 6: nothing touched").isNull();
@@ -544,7 +790,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             assertThat(adminGet(vpnPage).body()).as("step 10: the page").doesNotContain("still has to be taken down");
 
             // 11. The VPN stops accepting the token: switching off is still saved, merlin is taken down at once, and
-            //     what was made in the VPN stays, said so, until a token is accepted again; then it is deleted.
+            //     what was made in the VPN stays until the stored token is accepted again; then it is deleted.
             vpn.accept("nbp_rotated");
             VpnWayIns.keepAll();
             assertThat(stored().get(VpnConnectionModel.REFUSED_SINCE)).as("step 11: the refusal learned").isNotNull();
@@ -559,7 +805,13 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 script.startsWith("vr1-merlin: ") && script.contains("vpn-route 'down'"));
             assertThat(writes(vpn, before)).as("step 11: nothing written while refused").isEmpty();
             assertThat(adminGet(vpnPage).body()).as("step 11: the page").contains("What Hohenheim made in the VPN to "
-                + "route a local network stays until the VPN accepts a token again; then it is deleted.");
+                + "route a local network stays until the VPN accepts the stored token again; then it is deleted.");
+            // A renewed token at the SAME address is the same VPN: saved while the route's objects are still owed,
+            // never refused, and the cleanup goes on with it.
+            McpHttpSession.Answer rotated = admin.call("vpn_connection_set", Map.of("address",
+                FakeNetbird.ADDRESS, "token", "nbp_rotated"));
+            assertThat(rotated.error()).as("step 11: THE ASSERTION, a renewed token is saved: " + rotated.text())
+                .isFalse();
             vpn.accept(FakeNetbird.TOKEN);
             assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "token",
                 FakeNetbird.TOKEN)).error()).as("step 11: the token accepted again").isFalse();
@@ -679,6 +931,25 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 script.contains("vpn-route 'ranges'") && script.contains("10.49.0.0/16,10.48.0.0/16"));
             assertThat(whole.get(VpnConnectionModel.LAN_TROUBLE)).as("step 15: no trouble").isNull();
 
+            // 15b. NetBird elides repeated sources in a later rule. Reads and unrelated routes still work,
+            //      but a rename cannot safely resend those rules.
+            String multi = "cs1multirule00000001";
+            Map<String, Object> all = object("id", FakeNetbird.GROUP_ALL, "name", "All");
+            Map<String, Object> firstRule = object("name", "First", "enabled", true, "action", "accept",
+                "bidirectional", true, "protocol", "all", "sources", List.of(all), "destinations", List.of(all));
+            Map<String, Object> nextRule = new LinkedHashMap<>(firstRule);
+            nextRule.put("name", "Second");
+            nextRule.put("sources", null);
+            List<?> cachedRules = List.of(firstRule, nextRule);
+            vpn.hold("/policies", object("id", multi, "name", "Shared", "enabled", true, "rules", cachedRules));
+            assertThat(admin.call("vpn_read", Map.of("about", "policy")).text()).contains(multi + ": name=Shared");
+            before = vpn.requests().size();
+            McpHttpSession.Answer rename = admin.call("vpn_set", Map.of("about", "policy", "id", multi,
+                "name", "Renamed"));
+            assertThat(rename.error()).isTrue();
+            assertThat(rename.text()).contains("omitted source groups");
+            assertThat(writes(vpn, before)).isEmpty();
+
             // 16. A device an older build enrolled as hohenheim-local, and a resource it made under the bare range:
             //     the first round of this build writes nothing and asks no server; the page names the device as the
             //     VPN does.
@@ -688,6 +959,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             before = vpn.requests().size();
             VpnWayIns.keepAll();
             assertThat(writes(vpn, before)).as("step 16: nothing written").isEmpty();
+            assertThat(stored().get(VpnConnectionModel.LAN_TROUBLE)).as("step 16: unrelated rules accepted").isNull();
             assertThat(asked).as("step 16: no server asked").isEmpty();
             assertThat((String) stored().get(VpnConnectionModel.LAN_PEER)).as("step 16: the same device")
                 .isEqualTo(own.peerId);
@@ -703,11 +975,29 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             String ownGroup = standing.get(VpnConnectionModel.LAN_GROUP);
             String ownRouter = standing.get(VpnConnectionModel.LAN_ROUTER);
             String firstPolicy = ((String) standing.get(VpnConnectionModel.LAN_POLICIES)).split(",")[0];
+            Map<String, Object> policyHeld = vpn.held("/policies", firstPolicy);
+            List<?> originalRules = (List<?>) policyHeld.get("rules");
+            Map<Object, Object> incomplete = new LinkedHashMap<>((Map<?, ?>) originalRules.getFirst());
+            incomplete.remove("destinationResource");
             Map<String, Object> networkHeld = vpn.held("/networks", ownNetwork);
             Object routersHeld = networkHeld.get("routers");
             List<Object> madeBefore = VpnConnectionModel.lanMade().stream().map(field -> (Object) standing.get(field))
                 .toList();
             List<WrongList> rows = List.of(
+                new WrongList("missing destination", () -> policyHeld.put("rules", List.of(incomplete)),
+                    () -> policyHeld.put("rules", originalRules), "/policies"),
+                new WrongList("elided sources in owned policy", () -> policyHeld.put("rules", cachedRules),
+                    () -> policyHeld.put("rules", originalRules), "/policies"),
+                new WrongList("blank peer", () -> vpn.answerInstead("/peers/" + own.peerId, null),
+                    () -> vpn.answerTruly("/peers/" + own.peerId), "/peers/" + own.peerId),
+                new WrongList("null peer", () -> vpn.replyOnce("GET", "/peers/" + own.peerId, 200, null),
+                    () -> {}, "/peers/" + own.peerId),
+                new WrongList("wrong peer", () -> vpn.answerInstead("/peers/" + own.peerId, List.of()),
+                    () -> vpn.answerTruly("/peers/" + own.peerId), "/peers/" + own.peerId),
+                new WrongList("proxy 404", () -> vpn.replyOnce("GET", "/peers/" + own.peerId, 404, Map.of()),
+                    () -> {}, "/peers/" + own.peerId),
+                new WrongList("missing address", () -> vpn.answerInstead(emptyRead, List.of(Map.of("id", resource49))),
+                    () -> vpn.answerTruly(emptyRead), emptyRead),
                 new WrongList("groups", () -> vpn.answerInstead("/groups", List.of()),
                     () -> vpn.answerTruly("/groups"), "/groups/" + ownGroup),
                 new WrongList("networks", () -> vpn.answerInstead("/networks", List.of()),
@@ -1072,7 +1362,10 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
             for (Object wrong : List.<Object>of(List.of(), object("message", "not a list"))) {
                 vpn.answerInstead("/dns/nameservers", wrong);
                 asked = vpn.requests().size();
-                VpnDeviceNames.poll();
+                PollVpnNames task = new PollVpnNames();
+                task.executor(new DefaultTaskContext(task));
+                task.markCompleted(null);
+                assertThat(task.getStatus()).isEqualTo(TaskStatus.PARTIAL);
                 VpnDeviceNames.poll();
                 vpn.answerTruly("/dns/nameservers");
                 String row = "step 5 (" + wrong + "): ";
@@ -1282,7 +1575,7 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .findFirst().orElseThrow();
             this.vpn.hold("/peers", object("id", this.peerId, "name", peerName, "ip", "100.92.0.9",
                 "connected", true, "groups", List.of(object("id", group.get("id"), "name", group.get("name")))));
-            group.put("peers", List.of(object("id", this.peerId, "name", peerName)));
+            this.vpn.groupPeers(group, List.of(this.peerId));
             return new Result(0, "up " + peerName + "\n");
         }
     }

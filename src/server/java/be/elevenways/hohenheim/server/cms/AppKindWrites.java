@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstancePlacement;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
@@ -43,6 +44,8 @@ import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationHandlers.Attachment;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -125,6 +128,7 @@ public final class AppKindWrites {
         .changeEntries(kind -> LINKS.entries(kind, false))
         .changeGate(InstanceOperations.gate(HohenheimCapabilities.CONFIG))
         .commands(CREATES, CHANGES)
+        .admission(AppKindWrites::admit)
         .writers(AppKindWrites::created, AppKindWrites::changed)
         // The catalog is an administrator's: the same gate as its export and approval.
         .templates(new KindSettingsWrites.Templates(InstanceTemplateModel.MODEL_ID,
@@ -164,9 +168,13 @@ public final class AppKindWrites {
      * @throws IllegalStateException for a kind no handler is registered for yet, never read as "no image"
      */
     private static boolean usesRuntimeImage(@NonNull Identifier kind) {
+        return handler(kind).usesRuntimeImage();
+    }
+
+    private static @NonNull InstanceKindHandler handler(@NonNull Identifier kind) {
         InstanceKindHandler handler = InstanceKinds.getHandler(kind.toString());
         if (handler == null) throw new IllegalStateException("no handler is registered for the app kind " + kind);
-        return handler.usesRuntimeImage();
+        return handler;
     }
 
     /** @return every kind's writes, in the order their tools are offered */
@@ -174,17 +182,46 @@ public final class AppKindWrites {
         return APPS.kinds();
     }
 
-    /**
-     * Creates the app through the operator's instance resource; nothing is deployed.
-     *
-     * @throws DomainRefusal FORBIDDEN, in its own words, for a caller who is no administrator
-     */
+    private static void admit(@NonNull Kind kind, @NonNull Attachment<Void, OperationInput.Values, Integer> create,
+                              @NonNull Attachment<Row, OperationInput.Values, String> change) {
+        create.authorize((none, input, caller) -> {
+            // A tool offer has no input and can also change an app the caller manages.
+            if (input == null || HohenheimAccess.isAdmin(caller)) return null;
+            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of("app_create_needs_admin");
+            return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, words.describe(), words);
+        }).preflightInput((surface, input) -> {
+            Integer server = RawValues.positiveInt(input.get(HOST));
+            if (server != null) {
+                Microcopy refusal = InstancePlacement.roomRefusalOn(server, handler(kind.id()),
+                    APPS.createSettings(kind, input));
+                if (refusal != null) throw Violations.ofField(HOST, server, refusal);
+            }
+            checkImage(input);
+        });
+        change.authorize((app, input, caller) -> {
+            if (input == null || input.get(IMAGE_APP) == null || HohenheimAccess.isAdmin(caller)) return null;
+            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of("tenant_field_frozen");
+            return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, words.describe(), IMAGE_APP, words);
+        }).preflight((app, input) -> checkImage(input));
+    }
+
+    /** The record argument is resolved in the operator's scope before preflight. */
+    private static void checkImage(OperationInput.@NonNull Values input) {
+        Integer picked = RawValues.positiveInt(input.get(IMAGE_APP));
+        if (picked == null) return;
+        Row app = Models.get(InstanceModel.class).findById(picked);
+        if (app == null) {
+            throw Violations.ofField(IMAGE_APP, picked, HohenheimMicrocopy.VIOLATIONS.of("image_from_app_unknown"));
+        }
+        if (!APPLICATION.holds(app)) {
+            throw Violations.ofField(IMAGE_APP, picked, InstanceParts.imageAppRefusal(app,
+                RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, picked.toString())));
+        }
+    }
+
+    /** Creates the app through the operator's instance resource; nothing is deployed. */
     private static @NonNull Integer created(@NonNull Kind kind, OperationInput.@NonNull Values input,
                                             @NonNull AccessContext caller) {
-        if (!HohenheimAccess.isAdmin(caller)) {
-            Microcopy words = HohenheimMicrocopy.VIOLATIONS.of("app_create_needs_admin");
-            throw new DomainRefusal(ZenitRefusalReason.FORBIDDEN, words.describe(), words);
-        }
         Map<String, Object> raw = APPS.created(kind, input);
         LINKS.columns().forEach((argument, column) -> {
             Object linked = input.get(argument);

@@ -57,11 +57,12 @@ public final class AppCounters {
             if (reading.at() <= previous.at()) {
                 return previous;
             }
+            if (previous.txBytes() < 0 || previous.rxBytes() < 0 || now.txBytes() < 0 || now.rxBytes() < 0) {
+                return now;
+            }
             long sent = grownBy(previous.txBytes(), reading.txBytes());
             long received = grownBy(previous.rxBytes(), reading.rxBytes());
-            if (sent > 0 || received > 0) {
-                grown.set(new TrafficTransfer(Now.instant(), HohenheimTraffic.appSource(appId), sent, received));
-            }
+            grown.set(new TrafficTransfer(Now.instant(), HohenheimTraffic.appSource(appId), sent, received));
             return now;
         });
         TrafficTransfer transfer = grown.get();

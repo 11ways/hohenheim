@@ -377,6 +377,64 @@ class InstanceMigrationTest {
     }
 
     @Test
+    void anAcceptedImportStillNeedsPresenceAndOwnershipBeforeSourceRemoval() {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            int id = instanceRecord("uncertain", alphaId, FakeNativeDaemons.FakeNativeKind.ID.toString());
+            String handle = handleOf(id);
+            service.deploy(id);
+            var source = daemonOf(alphaId).get(handle);
+            source.data.put("marker", "original");
+
+            // 1. Ownership alone is not presence. The source survives and a known-owned import rolls back.
+            InstanceMigrations unseen = new InstanceMigrations(service, step -> {
+                if ("imported".equals(step)) {
+                    daemonOf(betaId).get(handle).statusUnavailable = true;
+                }
+            }, (server, bytes) -> {});
+            assertRefusal(() -> unseen.migrateTo(id, betaId), "instance_migrate_failed", "step 1: no status");
+            assertThat(daemonOf(alphaId).get(handle)).isSameAs(source);
+            assertThat(source.running).isTrue();
+            assertThat(daemonOf(betaId)).doesNotContainKey(handle);
+
+            // 2. Presence alone is not ownership. Even rollback leaves the foreign workload alone.
+            InstanceMigrations overtaken = new InstanceMigrations(service, step -> {
+                if ("imported".equals(step)) {
+                    daemonOf(betaId).get(handle).ownerId = "999999999";
+                }
+            }, (server, bytes) -> {});
+            assertRefusal(() -> overtaken.migrateTo(id, betaId), "instance_migrate_failed", "step 2: foreign");
+            assertThat(daemonOf(betaId).get(handle).ownerId).isEqualTo("999999999");
+            assertThat(daemonOf(alphaId).get(handle).data).containsEntry("marker", "original");
+            assertThat((Integer) Models.get(InstanceModel.class).findById(id).get(InstanceModel.HOST_ID))
+                .isEqualTo(alphaId);
+            daemonOf(betaId).remove(handle);
+
+            // 3. A changed source owner after export blocks both teardown and forward recovery.
+            String owner = source.ownerId;
+            InstanceMigrations displaced = new InstanceMigrations(service, step -> {
+                if ("imported".equals(step)) source.ownerId = "999999999";
+            }, (server, bytes) -> {});
+            assertRefusal(() -> displaced.migrateTo(id, betaId), "instance_migrate_failed", "step 3: source changed");
+            InstanceMigrations.recoverInterrupted();
+            assertThat(daemonOf(alphaId).get(handle)).isSameAs(source);
+            assertThat(source.running).isFalse();
+            assertThat(daemonOf(betaId).get(handle).data).containsEntry("marker", "original");
+            Row stuck = Models.get(InstanceModel.class).findById(id);
+            assertThat((Integer) stuck.get(InstanceModel.HOST_ID)).isEqualTo(alphaId);
+            assertThat((String) stuck.get(InstanceModel.STATUS)).isEqualTo(InstanceModel.STATUS_MIGRATING);
+            source.ownerId = owner;
+            source.statusUnavailable = true;
+            InstanceMigrations.recoverInterrupted();
+            assertThat(daemonOf(betaId)).containsKey(handle);
+            source.statusUnavailable = false;
+            InstanceMigrations.recoverInterrupted();
+            assertThat(daemonOf(betaId)).doesNotContainKey(handle);
+            service.destroy(id);
+        });
+    }
+
+    @Test
     void killedControllerSettlesBothCrashWindowsWithoutSplitOwnership() {
         Db.run(datasource, () -> {
             int id = instanceRecord("crasher", alphaId, FakeNativeDaemons.FakeNativeKind.ID.toString());

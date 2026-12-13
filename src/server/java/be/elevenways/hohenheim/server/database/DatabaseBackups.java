@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.Retention;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.ControllerIdentity;
+import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
 import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
@@ -19,6 +20,7 @@ import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.notification.Alerts;
@@ -33,6 +35,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.io.DurableFiles;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -57,6 +60,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -204,22 +208,20 @@ public final class DatabaseBackups {
         if (own != null) {
             Row row = Models.get(BackupTargetModel.class).findById(own);
             if (row == null) {
-                throw new IOException("The storage database '" + database.get(DatabaseModel.NAME)
-                    + "' chose for its dumps (id " + own + ") does not exist");
+                throw new BackupStorages.Failure(HohenheimMicrocopy.DATABASE.of("back_up_own_target_missing"));
             }
             return new Destination(own, String.valueOf((Object) row.get(BackupTargetModel.NAME)),
                 BackupStorages.of(row));
         }
         String name = configuredTargetName();
         if (name == null) {
-            throw new IOException("No backup target is set for managed-database dumps: set "
-                + HohenheimSettings.Database.BACKUP_TARGET.getPath() + " to the name of a backup target (a filesystem"
-                + " target keeps the dumps on this machine)");
+            throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_backup_target_required")
+                .withArg("setting", HohenheimSettings.Database.BACKUP_TARGET.getPath()));
         }
         Row row = targetRow(name);
         if (row == null) {
-            throw new IOException("Setting " + HohenheimSettings.Database.BACKUP_TARGET.getPath()
-                + " names backup target '" + name + "', which does not exist");
+            throw new BackupStorages.Failure(HohenheimMicrocopy.DATABASE.of("back_up_target_missing")
+                .withArg("target", name));
         }
         return new Destination(row.get(BackupTargetModel.ID), name, BackupStorages.of(row));
     }
@@ -250,11 +252,31 @@ public final class DatabaseBackups {
             throw new IOException("No managed database named '" + name + "'");
         }
         return DatabaseContentLock.exclusive(database.get(DatabaseModel.ID), contention,
-            () -> backUpHeld(service, database, contention));
+            () -> backUpHeld(service, requireCurrent(database), contention));
     }
 
-    private static @NonNull Row backUpHeld(@NonNull DatabaseService service, @NonNull Row database,
-                                           InstanceOperationLock.@NonNull Contention contention) throws IOException {
+    /** A name can be reused while a restore is staging or a nightly dump waits for the original record's lease. */
+    static @NonNull Row requireCurrent(@NonNull Row expected) {
+        int id = expected.get(DatabaseModel.ID);
+        if (!DatabaseContentLock.isHeldHere(id)) {
+            throw new IllegalStateException("Missing database content lease for " + id);
+        }
+        Row live = Models.get(DatabaseModel.class).find().noCache().where(DatabaseModel.ID.eq(id)).first();
+        if (live == null || !Objects.equals(expected.get(DatabaseModel.NAME), live.get(DatabaseModel.NAME))
+                || !Objects.equals(expected.get(DatabaseModel.ENGINE), live.get(DatabaseModel.ENGINE))
+                || !Objects.equals(expected.get(DatabaseModel.DB_NAME), live.get(DatabaseModel.DB_NAME))
+                || !Objects.equals(expected.get(DatabaseModel.ENGINE_ID), live.get(DatabaseModel.ENGINE_ID))
+                || DatabaseModel.isShared(expected) != DatabaseModel.isShared(live)
+                || Boolean.TRUE.equals(expected.get(DatabaseModel.EPHEMERAL))
+                    != Boolean.TRUE.equals(live.get(DatabaseModel.EPHEMERAL))
+                || !Objects.equals(expected.get(DatabaseModel.HOST_ID), live.get(DatabaseModel.HOST_ID))) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_target_changed"));
+        }
+        return live;
+    }
+
+    static @NonNull Row backUpHeld(@NonNull DatabaseService service, @NonNull Row database,
+                                   InstanceOperationLock.@NonNull Contention contention) throws IOException {
         String name = database.get(DatabaseModel.NAME);
         Destination destination = requireDestination(database);
         StorageAdapter target = destination.target();
@@ -289,7 +311,7 @@ public final class DatabaseBackups {
             String stamp = UtcStamp.now();
             Path sealed;
             try {
-                sealed = service.backupToFile(name, staging, stamp, contention,
+                sealed = service.backupToFile(database, staging, stamp, contention,
                     DumpForm.sealed(BackupKeys.of(FieldEncryption.requireKeyring())));
             } catch (ManagedDatabase.DumpEnded ended) {
                 throw dumpEnded(database, ended);
@@ -309,8 +331,7 @@ public final class DatabaseBackups {
             BackupStorages.store(target, key, sealed);
             String storedSha = BackupStorages.storedSha256(target, key);
             if (!storedSha.equals(localSha)) {
-                throw new IOException("Stored dump does not match what was uploaded (local sha256 " + localSha
-                    + ", target holds " + storedSha + ")");
+                throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_dump_failed_check"));
             }
             dump.set(DatabaseDumpModel.STATUS, BackupStatus.COMPLETE.key());
             dump.set(DatabaseDumpModel.SHA256, storedSha);
@@ -322,12 +343,14 @@ public final class DatabaseBackups {
                     BackupStorages.delete(target, key);
                 } catch (IOException | RuntimeException cleanupFailed) {
                     Blast.log("DUMP: could not remove partial artifact", key, ":",
-                        HohenheimViolations.reasonOf(cleanupFailed));
+                        causeText(databaseId, cleanupFailed));
                 }
             }
             try {
                 dump.set(DatabaseDumpModel.STATUS, BackupStatus.FAILED.key());
-                dump.set(DatabaseDumpModel.ERROR, HohenheimViolations.reasonOf(failed));
+                // AIDEV-NOTE: plain text, as every build before 2026-12-12 stored and reads it (a rollback shows it
+                // as it is): the real cause for administrators, redacted; a tenant reads failureOf's safe words.
+                dump.set(DatabaseDumpModel.ERROR, causeText(databaseId, failed));
                 dumps.saveWritten(dump);
             } catch (RuntimeException unrecorded) {
                 // The dump's own failure is the one the caller reads; the boot settle ends the row.
@@ -453,24 +476,109 @@ public final class DatabaseBackups {
             backUp(service, name, contention);
             return null;
         } catch (Exception e) {
-            alert(name, e);
-            return name + ": " + e.getMessage();
+            return name + ": " + HohenheimViolations.textOf(alert(name, e));
         }
     }
 
-    /** Logs a failed dump and sends its alert, in the refusal's own words where it carries them. */
-    private static void alert(@NonNull String name, @NonNull Exception e) {
-        Blast.log("BACKUP: database", name, "failed:", e.getMessage());
-        // A refusal carrying the operator's words (the dump cap, its sizes worded; a dump its engine ended) is read in
-        // them.
-        Microcopy words = DumpOverCap.wordsOf(e);
-        if (words == null && e instanceof Violations refused && !refused.isEmpty()) {
+    /** An unanswered engine probe is a failed nightly backup, even though no dump could start. */
+    public static @NonNull String unreachable(@NonNull String name) {
+        Microcopy reason = HohenheimMicrocopy.ATTENTION_TITLE.of("database_unreachable").withArg("name", name);
+        sendAlert(name, reason);
+        return HohenheimViolations.textOf(reason);
+    }
+
+    private static @NonNull Microcopy checkBackup() {
+        return HohenheimMicrocopy.VIOLATIONS.of("database_backup_check");
+    }
+
+    /** The tenant's safe words for a failed attempt; an administrator reads {@link #causeOf}. */
+    public static @NonNull Microcopy failureOf(@NonNull Row attempt) {
+        Microcopy words = StoredRefusalWords.read(attempt.get(DatabaseDumpModel.ERROR));
+        if (words == null || words.isLiteral()) return checkBackup();
+        Microcopy storage = BackupStorages.knownProblem(words);
+        if (storage != null) return storage;
+        if (words.equals(HohenheimMicrocopy.VIOLATIONS.of("database_dump_failed_check"))) return words;
+        if (words.filters().equals(checkBackup().filters())) {
+            // The old names, paths and nested server labels are free text, not evidence of their origin.
+            if (words.key().equals("database_dump_ended")) {
+                return HohenheimMicrocopy.VIOLATIONS.of("database_dump_interrupted");
+            }
+            if (words.key().equals("database_staging_unsafe_detail")) {
+                return HohenheimMicrocopy.VIOLATIONS.of("database_dump_permissions");
+            }
+        }
+        return Objects.requireNonNullElseGet(DumpOverCap.stored(words), DatabaseBackups::checkBackup);
+    }
+
+    /** @return the real cause of a failed attempt as an administrator reads it, its stored text or words as they are */
+    public static @NonNull Microcopy causeOf(@NonNull Row attempt) {
+        String error = attempt.get(DatabaseDumpModel.ERROR);
+        if (error == null || error.isBlank()) {
+            return HohenheimMicrocopy.ATTENTION_DETAIL.of("last_run_failed");
+        }
+        Microcopy words = StoredRefusalWords.read(error);
+        return words != null && !words.isLiteral() ? words : Microcopy.literal(error);
+    }
+
+    /**
+     * The failure in its own words, as an administrator, the log and the alert read it: a refusal's words where it
+     * carries them, its message otherwise, known secrets and credential shapes redacted (ConsoleRedaction).
+     */
+    private static @NonNull Microcopy cause(@Nullable Integer databaseId, @NonNull Exception failure) {
+        Microcopy words = DumpOverCap.wordsOf(failure);
+        if (words == null && failure instanceof Violations refused && !refused.isEmpty()) {
             words = refused.all().getFirst().message();
         }
+        if (words == null && failure instanceof BackupStorages.Failure storage) {
+            words = storage.words();
+        }
+        if (words == null) {
+            return Microcopy.literal(causeText(databaseId, failure));
+        }
+        Microcopy redacted = ConsoleRedaction.redactWords(words, secretsOf(databaseId));
+        return redacted != null ? redacted : checkBackup();
+    }
+
+    /** @return the failure's own message as the ledger stores it and the log prints it, redacted as {@link #cause} */
+    private static @NonNull String causeText(@Nullable Integer databaseId, @NonNull Exception failure) {
+        Microcopy redacted = ConsoleRedaction.redactWords(Microcopy.literal(ConsoleRedaction.withoutUrlCredentials(
+            HohenheimViolations.reasonOf(failure))), secretsOf(databaseId));
+        return redacted != null ? redacted.key() : HohenheimViolations.textOf(checkBackup());
+    }
+
+    private static ConsoleRedaction.@NonNull Secrets secretsOf(@Nullable Integer databaseId) {
+        return databaseId == null ? ConsoleRedaction.Secrets.NONE
+            : ConsoleRedaction.secretsOfOwner(DatabaseModel.MODEL_ID, databaseId);
+    }
+
+    /** Only classified problems can supply words to a receipt, a log, the ledger or an alert. */
+    private static @NonNull Microcopy problem(@NonNull Exception failure) {
+        Microcopy cap = DumpOverCap.wordsOf(failure);
+        if (cap != null) return cap;
+        if (failure instanceof BackupStorages.Failure storage) return storage.words();
+        if (failure instanceof DomainRefusal refused && refused.is(HohenheimRefusalReason.DATABASE_STAGING_UNSAFE)) {
+            return Objects.requireNonNull(refused.words());
+        }
+        if (failure instanceof Violations refused && !refused.isEmpty()
+                && failure.getCause() instanceof ManagedDatabase.DumpEnded) {
+            return refused.all().getFirst().message();
+        }
+        return checkBackup();
+    }
+
+    private static @NonNull Microcopy alert(@NonNull String name, @NonNull Exception failure) {
+        Row database = Models.get(DatabaseModel.class).findByName(name);
+        Microcopy cause = cause(database == null ? null : database.get(DatabaseModel.ID), failure);
+        Blast.log("BACKUP: database", name, "failed:", HohenheimViolations.textOf(cause));
+        sendAlert(name, cause);
+        return cause;
+    }
+
+    private static void sendAlert(@NonNull String name, @NonNull Microcopy reason) {
         Microcopy body = HohenheimMicrocopy.ALERT.of("database_backup_failed_body").withArg("name", name);
         Alerts.trySend(NotificationEvents.BACKUP_FAILED, Alerts.about(DatabaseModel.MODEL_ID, name),
             HohenheimMicrocopy.ALERT.of("database_backup_failed_subject").withArg("name", name),
-            words != null ? body.withArg("reason", words) : body.withArg("reason", String.valueOf(e.getMessage())));
+            body.withArg("reason", reason));
     }
 
     /**
@@ -490,10 +598,10 @@ public final class DatabaseBackups {
             if (failed instanceof DomainRefusal || failed instanceof Violations) {
                 throw (RuntimeException) failed;
             }
-            alert(name, failed);
-            Microcopy words = DumpOverCap.wordsOf(failed);
-            throw Violations.ofForm(words != null ? words : HohenheimMicrocopy.VIOLATIONS.of("database_back_up_failed")
-                .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(failed)));
+            Microcopy cause = alert(name, failed);
+            // The run's starter may be a tenant: an operator reads the cause, a tenant the safe words.
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("database_back_up_failed")
+                .withArg("name", name).withArg("reason", TenantWrites.actsAsOperator() ? cause : problem(failed)));
         }
     }
 
@@ -565,14 +673,13 @@ public final class DatabaseBackups {
         try {
             target = BackupStorages.forTarget(dump.get(DatabaseDumpModel.TARGET_ID));
         } catch (Violations unavailable) {
-            throw new IOException("The backup target of dump " + dump.get(DatabaseDumpModel.ID)
-                + " is unavailable: " + HohenheimViolations.reasonOf(unavailable), unavailable);
+            throw new BackupStorages.Failure(BackupStorages.unavailable());
         }
         Files.createDirectories(workDir);
         restrictToOwner(workDir);
         Path encrypted = workDir.resolve("dump" + ENCRYPTED_SUFFIX);
         if (!BackupStorages.exists(target, key)) {
-            throw new IOException("The stored dump " + key + " is missing on its backup target");
+            throw new BackupStorages.Failure(HohenheimMicrocopy.VIOLATIONS.of("database_dump_missing"));
         }
         Long recordedBytes = dump.get(DatabaseDumpModel.SIZE_BYTES);
         requireRoom(workDir, String.valueOf((Object) dump.get(DatabaseDumpModel.DATABASE_NAME)),
@@ -872,6 +979,6 @@ public final class DatabaseBackups {
         throw new DomainRefusal(HohenheimRefusalReason.DATABASE_STAGING_UNSAFE,
             "the dump staging directory " + directory + " cannot be restricted to its owner: " + why,
             HohenheimMicrocopy.VIOLATIONS.of("database_staging_unsafe_detail")
-                .withArg("path", directory.toString()).withArg("reason", why));
+                .withArg("path", directory.toString()).withArg("reason", why)).asFinalReport();
     }
 }

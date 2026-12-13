@@ -359,7 +359,12 @@ class InstanceScheduleSurfaceTest extends HohenheimHttpTestBase {
             String error = stepRun.get(RecordScheduleStepRunModel.ERROR);
             assertThat(StepStatus.fromKey(status).isOpen()).as("step 1: the step ended").isFalse();
             assertThat(error).as("step 1: and says why").isNotBlank();
-            String expected = "1:" + UNKNOWN_ACTION + "=" + status + " (" + error + ")";
+            String marker = "schedule-secret-fixture";
+            stepRun.set(RecordScheduleStepRunModel.ERROR, marker + "-step");
+            Models.get(RecordScheduleStepRunModel.class).save(stepRun);
+            run.set(RecordScheduleRunModel.ERROR, marker + "-run");
+            Models.get(RecordScheduleRunModel.class).save(run);
+            String expected = "1:" + UNKNOWN_ACTION + "=" + status;
 
             // 2. The runs list shows the step's verdict in its steps column.
             PanelResource<Row> runResource = InstanceScheduleRunParts.admin();
@@ -367,7 +372,7 @@ class InstanceScheduleSurfaceTest extends HohenheimHttpTestBase {
             assertThat(stepsColumn).as("step 2: the runs list declares a steps column").isNotNull();
             String summary = (String) PartsReads.cellValue(null, runResource, null, run, stepsColumn);
             assertThat(summary).as("step 2: the runs list retains the complete step verdict and refusal speech")
-                .startsWith(expected);
+                .startsWith(expected + " (" + marker + "-step)");
             assertThat(summary).as("step 2: source step id and actual failed attempt come from the run descriptor")
                 .contains("Step " + step.get(RecordScheduleStepModel.ID) + ": 1 attempts; started ", "; ended ")
                 .doesNotContain("null");
@@ -385,7 +390,8 @@ class InstanceScheduleSurfaceTest extends HohenheimHttpTestBase {
             int runId = run.get(RecordScheduleRunModel.ID);
             ScheduleRunView view = runs.stream().filter(listed -> listed.id() == runId).findFirst().orElse(null);
             assertThat(view).as("step 3: the Steps tab lists the run").isNotNull();
-            assertThat(view.summary()).as("step 3: with its steps").isEqualTo(summary);
+            assertThat(view.error()).isEqualTo("It failed. An administrator can read the reason.");
+            assertThat(view.summary()).startsWith(expected + " (" + view.error() + ")").doesNotContain(marker);
             assertThat(view.startedAt()).as("step 3: its start is a datetime cell").isNotNull();
             assertThat(view.startedAt().iso()).as("step 3: of the moment it started")
                 .isEqualTo(String.valueOf(run.get(RecordScheduleRunModel.STARTED_AT)));

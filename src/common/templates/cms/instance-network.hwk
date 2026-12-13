@@ -127,9 +127,10 @@
             <pl-card-description>{{ view.chartLead }}</pl-card-description>
         </pl-card-header>
         <pl-card-content>
+            {% if view.warning != null %}{{ view.warning }}{% /if %}
             {% if view.counted %}
             <pl-chart type="line" valueKind="bytes" legend series={% view.chart %} ariaLabel={% t("app_network_chart_title", scope: "app_network") %}></pl-chart>
-            {% else %}
+            {% elseif view.warning == null %}
             <pl-empty-state icon="network-wired" plain data-hh-app-network-empty>
                 <pl-empty-state-title>{{ t("app_network_nothing_counted", scope: "app_network") }}</pl-empty-state-title>
                 <pl-empty-state-description>{{ t("app_network_nothing_counted_hint", scope: "app_network") }}</pl-empty-state-description>
@@ -138,7 +139,9 @@
         </pl-card-content>
     </pl-card>
 
+    {% if view.periodsComplete %}
     {% render "hohenheim:cms/instance-network-destinations" var:destinations=destinations %}
+    {% /if %}
 
     <pl-card data-hh-app-network-sites>
         <pl-card-header>
@@ -163,6 +166,8 @@
                     {% /each %}
                 </pl-table-body>
             </pl-table>
+            {% elseif view.sitesWarning != null %}
+            {{ view.sitesWarning }}
             {% else %}
             <pl-empty-state icon="globe" plain data-hh-app-network-no-sites>
                 <pl-empty-state-title>{{ t("app_network_no_sites", scope: "app_network") }}</pl-empty-state-title>

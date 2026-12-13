@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.InstanceStats;
+import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -39,6 +40,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -109,7 +111,7 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
             //    busy, one big. The page reads them as of now.
             int busy = onServer(application(cleanUp, "page-busy-" + tag), server);
             int big = onServer(application(cleanUp, "page-big-" + tag), server);
-            Instant first = Now.instant().minus(Duration.ofMinutes(2));
+            Instant first = Now.instant().minus(Duration.ofMinutes(3));
             Instant second = first.plus(Duration.ofMinutes(1));
             UsageCounting.observe(server, Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_000,
                 500, 8_000, 200, 8_192_000, 1_000_000, 500_000, "86400.55"))), first);
@@ -203,6 +205,38 @@ class ServerPageJourneyTest extends HohenheimHttpTestBase {
             lists.get(0).requireFlat(lists.get(1), "step 3: and its Apps list");
             assertThat(HostOverviewState.workloadsOf(HohenheimSlugs.ADMIN, server, 4)).as("step 3: five apps listed")
                 .hasSize(5);
+
+            // 4. A stopped app supplied no samples. The bars still sum to the server's readings, without
+            //    claiming that everything outside the measured apps belongs to the server itself.
+            onServer(application(cleanUp, "page-stopped-" + tag), server);
+            // Both stores tick independently and put late samples in their open minute. Give this sweep
+            // the next whole minute so none of the earlier apps can share it, even after a tick.
+            Instant third = Now.instant().truncatedTo(ChronoUnit.MINUTES).plus(Duration.ofMinutes(1));
+            HostReadings.Usage latest = UsageCounting.observe(server, Objects.requireNonNull(HostReadings.parse(
+                HostFixtures.minuteOutput(1_400, 700, 9_680, 320, 7_168_000, 7_000_000, 1_100_000, "86520.55"))),
+                third);
+            sweep(third, Map.of(busy, 0.25), Map.of(busy, GIB));
+            UsageView view = UsageScreens.server(row, operator,
+                CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server, RecordOverview.SLUG),
+                new TrafficScreens.Asked(TrafficReads.windowOf("hour"), third.plus(Duration.ofMinutes(1))));
+            for (UsageView.Graph graph : List.of(view.processor(), view.memory())) {
+                var unassigned = graph.series().getLast();
+                assertThat(unassigned.getKey()).as("step 4: " + graph.key()).isEqualTo(UsageScreens.UNATTRIBUTED);
+                int step = unassigned.getPoints().size() - 1;
+                double total = graph == view.processor() ? 25d : (double) latest.usedBytes();
+                double measuredApp = graph == view.processor() ? 6.25d : (double) GIB;
+                assertThat(graph.series().stream().filter(series -> series.getKey().equals(HohenheimTraffic.appSource(busy)))
+                    .findFirst().orElseThrow().getPoints().get(step).getY()).as("step 4: the measured app's share")
+                    .isEqualTo(measuredApp);
+                assertThat(unassigned.getPoints().get(step).getY()).as("step 4: only the missing share")
+                    .isEqualTo(total - measuredApp);
+                double drawn = graph.series().stream().map(series -> series.getPoints().get(step).getY())
+                    .filter(Objects::nonNull).mapToDouble(Double::doubleValue).sum();
+                assertThat(drawn).as("step 4: measured total once")
+                    .isEqualTo(total);
+                assertThat(graph.series().stream().filter(series -> series.getKey().equals(UsageScreens.ITSELF))
+                    .findFirst().orElseThrow().getPoints().get(step).getY()).as("step 4: attribution unknown").isNull();
+            }
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }

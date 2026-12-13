@@ -66,6 +66,17 @@ public enum JoinRefusal {
         return this.token;
     }
 
+    /** @return the status accompanying this refusal on the join wire */
+    public int status() {
+        return switch (this) {
+            case TOO_MANY_TRIES -> 429;
+            case HAS_MASTER, MANAGES_OTHERS, BUSY, MASTER_OLDER, MASTER_NEWER -> 409;
+            case NO_SUCH_CODE, EXPIRED, UNREADABLE -> 422;
+            case CODES -> 502;
+            case SLOW -> 503;
+        };
+    }
+
     /** @return the refusal in the words the server that asked shows */
     public @NonNull Microcopy message() {
         return HohenheimMicrocopy.VIOLATIONS.of("linked_server_join_" + this.token);

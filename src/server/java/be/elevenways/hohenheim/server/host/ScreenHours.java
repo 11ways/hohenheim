@@ -41,12 +41,12 @@ public record ScreenHours(@NonNull Set<DayOfWeek> days, @NonNull LocalTime from,
         if (days.isEmpty()) {
             throw new IllegalArgumentException("hours begin on at least one weekday");
         }
+        from = from.withSecond(0).withNano(0);
+        until = until.withSecond(0).withNano(0);
         if (from.equals(until)) {
             throw new IllegalArgumentException("hours from " + from + " until " + from + " name no hours");
         }
         days = Set.copyOf(EnumSet.copyOf(days));
-        from = from.withSecond(0).withNano(0);
-        until = until.withSecond(0).withNano(0);
     }
 
     /** @return whether these hours run past midnight into the next day */

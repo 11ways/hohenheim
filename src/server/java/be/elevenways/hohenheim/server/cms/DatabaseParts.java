@@ -1594,7 +1594,7 @@ public final class DatabaseParts {
     private static @NonNull StateLineCell backupCell(@NonNull BackupReading backup,
                                                      @NonNull Supplier<@Nullable Microcopy> unavailable,
                                                      @NonNull Conduit conduit) {
-        BackupWords words = backupWords(backup, unavailable, conduit);
+        BackupWords words = backupWords(backup, unavailable, conduit, WithheldFailure.showsDetail(conduit));
         return StateLineCell.of(backup.state(), words.word(), words.line());
     }
 
@@ -1606,10 +1606,13 @@ public final class DatabaseParts {
      */
     private record BackupWords(@NonNull Microcopy word, @Nullable Microcopy line) {}
 
-    /** @return the words of a reading ({@link #lastBackupCell}), the one source of both the cell and the read */
+    /**
+     * @return the words of a reading ({@link #lastBackupCell}), the one source of both the cell and the read
+     * @param operator whether the reader reads a failure's real cause rather than the tenant's safe words
+     */
     private static @NonNull BackupWords backupWords(@NonNull BackupReading backup,
                                                     @NonNull Supplier<@Nullable Microcopy> unavailable,
-                                                    @NonNull Conduit conduit) {
+                                                    @NonNull Conduit conduit, boolean operator) {
         DatabaseBackups.Stored newest = backup.newest();
         return switch (backup.state()) {
             case TEMPORARY -> new BackupWords(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_temporary"),
@@ -1620,16 +1623,17 @@ public final class DatabaseParts {
             case DONE -> new BackupWords(Microcopy.literal(ago(Objects.requireNonNull(newest), conduit)),
                 UsageData.sizeOf(newest.bytes()));
             case FAILED -> new BackupWords(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backup_last_failed"),
-                failedLine(Objects.requireNonNull(backup.failed()), newest));
+                failedLine(Objects.requireNonNull(backup.failed()), newest, operator));
         };
     }
 
-    /** @return when the newest attempt failed and why, then when the last one that succeeded was taken, if any */
-    private static @NonNull Microcopy failedLine(@NonNull Row failed, DatabaseBackups.@Nullable Stored newest) {
-        String error = failed.get(DatabaseDumpModel.ERROR);
-        // The stored reason is the dump's own technical text, as the dashboard's backup item says it.
-        Microcopy reason = error == null || error.isBlank() ? HohenheimMicrocopy.ATTENTION_DETAIL.of("last_run_failed")
-            : Microcopy.literal(error);
+    /**
+     * @return when the newest attempt failed and why, then when the last one that succeeded was taken, if any; the
+     *         operator reads the real cause, a tenant the safe words
+     */
+    private static @NonNull Microcopy failedLine(@NonNull Row failed, DatabaseBackups.@Nullable Stored newest,
+                                                 boolean operator) {
+        Microcopy reason = operator ? DatabaseBackups.causeOf(failed) : DatabaseBackups.failureOf(failed);
         Instant at = failed.get(DatabaseDumpModel.UPDATED_AT);
         if (at == null) {
             at = failed.get(DatabaseDumpModel.CREATED_AT);
@@ -1644,7 +1648,9 @@ public final class DatabaseParts {
     /** @return a read's backup line: its Last backup cell's words */
     private static RecordReadLines.@NonNull Line backupLine(@NonNull BackupReading backup, @NonNull Row database,
                                                           @NonNull AccessContext access) {
-        BackupWords words = backupWords(backup, () -> backUpUnavailable(database), access.conduit());
+        // A read judges its reader by the access it carries: an operator off the tenant panel reads the cause.
+        boolean operator = !CmsSupport.isDelegatedPanel(access.conduit()) && HohenheimAccess.isAdmin(access);
+        BackupWords words = backupWords(backup, () -> backUpUnavailable(database), access.conduit(), operator);
         return new RecordReadLines.Line(BACKUP_LINE, words.line() == null ? access.text(words.word())
             : access.text(words.word()) + ": " + access.text(words.line()));
     }

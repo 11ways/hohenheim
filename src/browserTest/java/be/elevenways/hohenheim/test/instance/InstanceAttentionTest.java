@@ -336,16 +336,28 @@ class InstanceAttentionTest {
                     + " failure item clears; no other declared type has news")
                 .isEmpty();
 
+            // 5. Mixed results and a newer writer's unknown outcome both require attention, with distinct wording.
+            taskRun(nightly, TaskStatus.PARTIAL, Now.instant().minusSeconds(10));
+            assertThat(raisedKeys(AttentionCollector::failedTasks)).singleElement().asString()
+                .startsWith("task_partial warning /admin/task-runs/");
+            taskRun(nightly, "FUTURE_OUTCOME", Now.instant());
+            assertThat(raisedKeys(AttentionCollector::failedTasks)).singleElement().asString()
+                .startsWith("task_unknown warning /admin/task-runs/");
+
             Zenit.SETTINGS_VALUES.setValue(
                 HohenheimSettings.Database.CONTROL_PLANE_BACKUP_TARGET, "");
         });
     }
 
     private static void taskRun(String typePath, TaskStatus status, Instant startedAt) {
+        taskRun(typePath, status.name(), startedAt);
+    }
+
+    private static void taskRun(String typePath, String status, Instant startedAt) {
         var model = (SystemTaskHistoryModel) Models.get(SystemTaskHistoryModel.MODEL_ID);
         Row row = model.createEmptyRow();
         row.set(SystemTaskHistoryModel.TASK_TYPE, typePath);
-        row.set(SystemTaskHistoryModel.STATUS, status.name());
+        row.set(SystemTaskHistoryModel.STATUS, status);
         row.set(SystemTaskHistoryModel.STARTED_AT, startedAt);
         model.save(row);
     }

@@ -274,7 +274,7 @@ public final class AppsSendingReads {
      *
      * @throws DomainRefusal SERVICE_UNAVAILABLE while counting is stopped (the process is ending)
      */
-    static @NonNull DataTable table(@NonNull TrafficQuery query, @Nullable AccessContext caller,
+    static TrafficReader.@NonNull Report<DataTable> table(@NonNull TrafficQuery query, @Nullable AccessContext caller,
                                     @NonNull LocaleChain chain, @Nullable MessageResolver resolver) {
         TrafficReader.Collected span = TrafficReads.opened(HohenheimTraffic.Counted.APPS).reader()
             .collected(new TrafficQuery(Set.of(), query.from(), query.to(), query.granularity()), true);
@@ -290,9 +290,11 @@ public final class AppsSendingReads {
             }
         }
         String removed = words(caller, HohenheimMicrocopy.TRAFFIC_SCREEN.of("apps_sending_removed_app"));
-        DataTable table = span.naming(source -> apps.getOrDefault(source, removed))
-            .top(new TopRead(TrafficTable.DESTINATIONS, TrafficReads.TOP_ROWS, TopRead.Order.BYTES_SENT, 0, true),
+        var report = span.naming(source -> apps.getOrDefault(source, removed))
+            .topReport(new TopRead(TrafficTable.DESTINATIONS, TrafficReads.TOP_ROWS, TopRead.Order.BYTES_SENT, 0, true),
                 chain, resolver);
+        if (!report.coverage().periodsComplete()) return report;
+        DataTable table = report.data();
         List<AppDestinations.Destination> wheres = new ArrayList<>();
         for (DataTable.Line line : table.lines()) {
             AppDestinations.Destination where = AppDestinations.Destination.of(line.groups().getLast().key());
@@ -313,7 +315,7 @@ public final class AppsSendingReads {
                 + DestinationNames.addressOf(where) + "/" + where.protocol()));
             named.add(new DataTable.Line(groups, line.bucket(), line.records(), line.values()));
         }
-        return new DataTable(named);
+        return new TrafficReader.Report<>(new DataTable(named), report.coverage());
     }
 
     /** @return the apps an ask may show: every app by name, or the one a site points at */

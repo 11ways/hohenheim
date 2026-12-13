@@ -57,9 +57,10 @@ import java.util.function.Predicate;
  * during the copy is copied by the second pass just before the switch; one written by a write that resolved the old
  * storage just before the switch and landed after it is caught by VERIFY-AFTER-SWITCH: after the switch every key the
  * old storage holds is settled again (copied when the new storage lacks it or holds only this move's earlier copy,
- * left alone when a write since the switch put a newer one there) right before its old copy is removed, so nothing
- * written is left only where the site no longer reads. No write is held: a hold would stall a person's upload for the
- * length of a save.
+ * left alone when a write since the switch put a newer one there) right before its old copy is removed. Those passes
+ * cover writers outside this controller; this controller's own writes never race the move at all: the move announces
+ * itself first ({@link SiteFiles#moveStarts}), every new write to the site is refused in words while it runs, and the
+ * writes admitted before it are waited for (a bounded wait, then the move is refused with nothing switched).
  *
  * AIDEV-NOTE: a save that changes the storage while the old one still holds files of the site records the old one in
  * the site's settings ({@link SiteFiles#EARLIER_STORAGES}, newest first), whoever saves and whatever the write
@@ -126,28 +127,21 @@ public final class SiteFileMoves {
             .handle(call -> move(call.subject(), Objects.requireNonNull(Objects.requireNonNull(call.input(),
                 "a move names its storage").storage(), "a move names its storage"), call.progress(),
                 call::reportStepDone));
-        SiteModel.SCHEMA.addBeforeValidateHook(context -> {
-            Row row = context.getRow();
-            if (row == null || context.isCreate() || !row.has(SiteModel.SETTINGS.getName())) {
-                return;
-            }
-            Row stored = StoredRows.of(Models.get(SiteModel.class), row);
-            // The move's own switch writes the list it ended; nobody else's write carries one.
-            if (stored == null || Objects.equals(SWITCHING.get(), stored.get(SiteModel.ID))) {
-                return;
-            }
-            Map<String, Object> written = RawValues.map(row.get(SiteModel.SETTINGS));
-            Map<String, Object> after = new LinkedHashMap<>(written);
-            List<String> earlier = earlierAfter(stored, after);
-            if (earlier.isEmpty()) {
-                after.remove(SiteFiles.EARLIER_STORAGES);
-            } else {
-                after.put(SiteFiles.EARLIER_STORAGES, earlier);
-            }
-            if (!after.equals(written)) {
-                row.set(SiteModel.SETTINGS, after);
-            }
-        });
+    }
+
+    /** The move's own switch writes the list it ended; nobody else's write carries one. */
+    static void keepEarlier(Row row, Row stored, Map<String, Object> written) {
+        if (Objects.equals(SWITCHING.get(), stored.get(SiteModel.ID))) return;
+        List<String> earlier = earlierAfter(stored, written);
+        if (earlier.isEmpty() ? !written.containsKey(SiteFiles.EARLIER_STORAGES)
+                : earlier.equals(written.get(SiteFiles.EARLIER_STORAGES))) return;
+        Map<String, Object> after = new LinkedHashMap<>(written);
+        if (earlier.isEmpty()) {
+            after.remove(SiteFiles.EARLIER_STORAGES);
+        } else {
+            after.put(SiteFiles.EARLIER_STORAGES, earlier);
+        }
+        row.set(SiteModel.SETTINGS, after);
     }
 
     private SiteFileMoves() {
@@ -196,20 +190,27 @@ public final class SiteFileMoves {
      * @param progress told the fraction of the files copied
      * @param stepDone told each step's line as it finishes: copied, switched, removed
      * @return how many files were copied
-     * @throws Violations {@code site_files_move_same} when the site reads its files from that storage alone already, or
-     *         {@code site_files_copy_unverified} when a copy's SHA-256 differs from its source's
+     * @throws Violations {@code site_files_move_same} when the site reads its files from that storage alone already,
+     *         {@code site_files_copy_unverified} when a copy's SHA-256 differs from its source's, or
+     *         {@code site_files_move_busy} when writes to the site admitted before the move did not end in time
      */
     public static int move(@NonNull Row site, @NonNull String to, @NonNull ProgressSink progress,
                            @NonNull Consumer<Microcopy> stepDone) {
         int siteId = site.get(SiteModel.ID);
+        // No lock across the move: new writes are refused while it runs, and nothing waits for its copies.
+        try (SiteFiles.Moving moving = SiteFiles.moveStarts(siteId)) {
+            return moveFiles(SiteFiles.requireSite(siteId), siteId, to, progress, stepDone);
+        } finally {
+            SiteFiles.forget(siteId);
+        }
+    }
+
+    private static int moveFiles(Row site, int siteId, String to, ProgressSink progress, Consumer<Microcopy> stepDone) {
         Map<String, Object> settings = RawValues.map(site.get(SiteModel.SETTINGS));
         List<String> reads = SiteFiles.readStorageNamesOf(settings);
         if (reads.equals(List.of(to))) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_move_same").withArg("storage", to));
         }
-        Map<String, Object> moved = new LinkedHashMap<>(settings);
-        moved.put(StaticUpstreamKind.STORAGE.getName(), to);
-        moved.remove(SiteFiles.EARLIER_STORAGES);
         List<StorageAdapter> others = new ArrayList<>();
         List<StorageAdapter> newer = new ArrayList<>();
         boolean past = false;
@@ -240,22 +241,34 @@ public final class SiteFileMoves {
         stepDone.accept(HohenheimMicrocopy.SITE.of("move_files_copied")
             .withArg("files", HohenheimCounts.of("files", copied.size())));
 
-        site.set(SiteModel.SETTINGS, moved);
-        SWITCHING.set(siteId);
-        try {
-            Models.get(SiteModel.class).save(site);
-        } finally {
-            SWITCHING.remove();
-        }
+        // The copy can take minutes. Keep unrelated edits made meanwhile, including those in the same column.
+        SiteModel sites = Models.get(SiteModel.class);
+        sites.getResolvedDatasource().withTransaction(tx -> {
+            Row current = StoredRows.lockedOf(sites, site);
+            if (current == null || SiteModel.SOFT_DELETE.isTrashed(current) || !SiteFiles.servesOwnFiles(current)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_off"));
+            }
+            Map<String, Object> moved = new LinkedHashMap<>(RawValues.map(current.get(SiteModel.SETTINGS)));
+            moved.put(StaticUpstreamKind.STORAGE.getName(), to);
+            moved.remove(SiteFiles.EARLIER_STORAGES);
+            current.set(SiteModel.SETTINGS, moved);
+            SWITCHING.set(siteId);
+            try {
+                sites.saveWritten(current);
+            } finally {
+                SWITCHING.remove();
+            }
+        });
         SiteFiles.forget(siteId);
         stepDone.accept(HohenheimMicrocopy.SITE.of("move_files_switched").withArg("storage", to));
 
         // Verify after the switch: each key the old storages still hold is settled once more right before its old
-        // copies go, so a write that landed there after the second pass is in the new storage first.
+        // copies go, so a write an outside writer landed there after the second pass is in the new storage first.
         for (String key : source.list(keys)) {
             String settled = settled(source, target, key, copied);
-            // Removed only while it still holds the bytes just settled: a write landing between the two is kept for
-            // the next look rather than lost.
+            // Removed only while it still holds the bytes just settled (the delete itself compares no bytes, so an
+            // outside writer landing between the look and the delete is the one gap left; this controller's writes
+            // are refused for the whole move).
             if (settled != null && source.stat(key) != null && settled.equals(source.storedSha256(key))) {
                 source.deleteIfExists(key);
             }

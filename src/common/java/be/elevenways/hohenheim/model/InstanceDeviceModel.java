@@ -26,6 +26,7 @@ import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 import java.util.Map;
@@ -173,16 +174,7 @@ public class InstanceDeviceModel extends Model {
                 return;
             }
             if (row.has(NAME.getName())) {
-                String name = row.get(NAME);
-                // A NEW row's name never holds the function separator; an older row keeps the name it has.
-                if (name == null || !name.matches(NAME_PATTERN) || "root".equals(name)
-                        || "eth0".equals(name) || row.get(ID) == null && name.contains(FUNCTION_SEPARATOR)) {
-                    // root and eth0 are the driver-owned devices; a row claiming either
-                    // would collide with the create body's own overrides.
-                    throw Violations.ofField("name", name,
-                        HohenheimMicrocopy.VIOLATIONS.of("device_name_invalid")
-                            .withArg("name", String.valueOf(name)));
-                }
+                requireName(row.get(NAME), row.get(ID) == null);
             }
             // A cdrom write that CARRIES the type must name its ISO volume: a mediumless
             // CD-ROM device has nothing to attach and would only fail at the daemon with
@@ -212,12 +204,24 @@ public class InstanceDeviceModel extends Model {
             if (declaresDisk || row.has(SIZE_GB.getName())) {
                 Integer size = row.has(SIZE_GB.getName()) ? row.get(SIZE_GB) : null;
                 boolean disk = declaresDisk || !row.has(TYPE.getName());
-                if (disk && (size == null || size < 1)) {
-                    throw Violations.ofField("size_gb", size,
-                        HohenheimMicrocopy.VIOLATIONS.of("device_size_invalid"));
-                }
+                if (disk) requireDiskSize(size);
             }
         });
+    }
+
+    /** Existing names may predate the reserved separator for a card's further functions. */
+    public static void requireName(@Nullable String name, boolean creating) {
+        if (name == null || !name.matches(NAME_PATTERN) || "root".equals(name)
+                || "eth0".equals(name) || creating && name.contains(FUNCTION_SEPARATOR)) {
+            throw Violations.ofField(NAME.getName(), name, HohenheimMicrocopy.VIOLATIONS.of("device_name_invalid")
+                .withArg("name", String.valueOf(name)));
+        }
+    }
+
+    public static void requireDiskSize(@Nullable Integer size) {
+        if (size == null || size < 1) {
+            throw Violations.ofField(SIZE_GB.getName(), size, HohenheimMicrocopy.VIOLATIONS.of("device_size_invalid"));
+        }
     }
 
     private static final Noun NOUN = new Noun(Map.of(

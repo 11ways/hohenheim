@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.UUID;
 
 /**
  * The enrollment facts for a GENUINELY REMOTE Docker host, supplied out of band by an
@@ -102,7 +103,7 @@ public final class LiveRemoteHost {
         return this.fingerprint;
     }
 
-    /** An absolute remote directory the live backup test may own entirely. */
+    /** The dedicated parent of the live backup runs, never a cleanup target. */
     public String backupPath() {
         return this.backupPath;
     }
@@ -200,13 +201,67 @@ public final class LiveRemoteHost {
         }
     }
 
+    @FunctionalInterface
+    public interface Fetch {
+        void into(@NonNull Path destination) throws IOException;
+    }
+
     /** Commands and reads on the remote host, each one ssh exchange with the operator-installed identity. */
     public final class Shell {
 
         private final String keyLine;
+        private final String ownershipMarker = ".owner-" + UUID.randomUUID();
+        private String ownedDirectory;
+        private String directoryIdentity;
 
         private Shell(String keyLine) {
             this.keyLine = keyLine;
+        }
+
+        /** SFTP refuses a missing target, so the pinned fixture creates a private directory before the check. */
+        public @NonNull String createBackupDirectory() throws IOException {
+            Path base = Path.of(backupPath());
+            if (ownedDirectory != null || !base.isAbsolute() || base.getParent() == null
+                    || !base.equals(base.normalize()) || backupPath().chars().anyMatch(Character::isISOControl)) {
+                throw new IOException("Expected one dedicated absolute backup_path per live backup fixture");
+            }
+            String path = base.resolve("run-" + UUID.randomUUID()).toString();
+            String parent = HostShell.quote(base.toString());
+            String child = HostShell.quote(path);
+            // Only the last component of the configured parent may be missing. Refuse redirected or shared writes.
+            String identity = exec("umask 077 && test \"$(realpath -m -- " + parent + ")\" = " + parent
+                + " && (test -d " + parent + " || mkdir -- " + parent + " || test -d " + parent + ")"
+                + " && test ! -L " + parent + " && test -O " + parent
+                + " && stat -c %A -- " + parent + " | grep -Eq '^d....-..-.$'"
+                + " && mkdir -- " + child + " && mkdir -- " + child + "/" + ownershipMarker
+                + " && stat -c '%d:%i' -- " + child);
+            if (!identity.matches("[0-9]+:[0-9]+")) {
+                throw new IOException("Could not verify the newly created backup directory");
+            }
+            directoryIdentity = identity;
+            ownedDirectory = path;
+            return path;
+        }
+
+        /** Include hidden staging files in the independent inventory of this run. */
+        public @NonNull String backupFiles() throws IOException {
+            if (ownedDirectory == null) {
+                throw new IOException("No verified backup directory");
+            }
+            return exec("find " + HostShell.quote(ownedDirectory) + " -type f -printf '%P\\n'");
+        }
+
+        /** Refuse cleanup if the pinned host no longer has the directory this shell created. */
+        public void removeBackupDirectory() throws IOException {
+            if (ownedDirectory == null) {
+                return;
+            }
+            String directory = HostShell.quote(ownedDirectory);
+            exec("test \"$(realpath -e -- " + directory + ")\" = " + directory
+                + " && test \"$(stat -c '%d:%i' -- " + directory + ")\" = " + HostShell.quote(directoryIdentity)
+                + " && rmdir -- " + directory + "/" + ownershipMarker
+                + " && rm -r --one-file-system -- " + directory);
+            ownedDirectory = null;
         }
 
         /**
@@ -227,16 +282,23 @@ public final class LiveRemoteHost {
             return outcome.stdout().text().trim();
         }
 
-        /** Stream a remote file down into {@code destination}, with no controller state involved. */
+        /** Stream a remote file down through the independent SSH connection. */
         public void fetch(@NonNull String remotePath, @NonNull Path destination) throws IOException {
-            ProcessOutcome outcome;
-            try (OutputStream file = Files.newOutputStream(destination)) {
-                outcome = Subprocess.of(this.argv("cat " + HostShell.quote(remotePath))).stdoutTo(file)
-                    .timeout(Duration.ofSeconds(120)).runChecked();
-            }
-            if (!outcome.succeeded()) {
-                throw new IOException("remote fetch failed for " + remotePath + ": " + outcome.describe());
-            }
+            prepareFetch(remotePath).into(destination);
+        }
+
+        /** Resolve the controller-scoped known_hosts file now, but read no remote bytes until after total loss. */
+        public @NonNull Fetch prepareFetch(@NonNull String remotePath) {
+            List<String> command = this.argv("cat -- " + HostShell.quote(remotePath));
+            return destination -> {
+                ProcessOutcome outcome;
+                try (OutputStream file = Files.newOutputStream(destination)) {
+                    outcome = Subprocess.of(command).stdoutTo(file).timeout(Duration.ofSeconds(120)).runChecked();
+                }
+                if (!outcome.succeeded()) {
+                    throw new IOException("remote fetch failed for " + remotePath + ": " + outcome.describe());
+                }
+            };
         }
 
         private List<String> argv(String command) {

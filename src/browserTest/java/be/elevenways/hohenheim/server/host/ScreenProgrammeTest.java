@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.host;
 
 import org.checkerframework.checker.nullness.qual.Nullable;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The subject is the ONE answer of what a machine's own screen shows and how bright, by the office clock alone
@@ -205,6 +207,7 @@ class ScreenProgrammeTest {
     static Stream<Arguments> spelledHours() {
         return Stream.of(
             Arguments.of("mon-fri 08:00-09:30", WEEKDAY_MORNING),
+            Arguments.of("mon-fri 08:00:59-09:30:01", WEEKDAY_MORNING),
             Arguments.of("daily 19:00-07:00", NIGHT),
             Arguments.of("weekdays 08:00-09:30", WEEKDAY_MORNING),
             Arguments.of("always", null));
@@ -214,6 +217,12 @@ class ScreenProgrammeTest {
     @MethodSource("spelledHours")
     void aToolNamesHoursInOneSpelling(String text, @Nullable ScreenHours hours) {
         assertThat(ScreenHours.parse(text)).isEqualTo(hours);
+    }
+
+    @Test
+    void hoursMustStillHaveLengthAfterStorageInWholeMinutes() {
+        assertThatThrownBy(() -> ScreenHours.parse("daily 08:00:01-08:00:59.999"))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("name no hours");
     }
 
     private static Instant instant(String at) {

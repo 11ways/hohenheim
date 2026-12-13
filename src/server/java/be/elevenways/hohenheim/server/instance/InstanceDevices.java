@@ -320,9 +320,8 @@ public final class InstanceDevices {
         }
         boolean shared = holding == DeviceType.Holding.SHARED;
         if (type == DeviceType.DEVICE_FILE) {
-            if (!device.startsWith("/dev/") || device.contains("..")) {
-                throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_file_path").withArg("path", device));
-            }
+            Microcopy invalid = invalidFile(device);
+            if (invalid != null) throw refused(invalid);
             return new Given(device, Objects.requireNonNull(holder),
                 new GivenDevice(type, List.of(), null, null, null, device, true), Map.of(), false);
         }
@@ -396,9 +395,14 @@ public final class InstanceDevices {
         };
     }
 
+    public static @Nullable Microcopy invalidFile(@NonNull String device) {
+        return device.startsWith("/dev/") && !device.contains("..") ? null
+            : HohenheimMicrocopy.VIOLATIONS.of("device_file_path").withArg("path", device);
+    }
+
     /** @return the refusal of a device in {@code words} */
     private static @NonNull DomainRefusal refused(@NonNull Microcopy words) {
-        return new DomainRefusal(HohenheimRefusalReason.DEVICE_REFUSED, "device refused", words);
+        return new DomainRefusal(HohenheimRefusalReason.DEVICE_REFUSED, "device refused", words).asFinalReport();
     }
 
     /**
@@ -1131,7 +1135,7 @@ public final class InstanceDevices {
             .first();
     }
 
-    private static void requireAbsentRow(int instanceId, @NonNull String name) {
+    public static void requireAbsentRow(int instanceId, @NonNull String name) {
         if (rowOf(instanceId, name) != null) {
             throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("device_exists")
                 .withArg("device", name));

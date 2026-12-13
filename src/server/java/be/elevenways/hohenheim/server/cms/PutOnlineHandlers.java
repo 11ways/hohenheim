@@ -689,7 +689,7 @@ final class PutOnlineHandlers {
         if (media != null && ImageOrigin.of(input.settings() == null ? Map.of() : input.settings())
                 != ImageOrigin.INSTALL_MEDIA) {
             throw HohenheimViolations.runRefusal("app", Violations.ofField(InstanceOperations.INSTALL_MEDIA.getName(),
-                media, HohenheimMicrocopy.VIOLATIONS.of("install_media_needs_empty_vm")));
+                media, HohenheimMicrocopy.VIOLATIONS.of("install_media_needs_empty_vm"))).asFinalReport();
         }
         Row instance = createOfKind(call, input.name(), input.hostId(), input.kind(), withNameServer(input),
             media == null ? null : placed -> new InstallMedia().requireOn(placed, media));
@@ -764,10 +764,10 @@ final class PutOnlineHandlers {
             instance.set(InstanceModel.KIND, kindId);
             instance.set(InstanceModel.SETTINGS, settings);
             instance.set(InstanceModel.HOST_ID, placed);
-            Models.get(InstanceModel.class).save(instance);
         } catch (Violations refused) {
-            throw HohenheimViolations.runRefusal("app", refused);
+            throw HohenheimViolations.runRefusal("app", refused).asFinalReport();
         }
+        Models.get(InstanceModel.class).save(instance);
         return instance;
     }
 
@@ -837,7 +837,8 @@ final class PutOnlineHandlers {
                 Row site = Models.get(SiteModel.class).findById(siteId);
                 if (site == null || !SiteOperationHandlers.live(site)
                         || !StaticUpstreamKind.ID.toString().equals(site.get(SiteModel.UPSTREAM_KIND))) {
-                    throw new DomainRefusal(ZenitRefusalReason.STALE, "site " + siteId + " no longer serves files");
+                    throw new DomainRefusal(ZenitRefusalReason.STALE,
+                        "site " + siteId + " no longer serves files").asFinalReport();
                 }
                 Map<String, Object> served = RawValues.mapOrNull(site.get(SiteModel.SETTINGS));
                 folder[0] = served == null ? null
@@ -854,7 +855,7 @@ final class PutOnlineHandlers {
                         Map.of(HohenheimActivityAction.PATH_KEY, folder[0])));
             });
         } catch (Violations refused) {
-            throw HohenheimViolations.runRefusal("website", refused);
+            throw HohenheimViolations.runRefusal("website", refused).asFinalReport();
         }
         call.reportStepDone(HohenheimMicrocopy.SITE_REPOSITORY.of("done_switch"));
         return folder[0];
@@ -998,7 +999,7 @@ final class PutOnlineHandlers {
             Models.get(SiteModel.class).getResolvedDatasource()
                 .withTransaction(transaction -> siteId[0] = SiteOperationHandlers.createSite(create, caller));
         } catch (Violations refused) {
-            throw HohenheimViolations.runRefusal("website", refused);
+            throw HohenheimViolations.runRefusal("website", refused).asFinalReport();
         }
         return siteId[0];
     }

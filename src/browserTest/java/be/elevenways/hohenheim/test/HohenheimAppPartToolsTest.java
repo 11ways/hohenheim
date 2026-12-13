@@ -25,6 +25,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
+import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.Test;
@@ -238,11 +239,28 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer ran = admin.call("schedule_run", Map.of("code", scheduleCode));
             assertThat(ran.error()).as("step 3: " + ran.text()).isFalse();
             String runCode = codeIn(ran.text(), "SCR");
-            McpHttpSession.Answer runRead = admin.call("read", Map.of("codes", List.of(runCode)));
-            assertThat(runRead.error()).as("step 3: " + runRead.text()).isFalse();
-            assertThat(runRead.text()).as("step 3: the run read").contains(runCode);
-            assertThat(admin.call("list", Map.of("kind", "schedule_run", "of", scheduleCode)).text())
-                .as("step 3: the schedule's runs").contains(runCode);
+            int runId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(RecordScheduleRunModel.MODEL_ID,
+                runCode)));
+            Row runRow = Models.get(RecordScheduleRunModel.class).findById(runId);
+            String diagnostic = "synthetic-schedule-credential";
+            runRow.set(RecordScheduleRunModel.ERROR, diagnostic);
+            Models.get(RecordScheduleRunModel.class).save(runRow);
+            assertThat((String) Models.get(RecordScheduleRunModel.class).find().noCache()
+                .where(RecordScheduleRunModel.ID.eq(runId)).first().get(RecordScheduleRunModel.ERROR))
+                .as("step 3: the diagnostic exists in the operator's history").isEqualTo(diagnostic);
+            UUID customerId = user(PREFIX + tag + "@surface.test", "Mcp Parts Customer");
+            for (int managed : List.of(appId, gitId)) {
+                RecordGrants.grant(GrantSubjectType.USER, customerId, InstanceModel.MODEL_ID, managed,
+                    HohenheimCapabilities.MANAGE, true);
+            }
+            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId, "Mcp Parts Customer");
+            for (McpHttpSession reader : List.of(admin, customer)) {
+                McpHttpSession.Answer runRead = reader.call("read", Map.of("codes", List.of(runCode)));
+                assertThat(runRead.error()).as("step 3: " + runRead.text()).isFalse();
+                assertThat(runRead.text()).contains(runCode, scheduleCode).doesNotContain(diagnostic);
+                assertThat(reader.call("list", Map.of("kind", "schedule_run", "of", scheduleCode)).text())
+                    .as("step 3: the schedule's runs").contains(runCode).doesNotContain(diagnostic);
+            }
             McpHttpSession.Answer gone = admin.call("delete", Map.of("code", scheduleCode));
             assertThat(gone.error()).as("step 3: " + gone.text()).isFalse();
             assertThat(Models.get(RecordScheduleModel.class).findById(scheduleId)).as("step 3: deleted").isNull();
@@ -259,13 +277,6 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
 
             // 5. A customer managing both apps is refused a volume, as his panel offers him none, and may shape a
             //    schedule, as his panel does.
-            UUID customerId = user(PREFIX + tag + "@surface.test", "Mcp Parts Customer");
-            for (int managed : List.of(appId, gitId)) {
-                RecordGrants.grant(GrantSubjectType.USER, customerId, InstanceModel.MODEL_ID, managed,
-                    HohenheimCapabilities.MANAGE, true);
-            }
-            McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId,
-                "Mcp Parts Customer");
             McpHttpSession.Answer his = customer.call("volume_set", Map.of("owner", gitCode, "name", "cache",
                 "container_path", "/cache"));
             assertThat(his.error()).as("step 5: " + his.text()).isTrue();

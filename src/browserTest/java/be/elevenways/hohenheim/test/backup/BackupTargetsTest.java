@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.test.backup;
 
+import be.elevenways.zenit.storage.sftp.server.SftpStorageAdapter;
+import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -234,11 +236,22 @@ class BackupTargetsTest {
 
                 // 6. The host key CHANGES underneath a confirmed pin: the pinned SFTP check refuses, and exists()
                 //    RAISES rather than answering "absent", which a retention sweep would have acted on.
+                // Force a fresh handshake: an established SFTP channel can outlive sshd's listener.
+                pinned.set(HostModel.HOST_KEY_OFFERED, "ssh-ed25519 AAAAsomethingelse");
+                model.save(pinned);
+                pinned.set(HostModel.HOST_KEY_OFFERED, null);
+                model.save(pinned);
                 sshd.regenerateHostKey();
-                assertThat(catchThrowable(() -> BackupStorages.exists(BackupStorages.of(targetRow),
-                        "instance-9/b.hib")))
-                    .as("step 6: a changed host key fails closed").isInstanceOfSatisfying(IOException.class,
-                        failure -> assertThat(failure.getMessage()).contains("does not pin"));
+                SftpStorageAdapter changed = (SftpStorageAdapter) BackupStorages.of(targetRow);
+                assertThat(changed.presentedHostKey()).isNull();
+                assertThat(catchThrowable(() -> BackupStorages.exists(changed, "instance-9/b.hib")))
+                    .as("step 6: a changed host key fails closed").isInstanceOf(BackupStorages.Failure.class)
+                    .hasNoCause();
+                assertThat(changed.presentedHostKey() != null).as("step 6: exists met an unpinned key").isTrue();
+                assertThat(catchThrowable(() -> BackupStorages.requireUsable(changed)))
+                    .as("step 6: the check names the trust problem without quoting the key")
+                    .isInstanceOfSatisfying(BackupStorages.Failure.class, failure ->
+                        assertThat(failure.words()).isEqualTo(SftpStorageProblem.HOST_KEY_UNKNOWN.copy()));
                 assertThat((String) model.findByName("backup-host").get(HostModel.HOST_KEY))
                     .as("step 6: and nothing re-pinned the new key").isEqualTo((String) pinned.get(HostModel.HOST_KEY));
 

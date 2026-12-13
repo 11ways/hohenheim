@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.AccessRuleModel;
@@ -15,9 +16,13 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
+import be.elevenways.zenit.auth.CapabilityScopes;
 import be.elevenways.zenit.auth.model.ApiKeyModel;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -248,6 +253,52 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(sign(second, link.group(2), Long.parseLong(link.group(3))));
             assertThat(ProxyTestSupport.rawRequest(port, host, link.group(2) + "?expires=" + link.group(3)
                 + "&signature=" + link.group(4))).as("step 5: it opens the file").startsWith("HTTP/1.1 200");
+
+            // 5a. A site manager signs, but rotating the rule also requires management of its access list.
+            //     A viewer, a stranger and the manager's view key may do neither, despite MCP admission.
+            UUID manager = ApiSupport.user("sign-manager-" + tag + "@surface.test", "Sign Manager");
+            UUID viewer = ApiSupport.user("sign-viewer-" + tag + "@surface.test", "Sign Viewer");
+            UUID outsider = ApiSupport.user("sign-outsider-" + tag + "@surface.test", "Sign Outsider");
+            RecordGrants.grant(GrantSubjectType.USER, manager, SiteModel.MODEL_ID, siteId,
+                HohenheimCapabilities.MANAGE, true);
+            RecordGrants.grant(GrantSubjectType.USER, viewer, SiteModel.MODEL_ID, siteId,
+                HohenheimCapabilities.VIEW, true);
+            Map<String, Object> signFile = Map.of("protected_path", pathCode, "path", file, "minutes", 10);
+            McpHttpSession signer = McpCalls.presetSession(server, endpoint, manager, "Sign Manager");
+            McpHttpSession.Answer signedFile = signer.call("address_link_make", signFile);
+            assertThat(signedFile.error()).as("step 5a: a manager signs").isFalse();
+            assertThat(LINK.matcher(signedFile.text()).find()).isTrue();
+            assertThat(signedFile.text()).doesNotContain(second);
+            Map<String, Object> rotate = Map.of("code", pathCode, "signed_link_secret", "replace");
+            McpHttpSession.Answer siteOnly = signer.call("protected_path_set", rotate);
+            assertThat(siteOnly.error()).as("step 5a: no authority over the list").isTrue();
+            assertThat(siteOnly.text()).contains("You do not manage this access list").doesNotContain(second);
+            assertThat(secretOf(ruleOf(path))).isEqualTo(second);
+            int listId = path.get(ProtectedPathModel.ACCESS_LIST_ID);
+            RecordGrants.grant(GrantSubjectType.USER, manager, AccessListModel.MODEL_ID, listId,
+                HohenheimCapabilities.MANAGE, true);
+            String admission = McpScopes.server(HohenheimMcpModule.SERVER_NAME);
+            for (UUID account : List.of(viewer, outsider, manager)) {
+                String scope = account.equals(manager)
+                    ? CapabilityScopes.format(SiteModel.MODEL_ID, HohenheimCapabilities.VIEW) : "*";
+                ApiKeyService.CreatedKey key = ApiKeyService.create(account, "sign-" + tag, List.of(admission, scope),
+                    null);
+                cleanUp.push(() -> ApiKeyService.revoke(account, key.row().get(ApiKeyModel.ID)));
+                McpHttpSession limited = McpHttpSession.open(endpoint, McpCalls.bearer(key.plaintext()));
+                for (McpHttpSession.Answer denied : List.of(limited.call("address_link_make", signFile),
+                        limited.call("protected_path_set", rotate))) {
+                    assertThat(denied.error()).as("step 5a: refused for %s", account).isTrue();
+                    assertThat(denied.text()).doesNotContain("signature=", second);
+                }
+                assertThat(secretOf(ruleOf(path))).isEqualTo(second);
+            }
+            McpHttpSession owner = McpCalls.presetSession(server, endpoint, manager, "Sign Manager",
+                CapabilityScopes.format(AccessListModel.MODEL_ID, HohenheimCapabilities.MANAGE));
+            McpHttpSession.Answer rotated = owner.call("protected_path_set", rotate);
+            assertThat(rotated.error()).as("step 5a: a manager rotates: " + rotated.text()).isFalse();
+            String third = secretOf(ruleOf(path));
+            assertThat(third).isNotEqualTo(second);
+            assertThat(rotated.text()).contains("Signed link").doesNotContain(second, third);
             McpHttpSession.Answer outside = admin.call("address_link_make", Map.of("protected_path", pathCode,
                 "path", "/public.txt"));
             assertThat(outside.error()).as("step 5: outside /beta/").isTrue();
@@ -265,7 +316,7 @@ class SignedLinkJourneyTest extends HohenheimHttpTestBase {
             //    refuses unsigned requests before the app, and a signed one reaches it without the two parameters.
             String proxiedCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SiteModel.MODEL_ID,
                 String.valueOf(proxiedId)));
-            McpHttpSession.Answer guarded = admin.call("protected_path_set", Map.of("site", proxiedCode,
+            McpHttpSession.Answer guarded = admin.call("protected_path_set", Map.of("address", proxiedCode,
                 "path", "/beta", "signed_link", true));
             assertThat(guarded.error()).as("step 6: " + guarded.text()).isFalse();
             Row appPath = Objects.requireNonNull(Models.get(ProtectedPathModel.class).find()

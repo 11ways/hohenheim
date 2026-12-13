@@ -106,7 +106,8 @@ public final class AddressUptimePage implements RecordTab.Rendered<Row> {
         vars.put("head", recordHead(conduit));
         // A target no server may ask says so in place of who asks it: no mark and no outage would say nothing.
         CheckUnasked unasked = CheckRounds.unasked(key);
-        vars.put("view", new UptimeView(unasked != null ? unasked.shortWords() : asked(askers, uptime.first()),
+        vars.put("view", new UptimeView(uptime.warning() != null ? uptime.warning()
+            : unasked != null ? unasked.shortWords() : asked(askers, uptime.first()),
             askerRows(uptime, conduit),
             HohenheimMicrocopy.OUTSIDE_CHECK.of("at_time").withArg("at", uptime.from()),
             HohenheimMicrocopy.OUTSIDE_CHECK.of("at_time").withArg("at",

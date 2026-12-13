@@ -14,7 +14,9 @@ import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
+import be.elevenways.hohenheim.server.cms.AddDevice;
 import be.elevenways.hohenheim.server.cms.HostParts;
+import be.elevenways.hohenheim.server.cms.ServerScreenActions;
 import be.elevenways.hohenheim.server.cms.ServerScreenLinks;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.cms.TrafficTvLinkLevel;
@@ -44,9 +46,12 @@ import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.protoblast.testsupport.browser.BoundedAssertions;
@@ -71,6 +76,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.server.orm.command.Commands;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.BrowserContext;
@@ -97,6 +103,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -301,10 +308,27 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 + " device brings by itself: written again, the machine would not start").doesNotContainKey("gpu--1");
             devices.give(filmsId, DeviceType.GPU, "screen", "pci:0000:00:02.0");
             devices.give(photosId, DeviceType.GPU, "screen", "pci:0000:00:02.0");
-            devices.give(filmsId, DeviceType.DEVICE_FILE, "meter", "/dev/ttyS0");
+            // 3a. Correct the name and path before the invocation is claimed; only the final choice reaches Incus.
+            UUID addId = Uuids.v7();
+            Row films = Models.get(InstanceModel.class).findById(filmsId);
+            for (var invalid : List.of(Map.of("give", "nic", "name", "eth0"),
+                    Map.of("give", "server", "device", "file", "path", "/etc/passwd"))) {
+                Violations problem = catchThrowableOfType(Violations.class, () -> OperationPipeline.invoke(
+                    OperationRequest.of(AddDevice.ADD, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+                        .subjects(List.of(films)).invocation(addId).form(new LinkedHashMap<>(invalid))));
+                assertThat(problem.all().getFirst().path()).isEqualTo(invalid.containsKey("name") ? "name" : "path");
+                assertThat(Commands.receiptKept(OperationPipeline.commandDatasource(AddDevice.ADD), addId))
+                    .as("step 3a: no external claim").isFalse();
+            }
+            var corrected = OperationRequest.of(AddDevice.ADD, CmsPlacementSurface.ADMIN_ACTION).caller(operator)
+                .subjects(List.of(films)).invocation(addId)
+                .form(Map.of("give", "server", "device", "file", "path", "/dev/ttyS0"));
+            int attached = OperationPipeline.invoke(corrected).value();
+            assertThat(attached).isPositive();
+            assertThat(OperationPipeline.invoke(corrected).value()).as("step 3a: same device").isEqualTo(attached);
             assertThat(definition(office, filmsId)).as("step 3: the container's definition").isEqualTo(Map.of(
                 "screen", Map.of("type", "gpu", "gputype", "physical", "pci", "0000:00:02.0"),
-                "meter", Map.of("type", "unix-char", "source", "/dev/ttyS0", "path", "/dev/ttyS0")));
+                "device-file", Map.of("type", "unix-char", "source", "/dev/ttyS0", "path", "/dev/ttyS0")));
             assertThat(definition(office, photosId)).as("step 3: the other container shares it")
                 .containsKey("screen");
             // What a snapshot of the machine taken now holds (step 13), with a data disk and a network card of its own
@@ -579,7 +603,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 11: as many queries with fewer holders").isEqualTo(many);
             assertThat(probe.warmedRoundTrips(() -> HostDevices.view(officeRow, ENGLISH, Zenit.getMessageResolver())))
                 .as("step 11: the page's list too").isEqualTo(listed);
-            devices.detach(filmsId, "meter");
+            devices.detach(filmsId, "device-file");
 
             // 12. Taken back: the card with its function, the key; the Docker app's rows alone.
             devices.detach(vmId, "gpu");
@@ -1120,13 +1144,32 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
 
             // 6. A web address that does not answer the server: asked from Lambik, the page says it cannot reach it
             //    and that Lambik asks every minute; nothing restarts.
+            String board = "https://status.example.org/board";
+            AtomicInteger visits = new AtomicInteger();
+            glass.route("https://status.example.org/**", route -> {
+                if (route.request().isNavigationRequest()) visits.incrementAndGet();
+                route.fulfill(new Route.FulfillOptions().setContentType("text/html")
+                    .setBody("<html><body>outside</body></html>"));
+            });
             lambik.answers = "000 ";
             lambik.calls.clear();
-            assertThat(admin.call("server_set", Map.of("code", code, "screen", "https://status.example.org/board"))
-                .error()).as("step 6: chosen").isFalse();
+            CountDownLatch reply = new CountDownLatch(1);
+            lambik.duringAddressCheck = () -> ThreadWaits.hold(reply);
+            var choosing = CompletableFuture.supplyAsync(() -> admin.call("server_set",
+                Map.of("code", code, "screen", board)));
+            McpHttpSession.Answer boardChoice;
+            try {
+                glass.waitForSelector("[data-hh-screen-words]:has-text('Waiting for a check of status.example.org')",
+                    WAIT);
+                assertThat(visits.get()).as("step 6: no outside page before the answer").isZero();
+            } finally {
+                reply.countDown();
+                boardChoice = choosing.join();
+                lambik.duringAddressCheck = null;
+            }
+            assertThat(boardChoice.error()).as("step 6: chosen: " + boardChoice.text()).isFalse();
             assertThat(shown(lambik)).as("step 6: nothing restarts").isEmpty();
-            glass.waitForFunction("() => document.body.innerText.includes('Cannot reach status.example.org')", null,
-                new Page.WaitForFunctionOptions().setTimeout(15_000));
+            glass.waitForSelector("[data-hh-screen-words]:has-text('Cannot reach status.example.org')", WAIT);
             assertThat(glass.locator("[data-hh-screen-words]").textContent()).as("step 6: its words")
                 .contains(name + " tries again every minute. It has not answered yet.");
             glass.screenshot(new Page.ScreenshotOptions().setPath(Path.of("build/screen-unreachable.png")));
@@ -1137,12 +1180,77 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             lambik.answers = "200 video/mp4";
             assertThat(ServerScreens.askNow(server(lambikId))).as("step 7: asked").isTrue();
             glass.waitForSelector("[data-hh-screen='video'] pl-video[loop][muted]", WAIT);
-            glass.route("https://status.example.org/**", route -> route.fulfill(new Route.FulfillOptions()
-                .setContentType("text/html").setBody("<html><body>outside</body></html>")));
+            assertThat(visits.get()).as("step 7: neither failure nor video opens an outside page").isZero();
             lambik.answers = "200 text/html";
             ServerScreens.askNow(server(lambikId));
-            glass.waitForURL("https://status.example.org/board", new Page.WaitForURLOptions()
-                .setTimeout(15_000));
+            glass.waitForURL(board, new Page.WaitForURLOptions().setTimeout(15_000));
+            assertThat(visits.get()).as("step 7: only the confirmed page opens").isEqualTo(1);
+
+            // 7a. A failed check comes back after another choice has already answered. Even choosing the same
+            //     address again after Traffic needs a new answer, and the old failure cannot restart the browser.
+            UUID chooser = TenantConduits.operatorUser().get(UserModel.ID);
+            for (String next : List.of(board, board + "/other")) {
+                Row checking = server(lambikId);
+                lambik.answers = "000 ";
+                lambik.duringAddressCheck = () -> {
+                    ServerScreens.store(checking, Objects.requireNonNull(ServerScreens.choiceOf("traffic")), chooser);
+                    glass.navigate(baseUrl() + "/screen/" + token);
+                    glass.waitForSelector("[data-hh-screen='traffic']", WAIT);
+                    int opened = visits.get();
+                    Row selected = ServerScreens.store(checking,
+                        Objects.requireNonNull(ServerScreens.choiceOf("address:" + next)), chooser);
+                    glass.waitForSelector("[data-hh-screen-words]:has-text('Waiting for a check of status.example.org')",
+                        WAIT);
+                    assertThat(visits.get()).as("step 7a: no previous check opens %s", next).isEqualTo(opened);
+                    lambik.answers = "200 text/html";
+                    ServerScreens.askNow(selected);
+                    glass.waitForURL(next, new Page.WaitForURLOptions().setTimeout(15_000));
+                    lambik.calls.clear();
+                };
+                ServerScreens.askNow(checking);
+                ServerScreens.Asked latest = ServerScreens.askedOf(server(lambikId));
+                assertThat(latest.address()).as("step 7a: the selected address").isEqualTo(next);
+                assertThat(latest.answer()).as("step 7a: its own answer survives").isEqualTo(ServerScreens.Answer.PAGE);
+                assertThat(shown(lambik)).as("step 7a: no stale restart").isEmpty();
+            }
+
+            // 7b. Two checks of the very same choice overlap. The newer page wins even when the failure comes last.
+            lambik.calls.clear();
+            lambik.answers = "000 ";
+            whileChecking(lambik, () -> ServerScreens.askNow(server(lambikId)), () -> {
+                lambik.answers = "200 text/html";
+                assertThat(ServerScreens.askNow(server(lambikId))).as("step 7b: newer check").isTrue();
+            });
+            assertThat(ServerScreens.askedOf(server(lambikId)).answer()).as("step 7b: newest answer")
+                .isEqualTo(ServerScreens.Answer.PAGE);
+            assertThat(shown(lambik)).as("step 7b: the older failure cannot restart the browser").isEmpty();
+
+            // 7c. The choice itself waits for a check. A second choice of that same address wins, even with
+            //     the clock behind the first save. Neither the helper nor the reply may act on the earlier choice.
+            ServerScreens.Chosen again = Objects.requireNonNull(ServerScreens.choiceOf("address:" + board));
+            Microcopy[] outcome = new Microcopy[1];
+            lambik.answers = "000 ";
+            whileChecking(lambik, () -> outcome[0] = ServerScreenActions.choose(server(lambikId), again, operator),
+                () -> {
+                    Instant first = HostPreflight.factMeasuredAt(server(lambikId), CHOICE_STAMP);
+                    Duration offset = Now.offset();
+                    try {
+                        Now.setOffset(offset.minusMinutes(1));
+                        ServerScreens.store(server(lambikId), again, chooser);
+                    } finally {
+                        Now.setOffset(offset);
+                    }
+                    assertThat(HostPreflight.factMeasuredAt(server(lambikId), CHOICE_STAMP))
+                        .as("step 7c: even without a later tick the choice advances").isAfter(first);
+                    lambik.answers = "200 text/html";
+                    ServerScreens.askNow(server(lambikId));
+                });
+            assertThat(MicrocopyText.say(outcome[0])).as("step 7c: no obsolete success")
+                .isEqualTo("The screen choice changed while this request was running.");
+            assertThat(MicrocopyText.say(outcome[0], LocaleChain.ofTags("nl")))
+                .isEqualTo("De schermkeuze is tijdens dit verzoek gewijzigd.");
+            assertThat(shown(lambik)).as("step 7c: no obsolete helper call").isEmpty();
+
             lambik.answers = "000 ";
             lambik.calls.clear();
             lambik.given.clear();
@@ -1184,7 +1292,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(httpGet("/screen/" + token, null).statusCode()).as("step 8: its page ended").isEqualTo(404);
             lambik.missing.clear();
             ServerScreens.observe(server(lambikId));
+            List<Row> obsolete = List.of(server(lambikId));
+            ServerScreens.store(server(lambikId), Objects.requireNonNull(ServerScreens.choiceOf("nothing")), chooser);
+            assertThat(ServerScreens.applyWhereNotShown(obsolete)).as("step 8: the old sweep lost its choice").isZero();
+            List<Row> outstanding = List.of(server(lambikId));
             assertThat(ServerScreens.applyWhereNotShown()).as("step 8: shown once read again").isPositive();
+            assertThat(ServerScreens.applyWhereNotShown(outstanding)).as("step 8: a second sweep sees the new read")
+                .isZero();
             assertThat(shown(lambik)).as("step 8: switched off").containsExactly("screen-show nothing");
             assertThat(admin.call("read", Map.of("codes", List.of(code))).text()).as("step 8: the read")
                 .contains("Shows: nothing: the screen is switched off");
@@ -1456,8 +1570,12 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             }
             assertThat(chosenText(lambikId)).as("step 19: device kept as dark")
                 .isEqualTo("itself:y2k dark");
-            assertThat(admin.call("server_set", Map.of("code", code, "screen", "itself:nonsense dark")).text())
-                .as("step 19: refused").contains("This names no look offered here");
+            String priorName = server(lambikId).get(HostModel.NAME);
+            McpHttpSession.Answer badLook = admin.call("server_set", Map.of("code", code,
+                "name", PREFIX + "unwritten", "screen", "itself:nonsense dark"));
+            assertThat(badLook.error()).as("step 19: refused").isTrue();
+            assertThat(badLook.text()).contains("This names no look offered here");
+            assertThat((String) server(lambikId).get(HostModel.NAME)).isEqualTo(priorName);
             assertThat(chosenText(lambikId)).as("step 19: kept").isEqualTo("itself:y2k dark");
             Row stored = server(lambikId);
             stored.set(HostModel.SCREEN, "itself:light device");
@@ -1717,6 +1835,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 28: chosen").isFalse();
             assertThat(chosenText(pairB)).as("step 28: kept for the machine").isEqualTo("nothing");
             assertThat(pair.calls).as("step 28: the helper not asked").isEmpty();
+            assertDeferred(pairA, operator, "An app is using the graphics card.",
+                "Een app gebruikt de grafische kaart.");
             minute.executor(new DefaultTaskContext(minute));
             assertThat(pair.calls).as("step 28: no helper call of any kind while held").isEmpty();
         } finally {
@@ -1834,6 +1954,34 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .contains("2. Traffic of every site, Always, ").contains("3. nothing: the screen is switched off,"
                     + " Every day, ");
 
+            // 3b. A second operator adjusts the light, not the content or whose account opens its page.
+            UUID chooser = TenantConduits.operatorUser().get(UserModel.ID);
+            assertThat(ServerScreens.chosenBy(server(lambikId))).isEqualTo(chooser);
+            UUID colleague = ApiSupport.user(PREFIX + McpCalls.letters() + "@brightness.test", "Office Admin");
+            TenantConduits.grantOperator(colleague);
+            AccessContext other = AccessContext.of(TenantConduits.stubFor(
+                new UserPrincipal(colleague, "Office Admin")));
+            lambik.lightSaid = false;
+            ServerScreens.observe(server(lambikId));
+            lambik.calls.clear();
+            assertDeferred(lambikId, other, "No backlight reading is available.",
+                "Er is geen meting van de schermverlichting beschikbaar.");
+            assertThat(lambik.calls).isEmpty();
+            assertThat(ServerScreens.chosenBy(server(lambikId))).isEqualTo(chooser);
+            lambik.lightSaid = true;
+            ServerScreens.observe(server(lambikId));
+            lambik.light = null;
+            lambik.calls.clear();
+            assertDeferred(lambikId, other, "The privileged helper refused the brightness change.",
+                "De beheerhulp heeft de wijziging van de helderheid geweigerd.");
+            assertThat(lambik.calls).containsExactly("screen-bright 62");
+            assertThat(ServerScreens.chosenBy(server(lambikId))).isEqualTo(chooser);
+            lambik.light = "gmux_backlight";
+            McpHttpSession colleagueTools = McpCalls.presetSession(mcp, endpoint, colleague, "Office Admin");
+            assertThat(colleagueTools.call("server_brightness_set", Map.of("code", code, "part", "usual",
+                "action", "change", "percent", 67)).text()).contains("is at 67% now");
+            assertThat(ServerScreens.chosenBy(server(lambikId))).isEqualTo(chooser);
+
             // 4. The usual brightness: written once, its power on first (the helper's own business), and read back.
             lambik.calls.clear();
             McpHttpSession.Answer usual = admin.call("server_brightness_set", Map.of("code", code, "part", "usual",
@@ -1937,8 +2085,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(lambik.brightMostInFlight.get()).as("step 6b: never two writes at once").isEqualTo(1);
             lambik.brightGate = null;
 
-            // 6c. The display can no longer be dimmed (read after the tab was drawn): the next drag is refused beside
-            //     the slider, which returns to the brightness stored.
+            // 6c. Losing dimming support ends the drag with a reason. Only a fresh read can offer the slider again.
+            lambik.calls.clear();
             lambik.light = null;
             ServerScreens.observe(server(lambikId));
             Integer stored = ServerScreens.programmeOf(server(lambikId)).brightness();
@@ -1948,15 +2096,17 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             page.mouse().up();
             BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual]"))
                 .containsText("cannot be dimmed from Linux");
-            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual] pl-slider input[type='range']"))
-                .hasValue(String.valueOf(stored));
+            BoundedAssertions.assertThat(range).hasCount(0);
+            assertThat(lambik.calls).noneMatch(call -> call.startsWith("screen-bright"));
+            assertThat(ServerScreens.programmeOf(server(lambikId)).brightness()).isEqualTo(stored);
             lambik.light = "gmux_backlight";
             ServerScreens.observe(server(lambikId));
+            page.reload();
+            waitForHydration();
+            BoundedAssertions.assertThat(range).hasValue(String.valueOf(stored));
 
-            // 6d. A write that gets no answer at all (the network drops it): the slider returns to the brightness the
-            //     server last confirmed, and the tab says in words that the change was not saved. The refusal's words
-            //     above the slider moved it down, so the drag reads where it stands now.
-            String lane = "**/invoke/*set_server_screen_brightness*/input**";
+            // 6d. Only the fixture knows the write never arrived. The page must ask for a fresh read, never retry.
+            String lane = "**/invoke/*set_server_screen_brightness*/apply**";
             AtomicInteger dropped = new AtomicInteger();
             page.route(lane, route -> {
                 dropped.incrementAndGet();
@@ -1968,12 +2118,15 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             page.mouse().down();
             page.mouse().move(moved.x + moved.width * 0.4, movedY);
             page.mouse().up();
-            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual]"))
-                .containsText("Your change was not saved, so it shows what is saved again.");
-            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual] pl-slider input[type='range']"))
-                .hasValue(String.valueOf(stored));
-            assertThat(dropped.get()).as("step 6d: the writes the network dropped").isPositive();
+            BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual] [data-cms-write-unconfirmed]"))
+                .containsText("We could not confirm the result. Reload and check what changed before continuing.");
+            BoundedAssertions.assertThat(range).hasCount(0);
+            assertThat(dropped.get()).as("step 6d: one write, no retry").isEqualTo(1);
+            assertThat(lambik.calls).noneMatch(call -> call.startsWith("screen-bright"));
             page.unroute(lane);
+            page.reload();
+            waitForHydration();
+            BoundedAssertions.assertThat(range).hasValue(String.valueOf(stored));
             page.locator("[data-hh-screen-add] pl-button[data-action-id*='add_server_screen_row']").click();
             page.waitForSelector(DIALOG + " [data-cms-confirm-ok]", new Page.WaitForSelectorOptions()
                 .setTimeout(10_000));
@@ -2010,10 +2163,42 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(clear.text()).as("step 9: in words").contains("Remove them first");
             assertThat(admin.call("server_brightness_set", Map.of("code", code, "part", "usual", "action", "change"))
                 .error()).as("step 9: no percent, no change").isTrue();
+            McpHttpSession.Answer invalid = admin.call("server_brightness_set", Map.of("code", code,
+                "part", "usual", "action", "change", "percent", 101));
+            assertThat(invalid.error()).isTrue();
+            assertThat(invalid.text()).isEqualTo("Refused (invalid): percent: This value is outside the allowed range"
+                + " (101; between 1 and 100)");
+            assertThat(ServerScreens.programmeOf(server(lambikId)).brightness()).isEqualTo(stored);
             McpHttpSession.Answer site = admin.call("server_screen_set", Map.of("code", code, "shows", "traffic",
                 "site", "1"));
             assertThat(site.error()).as("step 9: the old entry is refused: " + site.text()).isTrue();
             assertThat(site.text()).as("step 9: naming it").contains("site");
+
+            // 10. Only removal is offered after support disappears. Remove the hours by tool, then clear by panel.
+            String screen = "/admin/hosts/" + lambikId + "/page/screen";
+            navigateToApp(screen);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-screen-lit-line] pl-button").count()).isEqualTo(1);
+            assertThat(page.locator("[data-hh-screen-lit-line]").textContent()).contains("Remove");
+            assertThat(page.locator("[data-hh-screen-hours-add], [data-hh-screen-usual]").count()).isZero();
+            lambik.calls.clear();
+            McpHttpSession.Answer add = admin.call("server_brightness_set", Map.of("code", code, "part", "hours",
+                "action", "add", "percent", 50, "days", List.of("3"), "from", "08:00", "until", "09:00"));
+            assertThat(add.error()).isTrue();
+            assertThat(add.text()).contains("cannot be dimmed from Linux");
+            McpHttpSession.Answer removed = admin.call("server_brightness_set", Map.of("code", code, "part", "hours",
+                "action", "remove", "row", 1));
+            assertThat(removed.error()).as(removed.text()).isFalse();
+            assertThat(removed.text()).contains("cannot be dimmed from Linux").doesNotContain("% now");
+            assertThat(ServerScreens.programmeOf(server(lambikId)).brightnessHours()).isEmpty();
+            navigateToApp(screen);
+            waitForHydration();
+            page.locator("[data-hh-screen-bright-clear] pl-button").click();
+            page.locator(DIALOG + " [data-cms-confirm-ok]").click();
+            BoundedAssertions.assertThat(page.locator("[data-hh-screen-bright-clear]")).hasCount(0);
+            assertThat(ServerScreens.programmeOf(server(lambikId)).brightnessSet()).isFalse();
+            assertThat(ServerScreens.programmeOf(server(lambikId)).rows()).hasSize(2);
+            assertThat(lambik.calls).noneMatch(call -> call.startsWith("screen-bright"));
         } finally {
             HostShell.SHELLS.restoreInstalled(shellsBefore);
             Now.setOffset(Duration.ZERO);
@@ -2022,6 +2207,15 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 HardDeletes.byId(Models.get(HostModel.class), server);
             }
         }
+    }
+
+    private static void assertDeferred(int serverId, AccessContext caller, String english, String dutch) {
+        Microcopy result = (Microcopy) OperationPipeline.invoke(OperationRequest.of(ServerScreenActions.SET_BRIGHTNESS,
+                CmsPlacementSurface.ADMIN_ACTION).caller(caller).subjects(List.of(server(serverId)))
+            .form(Map.of(ServerScreenActions.PERCENT, 62)).invocation(Uuids.v7())).value();
+        assertThat(MicrocopyText.say(result)).contains("not set yet: " + english).doesNotContain("% now");
+        assertThat(MicrocopyText.say(result, LocaleChain.ofTags("nl"))).contains("nog niet ingesteld: " + dutch);
+        assertThat(ServerScreens.programmeOf(server(serverId)).brightness()).isEqualTo(62);
     }
 
     /** How long the screen's page may take to draw what it should. */
@@ -2086,6 +2280,25 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         return machine.calls.stream().filter(call -> call.startsWith("screen-show")).toList();
     }
 
+    /** Let another request finish while the first check is waiting for its shell reply. */
+    private static void whileChecking(Machine machine, Runnable check, Runnable during) {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        machine.duringAddressCheck = () -> {
+            entered.countDown();
+            ThreadWaits.hold(release);
+        };
+        CompletableFuture<Void> first = CompletableFuture.runAsync(ExecutionContext.wrap(check));
+        try {
+            ThreadWaits.await(entered, Duration.ofSeconds(10), "the first screen check reached the shell");
+            during.run();
+        } finally {
+            release.countDown();
+            machine.duringAddressCheck = null;
+            first.join();
+        }
+    }
+
     /** @return how many live links were made for the server's screen */
     private static long screenLinks(int serverId) {
         String scope = TrafficTvLinkLevel.screenScope(serverId);
@@ -2121,6 +2334,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         boolean display = true;
         /** What a page's address answers when the server asks it: an HTTP status and a content type. */
         String answers = "200 text/html";
+        volatile Runnable duringAddressCheck;
         /** Whether its kernel was started with its graphics driver switched off: no display is listed then. */
         boolean nomodeset;
         /** Whether its helper's screen read says why it may draw on no display, as a helper of 31 does. */
@@ -2200,7 +2414,13 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 return this.kernel == null ? new Result(1, "") : new Result(0, this.kernel);
             }
             if (script.startsWith("curl -sS -L")) {
-                return new Result(0, this.answers);
+                String reply = this.answers;
+                Runnable during = this.duringAddressCheck;
+                if (during != null) {
+                    this.duringAddressCheck = null;
+                    during.run();
+                }
+                return new Result(0, reply);
             }
             if (script.contains("@@apart")) {
                 return new Result(0, this.read());
@@ -2441,13 +2661,15 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             .bypassBehaviours().updateAll();
     }
 
+    private static final String CHOICE_STAMP = "screen_chosen";
+
     /** Stores a choice as a controller did before a screen was its machine's: on that record alone, at {@code at}. */
     private static void chooseAsBefore(int serverId, String spelled, Instant at) {
         Row row = server(serverId);
         row.set(HostModel.SCREEN, spelled);
         Map<String, Object> by = new LinkedHashMap<>();
         by.put("by", null);
-        HostPreflight.recordKeyed(row, Map.of("screen_chosen", by), at);
+        HostPreflight.recordKeyed(row, Map.of(CHOICE_STAMP, by), at);
         Models.get(HostModel.class).save(row);
     }
 

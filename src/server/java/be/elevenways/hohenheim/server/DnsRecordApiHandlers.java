@@ -183,7 +183,7 @@ final class DnsRecordApiHandlers {
                 return validationError(conduit, violations);
             }
             DnsZoneStore.INSTANCE.bumpSerialAndReload(zone.id());
-            return new JsonResult<Object>(new DnsRecordDeleteResponse("deleted"));
+            return new JsonResult<Object>(DnsRecordDeleteResponse.DELETED);
         });
 
         // A peer's whole record set for its copy of a zone this instance owns: the forwarded dns_record_set.

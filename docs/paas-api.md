@@ -1,8 +1,8 @@
 # PaaS API v1 and the `hoh` CLI
 
 The automation seam over the PaaS machinery: projects/environments, sites,
-deploy/rollback, four operation-record lanes (git deployments, releases,
-sandbox builds, artifact uploads), per-instance logs and the variable mechanism. The CLI is a
+deploy/rollback, release operations (also exposed as deployments), sandbox builds,
+artifact uploads, per-instance logs and variables. The CLI is a
 thin client of this API; nothing is reachable through it that the API does not
 offer, and nothing in the API is a wider door than the admin/manage UI.
 
@@ -92,10 +92,10 @@ returned). Say so when delegating; the grant UI does not.
 | GET | `/api/v1/projects/{id}` | One project |
 | GET | `/api/v1/sites` | Sites the key holds `manage` on |
 | GET | `/api/v1/sites/{id}` | Site detail: health, git state, latest release, `rollback_available` |
-| POST | `/api/v1/sites/{id}/deploy` | Queue a git deploy (422 `deploy_not_available` otherwise) |
-| POST | `/api/v1/sites/{id}/rollback` | Docker sites: health-gated release-engine rollback to the retained digest-pinned release; git process/static sites: previous checkout slot |
-| GET | `/api/v1/sites/{id}/deployments` | Git deployment records (newest 50) |
-| GET | `/api/v1/sites/{id}/deployments/{dep}/log` | One git deploy's captured log |
+| POST | `/api/v1/sites/{id}/deploy` | Queue the site's release-managed app (`queued`, not a success verdict); 422 `deploy_not_available` otherwise |
+| POST | `/api/v1/sites/{id}/rollback` | Health-gated rollback to the retained digest-pinned release; answers `rolled_back` on success |
+| GET | `/api/v1/sites/{id}/deployments` | Same release operations as `releases` (newest 50) under the deployments key |
+| GET | `/api/v1/sites/{id}/deployments/{dep}/log` | One release operation's step log |
 | GET | `/api/v1/sites/{id}/releases` | Release/rollback operations (no step logs) |
 | GET | `/api/v1/sites/{id}/releases/{op}` | One operation, with its step log |
 | GET | `/api/v1/sites/{id}/builds` | Sandbox build operations |
@@ -125,7 +125,7 @@ returned). Say so when delegating; the grant UI does not.
 | POST | `/api/v1/instances/{id}/devices` | Attach: `type=disk\|nic`, `name`, `size_gb` (disks). Quota and capability refusals are named: `disk_quota_reached`, `nic_quota_reached`, `devices_unsupported`, `device_exists`, `device_attach_failed` |
 | POST | `/api/v1/instances/{id}/devices/resize` | `name`, `size_gb`. Block volumes resize STOPPED only -- a running resize returns the daemon's own "In use" inside `device_resize_failed` |
 | POST | `/api/v1/instances/{id}/devices/detach` | `name=...`. DELETES the backing volume; refuses `device_detach_failed` rather than reporting a detach the daemon did not do |
-| GET | `/api/v1/instances/{id}/variables` | Variables; secret VALUES are never returned |
+| GET | `/api/v1/instances/{id}/variables` | Own rows only; secret and system-owned rows return `has_value` instead of `value`, the latter marked `system_owned=true` |
 | POST | `/api/v1/instances/{id}/variables` | `key`, `value`, `kind=plain|secret` (default plain) |
 | POST | `/api/v1/instances/{id}/variables/delete` | `key=...` |
 | GET | `/api/v1/instances/{id}/volumes` | The app's declared volumes (whoever may see the app) -- see App volumes below |
@@ -356,7 +356,7 @@ yet), `tenant_*` for a delegated key writing a frozen column.
 
 ### Deletes
 
-`POST /api/v1/sites/{id}/delete` runs `SiteResource.deleteRow`: previews reclaimed,
+`POST /api/v1/sites/{id}/delete` runs the admin panel's delete operation: previews reclaimed,
 `deleted_at` stamped, the domain rows KEPT for a restore, every claim released. The
 site serving the panel itself refuses (`delete_self_lockout`), exactly like the
 form. `POST /api/v1/sites/{id}/domains/{domain}/delete` removes the row and
@@ -536,15 +536,21 @@ Answer: the instance projection (as `GET /api/v1/instances/{id}`):
  "install_state":"none","crash_policy":"none","template":"","created_at":"..."}
 ```
 
-A create DEPLOYS NOTHING. The row lands in `created` and the explicit deploy verb
-(`POST /api/v1/sites/{id}/deploy`, or the panel's own) starts it -- which is what the
-create form does too, so there is no background provisioning to wait for here.
+Creating an app does not deploy it. For a site exposing a release-managed application,
+`POST /api/v1/sites/{id}/deploy` queues it. Both deploy and rollback require power
+over the application and ready attached databases; managing the site alone is insufficient.
+For an app by its own code use the panel or MCP `deploy` and `roll_back`.
 Table-backed variables are a separate call (`POST /api/v1/instances/{id}/variables`)
 because they are a separate table; the `settings.environment_variables` map rides the
 create.
 
-`POST /api/v1/instances/{id}/delete` runs `InstanceResource.deleteRow`, which IS
-`InstanceService.destroy`: the workload is torn down for real and the row soft-deleted.
+`POST /api/v1/instances/{id}/delete` tears down the workload and moves its record to
+the trash. Neither this nor the site delete route is a permanent purge. Administrators
+can restore a trashed record in the panel or by MCP (`app_restore`, `address_restore`).
+The app returns stopped; its container, database attachments and schedules do not
+come back. Deploy it and re-enable its addresses. MCP `delete permanent=true` on a
+trashed record irreversibly removes a site's own files or an app's folders and
+snapshots; app backups stay. See [MCP](mcp.md) for signed links and trash operations.
 The authority is the SERVICE's, not this route's -- `requireOperationCapability(...,
 destroy)` -- so SEEING an instance (`view`, which eight capabilities imply) is not
 enough to destroy it: a caller holding only `view` gets a **422**

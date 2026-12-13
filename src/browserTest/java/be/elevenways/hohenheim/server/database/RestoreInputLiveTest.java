@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -156,9 +157,15 @@ class RestoreInputLiveTest {
             Throwable committing = catchThrowable(() -> DatabaseRestores.restoreOutsideInPlace(databases, pgRow,
                 new DatabaseRestores.OutsideDump.Staged(outside), () -> fetched[0] = true));
             System.out.println("BK2B: an outside dump with its own COMMIT: " + committing);
-            assertThat(committing).as("step 3: refused as unusable").isInstanceOf(DomainRefusal.class);
-            assertThat(RestoreFailure.wordsOf(committing)).as("step 3: naming the COMMIT on its line").isNotNull()
-                .satisfies(words -> assertThat(words.key()).isEqualTo("database_dump_own_transaction"));
+            assertThat(committing).as("step 3: refused as unusable").isInstanceOfSatisfying(DomainRefusal.class,
+                refusal -> {
+                    assertThat(refusal.getCause()).isNull();
+                    assertThat(refusal.words().key()).isEqualTo("database_dump_unusable_detail");
+                    Microcopy reason = (Microcopy) refusal.words().args().get("reason");
+                    assertThat(reason.key()).isEqualTo("database_dump_own_transaction");
+                    assertThat(reason.args().get("statement")).isEqualTo("COMMIT");
+                    assertThat(reason.args().get("line")).isEqualTo(2L);
+                });
             assertThat(List.of(fetched[0], dumpsOf(pgId),
                     psql(docker, pgHandle, password, "SELECT count(*) FROM things")))
                 .as("step 3: before the lock: no pre-restore dump, nothing loaded").containsExactly(false, dumpsBefore,

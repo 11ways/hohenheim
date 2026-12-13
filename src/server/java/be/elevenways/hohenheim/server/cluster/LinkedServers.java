@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.cluster.JoinRefusal;
 import be.elevenways.hohenheim.cluster.LinkFailure;
 import be.elevenways.hohenheim.cluster.LinkProtocol;
@@ -570,12 +571,13 @@ public final class LinkedServers {
      * creation lease.
      *
      * @return the new linked server
-     * @throws Violations naming the field or the refusal, in words
+     * @throws DomainRefusal when the join is refused or its outcome is unknown
      */
     public static @NonNull Row add(@Nullable String name, @Nullable String address, @Nullable String code) {
         Lease lease = createLease();
         if (lease == null) {
-            throw Violations.ofForm(JoinRefusal.BUSY.message());
+            throw new DomainRefusal(ZenitRefusalReason.IN_PROGRESS, "Link creation lease held",
+                JoinRefusal.BUSY.message()).asFinalReport();
         }
         Row server;
         try {
@@ -587,14 +589,18 @@ public final class LinkedServers {
         Row checked = check(server);
         if (byId(server.get(LinkedServerModel.ID)) == null) {
             // That server refused the link it just answered: it holds none, so neither does this one.
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("linked_server_join_unanswered")
-                .withArg("address", String.valueOf((Object) server.get(LinkedServerModel.BASE_URL)))
-                .withArg("window", CONFIRM_WITHIN));
+            throw unanswered(server.get(LinkedServerModel.BASE_URL));
         }
         return checked;
     }
 
-    private static @NonNull Row addHolding(@Nullable String name, @Nullable String address, @Nullable String code) {
+    private record Destination(@NonNull String name, @NonNull String baseUrl, @NonNull String ownBase) {}
+
+    public static void checkAdd(@Nullable String name, @Nullable String address) {
+        destination(name, address);
+    }
+
+    private static @NonNull Destination destination(@Nullable String name, @Nullable String address) {
         Microcopy refused = whyCannotManage();
         if (refused != null) {
             throw Violations.ofForm(refused);
@@ -633,31 +639,52 @@ public final class LinkedServers {
             throw Violations.ofField("address", address, HohenheimMicrocopy.VIOLATIONS
                 .of("linked_server_address_unreachable").withArg("why", neverReached));
         }
+        return new Destination(trimmed, baseUrl, ownBase);
+    }
+
+    private static @NonNull DomainRefusal unanswered(@NonNull String baseUrl) {
+        return new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "Join not confirmed",
+            HohenheimMicrocopy.VIOLATIONS.of("linked_server_join_unanswered")
+                .withArg("address", baseUrl).withArg("window", CONFIRM_WITHIN));
+    }
+
+    private static @NonNull Row addHolding(@Nullable String name, @Nullable String address, @Nullable String code) {
+        Destination target;
+        try {
+            target = destination(name, address);
+        } catch (Violations changed) {
+            // Another add can win after preflight. This one has not sent a join.
+            throw HohenheimViolations.runRefusal("Link destination", changed).asFinalReport();
+        }
+        String baseUrl = target.baseUrl();
         UUID id = Uuids.v7();
         String theirKey = SecureTokens.randomToken(KEY_BYTES);
-        LinkCalls.Answer answer = LinkCalls.join(baseUrl, joinBody(code == null ? "" : code, ownBase, theirKey,
+        LinkCalls.Answer answer = LinkCalls.join(baseUrl, joinBody(code == null ? "" : code, target.ownBase(), theirKey,
             ClusterCodes.ticket(id, theirKey)));
         if (!(answer instanceof LinkCalls.Answered answered)) {
             // That server may have joined and lost only its answer: it undoes the join itself once unconfirmed.
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("linked_server_join_unanswered")
-                .withArg("address", baseUrl).withArg("window", CONFIRM_WITHIN));
+            throw unanswered(baseUrl);
         }
         Map<String, Object> joined = answered.body();
         if (answered.status() != 200) {
             JoinRefusal refusal = joined.get("refusal") instanceof String token ? JoinRefusal.byToken(token)
                 : JoinRefusal.UNREADABLE;
-            throw switch (refusal) {
-                case NO_SUCH_CODE, EXPIRED, TOO_MANY_TRIES -> Violations.ofField("join_code", code, refusal.message());
-                case HAS_MASTER, MANAGES_OTHERS, BUSY, UNREADABLE, CODES, SLOW, MASTER_OLDER, MASTER_NEWER ->
-                    Violations.ofForm(refusal.message());
+            if (answered.status() != refusal.status() || !refusal.token().equals(joined.get("refusal"))) {
+                throw unanswered(baseUrl);
+            }
+            String field = switch (refusal) {
+                case NO_SUCH_CODE, EXPIRED, TOO_MANY_TRIES -> "join_code";
+                case HAS_MASTER, MANAGES_OTHERS, BUSY, UNREADABLE, CODES, SLOW, MASTER_OLDER, MASTER_NEWER -> null;
             };
+            throw new DomainRefusal(ZenitRefusalReason.INVALID, "Peer refused the join", field, refusal.message())
+                .asFinalReport();
         }
         // An answer in another link protocol is no link: that server undoes the join it took once it is unconfirmed.
         JoinRefusal protocol = JoinRefusal.ofProtocol(LinkProtocol.compared(joined.get(LinkProtocol.KEY)), false);
         if (protocol != null) {
-            throw Violations.ofForm(protocol.message());
+            throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN, "Unexpected join protocol", protocol.message());
         }
-        return recorded(id, trimmed, baseUrl, theirKey, joined);
+        return recorded(id, target.name(), baseUrl, theirKey, joined);
     }
 
     /**
@@ -667,14 +694,14 @@ public final class LinkedServers {
      * @param theirKey the key the master minted for that server to present here
      * @param joined   that server's answer to the join
      * @return the new row
-     * @throws Violations when the answer carries no key or identity
+     * @throws DomainRefusal when the answer carries no key or identity
      */
     static @NonNull Row recorded(@NonNull UUID id, @NonNull String name, @NonNull String baseUrl,
                                  @NonNull String theirKey, @NonNull Map<String, Object> joined) {
         String token = text(joined.get("token"));
         String key = text(joined.get("key"));
         if (token == null || key == null) {
-            throw Violations.ofForm(JoinRefusal.UNREADABLE.message());
+            throw unanswered(baseUrl);
         }
         Row server = Models.get(LinkedServerModel.class).createEmptyRow();
         server.set(LinkedServerModel.ID, id);

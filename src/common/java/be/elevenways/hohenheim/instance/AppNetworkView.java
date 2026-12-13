@@ -4,6 +4,7 @@ import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.plumage.chart.ChartSeries;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 
@@ -25,7 +26,8 @@ import java.util.List;
 @HawkeyeClass
 public record AppNetworkView(@NonNull List<Span> spans, @NonNull Microcopy range, @NonNull String received,
                              @NonNull String sent, @NonNull String toVisitors, @NonNull List<ChartSeries> chart,
-                             @NonNull Microcopy chartLead, boolean counted, @NonNull List<Site> sites) {
+                             @NonNull Microcopy chartLead, boolean counted, @NonNull List<Site> sites,
+                             @Nullable Microcopy warning, @Nullable Microcopy sitesWarning, boolean periodsComplete) {
 
     /**
      * One span choice.

@@ -22,6 +22,8 @@ import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.operation.OperationInvocation;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.MicrocopyText;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -342,6 +344,22 @@ class InstancePowerOperationsTest {
                 .extracting(Microcopy::key).containsExactly("power_could_not_check");
             assertThat(activity(instanceId, HohenheimActivityAction.DEPLOYED))
                 .as("step 4b: nothing deployed then").isEqualTo(deploysBeforeStart + 1);
+
+            // 4c. A running guest whose record says error is never refused for Hohenheim's doubt: the person's Start
+            //     runs and the record reads running again.
+            InstanceModel.withStoppage(Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_ERROR),
+                HohenheimActivityAction.WORKLOAD_START_FAILED, "lost answer").bypassBehaviours().updateAll();
+            assertThat(api(InstanceOperations.START, tenant, instanceId).value())
+                .as("step 4c: THE ASSERTION, the start runs")
+                .isEqualTo(new PowerResult(InstanceModel.STATUS_RUNNING, DeployTrigger.API.word(), false));
+            assertThat((String) Models.get(InstanceModel.class).findById(instanceId).get(InstanceModel.STATUS))
+                .as("step 4c: and the error record reads running").isEqualTo(InstanceModel.STATUS_RUNNING);
+            assertThat(activity(instanceId, HohenheimActivityAction.DEPLOYED))
+                .as("step 4c: deployed once more").isEqualTo(deploysBeforeStart + 2);
+            String handle = FakeNativeDaemons.handleOf(instanceId);
+
+
             PowerResult stopped = api(InstanceOperations.STOP, tenant, instanceId).value();
             assertThat(stopped).as("step 4: the API stop stopped it")
                 .isEqualTo(new PowerResult(InstanceModel.STATUS_STOPPED, null, false));
@@ -398,6 +416,7 @@ class InstancePowerOperationsTest {
                 .isInstanceOfSatisfying(DomainRefusal.class, refusal -> {
                     assertThat(refusal.is(HohenheimRefusalReason.DATABASE_NOT_READY)).isTrue();
                     assertThat(refusal.reason().retriable()).isTrue();
+                    assertThat(refusal.externalReceiptKey()).as("step 6: the start is still retriable").isNull();
                 });
             EndpointConduit adapterConduit = answering();
             EndpointConduit serviceConduit = answering();
@@ -414,6 +433,37 @@ class InstancePowerOperationsTest {
             Row waitingStep = stepRuns(new RecordSchedules(datasource).runNow(waitingSchedule)).get(0);
             assertThat(waitingStep.get(RecordScheduleStepRunModel.STATUS))
                 .as("step 6: a scheduled start under RETRY is due again").isEqualTo(StepStatus.DUE.storageKey());
+
+            // 7. A restart whose halt the daemon refused (it holds no such workload) answers that refusal, naming the
+            //    app, and stamps the record error; nothing was halted. The refusal is an answer, not an unknown
+            //    outcome, so the same invocation, resent once the daemon has the workload back, runs the restart.
+            UUID invocation = Uuids.v7();
+            var daemon = FakeNativeDaemons.daemonOf(fixture.hostId);
+            var removed = daemon.remove(handle);
+            assertThat(removed).isNotNull();
+            int beforeRestart = activity(instanceId, HohenheimActivityAction.STOPPED);
+            Throwable halted = catchThrowable(() -> OperationPipeline.invoke(
+                OperationRequest.of(InstanceOperations.RESTART, ZenitPlacementSurface.HTTP_API)
+                    .caller(tenant).subjectKeys(List.of(String.valueOf(instanceId))).invocation(invocation)));
+            daemon.put(handle, removed);
+            assertThat(halted).as("step 7: the refused halt is answered as the refusal it is")
+                .isInstanceOfSatisfying(Violations.class, violations -> {
+                    assertThat(violations.all()).extracting(violation -> violation.message().key())
+                        .containsExactly("instance_stop_failed");
+                    assertThat(MicrocopyText.say(violations.all().getFirst().message())).contains("ops-target");
+                });
+            assertThat(String.valueOf((Object) Models.get(InstanceModel.class).findById(instanceId)
+                .get(InstanceModel.STATUS))).as("step 7: the record says the stop failed")
+                .isEqualTo(InstanceModel.STATUS_ERROR);
+            assertThat(activity(instanceId, HohenheimActivityAction.STOPPED))
+                .as("step 7: nothing was halted").isEqualTo(beforeRestart);
+            OperationResult<PowerResult> resent = OperationPipeline.invoke(
+                OperationRequest.of(InstanceOperations.RESTART, ZenitPlacementSurface.HTTP_API)
+                    .caller(tenant).subjectKeys(List.of(String.valueOf(instanceId))).invocation(invocation));
+            assertThat(resent.value()).as("step 7: THE ASSERTION, the resent invocation restarts the app")
+                .isEqualTo(new PowerResult(InstanceModel.STATUS_RUNNING, DeployTrigger.API.word(), false));
+            assertThat(activity(instanceId, HohenheimActivityAction.STOPPED))
+                .as("step 7: halted once, by the resent invocation").isEqualTo(beforeRestart + 1);
         });
     }
 

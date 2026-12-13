@@ -6,6 +6,9 @@ import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.DnsZonePeerModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.zenit.common.task.TaskBatch;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
 import be.elevenways.protoblast.common.time.Now;
@@ -227,7 +230,8 @@ public final class DnsPeerMirrors {
     }
 
     /** Brings every mirroring peer up to date, one at a time; a peer that fails is logged and left for the next round. */
-    public static void mirrorAll() {
+    public static @NonNull TaskBatch mirrorAll() {
+        TaskBatch batch = new TaskBatch();
         synchronized (ROUND) {
             for (Row peer : Models.get(DnsPeerModel.class).find().all()) {
                 if (!DnsPeerModel.mirrorsAllZones(peer)) {
@@ -235,16 +239,21 @@ public final class DnsPeerMirrors {
                 }
                 try {
                     DnsPeerMirrorResponse answer = mirror(peer);
+                    batch.succeeded();
                     if (!answer.created().isEmpty() || !answer.removed().isEmpty()) {
                         Blast.log("DNS: peer", peer.get(DnsPeerModel.NAME), "mirrors this host's zones: created",
                             answer.created(), "removed", answer.removed(), "left alone", answer.conflicts());
                     }
                 } catch (RuntimeException failed) {
+                    String name = peer.get(DnsPeerModel.NAME);
+                    batch.failed(HohenheimMicrocopy.DNS_PEER.of("mirror_failed")
+                        .withArg("peers", Microcopy.list(List.of(Microcopy.literal(name)))));
                     Blast.log("DNS: could not bring peer", peer.get(DnsPeerModel.NAME), "up to date -",
                         failed.getMessage());
                 }
             }
         }
+        return batch;
     }
 
     /**

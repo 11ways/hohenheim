@@ -97,7 +97,7 @@ public final class DatabaseContentLock {
         return leases().isAwaited(KEYS.key(databaseId));
     }
 
-    private static @NonNull DomainRefusal busy(int databaseId) {
+    static @NonNull DomainRefusal busy(int databaseId) {
         return new DomainRefusal(HohenheimRefusalReason.DATABASE_BUSY,
             "another dump, restore or provisioning of managed database " + databaseId + " is running");
     }

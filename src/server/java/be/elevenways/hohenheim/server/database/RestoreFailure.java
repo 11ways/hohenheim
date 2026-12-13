@@ -21,10 +21,36 @@ import java.util.List;
  */
 public final class RestoreFailure extends IOException {
 
+    static @NonNull RestoreFailure partialMongo(@NonNull String handle) {
+        return new RestoreFailure("mongorestore reported failed documents for " + handle,
+            HohenheimMicrocopy.VIOLATIONS.of("database_mongo_partial"), null, true);
+    }
+
+    /** A psql connection loss (exit 2) is not a script error (exit 3) and can follow COMMIT. */
+    public static @NonNull IOException clientExit(@NonNull String handle, ManagedDatabase.@NonNull Engine engine,
+                                                 int exit) {
+        String message = "Database restore of '" + handle + "' failed (exit " + exit + ")";
+        return engine == ManagedDatabase.Engine.POSTGRES && exit == 3
+            ? new RestoreFailure(message, HohenheimMicrocopy.VIOLATIONS.of("database_restore_check"), null, true)
+            : new IOException(message);
+    }
+
+    private final boolean confirmed;
+
+    boolean confirmed() {
+        return this.confirmed;
+    }
+
     private final transient Microcopy words;
 
     private RestoreFailure(@NonNull String message, @NonNull Microcopy words, @Nullable Throwable cause) {
+        this(message, words, cause, false);
+    }
+
+    private RestoreFailure(@NonNull String message, @NonNull Microcopy words, @Nullable Throwable cause,
+                           boolean confirmed) {
         super(message, cause);
+        this.confirmed = confirmed;
         this.words = words;
     }
 
@@ -125,7 +151,7 @@ public final class RestoreFailure extends IOException {
                                                      @NonNull String current) {
         return new RestoreFailure("redis restore of '" + handle + "' refused: " + aside + " of an earlier restore is"
             + " still there; nothing was changed", HohenheimMicrocopy.VIOLATIONS.of(
-                "database_restore_redis_aside_remains").withArg("file", aside).withArg("current", current), null);
+                "database_restore_redis_aside_remains").withArg("file", aside).withArg("current", current), null, true);
     }
 
     /** @return the failure in the operator's words */

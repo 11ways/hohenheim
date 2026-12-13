@@ -13,9 +13,11 @@ import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseContentLock;
 import be.elevenways.hohenheim.server.database.DatabaseRestores;
+import be.elevenways.hohenheim.server.database.RestoreRunWords;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.protoblast.common.key.IdentityKey;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -36,16 +38,19 @@ import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -201,6 +206,20 @@ public final class DatabaseDumpParts {
             .register();
 
     static {
+        // AIDEV-NOTE: even the starter's own run can predate the client-output boundary. Every run reader
+        // (including the panel's live part and both assistant reads) goes through this model. An operator reads the
+        // run as it was stored, its ERROR the real cause; a tenant reads the projection.
+        OperationRunModel.SCHEMA.addAfterFindHook(found -> {
+            if (WithheldFailure.showsDetail(RouteScope.currentConduit())) return;
+            for (Row row : found.getRows()) {
+                if (!row.has(OperationRunModel.OPERATION)) continue;
+                String operation = row.get(OperationRunModel.OPERATION);
+                if (RESTORE_FILE.id().toString().equals(operation) || RESTORE_TO_NEW.id().toString().equals(operation)
+                        || RESTORE_IN_PLACE.id().toString().equals(operation)) {
+                    RestoreRunWords.read(row);
+                }
+            }
+        });
         OperationHandlers.attach(RESTORE_TO_NEW)
             .applies(DatabaseDumpModel::isRestorable)
             // A host with no room refuses the call before a run starts, in the words its booking would refuse with.
@@ -236,11 +255,16 @@ public final class DatabaseDumpParts {
                 DatabaseRestores.OutsideDump dump = staged != null ? new DatabaseRestores.OutsideDump.Staged(staged)
                     : treeFile(Objects.requireNonNull(call.input(), "the restore names its file"));
                 Row database = call.subject();
-                DatabaseRestores.Restored restored = DatabaseRestores.restoreOutsideInPlace(new DatabaseService(),
-                    database, dump,
-                    () -> call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file_fetched")));
+                DatabaseRestores.Restored restored;
+                try {
+                    restored = DatabaseRestores.restoreOutsideInPlace(new DatabaseService(), database, dump,
+                        () -> call.reportStepDone(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_file_fetched")));
+                } catch (Violations refused) {
+                    if (!InstanceOperationLock.refusedAsBusy(refused)) throw refused;
+                    throw OperationRuns.failed(refused.all().getFirst().message());
+                }
                 Row before = restored.record();
-                // The run is all an assistant following it reads: its outcome carries the client's line too.
+                // Include the safe completion in the outcome as well as the step.
                 Microcopy words = restored.line(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
                     .withArg("name", TenantDatabases.shownName(database)).withArg("before", taken(before)));
                 call.reportStepDone(words);

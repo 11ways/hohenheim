@@ -65,6 +65,7 @@ public class ReconcileEngineIsolation extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
+        if (ctx.stopAtCheckpoint()) return;
         sweep().publish(ctx);
     }
 
@@ -86,6 +87,8 @@ public class ReconcileEngineIsolation extends ScheduledTask {
                 List<String> failures = DatabaseEngines.reconcileIsolation(engineId);
                 if (!failures.isEmpty()) {
                     findings.unconfirmed(name, failures);
+                } else {
+                    findings.confirmedEngine();
                 }
             } catch (IOException notServing) {
                 // A stopped engine serves nobody; its isolation is re-asserted by the

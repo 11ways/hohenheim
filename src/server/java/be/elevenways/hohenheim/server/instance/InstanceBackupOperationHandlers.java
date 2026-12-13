@@ -23,10 +23,9 @@ import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
-import be.elevenways.zenit.common.validation.Violation;
-import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Applicability;
 import be.elevenways.zenit.server.operation.Authorizer;
 import be.elevenways.zenit.server.operation.InputScope;
@@ -44,7 +43,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * The handlers of both restores, the backup delete and the copy of an app, which lands a new app as restore-to-new
@@ -61,12 +59,12 @@ public final class InstanceBackupOperationHandlers {
             .applies(InstanceBackupModel::isRestorable)
             .inputScope(InstanceBackupOperationHandlers::destinations)
             .authorize(onBackupInstance(HohenheimCapabilities.BACKUPS))
-            .handle(call -> refusedInWords(() -> restore(call)));
+            .handle(InstanceBackupOperationHandlers::restore);
         OperationHandlers.attach(InstanceBackupOperations.RESTORE_BACKUP_IN_PLACE)
             .applies(backup -> InstanceBackupModel.isRestorable(backup)
                 && backup.get(InstanceBackupModel.INSTANCE_ID) != null && InstanceBackups.restorableInPlace(backup))
             .authorize(onBackupInstance(HohenheimCapabilities.DESTROY, HohenheimCapabilities.BACKUPS))
-            .handle(call -> refusedInWords(() -> restoreInPlace(call)));
+            .handle(InstanceBackupOperationHandlers::restoreInPlace);
         OperationHandlers.attach(InstanceBackupOperations.DELETE_BACKUP)
             .handle(InstanceBackupOperationHandlers::delete);
         // A machine whose driver copies at its daemon, and that is no generated row; the operator gate admits the rest.
@@ -84,7 +82,7 @@ public final class InstanceBackupOperationHandlers {
             }))
             // An app it does not apply to is named and refused in words, never "nothing here is named" (R9).
             .notApplicable(InstanceBackupOperationHandlers::copyRefusal)
-            .handle(call -> refusedInWords(() -> copy(call)));
+            .handle(InstanceBackupOperationHandlers::copy);
         // A backup's read says how long it took in the duration's own words, never its two stamps.
         RecordReadLines.register(InstanceBackupModel.MODEL_ID, InstanceBackupOperationHandlers.class,
             Set.of(InstanceBackupModel.STARTED_AT.getName(), InstanceBackupModel.FINISHED_AT.getName()),
@@ -121,22 +119,13 @@ public final class InstanceBackupOperationHandlers {
         return lines;
     }
 
-    /**
-     * Run a restore's body, its service's {@code Violations} answered as a refusal carrying the first violation's
-     * words: a background run keeps a refusal's words, while any other exception ends it as a generic failure.
-     *
-     * AIDEV-NOTE: the restore service speaks Violations to its synchronous callers (the API, the tests), so the
-     * operation edge is where they become the run's refusal. Core's run lane keeps no words for a Violations of its own;
-     * if it ever does, this goes.
-     */
-    private static <T> T refusedInWords(@NonNull Supplier<T> body) {
-        try {
-            return body.get();
-        } catch (Violations refused) {
-            List<Violation> all = refused.all();
-            throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_REFUSED, refused.getMessage(),
-                all.isEmpty() ? null : all.getFirst().message());
-        }
+    /** AIDEV-NOTE: only restore prerequisites become final reports; later violations can follow a write. */
+    private static @NonNull InstanceBackups restoreRun() {
+        return new InstanceBackups(new InstanceService(), refused -> {
+            String path = refused.all().size() == 1 ? refused.all().getFirst().path() : "";
+            return new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_REFUSED, refused.getMessage(),
+                path.isEmpty() ? null : path, StoredRefusalWords.wordsOf(refused)).asFinalReport();
+        });
     }
 
     /** Loads the class, attaching the handler; idempotent. */
@@ -199,7 +188,7 @@ public final class InstanceBackupOperationHandlers {
     /** Restores to a new instance; the run leads to it and its step says what did not come back. */
     private static @NonNull Restored restore(@NonNull OperationCall<Row, RestoreInput> call) {
         Integer serverId = call.input() == null ? null : call.input().host();
-        InstanceBackups.Restored outcome = new InstanceBackups().restoreToNew(
+        InstanceBackups.Restored outcome = restoreRun().restoreToNew(
             call.subject().get(InstanceBackupModel.ID), null, serverId);
         return answered(call, outcome, "restored_new");
     }
@@ -254,7 +243,7 @@ public final class InstanceBackupOperationHandlers {
      */
     private static @NonNull Integer restoreInPlace(@NonNull OperationCall<Row, Void> call) {
         Row backup = call.subject();
-        InstanceBackups.InPlace restored = new InstanceBackups().restoreInPlace(backup.get(InstanceBackupModel.ID),
+        InstanceBackups.InPlace restored = restoreRun().restoreInPlace(backup.get(InstanceBackupModel.ID),
             () -> call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_checked")
                 .withArg("at", InstanceBackupModel.title(backup))));
         int before = restored.before();

@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
 import be.elevenways.zenit.test.support.EndpointConduit;
+import java.util.UUID;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -77,14 +78,19 @@ public final class TenantConduits {
         user.set(UserModel.UPDATED_AT, Now.instant());
         Models.get(UserModel.class).save(user);
         ZenitAuth.markSeeded();   // a user exists, so the setup gate must not redirect
+        grantOperator(user.get(UserModel.ID));
+        return user;
+    }
+
+    /** Grants another account the same authority as the seeded operator. */
+    public static void grantOperator(UUID account) {
         // Grant everything (the /setup admin's shape) so the panels' access checks pass.
         Row grant = Models.get(GrantModel.class).createEmptyRow();
         grant.set(GrantModel.SUBJECT_TYPE, GrantSubjectType.USER.key());
-        grant.set(GrantModel.SUBJECT_ID, user.get(UserModel.ID));
+        grant.set(GrantModel.SUBJECT_ID, account);
         grant.set(GrantModel.PERMISSION, "*");
         grant.set(GrantModel.VALUE, true);
         Models.get(GrantModel.class).save(grant);
-        return user;
     }
 
     /** Run {@code body} inside a request scope whose principal is {@code principal}. */

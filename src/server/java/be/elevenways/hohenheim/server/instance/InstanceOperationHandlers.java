@@ -60,6 +60,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.KeyedRows;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Principal;
@@ -151,13 +152,15 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.RESTART).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::restart);
+        Availability<Row> backupAvailability = (row, access) -> InstanceBackups.backupRefusal(row);
+        // The synchronous holder must settle the prerequisite refusal under the carried invocation.
         OperationHandlers.attach(InstanceOperations.BACKUP).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::authored)
-                .availability((row, access) -> InstanceBackups.backupRefusal(row))
+                .availability(Availability.judgedByHandler(backupAvailability))
             .handle(InstanceOperationHandlers::backup);
         OperationHandlers.attach(InstanceOperations.BACK_UP_NOW).source(SUBJECTS)
                 .applies(InstanceOperationHandlers::authored)
-                .availability((row, access) -> InstanceBackups.backupRefusal(row))
+                .availability(backupAvailability)
             .handle(call -> {
                 Integer backup = backup(call);
                 // The backup it made, by its code: what a read of the run says once it is done.
@@ -218,6 +221,9 @@ public final class InstanceOperationHandlers {
                 ReleaseEngine.dropKept(instanceId(call));
                 return null;
             });
+        // A move already in progress blocks admission before a command or run can start. The service rechecks
+        // under its claim in case a move began meanwhile.
+        Availability<Row> notMoving = (app, access) -> MoveWork.refusal(app);
         // AIDEV-NOTE: the panel's deploy, a background run (START answers the API and a schedule in the call). What
         // refuses it at once is asked here, before a run starts, for every asked instance in one go: an attached
         // database that is not ready, or a deploy of it already under way. The funnel asks the admission again in
@@ -226,6 +232,7 @@ public final class InstanceOperationHandlers {
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.keyed((Row instance) -> instance.get(InstanceModel.ID),
                 InstanceOperationHandlers::deployRefusals))
+            .availability(notMoving)
             .handle(call -> {
                 InstanceService.Deployed[] deployed = new InstanceService.Deployed[1];
                 DeployFailure.inRun(call, call.subject(),
@@ -298,6 +305,7 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.DESTROY_WITH_DATA).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.batch((instances, access) -> DeleteImpact.applicationsFollowed(instances)))
+            .availability(notMoving)
             .handle(call -> {
                 List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroyWithData(instanceId(call));
@@ -314,6 +322,7 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.DELETE).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.<Row>batch(InstanceOperationHandlers::deleteRefusals))
+            .availability(notMoving)
             .handle(call -> {
                 List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroy(instanceId(call), UnfinishedDestroys.Policy.REQUESTED);
@@ -321,6 +330,8 @@ public final class InstanceOperationHandlers {
                 return 1;
             });
         OperationHandlers.attach(InstanceOperations.MIGRATE).source(SUBJECTS)
+            .preflight((app, input) -> InstanceMigrations.checkTarget(app.get(InstanceModel.ID), targetHost(input),
+                input.database_server()))
             .handle(InstanceOperationHandlers::migrate);
         // A move to another server of the cluster: the app's own server runs it (cluster AppMoves).
         OperationHandlers.attach(InstanceOperations.MOVE_TO_SERVER).source(SUBJECTS)
@@ -832,7 +843,10 @@ public final class InstanceOperationHandlers {
     }
 
     private static @NonNull Integer backup(@NonNull OperationCall<Row, Void> call) {
-        return new InstanceBackups().backupNow(instanceId(call));
+        // Only the prerequisite check before capture supplies a final refusal, never a later backup failure.
+        return new InstanceBackups(new InstanceService(), refused ->
+            new DomainRefusal(ZenitRefusalReason.OPERATION_UNAVAILABLE, "Backup prerequisite refused",
+                StoredRefusalWords.wordsOf(refused)).asFinalReport()).backupNow(instanceId(call));
     }
 
     private static @NonNull Integer snapshot(@NonNull OperationCall<Row, SnapshotInput> call) {
@@ -844,17 +858,21 @@ public final class InstanceOperationHandlers {
         return new InstanceSnapshots().create(instanceId(call), note);
     }
 
+    private static int targetHost(@Nullable MigrateInput input) {
+        if (input == null || input.host() == null) {
+            throw Violations.ofField(InstanceOperations.TARGET_HOST.name(), null,
+                HohenheimMicrocopy.VIOLATIONS.of("migrate_target_required"));
+        }
+        return input.host();
+    }
+
     /**
      * Moves the workload; every refusal (an ineligible host, a device row, a held publication, an occupied
      * destination, an unreachable daemon) arrives as Violations, never a success.
      */
     private static @NonNull Integer migrate(@NonNull OperationCall<Row, MigrateInput> call) {
         MigrateInput input = call.input();
-        Integer target = input == null ? null : input.host();
-        if (target == null) {
-            throw Violations.ofField(InstanceOperations.TARGET_HOST.name(), null,
-                HohenheimMicrocopy.VIOLATIONS.of("migrate_target_required"));
-        }
+        int target = targetHost(input);
         // What the move says beside it, each its own step: another storage pool than the guest named
         // (InstancePlacement.poolOnArrival), the old container's output it could not keep (InstanceConsoles).
         for (Microcopy told : new InstanceMigrations().migrateTo(instanceId(call), target, input.database_server())) {

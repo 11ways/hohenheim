@@ -53,8 +53,7 @@ public final class DeployStartPolicy {
     public static @Nullable Microcopy declineToStart(@NonNull DeployTrigger trigger,
                                                      @NonNull ContainerState state,
                                                      @NonNull Row instance) {
-        return decline(trigger,
-            state == ContainerState.STOPPED || state == ContainerState.ABSENT, instance);
+        return decline(trigger, state.confirmedDown(), instance);
     }
 
     /**

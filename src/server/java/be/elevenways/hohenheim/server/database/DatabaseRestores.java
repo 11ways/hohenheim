@@ -7,7 +7,9 @@ import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.Secrets;
+import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceCapacity;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -91,16 +93,24 @@ public final class DatabaseRestores {
      * What a restore left: the new database's record for a restore into a new one, the pre-restore dump's row for a
      * restore in place.
      *
-     * @param clientSaid the closing line of the engine's client ({@link ManagedDatabase#restoreFromFile}), empty when
-     *                   it said none
+     * @param clientSaid only the recognised document tally, never raw client output
      */
     public record Restored(@NonNull Row record, @NonNull String clientSaid) {
-
-        /** @return {@code done}, followed by the client's closing line when it said one */
-        public @NonNull Microcopy line(@NonNull Microcopy done) {
-            return this.clientSaid.isEmpty() ? done : HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_client_said")
-                .withArg("done", done).withArg("said", this.clientSaid);
+        public Restored {
+            clientSaid = ManagedDatabase.restoreTally(clientSaid);
         }
+
+        /** @return the completion message and a document tally when available */
+        public @NonNull Microcopy line(@NonNull Microcopy done) {
+            return completion(done, this.clientSaid);
+        }
+    }
+
+    /** The only client text a completion may carry, including one read from a previous release. */
+    public static @NonNull Microcopy completion(@NonNull Microcopy done, @NonNull String output) {
+        String tally = ManagedDatabase.restoreTally(output);
+        return tally.isEmpty() ? done : HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_client_said")
+            .withArg("done", done).withArg("said", tally);
     }
 
     /**
@@ -146,10 +156,12 @@ public final class DatabaseRestores {
                 return new Restored(created, said);
             } catch (IOException | RuntimeException failed) {
                 removeHalfRestored(service, createdId, newName, failed);
-                throw failed;
+                if (failed instanceof DomainRefusal || failed instanceof Violations) throw (RuntimeException) failed;
+                throw new DomainRefusal(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
+                    "restore into new database failed", loadProblem(failed)).asFinalReport();
             }
         } catch (IOException failed) {
-            throw new UncheckedIOException(failed);
+            throw preparationFailed(failed);
         } finally {
             FileTrees.deleteQuietly(work);
         }
@@ -230,7 +242,8 @@ public final class DatabaseRestores {
         Row database = sourceOf(dump);
         if (database == null) {
             throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_SOURCE_GONE,
-                "dump " + dumpId + " names database " + dump.get(DatabaseDumpModel.DATABASE_ID) + ", which is gone");
+                "dump " + dumpId + " names database " + dump.get(DatabaseDumpModel.DATABASE_ID) + ", which is gone")
+                .asFinalReport();
         }
         requireSameKind(dump, database);
         requireRestorable(database);
@@ -247,7 +260,7 @@ public final class DatabaseRestores {
             Blast.log("RESTORE: dump", dumpId, "restored in place into", database.get(DatabaseModel.NAME));
             return restored;
         } catch (IOException failed) {
-            throw new UncheckedIOException(failed);
+            throw preparationFailed(failed);
         } finally {
             FileTrees.deleteQuietly(work);
         }
@@ -312,7 +325,7 @@ public final class DatabaseRestores {
             }
             return replace(service, database, plain, fetched);
         } catch (IOException failed) {
-            throw new UncheckedIOException(failed);
+            throw preparationFailed(failed);
         } finally {
             FileTrees.deleteQuietly(work);
         }
@@ -407,9 +420,7 @@ public final class DatabaseRestores {
     private static void requireLoadable(@NonNull String name, @NonNull PsqlInputScan scan) {
         RestoreFailure refused = scan.refusal();
         if (refused != null) {
-            throw DomainRefusal.caused(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "outside dump for " + name
-                + " refused: " + refused.getMessage(), null, HohenheimMicrocopy.VIOLATIONS.of(
-                    "database_dump_unusable_detail").withArg("reason", refused.words()), refused);
+            throw outsideUnusable(name, refused.words());
         }
     }
 
@@ -425,7 +436,8 @@ public final class DatabaseRestores {
     /** @return {@code database_dump_unusable} for an outside dump, in words that say why */
     private static @NonNull DomainRefusal outsideUnusable(@NonNull String name, @NonNull Microcopy why) {
         return new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "outside dump for " + name
-            + " refused", HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail").withArg("reason", why));
+            + " refused", HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail").withArg("reason", why))
+            .asFinalReport();
     }
 
     /**
@@ -458,13 +470,13 @@ public final class DatabaseRestores {
     private static @NonNull Restored replace(@NonNull DatabaseService service, @NonNull Row database,
                                              @NonNull DumpSource plain, @NonNull Runnable fetched)
             throws IOException {
-        String name = database.get(DatabaseModel.NAME);
         InstanceOperationLock.Contention refuse = InstanceOperationLock.Contention.REFUSE;
         return DatabaseContentLock.exclusive(database.get(DatabaseModel.ID), refuse, () -> {
+            Row current = DatabaseBackups.requireCurrent(database);
             fetched.run();
-            Row before = DatabaseBackups.backUp(service, name, refuse);
+            Row before = DatabaseBackups.backUpHeld(service, current, refuse);
             try {
-                return new Restored(before, service.restoreFromFile(name, plain, refuse));
+                return new Restored(before, service.restoreFromFile(current, plain, refuse));
             } catch (UnsupportedOperationException | Violations refused) {
                 // Refused before a byte moved (a redis without a persistent data volume, the engine instance's claim
                 // held by another operation): the database is as it was, and the pre-restore dump stays stored.
@@ -505,7 +517,7 @@ public final class DatabaseRestores {
                 + need + " MB", HohenheimMicrocopy.VIOLATIONS.of("database_restore_memory_short_detail")
             .withArg("name", name).withArg("size", size).withArg("cap", ByteUnit.MEGABYTE.bytes(cap))
             .withArg("need", ByteUnit.MEGABYTE.bytes(need)).withArg("setting", memorySetting(host))
-            .withArg("needMb", need));
+            .withArg("needMb", need)).asFinalReport();
     }
 
     /** @return where the memory of the engine serving a database is set: its own limit, or its server's */
@@ -518,7 +530,7 @@ public final class DatabaseRestores {
      * Refuses a dump that cannot go into ONE database before anything is dumped or created: a text dump creating or
      * connecting to a database of its own, an archive that is not this engine's or holds several databases.
      *
-     * @throws DomainRefusal {@code database_dump_whole_server} quoting the statement or counting the databases;
+     * @throws DomainRefusal {@code database_dump_whole_server} naming the problem or counting the databases;
      *                       {@code database_dump_unusable} for a file that is no archive of the engine
      */
     private static void requireOneDatabase(ManagedDatabase.@Nullable Engine engine, @NonNull String name,
@@ -529,12 +541,13 @@ public final class DatabaseRestores {
         }
         String statement = engine.databaseSwitchIn(plain);
         if (statement != null) {
+            // The statement is the uploader's own dump, quoted back so they can find it.
             String quoted = statement.length() <= QUOTED_STATEMENT ? statement
                 : statement.substring(0, QUOTED_STATEMENT) + "...";
             throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER,
                 "the dump for " + name + " creates or connects to a database of its own: " + quoted,
                 HohenheimMicrocopy.VIOLATIONS.of("database_dump_whole_server_detail")
-                    .withArg("name", name).withArg("statement", quoted));
+                    .withArg("name", name).withArg("statement", quoted)).asFinalReport();
         }
         Set<String> archived;
         try {
@@ -543,14 +556,26 @@ public final class DatabaseRestores {
             throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE,
                 "the dump for " + name + " is " + unreadable.getMessage(),
                 HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail")
-                    .withArg("reason", unreadable.words()));
+                    .withArg("reason", unreadable.words())).asFinalReport();
         }
         if (archived != null && archived.size() > 1) {
             throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_WHOLE_SERVER,
-                "the dump for " + name + " holds " + archived.size() + " databases: " + archived,
+                "the dump for " + name + " holds " + archived.size() + " databases",
                 HohenheimMicrocopy.VIOLATIONS.of("database_dump_several_databases_detail")
-                    .withArg("name", name).withArg("count", archived.size()));
+                    .withArg("name", name).withArg("count", archived.size())).asFinalReport();
         }
+    }
+
+    private static @NonNull UncheckedIOException preparationFailed(@NonNull IOException failed) {
+        return new UncheckedIOException(new IOException(HohenheimViolations.textOf(loadProblem(failed))));
+    }
+
+    private static @NonNull Microcopy loadProblem(@NonNull Exception failed) {
+        Microcopy reason = RestoreFailure.wordsOf(failed);
+        if (reason != null) return reason;
+        if (failed instanceof BackupStorages.Failure storage) return storage.words();
+        Microcopy cap = DumpOverCap.wordsOf(failed);
+        return cap == null ? HohenheimMicrocopy.VIOLATIONS.of("database_restore_check") : cap;
     }
 
     /**
@@ -570,25 +595,27 @@ public final class DatabaseRestores {
                 .withArg("setting", memorySetting(EngineHost.serving(database)))
                 .withArg("before", before.get(DatabaseDumpModel.CREATED_AT))
                 .withArg("dump", String.valueOf((Object) before.get(DatabaseDumpModel.ID)));
-            return DomainRefusal.caused(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
-                "in-place restore of " + name + " failed for want of memory after pre-restore dump "
-                    + before.get(DatabaseDumpModel.ID) + ": " + HohenheimViolations.reasonOf(failed), null, words,
-                failed);
+            return new DomainRefusal(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
+                "in-place restore of " + name + " failed for want of memory (OOMKilled) after pre-restore dump "
+                    + before.get(DatabaseDumpModel.ID), words).asFinalReport();
         }
-        // The words of a dump that failed its load (RestoreFailure) where it did, else the failure's own text.
-        Microcopy why = RestoreFailure.wordsOf(failed);
         // An engine this build does not know is judged the least it can promise.
         ManagedDatabase.FailedLoad left = engine == null ? ManagedDatabase.FailedLoad.MIXED : engine.failedLoad();
+        boolean confirmed = failed instanceof RestoreFailure report && report.confirmed();
+        // A lost reply can follow COMMIT. Only a confirmed script failure establishes rollback.
+        if (left == ManagedDatabase.FailedLoad.ROLLED_BACK && !confirmed) {
+            left = ManagedDatabase.FailedLoad.SWAPPED_WHOLE;
+        }
         Microcopy words = HohenheimMicrocopy.VIOLATIONS.of(left.wordsKey()).withArg("name", name);
-        words = why != null ? words.withArg("reason", why)
-            : words.withArg("reason", HohenheimViolations.reasonOf(failed));
+        words = words.withArg("reason", loadProblem(failed));
         if (left.namesPreRestoreDump()) {
             words = words.withArg("before", before.get(DatabaseDumpModel.CREATED_AT))
                 .withArg("dump", String.valueOf((Object) before.get(DatabaseDumpModel.ID)));
         }
-        return DomainRefusal.caused(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
+        DomainRefusal refusal = new DomainRefusal(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
             "in-place restore of " + name + " failed (" + left + ") after pre-restore dump "
-                + before.get(DatabaseDumpModel.ID) + ": " + HohenheimViolations.reasonOf(failed), null, words, failed);
+                + before.get(DatabaseDumpModel.ID), words);
+        return confirmed ? refusal.asFinalReport() : refusal;
     }
 
     /**
@@ -604,30 +631,28 @@ public final class DatabaseRestores {
             String reason = HohenheimViolations.reasonOf(failed);
             String left = HohenheimViolations.reasonOf(cleanup);
             Blast.log("RESTORE: could not remove the half-restored database", name, ":", left);
-            DomainRefusal refusal = DomainRefusal.caused(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
+            // A restore is an operator's act: the refusal names both real causes, redacted; a tenant's history
+            // projection (RestoreRunWords) keeps only the safe words.
+            Microcopy causes = ConsoleRedaction.redactWords(Microcopy.concat(List.of(Microcopy.literal(reason),
+                Microcopy.literal(" ("), Microcopy.literal(left), Microcopy.literal(")"))),
+                ConsoleRedaction.Secrets.NONE);
+            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_RESTORE_FAILED,
                 "restore into new database " + name + " failed (" + reason + ") and it could not be removed: " + left,
-                null, HohenheimMicrocopy.VIOLATIONS.of("database_restore_new_cleanup_failed_detail")
-                    .withArg("name", name).withArg("reason", reason).withArg("cleanup", left), failed);
-            refusal.addSuppressed(cleanup);
-            throw refusal;
+                HohenheimMicrocopy.VIOLATIONS.of("database_restore_new_cleanup_failed_detail")
+                    .withArg("name", name).withArg("reason", causes != null ? causes : loadProblem(failed)));
         }
     }
 
     /**
      * Loads a verified dump into a database of the same kind through the one restore lane.
      *
-     * @return the closing line of the engine's client, empty when it said none
+     * @return the recognised document tally or an empty string
      * @throws DomainRefusal {@code database_dump_kind_mismatch} for a database of another engine
      */
     static @NonNull String load(@NonNull DatabaseService service, @NonNull Row dump, @NonNull Row database,
-                                @NonNull DumpSource plain) {
+                                @NonNull DumpSource plain) throws IOException {
         requireSameKind(dump, database);
-        try {
-            return service.restoreFromFile(database.get(DatabaseModel.NAME), plain,
-                InstanceOperationLock.Contention.REFUSE);
-        } catch (IOException failed) {
-            throw new UncheckedIOException(failed);
-        }
+        return service.restoreFromFile(database, plain, InstanceOperationLock.Contention.REFUSE);
     }
 
     /** @throws DomainRefusal {@code database_dump_kind_mismatch} unless the dump and the database share an engine */
@@ -638,7 +663,8 @@ public final class DatabaseRestores {
             throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_KIND_MISMATCH,
                 "dump " + dump.get(DatabaseDumpModel.ID) + " is " + dumped + ", the database is " + target,
                 HohenheimMicrocopy.VIOLATIONS.of("database_dump_kind_mismatch_detail")
-                    .withArg("dump", String.valueOf(dumped)).withArg("database", String.valueOf(target)));
+                    .withArg("dump", String.valueOf(dumped)).withArg("database", String.valueOf(target)))
+                .asFinalReport();
         }
     }
 
@@ -669,24 +695,18 @@ public final class DatabaseRestores {
     private static @NonNull DumpSource fetch(@NonNull Row dump, @NonNull Path work) {
         try {
             return DatabaseBackups.openVerified(dump, work);
-        } catch (DumpOverCap noRoom) {
-            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "dump "
-                + dump.get(DatabaseDumpModel.ID) + ": " + noRoom.getMessage(),
-                HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail").withArg("reason", noRoom.words()));
-        } catch (RestoreFailure refused) {
-            throw DomainRefusal.caused(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "dump "
-                + dump.get(DatabaseDumpModel.ID) + ": " + refused.getMessage(), null,
-                HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail").withArg("reason", refused.words()),
-                refused);
         } catch (IOException refused) {
-            throw unusable(dump.get(DatabaseDumpModel.ID), String.valueOf(refused.getMessage()));
+            throw new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE,
+                "could not read dump " + dump.get(DatabaseDumpModel.ID),
+                HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail")
+                    .withArg("reason", loadProblem(refused))).asFinalReport();
         }
     }
 
     private static @NonNull DomainRefusal unusable(Object dumpId, @NonNull String why) {
         return new DomainRefusal(HohenheimRefusalReason.DATABASE_DUMP_UNUSABLE, "dump " + dumpId + ": " + why,
             HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail")
-                .withArg("reason", why));
+                .withArg("reason", why)).asFinalReport();
     }
 
     private static @NonNull Path workDirectory(int dumpId) throws IOException {

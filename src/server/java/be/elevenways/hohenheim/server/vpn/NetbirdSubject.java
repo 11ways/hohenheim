@@ -236,6 +236,11 @@ public final class NetbirdSubject {
         return id == null ? base : base + "/" + id;
     }
 
+    boolean collection(@NonNull String candidate) {
+        return this.nested ? candidate.startsWith("/networks/") && candidate.endsWith(this.path)
+            : candidate.equals(this.path);
+    }
+
     /** @return whether its list can be read without naming a network (every network's routers at once) */
     public boolean listsAcrossNetworks() {
         return this == NETWORK_ROUTER;
@@ -269,6 +274,7 @@ public final class NetbirdSubject {
      * @return the body a change sends: every member as it stands, the given ones replaced
      */
     public @NonNull Map<String, Object> changeBody(@NonNull Map<?, ?> current, @NonNull Map<String, Object> given) {
+        if (this == POLICY && !given.containsKey("rules")) NetbirdApi.requireCompletePolicy(current);
         Map<String, Object> body = new LinkedHashMap<>();
         for (NetbirdField field : this.fields) {
             Object value = given.containsKey(field.name()) ? given.get(field.name())
@@ -279,14 +285,10 @@ public final class NetbirdSubject {
     }
 
     /** @return the lines a list answers: per object its id, then its list facts */
-    public @NonNull List<String> listLines(@Nullable Object answered) {
+    public @NonNull List<String> listLines(@NonNull List<?> list) {
         List<String> lines = new ArrayList<>();
-        if (!(answered instanceof List<?> list)) {
-            if (answered instanceof Map<?, ?> map) lines.addAll(this.readLines(map));
-            return lines;
-        }
         for (Object item : list) {
-            if (!(item instanceof Map<?, ?> map)) continue;
+            Map<?, ?> map = (Map<?, ?>) item;
             List<String> facts = new ArrayList<>();
             for (String fact : this.listFacts) {
                 Object value = map.get(fact);

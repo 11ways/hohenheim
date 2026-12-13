@@ -21,6 +21,7 @@ import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficStore;
+import be.elevenways.zenit.traffic.server.TrafficEvidence;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -731,9 +732,10 @@ public final class UsageTrouble {
         }
         Instant minute = at.truncatedTo(ChronoUnit.MINUTES);
         String source = HohenheimTraffic.serverSource(serverId);
-        NavigableMap<Instant, TrafficTotals> kept = store.reader().collected(TrafficQuery.of(source,
+        var report = store.reader().collected(TrafficQuery.of(source,
             minute.minus(PROCESSOR_WINDOW), minute.plus(Duration.ofMinutes(1)), TrafficGranularity.MINUTE), false)
-            .periodsBySource().get(source);
+            .periodsBySourceReport();
+        NavigableMap<Instant, TrafficTotals> kept = new TrafficEvidence().sources(report).get(source);
         return kept == null ? new TreeMap<>() : kept;
     }
 
@@ -772,8 +774,9 @@ public final class UsageTrouble {
             return;
         }
         String source = HohenheimTraffic.diskSource(serverId, filesystem.mount());
-        NavigableMap<Instant, TrafficTotals> hours = store.reader().collected(TrafficQuery.of(source,
-            at.minus(GROWTH_SPAN), at.plusSeconds(1), TrafficGranularity.HOUR), false).periodsBySource().get(source);
+        var report = store.reader().collected(TrafficQuery.of(source,
+            at.minus(GROWTH_SPAN), at.plusSeconds(1), TrafficGranularity.HOUR), false).periodsBySourceReport();
+        NavigableMap<Instant, TrafficTotals> hours = new TrafficEvidence().sources(report).get(source);
         Long added = added(hours);
         if (added == null) {
             return;
@@ -810,12 +813,15 @@ public final class UsageTrouble {
         UsageLevel level = processor ? UsageLevel.PROCESSOR : UsageLevel.MEMORY_USED;
         Integer most = null;
         double highest = 0;
-        for (Map.Entry<String, NavigableMap<Instant, TrafficTotals>> kept : store.reader().collected(
-                new TrafficQuery(bySource.keySet(), minute.minus(Duration.ofMinutes(1)), minute,
-                    TrafficGranularity.MINUTE), false).periodsBySource().entrySet()) {
+        var report = store.reader().collected(new TrafficQuery(bySource.keySet(),
+            minute.minus(Duration.ofMinutes(1)), minute, TrafficGranularity.MINUTE), false).periodsBySourceReport();
+        var sources = new TrafficEvidence().sources(report);
+        if (!sources.keySet().containsAll(bySource.keySet())) return;
+        for (var kept : sources.entrySet()) {
             LevelTotals latest = kept.getValue().isEmpty() ? null
                 : kept.getValue().lastEntry().getValue().level(level.storageKey());
-            if (latest != null && latest.average() > highest) {
+            if (latest == null) return;
+            if (latest.average() > highest) {
                 highest = latest.average();
                 most = bySource.get(kept.getKey());
             }
@@ -831,8 +837,10 @@ public final class UsageTrouble {
         long held = Math.round(highest);
         figures.put("held", held);
         Instant hour = at.minus(Duration.ofDays(1)).truncatedTo(ChronoUnit.HOURS);
-        LevelTotals dayAgo = store.reader().totals(TrafficQuery.of(HohenheimTraffic.appSource(most), hour,
-            hour.plus(Duration.ofHours(1)), TrafficGranularity.HOUR)).level(UsageLevel.MEMORY_USED.storageKey());
+        TrafficTotals previous = store.reader().totals(TrafficQuery.of(HohenheimTraffic.appSource(most), hour,
+            hour.plus(Duration.ofHours(1)), TrafficGranularity.HOUR));
+        if (!previous.coverage().periodsComplete()) return;
+        LevelTotals dayAgo = previous.level(UsageLevel.MEMORY_USED.storageKey());
         if (dayAgo != null) {
             figures.put("more", held - Math.round(dayAgo.average()));
         }

@@ -31,12 +31,15 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
 import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.ai.common.AiMicrocopy;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpDescribeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
@@ -77,6 +80,7 @@ import be.elevenways.zenit.common.security.CredentialPresets;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.operation.OperationRunOperations;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordSourceOperations;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
@@ -1298,19 +1302,22 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
 
             // 1. A server with 200 MB free: a create asking 256 MB is refused for 256 MB, naming the server argument and
             //    never a stored column or a workload.
+            String createRequest = UUID.randomUUID().toString();
             for (String tool : List.of("app_docker_container_set", "app_application_set")) {
                 McpHttpSession.Answer refused = admin.call(tool, Map.of("name", PREFIX + "big-" + letters(),
-                    "server", host, "image", "fake/app", "tag", "v1", "container_port", 80, "memory_limit_mb", 256));
+                    "server", host, "image", "fake/app", "tag", "v1", "container_port", 80, "memory_limit_mb", 256,
+                    "request", createRequest));
                 assertThat(refused.error()).as("step 1: " + tool + " refused: " + refused.text()).isTrue();
                 assertThat(refused.text()).as("step 1: " + tool + " names the argument and what it asked")
                     .contains("server").contains("256").doesNotContain("server_id").doesNotContain("workload")
                     .doesNotContain("is now called");
             }
+            assertThat(InstanceCapacity.bookedMbOn(hostId)).as("step 1: no reservation").isEqualTo(filled);
 
             // 2. The same create asking 128 MB fits: the limit it sends decides, never its kind's default.
             McpHttpSession.Answer created = admin.call("app_docker_container_set", Map.of("name", PREFIX + "small-"
                 + letters(), "host", host, "image", "fake/app", "tag", "v1", "container_port", 80,
-                "memory_limit_mb", 128));
+                "memory_limit_mb", 128, "request", createRequest));
             assertThat(created.error()).as("step 2: " + created.text()).isFalse();
             Matcher made = appCodes.matcher(created.text());
             assertThat(made.find()).as("step 2: the answer names the app: " + created.text()).isTrue();
@@ -1497,12 +1504,18 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(admin.call("app_application_set", Map.of("code", apiCode, "image_app", otherCode)).error())
                 .as("step 3: an Application refuses image_app").isTrue();
             // 4. A container lends no image: refused in words naming it by code and what can lend one, no bare id.
+            String request = UUID.randomUUID().toString();
             McpHttpSession.Answer fromContainer = admin.call("app_docker_container_set", Map.of("code", worker,
-                "image_app", worker));
+                "image_app", worker, "request", request));
             assertThat(fromContainer.error()).as("step 4: " + fromContainer.text()).isTrue();
             assertThat(fromContainer.text()).as("step 4: the container is named by its code, the lender by its kind")
                 .contains("image_app").contains(worker + " " + workerName + " is no application")
                 .doesNotContain("(" + workerId + ")");
+            McpHttpSession.Answer corrected = admin.call("app_docker_container_set", Map.of("code", worker,
+                "image_app", apiCode, "request", request));
+            assertThat(corrected.error()).as("step 4: corrected on the same request: " + corrected.text()).isFalse();
+            assertThat((Integer) Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(workerId))
+                .first().get(InstanceModel.IMAGE_APP_ID)).as("step 4: the corrected lender was saved").isEqualTo(api);
         } finally {
             for (int id : made) HardDeletes.byId(Models.get(InstanceModel.class), id);
             local.restore();
@@ -1583,7 +1596,9 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             String testRequest = UUID.randomUUID().toString();
             McpHttpSession.Answer tested = admin.call("test", Map.of("code", connection, "request", testRequest));
             assertThat(tested.error()).as("step 4b: " + tested.text()).isFalse();
-            assertThat(tested.text()).as("step 4b: the forge is not reached").contains("connection failed");
+            assertThat(tested.text()).as("step 4b: the forge is not reached")
+                .contains("connection failed", "Check the base URL and the token")
+                .doesNotContain("git.example.test", "PRIVATE KEY", repository);
             assertThat(admin.call("test", Map.of("code", connection, "request", testRequest)).text())
                 .as("step 4b: the same request answers its first outcome").isEqualTo(tested.text());
             assertThat(admin.toolNames()).as("step 4b: the one-per-button tools are gone")
@@ -1965,8 +1980,14 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             //    permanent removes it for good.
             assertThat(admin.call("roll_back", Map.of("code", siteCode)).text()).as("step 8: a site is rolled back")
                 .doesNotContain("is none of them");
-            assertThat(admin.call("delete", Map.of("code", siteCode, "permanent", true)).error())
-                .as("step 8: permanent takes only a site in the trash").isTrue();
+            Map<String, Object> permanent = Map.of("code", siteCode, "permanent", true);
+            McpHttpSession.Answer livePurge = admin.call("delete", permanent);
+            assertThat(livePurge.error()).as("step 8: permanent takes only a site in the trash").isTrue();
+            assertThat(livePurge.text()).as("step 8: explain the prerequisite and the access check")
+                .isEqualTo(MicrocopyText.say(AiMicrocopy.mc("mcp_purge_requires_trash", "mcp")))
+                .doesNotContain(siteCode, siteName);
+            assertThat(Models.get(SiteModel.class).find().noCache().where(SiteModel.ID.eq(siteId)).first())
+                .as("step 8: refusal leaves the site live").isNotNull();
             String guardedPath = "/trash-" + letters();
             McpHttpSession.Answer guarded = admin.call("protected_path_set", Map.of("site", siteCode, "path",
                 guardedPath, "networks", List.of("10.1.0.0/16")));
@@ -2022,6 +2043,10 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             assertThat(purged.error()).as("step 8: deleted for good " + purged.text()).isFalse();
             assertThat(Models.get(SiteModel.class).find().withTrashed().where(SiteModel.ID.eq(siteId)).first())
                 .as("step 8: gone, the trash too").isNull();
+            McpHttpSession.Answer gonePurge = admin.call("delete", permanent);
+            assertThat(gonePurge.error()).as("step 8: already gone").isTrue();
+            assertThat(gonePurge.text()).as("step 8: the refusal cannot distinguish a live site from no site")
+                .isEqualTo(livePurge.text());
 
             // 9. A site serving a folder, with its missing page.
             McpHttpSession.Answer files = admin.call("address_static_files_set", Map.of("name", PREFIX + "files-"
@@ -2318,8 +2343,12 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
             row.set(InstanceTemplateModel.APPROVED_AT, Now.instant());
             row.set(InstanceTemplateModel.APPROVED_BY_USER_ID, TenantConduits.operatorUser().get(UserModel.ID));
         });
+        int databaseId = DumpTargetFixture.databaseRow("runview" + letters(), DatabaseModel.ENGINE_POSTGRES)
+            .get(DatabaseModel.ID);
+        RecordGrants.grant(GrantSubjectType.USER, rivalId, DatabaseModel.MODEL_ID, databaseId,
+            HohenheimCapabilities.VIEW, true);
         try {
-            // 1. The owner of the site started five runs, one per kind of subject that states no readers.
+            // 1. The starter can still follow old runs. Even VIEW of the database does not confer run readership.
             Map<String, Long> runs = new LinkedHashMap<>();
             runs.put("site rollback", run(SiteOperations.ROLLBACK_RELEASE, SiteOperations.SITE, siteId, ownerId,
                 OperationRunStatus.SUCCEEDED));
@@ -2332,7 +2361,40 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 OperationRunStatus.REFUSED));
             runs.put("address put online", run(PutOnline.PUT_ADDRESS_ONLINE, SiteOperations.SITE, siteId, ownerId,
                 OperationRunStatus.SUCCEEDED));
+            long upload = run(DatabaseDumpParts.RESTORE_FILE, Objects.requireNonNull(
+                DatabaseDumpParts.RESTORE_FILE.subjectType()), databaseId, ownerId, OperationRunStatus.SUCCEEDED);
+            runs.put("file restore", upload);
+            long refused = run(DatabaseDumpParts.RESTORE_TO_NEW, DatabaseDumpParts.DUMP, dumpId, ownerId,
+                OperationRunStatus.REFUSED);
+            runs.put("failed restore", refused);
+            String marker = "fixturePrivateDiagnostic";
+            Microcopy done = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_in_place")
+                .withArg("name", "runview").withArg("before", Microcopy.literal("#42"));
+            Microcopy former = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_client_said")
+                .withArg("done", done.withArg("diagnostic", marker)).withArg("said", marker);
+            OperationRunModel records = Models.get(OperationRunModel.class);
+            records.find().where(OperationRunModel.ID.eq(upload)).assign(OperationRunModel.PROGRESS_DONE, 2L)
+                .assign(OperationRunModel.PROGRESS_TOTAL, 2L)
+                .assign(OperationRunModel.STEP_DETAILS, Zenit.DRY.stringify(Map.of("1", former)))
+                .assign(OperationRunModel.OUTCOME, Zenit.DRY.stringify(former)).updateAll();
+            records.find().where(OperationRunModel.ID.eq(runs.get("dump restore")))
+                .assign(OperationRunModel.STEP_DETAILS, Zenit.DRY.stringify(Map.of("0", former))).updateAll();
+            records.find().where(OperationRunModel.ID.eq(refused))
+                .assign(OperationRunModel.ERROR, marker)
+                .assign(OperationRunModel.OUTCOME, Zenit.DRY.stringify(HohenheimMicrocopy.VIOLATIONS
+                    .of("database_restore_new_cleanup_failed_detail").withArg("name", "runview")
+                    .withArg("reason", marker).withArg("cleanup", marker))).updateAll();
             AccessContext owner = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(ownerId, "Run Owner")));
+            // The starter reads, as a tenant's request does, the safe words; the operator's own work (this harness)
+            // reads the same run, the starter's alone, as stored.
+            TenantConduits.as(new UserPrincipal(ownerId, "Run Owner"), () -> {
+                assertThat(OperationRuns.of(upload, owner).stepDetail(1)).as("step 1: the starter's step")
+                    .isEqualTo(done);
+                assertThat(OperationRuns.of(runs.get("dump restore"), owner).stepDetail(0))
+                    .as("step 1: the starter's in-place step").isEqualTo(done);
+            });
+            assertThat(OperationRuns.of(upload, owner).stepDetail(1))
+                .as("step 1: the operator's work reads what the client said, as stored").isEqualTo(former);
             String ownerSession = sessionFor(ownerId).token();
             String rivalSession = sessionFor(rivalId).token();
             McpHttpSession ownerTools = presetSession(server, endpoint, ownerId, "Run Owner");
@@ -2352,12 +2414,21 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 String code = code(OperationRunModel.MODEL_ID, (int) id, owner);
 
                 // 2. Its starter reads it by every route.
-                assertThat(ownerTools.call(runRead, Map.of("code", code)).error())
-                    .as("step 2: " + what + " by its tool").isFalse();
-                assertThat(httpGet(page + id, ownerSession).statusCode()).as("step 2: " + what + " by its page")
-                    .isEqualTo(200);
-                assertThat(httpGet(part + id, ownerSession).statusCode()).as("step 2: " + what + " by its part")
-                    .isEqualTo(200);
+                McpHttpSession.Answer answer = ownerTools.call(runRead, Map.of("code", code));
+                assertThat(answer.error()).as("step 2: " + what + " by its tool").isFalse();
+                var shown = httpGet(page + id, ownerSession);
+                var live = httpGet(part + id, ownerSession);
+                assertThat(shown.statusCode()).as("step 2: " + what + " by its page").isEqualTo(200);
+                assertThat(live.statusCode()).as("step 2: " + what + " by its part").isEqualTo(200);
+                if (id == upload || id == refused) {
+                    String kept = id == upload ? "Restored runview" : "removal was not confirmed";
+                    String read = ownerTools.call("read", Map.of("codes", List.of(code))).text();
+                    assertThat(answer.text()).contains(kept).doesNotContain(marker);
+                    assertThat(read).contains(kept).doesNotContain(marker);
+                    assertThat(shown.body()).contains(kept).doesNotContain(marker);
+                    assertThat(live.body()).doesNotContain(marker);
+                    if (id == refused) assertThat(answer.text()).contains("Check the dump format");
+                }
 
                 // 3. THE ASSERTION: another tenant admitted to the same panel entry reads it as no run at all.
                 McpHttpSession.Answer hidden = rival.call(runRead, Map.of("code", code));
@@ -2385,7 +2456,36 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
                 .isLessThan(mine.text().indexOf(codes.getFirst()));
             String theirs = rival.call("list", Map.of("kind", "run")).text();
             assertThat(codes).as("step 4: none of them to the other tenant: " + theirs).noneMatch(theirs::contains);
+
+            // 5. Old receipts are untrusted even when the words have keys. Read the same record both ways.
+            String refusedCode = code(OperationRunModel.MODEL_ID, (int) refused, owner);
+            Microcopy unrelated = HohenheimMicrocopy.VIOLATIONS.of("argument_not_taken").withArg("name", marker);
+            Microcopy unusable = HohenheimMicrocopy.VIOLATIONS.of("database_dump_unusable_detail");
+            Microcopy diagnostic = HohenheimMicrocopy.VIOLATIONS.of("database_dump_own_transaction")
+                .withArg("statement", "SQL " + marker).withArg("line", 4);
+            Microcopy full = HohenheimMicrocopy.ALERT.of("dump_no_room").withArg("folder", "/tmp/" + marker)
+                .withArg("free", 1024L).withArg("needed", 4096L);
+            Microcopy shortfall = HohenheimMicrocopy.ALERT.of("dump_ran_short").withArg("folder", "/tmp/" + marker)
+                .withArg("free", 512L).withArg("needed", 2048L);
+            for (var receipt : Map.of(
+                    unrelated, "Check the dump format",
+                    unusable.withArg("reason", unrelated), "Check the dump format",
+                    unusable.withArg("reason", diagnostic), "Check the dump format",
+                    full, "dump staging directory",
+                    unusable.withArg("reason", shortfall), "dump staging directory",
+                    full.withArg("free", marker), "Check the dump format",
+                    done.withArg("before", Microcopy.literal(marker)), "Check the dump format",
+                    former.withArg("done", done.withArg("name", unrelated)), "Check the dump format").entrySet()) {
+                records.find().where(OperationRunModel.ID.eq(refused))
+                    .assign(OperationRunModel.OUTCOME, Zenit.DRY.stringify(receipt.getKey())).updateAll();
+                for (String text : List.of(ownerTools.call(runRead, Map.of("code", refusedCode)).text(),
+                        ownerTools.call("read", Map.of("codes", List.of(refusedCode))).text())) {
+                    assertThat(text).as("step 5: %s", receipt.getKey().key())
+                        .contains(receipt.getValue()).doesNotContain(marker);
+                }
+            }
         } finally {
+            HardDeletes.byId(Models.get(DatabaseModel.class), databaseId);
             HardDeletes.byId(Models.get(InstanceBackupModel.class), backupId);
             HardDeletes.byId(Models.get(DatabaseDumpModel.class), dumpId);
             HardDeletes.byId(Models.get(InstanceTemplateModel.class), templateId);

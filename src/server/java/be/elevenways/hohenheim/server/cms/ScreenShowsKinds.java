@@ -162,8 +162,27 @@ public final class ScreenShowsKinds {
         }
     }
 
+    /** Checks literal choices before a command claim; record codes still resolve as the caller. */
+    static void checkScreenText(@Nullable Object given) {
+        if (given == null) return;
+        String text = String.valueOf(given).strip();
+        for (ScreenShows choice : ServerScreens.kinds()) {
+            if (choice instanceof Literal literal && literal.takes(text) != null) return;
+        }
+    }
+
+    /** A literal has the same parser before admission to the command and at execution. */
+    private interface Literal extends ScreenShows {
+        @Nullable String takes(@NonNull String text);
+
+        @Override
+        default @Nullable String takes(@NonNull String text, @NonNull AccessContext caller) {
+            return takes(text);
+        }
+    }
+
     /** The server itself: its name, address, apps, figures and what happened lately, in a look of its own. */
-    private static final class Itself implements ScreenShows {
+    private static final class Itself implements Literal {
 
         private static final FormEntry LOOK_ENTRY = Plain.of(ThemeField.builder(LOOK)
             .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_look"))
@@ -197,7 +216,7 @@ public final class ScreenShowsKinds {
         }
 
         @Override
-        public @Nullable String takes(@NonNull String text, @NonNull AccessContext caller) {
+        public @Nullable String takes(@NonNull String text) {
             if (this.token().equals(text)) {
                 return STARTING_LOOK.spelled();
             }
@@ -438,7 +457,10 @@ public final class ScreenShowsKinds {
     }
 
     /** A web address: the browser opens it itself; a video is played in a loop, silent; one not answering is said. */
-    private static final class Address implements ScreenShows {
+    private static final class Address implements Literal {
+
+        private static final String PENDING = ":pending";
+        private static final String VIDEO_SUFFIX = ":video";
 
         private static final FormEntry ADDRESS_ENTRY = Plain.of(StringField.builder(ADDRESS)
             .label(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_address"))
@@ -468,7 +490,7 @@ public final class ScreenShowsKinds {
         }
 
         @Override
-        public @Nullable String takes(@NonNull String text, @NonNull AccessContext caller) {
+        public @Nullable String takes(@NonNull String text) {
             if (!text.startsWith("http://") && !text.startsWith("https://")) {
                 return null;
             }
@@ -485,18 +507,25 @@ public final class ScreenShowsKinds {
 
         @Override
         public @NonNull Drawn drawn(@NonNull Row server, @Nullable String value, ServerScreens.@NonNull Asked asked) {
-            ServerScreens.Answer answer = value != null && value.equals(asked.address()) ? asked.answer() : null;
-            if (answer == null || answer == ServerScreens.Answer.PAGE) {
-                return new Drawn(this.token() + ":page", value);
-            }
-            return new Drawn(this.token() + (answer == ServerScreens.Answer.VIDEO ? ":video" : ":unreachable"), null);
+            // The choice is visible to live readers before the server has finished asking the address.
+            String key = this.token() + ":" + hostOf(Objects.toString(value, ""));
+            return switch (asked.forAddress(value).answer()) {
+                case null -> new Drawn(key + PENDING, null);
+                case PAGE -> new Drawn(key + ":page", value);
+                case VIDEO -> new Drawn(this.token() + ":" + value + VIDEO_SUFFIX, null);
+                case NONE -> new Drawn(key + ":unreachable", null);
+            };
         }
 
         @Override
         public @NonNull Picture picture(@NonNull Row server, @Nullable String value, @NonNull Drawn drawn,
                                         @NonNull AccessContext holder, @NonNull String token) {
             String address = Objects.toString(value, "");
-            if (drawn.key().endsWith(":video")) {
+            if (drawn.key().endsWith(PENDING)) {
+                return glassWords(holder, server, HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_pending")
+                    .withArg("address", hostOf(address)), HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_pending_lead"));
+            }
+            if (drawn.key().endsWith(VIDEO_SUFFIX)) {
                 Map<String, Object> vars = new LinkedHashMap<>();
                 vars.put("address", address);
                 return new Picture(HohenheimTemplateIds.SCREEN_VIDEO, vars);
@@ -506,7 +535,7 @@ public final class ScreenShowsKinds {
                 return glassWords(holder, server, HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_opening")
                     .withArg("address", hostOf(address)), HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_opening_lead"));
             }
-            ServerScreens.Asked asked = ServerScreens.askedOf(server);
+            ServerScreens.Asked asked = ServerScreens.askedOf(server).forAddress(value);
             String name = ServerScreens.machineOf(server).name();
             Microcopy lead = asked.answeredAt() == null
                 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_unreachable_never").withArg("server", name)

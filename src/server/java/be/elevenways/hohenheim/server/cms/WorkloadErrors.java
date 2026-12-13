@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -48,12 +49,22 @@ public final class WorkloadErrors {
      *                   gets the cause's sentence only, since a daemon's message can name the host's internals
      */
     public static @NonNull Reading readingOf(@NonNull Row instance, boolean withDetail) {
+        boolean running = InstanceStatusReconciler.runningAfterError(instance);
+        Reading recorded = recordedFailure(instance, withDetail, running);
+        if (!running) {
+            return recorded;
+        }
+        return new Reading(HohenheimMicrocopy.ATTENTION_DETAIL.of("running_after_error")
+            .withArg("cause", recorded.worded()), recorded.technical(), true);
+    }
+
+    private static @NonNull Reading recordedFailure(@NonNull Row instance, boolean withDetail, boolean running) {
         HohenheimActivityAction cause = InstanceModel.stoppageCauseOf(instance);
         String name = instance.get(InstanceModel.NAME);
         if (cause == null) {
             return new Reading(HohenheimMicrocopy.ATTENTION_DETAIL.of("error_cause_unknown"), null);
         }
-        Microcopy why = withheldWhy(InstanceModel.restartWithheldOf(instance), instance);
+        Microcopy why = running ? null : withheldWhy(InstanceModel.restartWithheldOf(instance), instance);
         if (cause == HohenheimActivityAction.RECONCILED) {
             // A correction to ERROR from before causes: no restart followed, by crash-loop protection or the policy.
             Microcopy found = HohenheimMicrocopy.ATTENTION_DETAIL.of("error_found_stopped").withArg("subject", name);
@@ -73,7 +84,7 @@ public final class WorkloadErrors {
                 : HohenheimMicrocopy.ATTENTION_DETAIL.of("error_cause_exit_code").withArg("cause", sentence)
                     .withArg("code", detail), null);
             case MESSAGE -> new Reading(switch (cause.errorPhase()) {
-                case START -> HohenheimMicrocopy.ATTENTION_DETAIL.of("start_failed_worded");
+                case START -> running ? sentence : HohenheimMicrocopy.ATTENTION_DETAIL.of("start_failed_worded");
                 case RUNNING -> sentence;
             }, none ? null : technically(detail));
             case PLAIN, NONE -> new Reading(sentence, null);
@@ -116,7 +127,10 @@ public final class WorkloadErrors {
      * @param worded    what happened, in words
      * @param technical the failure's own message as a "Technically: ..." line, null when there is none to show
      */
-    public record Reading(@NonNull Microcopy worded, @Nullable Microcopy technical) {
+    public record Reading(@NonNull Microcopy worded, @Nullable Microcopy technical, boolean observedRunning) {
+        private Reading(@NonNull Microcopy worded, @Nullable Microcopy technical) {
+            this(worded, technical, false);
+        }
     }
 
     /**

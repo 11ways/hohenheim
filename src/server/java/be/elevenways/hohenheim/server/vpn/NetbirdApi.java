@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.http.HttpMethod;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.net.IpRanges;
 import be.elevenways.zenit.server.net.FetchOutcome;
 import be.elevenways.zenit.server.net.FetchRequest;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
@@ -21,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -32,9 +34,7 @@ import java.util.regex.Pattern;
  * the token never travels in clear text, an address on a private network included: the public internet, or the
  * private networks once the host boot declares {@link HohenheimSettings.Security#VPN_PRIVATE_NETWORKS}, as the DNS
  * peers and the spam service at an address do. Redirects are never followed, so the token never walks to another
- * host. A 2xx that is not NetBird's JSON is said as such, never parsed on. NetBird's document declares its error
- * statuses but no error body, so a refusal carries the {@code message} of the body when it has one and the status
- * alone otherwise.
+ * host. Only a NetBird ErrorResponse confirms a missing object; a proxy's generic 404 cannot authorize cleanup.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -66,6 +66,9 @@ public final class NetbirdApi {
         REFUSED("vpn_failure_refused"),
         /** No answer, a redirect, or a 5xx. */
         NO_ANSWER("vpn_failure_no_answer"),
+        /** A write may have landed even though its final answer was lost. */
+        WRITE_UNKNOWN("vpn_failure_write_unknown"),
+        INCOMPLETE_POLICY("vpn_failure_incomplete_policy"),
         /** The address is on a private network and the host boot did not declare the VPN may be reached there. */
         PRIVATE_NETWORK("vpn_failure_private_network"),
         /** A 2xx whose body is not the JSON NetBird answers there: something else listens at the address. */
@@ -162,13 +165,12 @@ public final class NetbirdApi {
         return text != null && ID.matcher(text).matches();
     }
 
-    /** @return the objects of a list NetBird answered, by their id; an item without an id is left out */
+    /** @return the objects of a checked list NetBird answered, by their id */
     public static @NonNull Map<String, Map<?, ?>> byId(@NonNull List<?> answered) {
         Map<String, Map<?, ?>> objects = new LinkedHashMap<>();
         for (Object each : answered) {
-            if (each instanceof Map<?, ?> object && object.get("id") instanceof String id) {
-                objects.put(id, object);
-            }
+            Map<?, ?> object = (Map<?, ?>) each;
+            objects.put((String) object.get("id"), object);
         }
         return objects;
     }
@@ -217,7 +219,13 @@ public final class NetbirdApi {
         if (made.get("id") instanceof String id && isId(id)) {
             return id;
         }
-        throw new Refused(Failure.NOT_NETBIRD, "an answer without an id");
+        throw new Refused(Failure.WRITE_UNKNOWN, "POST");
+    }
+
+    /** Read the one-time secret only after saving the key's id for cleanup. */
+    static @NonNull String setupSecret(@NonNull Map<?, ?> made) {
+        if (made.get("key") instanceof String secret && !secret.isBlank()) return secret;
+        throw new Refused(Failure.NOT_NETBIRD, "a setup key without its key");
     }
 
     /**
@@ -238,7 +246,7 @@ public final class NetbirdApi {
     /** @return the answer of a GET of {@code path}, null when nothing is there */
     public @Nullable Object getGone(@NonNull String path) {
         try {
-            return this.get(path);
+            return this.getObject(path);
         } catch (Refused refused) {
             if (refused.failure() != Failure.NOT_FOUND) {
                 throw refused;
@@ -247,26 +255,23 @@ public final class NetbirdApi {
         }
     }
 
-    /** @return the parsed answer of a GET of {@code path} (under {@code /api}) */
-    public @Nullable Object get(@NonNull String path) {
-        return this.exchange(HttpMethod.GET, path, null).json();
-    }
-
     /**
      * @return the object a POST of {@code body} to {@code path} made, as NetBird answered it
      * @throws Refused when NetBird answered no object there
      */
     public @NonNull Map<?, ?> post(@NonNull String path, @NonNull Map<String, Object> body) {
-        if (this.exchange(HttpMethod.POST, path, body).json() instanceof Map<?, ?> made) return made;
-        throw new Refused(Failure.NOT_NETBIRD, "POST " + path);
+        if (this.exchange(HttpMethod.POST, path, body).json() instanceof Map<?, ?> made && validItem(path, made)) {
+            return made;
+        }
+        throw new Refused(Failure.WRITE_UNKNOWN, "POST " + path);
     }
 
     /** @return the parsed answer of a PUT of {@code body} to {@code path} */
-    public @Nullable Object put(@NonNull String path, @NonNull Map<String, Object> body) {
-        return this.exchange(HttpMethod.PUT, path, body).json();
+    public @NonNull Map<?, ?> put(@NonNull String path, @NonNull Map<String, Object> body) {
+        return object(path, this.exchange(HttpMethod.PUT, path, body).json(), Failure.WRITE_UNKNOWN);
     }
 
-    /** Deletes what {@code path} names. */
+    /** Deletes what {@code path} names; any 2xx answer is the deletion, whatever its body says. */
     public void delete(@NonNull String path) {
         this.exchange(HttpMethod.DELETE, path, null);
     }
@@ -276,8 +281,23 @@ public final class NetbirdApi {
      * @throws Refused when NetBird answered no object there
      */
     public @NonNull Map<?, ?> getObject(@NonNull String path) {
-        if (this.get(path) instanceof Map<?, ?> object) return object;
-        throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+        return object(path, this.exchange(HttpMethod.GET, path, null).json(), Failure.NOT_NETBIRD);
+    }
+
+    private static @NonNull Map<?, ?> object(@NonNull String path, @Nullable Object value, @NonNull Failure failure) {
+        if (value instanceof Map<?, ?> map) {
+            if (path.equals(NetbirdSubject.DNS_SETTINGS.path(null, null))) {
+                String field = NetbirdSubject.DNS_SETTINGS.fields().getFirst().name();
+                if (references(map, field)) return map;
+            } else if (path.equals("/instance/version")) {
+                if (map.get("management_current_version") instanceof String) return map;
+            } else {
+                int slash = path.lastIndexOf('/');
+                String id = path.substring(slash + 1);
+                if (isId(id) && id.equals(map.get("id")) && validItem(path.substring(0, slash), map)) return map;
+            }
+        }
+        throw new Refused(failure, path);
     }
 
     /**
@@ -286,8 +306,106 @@ public final class NetbirdApi {
      *     it
      */
     public @NonNull List<?> getList(@NonNull String path) {
-        if (this.get(path) instanceof List<?> list) return list;
-        throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+        return checkedList(path, this.exchange(HttpMethod.GET, path, null).json());
+    }
+
+    private static @NonNull List<?> checkedList(@NonNull String path, @Nullable Object value) {
+        if (!(value instanceof List<?> list)) throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+        for (Object each : list) {
+            if (!(each instanceof Map<?, ?> item) || !(item.get("id") instanceof String id)
+                    || !isId(id) || !validItem(path, item)) {
+                throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+            }
+        }
+        return list;
+    }
+
+    /**
+     * Check the members Hohenheim reads, whose absence would otherwise authorize replacement or cleanup.
+     *
+     * AIDEV-NOTE: only a MISSING field Hohenheim reads refuses an item; extra and unknown fields, and counts that
+     * disagree with a list, are NetBird's business (the checks were first measured against FakeNetbird alone).
+     */
+    private static boolean validItem(@NonNull String collection, @NonNull Map<?, ?> item) {
+        if (NetbirdSubject.GROUP.collection(collection)) {
+            if (!(item.get("name") instanceof String) || !item.containsKey("peers")) return false;
+            Object peers = item.get("peers");
+            // A nil Go slice is a group without peers.
+            if (peers == null) return true;
+            if (!(peers instanceof List<?> members)) return false;
+            return members.stream().allMatch(peer -> peer instanceof Map<?, ?> member
+                && member.get("id") instanceof String id && isId(id) && member.get("name") instanceof String);
+        }
+        if (NetbirdSubject.PEER.collection(collection)) {
+            return item.get("ip") instanceof String ip && IpRanges.parseLiteral(ip) != null
+                && item.get("name") instanceof String;
+        }
+        if (NetbirdSubject.NETWORK.collection(collection)) {
+            return references(item, "routers") && references(item, "resources");
+        }
+        if (NetbirdSubject.POLICY.collection(collection)) {
+            return item.get("enabled") instanceof Boolean && validRules(item.get("rules"), false);
+        }
+        if (NetbirdSubject.SETUP_KEY.collection(collection)) {
+            return item.get("revoked") instanceof Boolean;
+        }
+        if (NetbirdSubject.NAMESERVER_GROUP.collection(collection)) {
+            return item.get("name") instanceof String && references(item, "groups")
+                && item.get("nameservers") instanceof List<?> && item.containsKey("domains")
+                && (item.get("domains") == null || item.get("domains") instanceof List<?> domains
+                    && domains.stream().allMatch(String.class::isInstance));
+        }
+        if (NetbirdSubject.NETWORK_RESOURCE.collection(collection)) {
+            return item.get("address") instanceof String address && !address.isBlank();
+        }
+        return (NetbirdSubject.ROUTE.collection(collection) || NetbirdSubject.NETWORK_ROUTER.collection(collection))
+            && item.get("enabled") instanceof Boolean;
+    }
+
+    /** A cached group can be missing even from a nonempty source list, so never copy or reconcile it. */
+    static void requireCompletePolicy(@NonNull Map<?, ?> policy) {
+        if (!validRules(policy.get("rules"), true)) {
+            throw new Refused(Failure.INCOMPLETE_POLICY, String.valueOf(policy.get("id")));
+        }
+    }
+
+    private static boolean validRules(@Nullable Object value, boolean requireComplete) {
+        if (!(value instanceof List<?> rules) || rules.isEmpty()) return false;
+        boolean cachedGroups = false;
+        for (Object each : rules) {
+            if (!(each instanceof Map<?, ?> rule) || !(rule.get("enabled") instanceof Boolean)
+                    || !(rule.get("action") instanceof String) || !(rule.get("protocol") instanceof String)) return false;
+            Object sources = rule.get("sources");
+            Object destinations = rule.get("destinations");
+            if (!validSide(destinations, rule.get("destinationResource"))) return false;
+            // AIDEV-NOTE: NetBird 0.84.1 toPolicyResponse skips previously cached groups only on the source
+            // side, returning a nil slice when every source was already seen in either role.
+            if (cachedGroups && rule.get("sourceResource") == null) {
+                if (requireComplete) return false;
+                if (sources == null && rule.containsKey("sources")) continue;
+            }
+            if (!validSide(sources, rule.get("sourceResource"))) return false;
+            cachedGroups |= sources instanceof List<?> from && !from.isEmpty()
+                || destinations instanceof List<?> to && !to.isEmpty();
+        }
+        return true;
+    }
+
+    private static boolean validSide(@Nullable Object groups, @Nullable Object resource) {
+        if (resource != null) {
+            return resource instanceof Map<?, ?> member && member.get("id") instanceof String id && isId(id)
+                && (groups == null || groups instanceof List<?> list && list.isEmpty());
+        }
+        return groups instanceof List<?> list && !list.isEmpty() && list.stream().allMatch(group -> {
+            Object id = group instanceof Map<?, ?> member ? member.get("id") : group;
+            return id instanceof String text && isId(text);
+        });
+    }
+
+    private static boolean references(@NonNull Map<?, ?> item, @NonNull String field) {
+        Object value = item.get(field);
+        return item.containsKey(field) && (value == null || value instanceof List<?> list
+            && list.stream().allMatch(id -> id instanceof String text && isId(text)));
     }
 
     /**
@@ -295,14 +413,24 @@ public final class NetbirdApi {
      * @throws Refused when NetBird answered no list and no null there
      */
     public @NonNull List<?> getNetworkResources(@NonNull String network) {
-        String path = "/networks/" + network + "/resources";
+        String path = NetbirdSubject.NETWORK_RESOURCE.path(network, null);
         Answer answer = this.exchange(HttpMethod.GET, path, null);
-        if (answer.json() instanceof List<?> list) return list;
         // AIDEV-NOTE: NetBird answers a network without resources as null, a nil Go slice (measured live 2026-12-07).
         // Only this read takes null as none: on any other list a null would read as "everything gone" and lead the
         // round to remake or delete what stands. A blank body is no JSON at all and stays refused here too.
         if (answer.json() == null && !answer.blank()) return List.of();
-        throw new Refused(Failure.NOT_NETBIRD, "GET " + path);
+        return checkedList(path, answer.json());
+    }
+
+    /** A missing list entry cannot authorize recreation until its own endpoint confirms absence. */
+    void confirmOmissions(@NonNull String path, @NonNull List<String> stored, @NonNull Set<String> listed) {
+        for (String id : stored) {
+            confirmOmission(path, id, listed);
+        }
+    }
+
+    void confirmOmission(@NonNull String path, @Nullable String id, @NonNull Set<String> listed) {
+        if (isId(id) && !listed.contains(id)) requireGone(path, path + "/" + id);
     }
 
     /**
@@ -335,12 +463,25 @@ public final class NetbirdApi {
         return this.getList("/peers").size();
     }
 
-    /** A 2xx answer: whether its body was blank, and its JSON otherwise (null for JSON {@code null}). */
+    /** A final answer: whether its body was blank, and its JSON otherwise (null for JSON {@code null}). */
     private record Answer(boolean blank, @Nullable Object json) {
     }
 
     private @NonNull Answer exchange(@NonNull HttpMethod method, @NonNull String path,
                                      @Nullable Map<String, Object> body) {
+        try {
+            return this.request(method, path, body);
+        } catch (Refused refused) {
+            if (method != HttpMethod.GET && (refused.failure() == Failure.NO_ANSWER
+                    || refused.failure() == Failure.NOT_NETBIRD)) {
+                throw new Refused(Failure.WRITE_UNKNOWN, method + " " + path);
+            }
+            throw refused;
+        }
+    }
+
+    private @NonNull Answer request(@NonNull HttpMethod method, @NonNull String path,
+                                    @Nullable Map<String, Object> body) {
         FetchRequest request = new FetchRequest(method, this.base + path, Map.of(),
             body == null ? null : Json.stringify(body).getBytes(StandardCharsets.UTF_8))
             .withHeader("Authorization", "Token " + this.token)
@@ -355,14 +496,20 @@ public final class NetbirdApi {
         };
         String text = new String(answered.body(), StandardCharsets.UTF_8);
         int status = answered.status();
-        if (status >= 200 && status < 300) {
+        if (status >= 200 && status < 300 && method == HttpMethod.DELETE) {
+            // A delete's body is never read: NetBird versions answer {}, nothing or a status object.
+            return new Answer(text.isBlank(), null);
+        }
+        // NetBird 0.83 returns 200 even for creation. Accepted and partial are not final.
+        if (status == 200) {
             if (text.isBlank()) return new Answer(true, null);
             try {
-                return new Answer(false, new Dry().parse(text));
+                return new Answer(false, new Dry().parseJsonTree(text));
             } catch (RuntimeException unreadable) {
                 throw new Refused(Failure.NOT_NETBIRD, "HTTP " + status);
             }
         }
+        if (status >= 200 && status < 300) throw new Refused(Failure.NOT_NETBIRD, "HTTP " + status);
         String detail = messageOf(text, status);
         if (status == 401 || status == 403) throw new Refused(Failure.TOKEN_REFUSED, detail);
         if (status == 404) throw new Refused(Failure.NOT_FOUND, detail);
@@ -373,13 +520,15 @@ public final class NetbirdApi {
     /** @return NetBird's own message when the body carries one, else the status */
     private static @NonNull String messageOf(@NonNull String body, int status) {
         try {
-            if (!body.isBlank() && new Dry().parse(body) instanceof Map<?, ?> map
+            if (!body.isBlank() && new Dry().parseJsonTree(body) instanceof Map<?, ?> map
+                    && (status != 404 || Integer.valueOf(status).equals(map.get("code")))
                     && map.get("message") instanceof String message && !message.isBlank()) {
                 return message.strip();
             }
         } catch (RuntimeException unreadable) {
             // A body that is no JSON says nothing beyond its status.
         }
+        if (status == 404) throw new Refused(Failure.NOT_NETBIRD, "HTTP 404");
         return "HTTP " + status;
     }
 

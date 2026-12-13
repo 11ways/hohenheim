@@ -265,20 +265,19 @@ public interface PublishedPortProbe {
             HostShell.Result result;
             try {
                 result = this.shell.run(
-                    ServerPrograms.CURL.command() + " --silent --output /dev/null --write-out '%{http_code}'"
+                    ServerPrograms.CURL.command() + " --silent --output /dev/null --write-out '%{http_code}:%{num_connects}'"
                         + " --connect-timeout 2 --max-time " + HTTP_WAIT.toSeconds() + " -- "
                         + HostShell.quote(targetOf(port, path).toString()), 10);
             } catch (RuntimeException unanswerable) {
                 throw new IOException("the host could not run the probe: " + unanswerable.getMessage(), unanswerable);
             }
             String code = result.text().trim();
-            if (result.ok() && code.matches("[0-9]{3}")) {
-                return Integer.parseInt(code);
+            // Headers are an answer even if the body timed out or the peer reset the connection.
+            if (code.matches("[1-5][0-9]{2}(:1)?")) {
+                return Integer.parseInt(code.substring(0, 3));
             }
-            // curl's own exits for a port that took the connection and answered nothing: timed out (28), an empty
-            // reply (52), a failure receiving (56). Every other exit is the lane failing (no curl, ssh down), which
-            // says nothing about the workload.
-            if (CURL_SILENT_EXITS.contains(result.exitCode())) {
+            // A separate TCP probe cannot establish that curl itself connected.
+            if ("000:1".equals(code) && CURL_SILENT_EXITS.contains(result.exitCode())) {
                 return 0;
             }
             throw new IOException("the host could not run the probe (exit " + result.exitCode() + ")");

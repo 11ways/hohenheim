@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.cms.SiteKindWrites;
+import be.elevenways.hohenheim.server.cms.CmsSupport;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -33,8 +35,13 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.server.panel.OperationWrites;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.protoblast.common.thread.JobRunner;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.notifications.server.NotificationInboxModel;
@@ -43,6 +50,8 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
+import be.elevenways.zenit.server.storage.StorageAdapter;
+import be.elevenways.zenit.server.storage.StorageException;
 import be.elevenways.zenit.server.storage.Storages;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
@@ -56,6 +65,9 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -69,6 +81,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -310,6 +327,11 @@ class SiteOwnFilesJourneyTest {
             operatorStore, ProgressSink.SILENT, step -> {
                 steps.add(step);
                 if (step.key().equals(HohenheimMicrocopy.SITE.of("move_files_copied").key())) {
+                    Row concurrent = Objects.requireNonNull(Models.get(SiteModel.class).findById(siteId));
+                    Map<String, Object> edited = new LinkedHashMap<>(settingsOf(siteId));
+                    edited.put("autoindex", false);
+                    concurrent.set(SiteModel.SETTINGS, edited);
+                    Models.get(SiteModel.class).saveWritten(concurrent);
                     try {
                         Files.writeString(late, "LATE-WRITE");
                     } catch (IOException failed) {
@@ -318,6 +340,7 @@ class SiteOwnFilesJourneyTest {
                 }
             });
         assertThat(moved).as("step 10: the file, and the late one after the switch").isEqualTo(2);
+        assertThat(settingsOf(siteId)).as("step 10: the switch kept an unrelated edit").containsEntry("autoindex", false);
         assertThat(movedTo.resolve("sites/" + siteId + "/releases/late.txt")).as("step 10: the late write moved")
             .hasContent("LATE-WRITE");
         assertThat(Files.exists(late)).as("step 10: and left the old storage").isFalse();
@@ -376,9 +399,22 @@ class SiteOwnFilesJourneyTest {
             .as("step 12: the earlier storage's delete is dead").isInstanceOf(OperationPipeline.Offer.Unavailable.class);
 
         // 13. A later move into the storage chosen consolidates: the file left behind is copied, the earlier storage
-        //     emptied, and the site reads from the one storage again; the earlier storage's delete is offered.
+        //     emptied, and the site reads from the one storage again; the earlier storage's delete is offered. A write
+        //     while the files move is refused at once, in words, and nothing of it is stored.
+        List<String> during = new ArrayList<>();
         int consolidated = SiteFileMoves.move(Objects.requireNonNull(Models.get(SiteModel.class).findById(siteId)),
-            SiteFiles.STORAGE, ProgressSink.SILENT, step -> { });
+            SiteFiles.STORAGE, ProgressSink.SILENT, step -> {
+                if (step.key().equals(HohenheimMicrocopy.SITE.of("move_files_copied").key())) {
+                    during.add(keyOf(catchThrowable(() -> new InstanceFiles().write(root, "/releases/during.txt",
+                        "DURING".getBytes(StandardCharsets.UTF_8)))));
+                }
+            });
+        assertThat(during).as("step 13: THE ASSERTION, a write during the move is refused in words")
+            .containsExactly("site_files_moving");
+        assertThat(storage.resolve("sites/" + siteId + "/releases/during.txt")).as("step 13: nothing of it stored")
+            .doesNotExist();
+        assertThat(movedTo.resolve("sites/" + siteId + "/releases/during.txt")).as("step 13: in neither storage")
+            .doesNotExist();
         assertThat(consolidated).as("step 13: the one file left behind").isEqualTo(1);
         assertThat(storage.resolve("sites/" + siteId + "/releases/Tadoma-1.2.EXE")).as("step 13: in the storage "
             + "chosen").hasBinaryContent(installer);
@@ -461,6 +497,264 @@ class SiteOwnFilesJourneyTest {
                 + " sites/" + otherId + " in storage " + SiteFiles.STORAGE);
     }
 
+
+    @Test
+    @Timeout(25)
+    void oneCountServesGrowingUploadsAndOnlyOneWriterCanSpendTheLastRoom() throws Exception {
+        Path directory = Files.createTempDirectory("hh-site-room");
+        LocalDiskStorageAdapter disk = new LocalDiskStorageAdapter(directory);
+        Map<String, Object> settings = Map.of("own_files", true, "own_files_limit_mb", 1);
+        Row site = ProxyTestSupport.setupSite("hohenheim:static", "Room", "room", new LinkedHashMap<>(settings));
+        Row other = ProxyTestSupport.setupSite("hohenheim:static", "Beside", "beside", new LinkedHashMap<>(settings));
+        int id = site.get(SiteModel.ID);
+        FileRoot root = FileRoot.site(id);
+        FileRoot neighbour = FileRoot.site(other.get(SiteModel.ID));
+        String prefix = SiteFiles.prefixOf(id);
+        AtomicInteger counts = new AtomicInteger();
+        CountDownLatch counting = new CountDownLatch(1);
+        CountDownLatch counted = new CountDownLatch(1);
+        CountDownLatch putting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        StorageAdapter observed = (StorageAdapter) Proxy.newProxyInstance(StorageAdapter.class.getClassLoader(),
+            new Class<?>[]{StorageAdapter.class}, (proxy, method, args) -> {
+                if (method.getName().equals("children") && prefix.equals(args[0]) && counts.incrementAndGet() == 1) {
+                    counting.countDown();
+                    if (!counted.await(8, TimeUnit.SECONDS)) throw new AssertionError("count never released");
+                }
+                boolean put = method.getName().equals("put");
+                if (put && (prefix + "/last").equals(args[0])) {
+                    putting.countDown();
+                    if (!release.await(8, TimeUnit.SECONDS)) throw new AssertionError("put never released");
+                }
+                if (put && (prefix + "/torn").equals(args[0])) {
+                    // A transfer cut off part way (its thread interrupted): 400 bytes land, then the put fails.
+                    Path torn = directory.resolve(prefix + "/torn");
+                    Files.write(torn, args[1] instanceof Path whole ? Arrays.copyOf(Files.readAllBytes(whole), 400)
+                        : ((InputStream) args[1]).readNBytes(400));
+                    throw new StorageException(StorageException.Kind.IO, (String) args[0], "interrupted part way");
+                }
+                try {
+                    Object answer = method.invoke(disk, args);
+                    if (put && (prefix + "/uncertain").equals(args[0])) {
+                        throw new StorageException(StorageException.Kind.IO, (String) args[0], "lost acknowledgement");
+                    }
+                    return answer;
+                } catch (InvocationTargetException failed) {
+                    throw failed.getCause();
+                }
+            });
+        Duration offset = Now.offset();
+        JobRunner writers = JobRunner.create("quota-writers");
+        Storages.replace(SiteFiles.STORAGE, observed);
+        try {
+            InstanceFiles files = new InstanceFiles();
+            Path source = Files.createTempFile(directory, "upload", ".part");
+            Files.write(source, new byte[1024]);
+            // 1. The first site's authoritative count is stalled; the other site still writes.
+            var first = writers.runAsync(() -> files.writeFrom(root, "/part0", source, false));
+            assertThat(counting.await(4, TimeUnit.SECONDS)).as("1: counting the first site").isTrue();
+            assertThat(writers.callAsync(() -> files.write(neighbour, "/free", new byte[4]))
+                .get(4, TimeUnit.SECONDS)).as("1: unrelated site writes during the scan").isTrue();
+            counted.countDown();
+            first.get(4, TimeUnit.SECONDS);
+
+            // 2. A growing tree of spooled uploads, then a smaller replacement by the byte lane.
+            for (int i = 1; i < 32; i++) files.writeFrom(root, "/part" + i, source, false);
+            files.write(root, "/part0", new byte[512]);
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("2: charged only the difference").isEqualTo(32_256);
+            assertThat(counts.get()).as("2: one listing for the whole series").isOne();
+
+            // 3. While a put is admitted but not yet visible, its reservation holds the last room, yet nothing waits
+            //    for its transfer: the site's lock covers the room check and the reservation only.
+            Files.write(source, new byte[1024 * 1024 - 32_256]);
+            var last = writers.runAsync(() -> files.writeFrom(root, "/last", source, false));
+            assertThat(putting.await(4, TimeUnit.SECONDS)).as("3: inside the storage put").isTrue();
+            var rival = writers.callAsync(() -> catchThrowable(() -> files.write(root, "/rival", new byte[1])));
+            var duplicate = writers.callAsync(() -> catchThrowable(() -> files.writeFrom(root, "/last", source,
+                false)));
+            assertThat(keyOf(rival.get(4, TimeUnit.SECONDS))).as("3: THE ASSERTION, refused at once: no room left")
+                .isEqualTo("site_files_full");
+            assertThat(keyOf(duplicate.get(4, TimeUnit.SECONDS))).as("3: a second copy finds no room either")
+                .isEqualTo("site_files_full");
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("3: a page read never waits for the transfer")
+                .isEqualTo(32_256);
+            release.countDown();
+            last.get(4, TimeUnit.SECONDS);
+            assertThat(directory.resolve(prefix + "/rival")).doesNotExist();
+            assertThat(SiteFiles.roomOf(id).usedBytes()).isEqualTo(1024 * 1024);
+
+            // 4. A failure after the store committed is counted from storage, never guessed.
+            files.write(root, "/last", new byte[1]);
+            assertThat(catchThrowable(() -> files.write(root, "/uncertain", new byte[100])))
+                .as("4: acknowledgement failed").isInstanceOf(Violations.class);
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("4: committed despite failure").isEqualTo(32_357);
+            assertThat(counts.get()).isEqualTo(2);
+            files.rename(root, "/uncertain", "/renamed");
+            files.delete(root, "/renamed");
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("4: deletion reclaimed room").isEqualTo(32_257);
+
+            // 4b. A write cut off part way is counted from storage and gives its whole room back: the site never
+            //     reads full because of it, and the exact room left can be spent at once.
+            assertThat(catchThrowable(() -> files.write(root, "/torn", new byte[100_000])))
+                .as("4b: the write failed part way").isInstanceOf(Violations.class);
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("4b: what landed is counted").isEqualTo(32_657);
+            assertThat(files.write(root, "/fill", new byte[1024 * 1024 - 32_657]))
+                .as("4b: THE ASSERTION, the torn write's reservation was given back").isTrue();
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("4b: full to the byte").isEqualTo(1024 * 1024);
+            files.delete(root, "/fill");
+            files.delete(root, "/torn");
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("4b: room back as before").isEqualTo(32_257);
+
+            // 5. Writes do not slide the recount deadline. A rebind under the same name counts immediately.
+            Now.setOffset(offset.plusSeconds(45));
+            files.write(root, "/last", new byte[2]);
+            Files.write(directory.resolve(prefix + "/outside"), new byte[7]);
+            Now.setOffset(offset.plusSeconds(61));
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("5: outside bytes counted").isEqualTo(32_265);
+            Storages.replace(SiteFiles.STORAGE, new LocalDiskStorageAdapter(Files.createTempDirectory("hh-rebind")));
+            assertThat(SiteFiles.roomOf(id).usedBytes()).as("5: new mount, new count").isZero();
+        } finally {
+            counted.countDown();
+            release.countDown();
+            writers.shutdownNow();
+            Now.setOffset(offset);
+            Storages.replace(SiteFiles.STORAGE, disk);
+            HardDeletes.row(Models.get(SiteModel.class), site);
+            HardDeletes.row(Models.get(SiteModel.class), other);
+            Storages.unregister(SiteFiles.STORAGE);
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void firstUploadAndSettingsTakeTurnsThroughRollback() throws Exception {
+        var sites = Models.get(SiteModel.class);
+        var database = sites.getResolvedDatasource();
+        Path directory = Files.createTempDirectory("hh-first");
+        LocalDiskStorageAdapter disk = new LocalDiskStorageAdapter(directory);
+        String target = "hh-next-" + UUID.randomUUID();
+        storageRow(target, Files.createTempDirectory("hh-next"));
+        Map<String, Object> initial = Map.of("own_files", true, "own_files_limit_mb", 1);
+        Row site = ProxyTestSupport.setupSite("hohenheim:static", "First", "first", new LinkedHashMap<>(initial));
+        int id = site.get(SiteModel.ID);
+        FileRoot root = FileRoot.site(id);
+        InstanceFiles files = new InstanceFiles();
+        CountDownLatch putting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        JobRunner writer = JobRunner.create("first-site-upload");
+        Duration offset = Now.offset();
+        StorageAdapter stalled = (StorageAdapter) Proxy.newProxyInstance(StorageAdapter.class.getClassLoader(),
+            new Class<?>[]{StorageAdapter.class}, (proxy, method, args) -> {
+                if (method.getName().equals("put")) {
+                    putting.countDown();
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("upload still held");
+                }
+                try {
+                    return method.invoke(disk, args);
+                } catch (InvocationTargetException failed) {
+                    throw failed.getCause();
+                }
+            });
+        Storages.replace(SiteFiles.STORAGE, stalled);
+        try {
+            // 1. Two editors still have the old limit when the first large upload is admitted.
+            Row stale = Objects.requireNonNull(sites.findById(id));
+            Row narrow = Objects.requireNonNull(sites.findById(id));
+            site.set(SiteModel.SETTINGS, Map.of("own_files", true, "own_files_limit_mb", 2));
+            sites.save(site);
+            Path source = Files.createTempFile(directory, "first", ".part");
+            int size = 1024 * 1024 + 1;
+            Files.write(source, new byte[size]);
+            var upload = writer.runAsync(() -> files.writeFrom(root, "/first", source, false));
+            assertThat(putting.await(4, TimeUnit.SECONDS)).isTrue();
+
+            // 2. While the upload's bytes are in flight nothing waits for it: a rename saves, a page reads the room
+            //    inside a transaction, and a lowered limit is judged with the upload's reservation counted.
+            narrow.set(SiteModel.NAME, "Renamed");
+            sites.saveWritten(narrow);
+            assertThat(SiteFiles.ownLimitMbOf(settingsOf(id))).isEqualTo(2);
+            stale.set(SiteModel.NAME, "Stale");
+            assertThat(keyOf(catchThrowable(() -> sites.save(stale)))).as("2: the stale limit is below the upload")
+                .isEqualTo("site_files_limit_below_use");
+            var admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN));
+            var entry = CmsSupport.rowEntry(admin, HohenheimSlugs.SITES);
+            Row panel = Objects.requireNonNull(sites.findById(id));
+            var version = Objects.requireNonNull(Objects.requireNonNull(entry.writes()).version());
+            long reviewed = version.applyAsLong(panel);
+            Throwable lower = catchThrowable(() -> OperationWrites.patchUpdate(admin, entry, panel,
+                TenantConduits.operator(), Map.of(SiteModel.SETTINGS.getName(), initial), reviewed));
+            assertThat(keyOf(lower)).as("2: panel limit below the upload in flight")
+                .isEqualTo("site_files_limit_below_use");
+            assertThat(SiteFiles.ownLimitMbOf(settingsOf(id))).isEqualTo(2);
+            assertThat(version.applyAsLong(panel)).as("2: refused edit added no revision").isEqualTo(reviewed);
+            Map<String, Object> moved = new LinkedHashMap<>(settingsOf(id));
+            moved.put(StaticUpstreamKind.STORAGE.getName(), target);
+            database.withTransaction(tx -> assertThat(used(id))
+                .as("2: THE ASSERTION, a read inside a transaction never waits for the upload").isZero());
+
+            // 2b. A move of the files announced while the upload is in flight waits for it; past its wait it is refused
+            //     in words, nothing switched, and a page still reads the room at once.
+            CompletableFuture<Throwable> moving = new CompletableFuture<>();
+            Thread.ofVirtual().start(() -> moving.complete(catchThrowable(() -> SiteFileMoves.move(
+                Objects.requireNonNull(sites.findById(id)), target, ProgressSink.SILENT, step -> { }))));
+            Throwable busy = null;
+            for (int skips = 1; busy == null && skips <= 20; skips++) {
+                assertThat(used(id)).as("2b: a page read never waits for the move").isZero();
+                Now.setOffset(offset.plus(SiteFiles.MOVE_WAITS_FOR_WRITES.plusSeconds(1).multipliedBy(skips)));
+                try {
+                    busy = moving.get(250, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException waiting) {
+                    // Still waiting for the upload: its wait is skipped once more.
+                }
+            }
+            Now.setOffset(offset);
+            assertThat(keyOf(busy)).as("2b: THE ASSERTION, the move is refused while the upload runs")
+                .isEqualTo("site_files_move_busy");
+            assertThat(SiteFiles.readStorageNamesOf(settingsOf(id))).as("2b: nothing switched")
+                .containsExactly(SiteFiles.STORAGE);
+            release.countDown();
+            upload.get(4, TimeUnit.SECONDS);
+            assertThat(keyOf(catchThrowable(() -> sites.save(stale)))).isEqualTo("site_files_limit_below_use");
+
+            // 3. A joined save cannot publish a new mount or mutate storage before its owner's rollback.
+            RuntimeException rollback = new IllegalStateException("rollback");
+            assertThat(catchThrowable(() -> database.withTransaction(tx -> {
+                Row edit = Objects.requireNonNull(sites.findById(id));
+                edit.set(SiteModel.SETTINGS, moved);
+                sites.saveWritten(edit);
+                assertThat(SiteFiles.readStorageNamesOf(settingsOf(id))).containsExactly(target, SiteFiles.STORAGE);
+                assertThat(used(id)).as("3: read inside the save").isEqualTo(size);
+                throw rollback;
+            }))).isSameAs(rollback);
+            assertThat(SiteFiles.readStorageNamesOf(settingsOf(id))).containsExactly(SiteFiles.STORAGE);
+            assertThat(writer.callAsync(() -> SiteFiles.roomOf(id).usedBytes()).get(4, TimeUnit.SECONDS))
+                .isEqualTo(size);
+
+            // 4. A committed retry keeps the first file visible and releases the hold for another thread.
+            Row edit = Objects.requireNonNull(sites.findById(id));
+            edit.set(SiteModel.SETTINGS, moved);
+            sites.saveWritten(edit);
+            assertThat(SiteFiles.readStorageNamesOf(settingsOf(id))).containsExactly(target, SiteFiles.STORAGE);
+            assertThat(writer.callAsync(() -> SiteFiles.roomOf(id).usedBytes()).get(4, TimeUnit.SECONDS))
+                .isEqualTo(size);
+        } finally {
+            release.countDown();
+            writer.shutdownNow();
+            Now.setOffset(offset);
+            Storages.replace(SiteFiles.STORAGE, disk);
+            HardDeletes.row(sites, site);
+            Storages.unregister(SiteFiles.STORAGE);
+        }
+    }
+
+    /** The room's used bytes, for a lambda that may not throw. */
+    private static long used(int siteId) {
+        try {
+            return SiteFiles.roomOf(siteId).usedBytes();
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+    }
 
     /** An operator's storage on a folder of this server. */
     private static Row storageRow(String name, Path folder) {

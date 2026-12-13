@@ -173,16 +173,35 @@ class LiveFigureSessionTest extends HohenheimTestBase {
 
             // 3. A, the last viewer, leaves meanwhile: that session stops for good.
             viewerA.close();
+            server.players(6);
             assertThat(InstanceFigures.asking(instanceId)).as("step 3: the session A left is stopped").isFalse();
 
-            // 4. B attaches: the stopped session refuses it, and B gets a fresh session that asks.
+            // 4. Viewer B attaches to a new session, still inside A's probe interval.
             go.countDown();
             InstanceFigures.Subscription attached = viewerB.get(WAIT.toSeconds(), TimeUnit.SECONDS);
             assertThat(attached).as("step 4: B is subscribed").isNotNull();
             assertThat(InstanceFigures.asking(instanceId)).as("step 4: to a live session").isTrue();
             assertThat(InstanceFigures.viewers(instanceId)).as("step 4: whose one viewer is B").isEqualTo(1);
-            await(seenByB, figure -> figure.state() == LiveFigureState.ANSWERING, "step 4: B reads the figure");
+            assertThat(seenByB.poll(2, TimeUnit.SECONDS)).as("step 4: B reopens with A's answer")
+                .isNotNull().extracting(InstanceFigures.Figure::online).isEqualTo(4);
+            assertThat(server.answered()).as("step 4: no second probe inside the interval").isEqualTo(1);
             attached.close();
+
+            // 5. A full window of newer instances displaces the closed session even inside the interval.
+            for (int i = 1; i <= InstanceFigures.MAX_SESSIONS; i++) {
+                InstanceFigures.remember(new InstanceFigures.Figure(Now.millis(), instanceId + i,
+                    LiveFigureState.NOT_RUNNING, 0, 0, null, Map.of(), Map.of(), Set.of(), InstanceStatus.STOPPED,
+                    Map.of()));
+            }
+            seenByB.clear();
+            InstanceFigures.Subscription reopened = InstanceFigures.subscribe(List.of(row), seenByB::add)
+                .get(instanceId);
+            try {
+                assertThat(seenByB.poll(3, TimeUnit.SECONDS)).as("step 5: fresh answer after eviction")
+                    .isNotNull().extracting(InstanceFigures.Figure::online).isEqualTo(6);
+            } finally {
+                reopened.close();
+            }
         } finally {
             InstanceFigures.beforeAttach = null;
             InstanceFigures.shutdown();

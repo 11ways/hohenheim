@@ -558,8 +558,8 @@ public final class HostAttention {
         }
         List<Row> newest = Models.get(SystemTaskHistoryModel.class)
             .findRecentForType(VerifyWorkloadIsolation.ID.toString(), 1);
-        return !newest.isEmpty()
-            && TaskStatus.FAILED.name().equals(newest.get(0).get(SystemTaskHistoryModel.STATUS));
+        return !newest.isEmpty() && AttentionCollector.reportedFailure(
+            TaskStatus.fromStored(newest.getFirst().get(SystemTaskHistoryModel.STATUS)));
     }
 
     /** @return "2 apps wait for it", null when the host holds nothing back */

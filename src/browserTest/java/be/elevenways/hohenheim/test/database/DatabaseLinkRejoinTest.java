@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test.database;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.*;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.EngineHost;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
@@ -30,6 +32,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -144,7 +147,7 @@ class DatabaseLinkRejoinTest {
             int startsBefore = daemon.callCount("start:" + engineHandle);
             daemon.killWorkload(engineHandle);
             assertThat(new InstanceStatusReconciler().reconcile(engineInstance).verdict())
-                .as("step 3: the reconciler corrects the dead engine").isEqualTo(Verdict.CORRECTED);
+                .as("step 3: restart of the dead engine is due").isEqualTo(Verdict.DUE);
             Poll.until("step 3: the crash restart started the engine again", WAIT,
                 () -> daemon.callCount("start:" + engineHandle) > startsBefore && daemon.isRunning(engineHandle));
             Poll.until("step 3: the crash restart settled", WAIT,
@@ -182,7 +185,7 @@ class DatabaseLinkRejoinTest {
             assertThat(daemon.isRunning(engineHandle)).as("step 6 anchor: the engine is down").isFalse();
             int appStarts = daemon.callCount("start:" + appHandle);
             assertThat(new InstanceStatusReconciler().reconcile(appId).verdict())
-                .as("step 6: the reconciler corrects the dead app before the engine").isEqualTo(Verdict.CORRECTED);
+                .as("step 6: the dead app is due before the engine").isEqualTo(Verdict.DUE);
             Poll.until("step 6: the crash restart started the app again", WAIT,
                 () -> daemon.callCount("start:" + appHandle) > appStarts && daemon.isRunning(appHandle));
             assertThat(daemon.isRunning(engineHandle)).as("step 6: the app's deploy started its engine").isTrue();
@@ -190,6 +193,56 @@ class DatabaseLinkRejoinTest {
                 .containsKeys("DATABASE_URL", "DB_URL");
             assertThat(daemon.linkMembersOf(link)).as("step 6: and both sit on the link network again")
                 .containsExactlyInAnyOrder(appHandle, engineHandle);
+
+            // 6b. Death one was seen by the engine's sweep, deaths two and three by the app first.
+            assertThat(HandlerSupport.awaitBackgroundIdle(WAIT)).as("step 6b: previous starts settled").isTrue();
+            daemon.killWorkload(engineHandle);
+            daemon.killWorkload(appHandle);
+            int beforeLoop = daemon.callCount("start:" + engineHandle);
+            assertThat(new InstanceStatusReconciler().reconcile(appId).verdict()).isEqualTo(Verdict.DUE);
+            assertThat(HandlerSupport.awaitBackgroundIdle(WAIT)).as("step 6b: app's turn ended").isTrue();
+            assertThat(daemon.isRunning(engineHandle)).as("step 6b: no indirect restart").isFalse();
+            assertThat(InstanceModel.restartWithheldOf(Models.get(InstanceModel.class).findById(engineInstance)))
+                .isEqualTo(HohenheimActivityAction.RestartWithheld.BY_CRASH_LOOP);
+            assertThat(new InstanceStatusReconciler().reconcile(engineInstance).verdict()).isEqualTo(Verdict.OBSERVED);
+            service.deploy(appId, DeployTrigger.SYSTEM);
+            assertThat(daemon.callCount("start:" + engineHandle)).as("step 6b: neither path rearmed it")
+                .isEqualTo(beforeLoop);
+
+            // 6c. A deliberate start recovers it. A later automated deploy respects an explicit stop.
+            service.start(engineInstance, DeployTrigger.MANUAL);
+            assertThat(daemon.isRunning(engineHandle)).isTrue();
+            service.stop(engineInstance);
+            service.deploy(appId, DeployTrigger.SYSTEM);
+            assertThat(daemon.isRunning(engineHandle)).isFalse();
+            service.deploy(appId, DeployTrigger.MANUAL);
+            assertThat(daemon.isRunning(engineHandle)).isTrue();
+
+            // 6d. An explicit attempt fails. Neither another app deploy nor the startup sweep retries the engine.
+            service.stop(engineInstance);
+            daemon.failNextCreate(new IOException("engine creation refused"));
+            service.deploy(appId, DeployTrigger.MANUAL);
+            InstanceModel records = Models.get(InstanceModel.class);
+            assertThat(InstanceModel.stoppageCauseOf(records.findById(engineInstance)))
+                .isEqualTo(HohenheimActivityAction.WORKLOAD_START_FAILED);
+            int failedStarts = daemon.callCount("start:" + engineHandle);
+            service.deploy(appId, DeployTrigger.SYSTEM);
+            service.deploy(appId, DeployTrigger.SYSTEM);
+            assertThat(daemon.callCount("start:" + engineHandle)).isEqualTo(failedStarts);
+            InstanceModel.withStoppage(records.find().where(InstanceModel.ID.eq(engineInstance))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_ERROR),
+                HohenheimActivityAction.WORKLOAD_RESTART_REFUSED, "restart refused").bypassBehaviours().updateAll();
+            assertThat(new InstanceStatusReconciler().sweep())
+                .filteredOn(outcome -> outcome.instanceId() == engineInstance)
+                .extracting(InstanceStatusReconciler.Outcome::verdict).containsExactly(Verdict.OBSERVED);
+            assertThat(HandlerSupport.awaitBackgroundIdle(WAIT)).isTrue();
+            service.deploy(appId, DeployTrigger.SYSTEM);
+            assertThat(daemon.callCount("start:" + engineHandle)).isEqualTo(failedStarts);
+            assertThat(InstanceModel.stoppageCauseOf(records.findById(engineInstance)))
+                .isEqualTo(HohenheimActivityAction.WORKLOAD_RESTART_REFUSED);
+            service.deploy(appId, DeployTrigger.MANUAL);
+            assertThat(daemon.callCount("start:" + engineHandle)).isEqualTo(failedStarts + 1);
+            assertThat(daemon.isRunning(engineHandle)).isTrue();
 
             // 7. The app moves away to another server: its record is the leftover in the trash, its database still
             //    attached to it. The sweep neither rejoins it nor retries it, and leaves its attachment for its own

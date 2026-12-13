@@ -113,6 +113,22 @@ public final class OwnerLabels {
     }
 
     /**
+     * Whether the daemon's labels name ANOTHER owner than {@code expected}: the one reading that makes a same-named
+     * workload foreign to a status observation.
+     *
+     * AIDEV-NOTE: a workload with no owner labels (made before labels existed) names nobody and is read as ours, as
+     * every status read did before the 2026-12-12 audit; so is a pre-namespace one whose model and id are the record's
+     * and that carries no controller label. Only a guard that destroys or writes asks {@link #matches} instead.
+     */
+    public static boolean namesAnother(@Nullable Owner held, @Nullable Owner expected) {
+        if (held == null || expected == null || matches(held, expected)) {
+            return false;
+        }
+        return !(held.controller() == null && held.model().equals(expected.model())
+            && held.id().equals(expected.id()));
+    }
+
+    /**
      * Refuses to write into a workload the daemon does not attribute to the record {@code expectedLabels} name: a
      * same-named foreign workload is a name collision, never a write target.
      *

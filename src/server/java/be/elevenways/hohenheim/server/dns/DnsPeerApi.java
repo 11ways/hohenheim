@@ -7,7 +7,9 @@ import be.elevenways.hohenheim.dns.DnsRecordSetOutcome;
 import be.elevenways.hohenheim.dns.DnsRecordSetResponse;
 import be.elevenways.hohenheim.dns.DnsPeerKeyResponse;
 import be.elevenways.hohenheim.dns.DnsPeerMirrorResponse;
+import be.elevenways.hohenheim.dns.DnsRecordDeleteResponse;
 import be.elevenways.hohenheim.dns.DnsRecordListResponse;
+import be.elevenways.hohenheim.dns.DnsRecordMutationResponse;
 import be.elevenways.hohenheim.dns.DnsValidationErrorResponse;
 import be.elevenways.hohenheim.dns.DnsZoneHandOverResponse;
 import be.elevenways.hohenheim.dns.DnsZoneStateResponse;
@@ -36,7 +38,6 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * HTTP client for a peer Hohenheim's DNS-records API: the edit-forwarding
@@ -205,20 +206,40 @@ public final class DnsPeerApi {
     }
 
     public void createRecord(@NonNull String origin, @NonNull Map<String, String> fields) {
-        request(HttpMethod.POST, HohenheimEndpoints.API_DNS_RECORD_CREATE.toUrl(
-            Map.of(HohenheimEndpoints.DNS_ORIGIN, origin)), fields);
+        saveRecord(HohenheimEndpoints.API_DNS_RECORD_CREATE.toUrl(
+            Map.of(HohenheimEndpoints.DNS_ORIGIN, origin)), fields, null);
     }
 
     public void updateRecord(@NonNull String origin, int recordId, @NonNull Map<String, String> fields) {
-        request(HttpMethod.POST, HohenheimEndpoints.API_DNS_RECORD_UPDATE.toUrl(Map.of(
+        saveRecord(HohenheimEndpoints.API_DNS_RECORD_UPDATE.toUrl(Map.of(
             HohenheimEndpoints.DNS_ORIGIN, origin,
-            HohenheimEndpoints.DNS_RECORD_ID, recordId)), fields);
+            HohenheimEndpoints.DNS_RECORD_ID, recordId)), fields, recordId);
+    }
+
+    private void saveRecord(@NonNull String path, @NonNull Map<String, String> fields, @Nullable Integer expected) {
+        DnsRecordMutationResponse saved = parseQuietly(recordReply(path, fields), DnsRecordMutationResponse.class);
+        if (saved == null || saved.id() == null || saved.id() <= 0 || expected != null && !expected.equals(saved.id())) {
+            throw unconfirmed();
+        }
     }
 
     public void deleteRecord(@NonNull String origin, int recordId) {
-        request(HttpMethod.POST, HohenheimEndpoints.API_DNS_RECORD_DELETE.toUrl(Map.of(
+        String reply = recordReply(HohenheimEndpoints.API_DNS_RECORD_DELETE.toUrl(Map.of(
             HohenheimEndpoints.DNS_ORIGIN, origin,
             HohenheimEndpoints.DNS_RECORD_ID, recordId)), Map.of());
+        if (!DnsRecordDeleteResponse.DELETED.equals(parseQuietly(reply, DnsRecordDeleteResponse.class))) {
+            throw unconfirmed();
+        }
+    }
+
+    private @NonNull String recordReply(@NonNull String path, @NonNull Map<String, String> fields) {
+        Reply reply = exchange(HttpMethod.POST, path, fields, bearer());
+        if (reply.status() != 200) throw unconfirmed();
+        return reply.body();
+    }
+
+    private static @NonNull PeerApiException unconfirmed() {
+        return new PeerApiException("Unexpected response from peer", null, null, 0, true);
     }
 
     /**
@@ -240,7 +261,7 @@ public final class DnsPeerApi {
             .toUrl(Map.of(HohenheimEndpoints.DNS_ORIGIN, origin)), fields), DnsRecordSetResponse.class);
         if (response == null || response.entries() == null || response.entries().size() != records.size()) {
             // Sent and answered, yet unreadable: the owner may have applied it, so this reads as unanswered.
-            throw new PeerApiException("Unexpected response from peer", null, null, 0, true);
+            throw unconfirmed();
         }
         return response.entries();
     }
@@ -332,7 +353,7 @@ public final class DnsPeerApi {
             DnsPeerMirrorResponse.class);
         if (response == null || response.created() == null || response.conflicts() == null) {
             // Answered, yet unreadable: the copy may have been made there.
-            throw new PeerApiException("Unexpected response from peer", null, null, 0, true);
+            throw unconfirmed();
         }
         return response;
     }
@@ -349,7 +370,7 @@ public final class DnsPeerApi {
             .toUrl(Map.of(HohenheimEndpoints.DNS_ORIGIN, origin)), null), DnsZoneStateResponse.class);
         if (response == null || response.role() == null || response.records() == null
                 || response.secondaries() == null) {
-            throw new PeerApiException("Unexpected response from peer", null, null, 0, true);
+            throw unconfirmed();
         }
         return response;
     }
@@ -374,7 +395,7 @@ public final class DnsPeerApi {
             HohenheimEndpoints.API_DNS_ZONE_HAND_OVER.toUrl(Map.of(HohenheimEndpoints.DNS_ORIGIN, origin)), fields),
             DnsZoneHandOverResponse.class);
         if (response == null || !"ok".equals(response.status())) {
-            throw new PeerApiException("Unexpected response from peer", null, null, 0, true);
+            throw unconfirmed();
         }
         return response;
     }
@@ -392,8 +413,8 @@ public final class DnsPeerApi {
             query.append("&hostname=").append(URLEncoder.encode(hostname.trim(), StandardCharsets.UTF_8));
         }
         String basic = Base64.getEncoder().encodeToString(("hohenheim:" + token).getBytes(StandardCharsets.UTF_8));
-        return Objects.requireNonNullElse(request(HttpMethod.GET, HohenheimEndpoints.DYNDNS_UPDATE.toUrl() + query,
-            null, "Basic " + basic), "").trim();
+        return exchange(HttpMethod.GET, HohenheimEndpoints.DYNDNS_UPDATE.toUrl() + query,
+            null, "Basic " + basic).body().trim();
     }
 
     /** @return one record row as the peer wire carries it: flat, the type's extras beside the value */
@@ -411,14 +432,20 @@ public final class DnsPeerApi {
             record.get(DnsRecordModel.MANAGED_BY));
     }
 
-    private @Nullable String request(@NonNull HttpMethod method, @NonNull String path,
+    private record Reply(int status, @NonNull String body) {}
+
+    private @NonNull String bearer() {
+        return "Bearer " + this.apiKey;
+    }
+
+    private @NonNull String request(@NonNull HttpMethod method, @NonNull String path,
                                      @Nullable Map<String, String> formFields) {
-        return this.request(method, path, formFields, "Bearer " + this.apiKey);
+        return exchange(method, path, formFields, bearer()).body();
     }
 
     /** @param authorization the Authorization header the request carries, this client's key or another credential */
-    private @Nullable String request(@NonNull HttpMethod method, @NonNull String path,
-                                     @Nullable Map<String, String> formFields, @NonNull String authorization) {
+    private @NonNull Reply exchange(@NonNull HttpMethod method, @NonNull String path,
+                                    @Nullable Map<String, String> formFields, @NonNull String authorization) {
         FetchRequest request = HttpMethod.GET.equals(method)
             ? FetchRequest.get(this.baseUrl + path)
             : new FetchRequest(method, this.baseUrl + path, Map.of(),
@@ -438,7 +465,7 @@ public final class DnsPeerApi {
 
         String body = new String(response.body(), StandardCharsets.UTF_8);
         if (response.status() >= 200 && response.status() < 300) {
-            return body;
+            return new Reply(response.status(), body);
         }
 
         DnsValidationErrorResponse refusal = parseQuietly(body, DnsValidationErrorResponse.class);

@@ -383,7 +383,9 @@ public enum DeployFailure {
             deploy.run();
         } catch (Violations refused) {
             Throwable cause = refused.getCause();
-            if (cause != null && of(cause) == MACHINE_DID_NOT_START && !refused.all().isEmpty()) {
+            if (cause == null) throw HohenheimViolations.runRefusal("deploy", refused);
+            DeployFailure kind = of(cause);
+            if (kind == MACHINE_DID_NOT_START && !refused.all().isEmpty()) {
                 // A machine that did not start leaves its run's deploy step undone in the refusal's words, so the
                 // run's step log says why (RUN513, lambik 2026-12-09, showed the outcome alone); never its host lines.
                 // Best effort: a step log that cannot be written never replaces the refusal.
@@ -394,14 +396,30 @@ public enum DeployFailure {
                         "could not be reported -", unreported.getMessage());
                 }
             }
-            throw cause == null || of(cause) != UNKNOWN ? HohenheimViolations.runRefusal("deploy", refused)
-                : unknownInRun(call, app, cause);
+            throw kind.reportInRun(call, app, cause, refused);
         } catch (DomainRefusal refused) {
             throw refused;
         } catch (RuntimeException failure) {
-            throw of(failure) != UNKNOWN ? HohenheimViolations.runRefusal("deploy", refusal(app, failure))
-                : unknownInRun(call, app, failure);
+            throw of(failure).reportInRun(call, app, failure, null);
         }
+    }
+
+    /** A recognised explanation alone does not establish what a daemon did. */
+    private @NonNull DomainRefusal reportInRun(@NonNull OperationCall<?, ?> call, @NonNull Row app,
+                                                @NonNull Throwable failure, @Nullable Violations refused) {
+        if (this == UNKNOWN) return unknownInRun(call, app, failure);
+        DomainRefusal report = HohenheimViolations.runRefusal("deploy",
+            refused == null ? refusal(app, failure) : refused);
+        return switch (this) {
+            case CAPABILITY_REFUSED, HARDENING_REFUSED, IMAGE_UNAVAILABLE, ISOLATION_UNENFORCEABLE, PORT_TAKEN,
+                 NETWORKS_EXHAUSTED, HOST_OUT_OF_MEMORY, KILLED_FOR_MEMORY, EXITED, MACHINE_DID_NOT_START,
+                 PUBLICATION_MISMATCH, IMPORT_NO_ROOM, IMPORT_UNPACK_FAILED, IMPORT_STORE_FULL, NAME_HELD,
+                 VOLUME_CARRY_ROOM, VOLUME_CARRY_DIFFERS, DEPENDENCY_UNKNOWN, DEPENDENCY_UNCHECKED,
+                 DEPENDENCY_UNHEALTHY, NOTHING_TO_ROLL_BACK, GUEST_GROUP_TOOLS, GUEST_GROUP_TAKEN,
+                 PINNED_BUILD_GONE -> report.asFinalReport();
+            case DAEMON_UNREACHABLE, ROOT_DISK_UNCOUNTED, VOLUME_CARRY_FAILED, DEPENDENCY_TIMED_OUT,
+                 DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> report;
+        };
     }
 
     /** @return the run's refusal of a failure nobody recognised, naming the run the log notes it under */

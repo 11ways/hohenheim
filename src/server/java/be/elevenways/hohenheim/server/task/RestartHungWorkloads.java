@@ -14,13 +14,21 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * Restarts every workload a site serves that keeps connecting without answering ({@link HungWorkloads}); at this
- * cadence a hang is restarted within about six minutes.
+ * Queues a final restart check after about six minutes without an HTTP answer.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public class RestartHungWorkloads extends ScheduledTask {
+    private final @NonNull HungWorkloads watch;
+
+    public RestartHungWorkloads() {
+        this(new HungWorkloads());
+    }
+
+    public RestartHungWorkloads(@NonNull HungWorkloads watch) {
+        this.watch = watch;
+    }
 
     @Override
     public @NonNull Identifier id() {
@@ -51,9 +59,9 @@ public class RestartHungWorkloads extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        List<Integer> restarted = new HungWorkloads().sweep();
-        if (!restarted.isEmpty()) {
-            ctx.report("Restarted " + restarted.size() + " workloads that stopped answering their sites");
+        List<Integer> queued = this.watch.sweep();
+        if (!queued.isEmpty()) {
+            ctx.report(HohenheimMicrocopy.INSTANCE.of("hung_checks_queued").withArg("count", queued.size()));
         }
     }
 }

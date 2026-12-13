@@ -72,6 +72,10 @@ public final class HohenheimTraffic {
             this.directory = directory;
             this.keeping = keeping;
         }
+
+        public @NonNull Path directoryUnder(@NonNull Path dataPath) {
+            return dataPath.resolve(Path.of("traffic", this.directory));
+        }
     }
 
     /** An open store and the data path it was opened under. */
@@ -116,7 +120,7 @@ public final class HohenheimTraffic {
                 retire(open.store());
             }
             TrafficStore.Config settings = TrafficStore.Config.of(
-                dataPath.resolve(Path.of("traffic", counted.directory)), OfficeZone.office(),
+                counted.directoryUnder(dataPath), OfficeZone.office(),
                 HohenheimSettings.Traffic.SETTINGS, QUEUE_CAPACITY, counted == Counted.WEB ? LIVE : null);
             TrafficKeeping own = counted.keeping;
             TrafficStore store = TrafficStore.open(own == null ? settings : new TrafficStore.Config(

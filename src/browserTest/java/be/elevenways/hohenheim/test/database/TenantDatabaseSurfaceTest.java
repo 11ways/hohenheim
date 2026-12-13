@@ -631,13 +631,11 @@ class TenantDatabaseSurfaceTest extends HohenheimHttpTestBase {
             .as("step 2: a nonexistent name gets the SAME answer")
             .isEqualTo(404);
 
-        // 3. The OWNER passes the gate. No engine container exists in this suite, so the
-        //    dump itself cannot succeed -- but the answer is the post-gate failure
-        //    redirect, NOT the pre-gate 404, which is what separates "refused" from
-        //    "allowed and then the daemon said no".
-        assertThat(get(sessionA, url).statusCode())
-            .as("step 3: the owner is past the capability gate")
-            .isNotEqualTo(404);
+        // 3. No engine exists. Only the owner learns the download failed, without the daemon's diagnostics.
+        HttpResponse<String> failed = get(sessionA, url);
+        assertThat(failed.statusCode()).as("step 3: an authorized download failed").isEqualTo(503);
+        assertThat(failed.body()).isEqualTo("The database backup could not be downloaded. "
+            + "Check that the database is running and try again.");
 
         // 4. The row action follows the same capability: it is rendered for the owner and
         //    absent for a viewer, so no control promises authority the service refuses.

@@ -64,7 +64,20 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
             //    two workloads of one app add up under it.
             AppCounters.observe(app, blue, reading(at, 1_000, 500));
             AppCounters.observe(app, green, reading(at, 50, 20));
-            assertThat(bytes(app)).as("step 1: a baseline counts nothing").isEqualTo("received 0, sent 0");
+            assertThat(totals(app).exactBytesReceived()).as("step 1: a baseline measures no transfer").isNull();
+            assertThat(totals(app).exactBytesSent()).as("step 1: no send measurement either").isNull();
+            URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+            McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            AccessContext operator = TenantConduits.operator();
+            String appCode = McpCalls.code(InstanceModel.MODEL_ID, app, operator);
+            assertThat(admin.call("app_network_read", Map.of("code", appCode)).text())
+                .contains("received: Unknown bytes; sent: Unknown bytes;");
+            AppCounters.observe(app, blue, reading(at + 500, 1_000, 500));
+            assertThat(bytes(app)).as("step 1: unchanged counters measure zero").isEqualTo("received 0, sent 0");
+            assertThat(admin.call("app_network_read", Map.of("code", appCode)).text())
+                .contains("received: 0 bytes; sent: 0 bytes;");
             AppCounters.observe(app, blue, reading(at + 1_000, 1_600, 800));
             AppCounters.observe(app, green, reading(at + 1_000, 250, 120));
             assertThat(bytes(app)).as("step 1: both workloads under the app").isEqualTo("received 800, sent 400");
@@ -96,18 +109,13 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
             Objects.requireNonNull(HohenheimTraffic.store(HohenheimTraffic.Counted.WEB)).record(new TrafficHit(
                 Now.instant(), HohenheimTraffic.sourceOf(siteId), "network.test", "/", "GET", 200, 2_048, 10, 1_000,
                 "127.0.0.1", null, null));
-            URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
-            McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
-                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
-            AccessContext operator = TenantConduits.operator();
-            String appCode = McpCalls.code(InstanceModel.MODEL_ID, app, operator);
             String foreignCode = McpCalls.code(InstanceModel.MODEL_ID, foreign, operator);
             String siteCode = McpCalls.code(SiteModel.MODEL_ID, siteId, operator);
             McpHttpSession.Answer day = admin.call("app_network_read", Map.of("code", appCode));
             assertThat(day.error()).as("step 5: " + day.text()).isFalse();
             assertThat(day.text()).as("step 5: the day's bytes, per hour")
                 .contains("received: 1100 bytes; sent: 500 bytes;").contains("per hour")
+                .contains("the span before, as long: received Unknown, sent Unknown")
                 .contains(siteCode + " 1 2048").contains("to visitors: 2048 bytes");
             assertThat(day.text()).as("step 5: only the steps that counted bytes, the empty ones left out")
                 .contains("steps without bytes are left out").doesNotContain(": 0 0");
@@ -133,6 +141,16 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer theirs = own.call("app_network_read", Map.of("code", foreignCode));
             assertThat(theirs.error()).as("step 7: " + theirs.text()).isTrue();
             assertThat(theirs.text()).as("step 7: nothing of it").doesNotContain("received:");
+
+            // 8. The app still has measurements when the proxy loses records, and conversely.
+            TrafficFixtures.lost(HohenheimTraffic.Counted.WEB, TrafficGranularity.MINUTE, Now.instant());
+            assertThat(admin.call("app_network_read", Map.of("code", appCode, "period", "hour")).text())
+                .contains("Traffic figures are incomplete", "received: 1100 bytes", "to visitors: Unknown")
+                .doesNotContain("sites: none", siteCode + " 1 2048");
+            TrafficFixtures.lost(HohenheimTraffic.Counted.APPS, TrafficGranularity.HOUR, Now.instant());
+            assertThat(admin.call("app_network_read", Map.of("code", appCode, "top", "destinations")).text())
+                .contains("Traffic figures are incomplete", "to visitors: 2048 bytes")
+                .doesNotContain("received:", "the span before", "destinations: none", "nothing counted");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
@@ -141,7 +159,7 @@ class AppNetworkJourneyTest extends HohenheimHttpTestBase {
     /** @return the app's bytes over the day around now, "received 800, sent 400" */
     private static String bytes(int app) {
         TrafficTotals totals = totals(app);
-        return "received " + totals.bytesReceived() + ", sent " + totals.bytesSent();
+        return "received " + totals.exactBytesReceived() + ", sent " + totals.exactBytesSent();
     }
 
     private static TrafficTotals totals(int app) {

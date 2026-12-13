@@ -21,6 +21,7 @@ import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
@@ -241,6 +242,13 @@ class TrafficScreensJourneyTest extends HohenheimTestBase {
             HttpResponse<String> quietHour = adminGet(report + "?period=hour&until=2000-01-03T10:00");
             assertThat(quietHour.statusCode()).as("step 3: an empty span is a page").isEqualTo(200);
             assertThat(quietHour.body()).as("step 3: and says nothing was asked").contains("No requests in this period");
+
+            // 4. Even with no surviving source, a lost hour is neither a quiet hour nor a ranking.
+            TrafficFixtures.lost(HohenheimTraffic.Counted.WEB, TrafficGranularity.MINUTE,
+                Instant.parse("2000-01-03T10:00:00Z"));
+            assertThat(adminGet(report + "?period=hour&until=2000-01-03T10:00").body())
+                .contains("Traffic figures are incomplete because some records could not be read.")
+                .doesNotContain("No requests in this period", "data-hh-traffic-figure=", "data-hh-traffic-table=");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }

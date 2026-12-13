@@ -79,6 +79,7 @@ public final class UsageCounting {
         Long sentPerSecond = null;
         long received = 0;
         long sent = 0;
+        boolean measured = !reading.cards().isEmpty();
         Map<String, HostReadings.Card> cards = new HashMap<>();
         for (HostReadings.Card card : reading.cards()) {
             cards.put(card.name(), card);
@@ -87,9 +88,11 @@ public final class UsageCounting {
                 && card.sentBytes() >= before.sentBytes()) {
                 received += card.receivedBytes() - before.receivedBytes();
                 sent += card.sentBytes() - before.sentBytes();
+            } else {
+                measured = false;
             }
         }
-        if (previous != null) {
+        if (measured && previous != null && previous.cards().keySet().equals(cards.keySet())) {
             long seconds = Duration.between(previous.at(), at).toSeconds();
             if (seconds > 0) {
                 receivedPerSecond = received / seconds;
@@ -112,7 +115,7 @@ public final class UsageCounting {
         level(servers, source, UsageLevel.SWAP_USED, (double) reading.memory().swapUsedBytes(), at);
         HostReadings.Sensor sensor = reading.processorSensor();
         level(servers, source, UsageLevel.TEMPERATURE, sensor == null ? null : sensor.celsius(), at);
-        if (received > 0 || sent > 0) {
+        if (receivedPerSecond != null) {
             TrafficStore store = HohenheimTraffic.store(servers);
             if (store != null) {
                 store.record(new TrafficTransfer(at, source, sent, received));

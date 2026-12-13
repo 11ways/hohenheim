@@ -59,8 +59,8 @@ public final class VpnDnsListener {
     }
 
     /**
-     * Binds the listener to the VPN address the interface holds now, moving it when the address changed; only while a
-     * VPN connection is stored, since without one no device's name is known and the VPN asks nobody here. A bind that
+     * Follows both the VPN address and the inside port while a connection is stored, since without one
+     * no device's name is known and the VPN asks nobody here. A bind that
      * fails is said in words ({@link #startupFailure}) and tried again at the next follow.
      *
      * @return the address it answers on, null when it answers nowhere (no connection, no device, no inside port, or
@@ -69,7 +69,7 @@ public final class VpnDnsListener {
     public static synchronized @Nullable String follow() {
         Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
         String address = port == null || port <= 0 || VpnConnections.stored() == null ? null : ownAddress();
-        if (Objects.equals(address, boundTo) && (running != null) == (address != null)) {
+        if (address != null && Objects.equals(address, boundTo) && running != null && port == running.getUdpPort()) {
             return boundTo;
         }
         stop();
@@ -102,10 +102,9 @@ public final class VpnDnsListener {
         return boundTo == null ? null : boundTo + ":" + port();
     }
 
-    /** @return the port the listener answers on, the inside port */
-    public static int port() {
-        Integer port = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Networks.INSIDE_DNS_PORT);
-        return port == null ? 0 : port;
+    /** @return the port both transports bound, zero while there is no listener */
+    public static synchronized int port() {
+        return running == null ? 0 : running.getUdpPort();
     }
 
     /** Stops the listener and forgets why it failed; idempotent. */

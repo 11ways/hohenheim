@@ -1604,7 +1604,7 @@ public class DatabaseService extends DatasourceScoped {
             // never meets the engine half recreated (R10 Q5); a pending password is settled there too.
             Integer engineId = row.get(DatabaseModel.ENGINE_ID);
             Row current = recordId == null || engineId == null || !DatabaseModel.isShared(row) ? row
-                : DatabaseEngines.underLock(engineId, () -> {
+                : DatabaseEngines.underLock(engineId, recordId, contention, () -> {
                     // Read again under the lock: a password change that landed during the wait is settled too.
                     Row fresh = requireRecord(recordId);
                     return fresh.get(DatabaseModel.PENDING_PASSWORD) == null ? fresh : settlePending(fresh).row();
@@ -1651,7 +1651,14 @@ public class DatabaseService extends DatasourceScoped {
     public Path backupToFile(String name, Path directory, String baseName,
                              InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
             throws IOException {
-        Row row = requireWith(name, HohenheimCapabilities.BACKUPS);
+        return backupToFile(require(name), directory, baseName, contention, form);
+    }
+
+    /** A stored dump must capture the record its ledger names, even after waiting for its lease. */
+    protected Path backupToFile(@NonNull Row row, Path directory, String baseName,
+                                InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
+            throws IOException {
+        requireAccess(row, HohenheimCapabilities.BACKUPS);
         return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
             contention, (current, host) -> dumpToFile(current, host, directory, baseName,
                 ManagedDatabase.DumpBound.ROOM, form)));
@@ -1705,12 +1712,32 @@ public class DatabaseService extends DatasourceScoped {
      * or the engine's native binary dump). Nothing of the dump is held in memory.
      *
      * @throws IOException when the dump fails; nothing is left on disk
+     * @throws Violations when the name is absent or the caller cannot download its backup
+     * @throws DomainRefusal when another operation holds the database or its engine
      */
     public BackupStream backupStream(String name) throws IOException {
-        Row row = requireWith(name, HohenheimCapabilities.BACKUPS);
-        // AIDEV-TODO: the download still QUEUEs on a request thread; refusing needs its handler to tell a busy claim
-        // from the absence it answers 404 for (DatabaseHandlers), which it cannot yet.
-        InstanceOperationLock.Contention contention = InstanceOperationLock.Contention.QUEUE;
+        Row row = query(() -> model().find().noCache().where(DatabaseModel.NAME.eq(name)).first());
+        if (row == null) {
+            throw HohenheimViolations.databaseNotPermitted();
+        }
+        requireAccess(row, HohenheimCapabilities.BACKUPS);
+        // AIDEV-NOTE: only the gate above may report absence or refusal to the download handler.
+        try {
+            return download(row, name);
+        } catch (DomainRefusal refused) {
+            throw refused;
+        } catch (Violations refused) {
+            if (InstanceOperationLock.refusedAsBusy(refused)) {
+                throw DatabaseContentLock.busy(row.get(DatabaseModel.ID));
+            }
+            throw new IOException("Backup refused", refused);
+        } catch (RuntimeException failed) {
+            throw new IOException("Backup failed", failed);
+        }
+    }
+
+    private BackupStream download(Row row, String name) throws IOException {
+        InstanceOperationLock.Contention contention = InstanceOperationLock.Contention.REFUSE;
         return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
                 contention, (current, host) -> {
             Path directory = Files.createTempDirectory("hohenheim-backup");
@@ -1735,7 +1762,7 @@ public class DatabaseService extends DatasourceScoped {
      * Restore a dump file (text or binary) into a persisted database by name; refused at once while another dump or
      * restore of it, or another operation on its engine instance, runs.
      *
-     * @return the closing line of the engine's client ({@link ManagedDatabase#restoreFromFile}), empty when it said none
+     * @return the recognised document tally or an empty string
      */
     public @NonNull String restoreFromFile(String name, Path source) throws IOException {
         return restoreFromFile(name, DumpSource.file(source), InstanceOperationLock.Contention.REFUSE);
@@ -1751,10 +1778,16 @@ public class DatabaseService extends DatasourceScoped {
      */
     public @NonNull String restoreFromFile(String name, DumpSource source,
                                            InstanceOperationLock.@NonNull Contention contention) throws IOException {
+        return restoreFromFile(require(name), source, contention);
+    }
+
+    /** Loads the record selected before staging, never a new holder of its name. */
+    protected @NonNull String restoreFromFile(@NonNull Row row, DumpSource source,
+                                              InstanceOperationLock.@NonNull Contention contention) throws IOException {
         // No `restore` capability exists: an uploaded dump is arbitrary SQL a tenant may have written and no
         // delegated surface offers it, so this stays an operator act. A tenant-originated call is refused outright
         // rather than silently allowed.
-        Row row = requireWith(name, null);
+        requireAccess(row, null);
         return DatabaseContentLock.exclusive(row.get(DatabaseModel.ID), contention, () -> underCredentialClaim(row,
                 contention, (current, host) -> loadInto(current, host, source)));
     }
@@ -1764,7 +1797,7 @@ public class DatabaseService extends DatasourceScoped {
      * content lease: the restore lane's body, which a move of the database with its app runs into the host it made
      * on the new server before the record names that server.
      *
-     * @return the closing line of the engine's client, empty when it said none
+     * @return the recognised document tally or an empty string
      */
     @NonNull String loadInto(@NonNull Row current, @NonNull EngineHost host, @NonNull DumpSource source)
             throws IOException {
@@ -2642,26 +2675,22 @@ public class DatabaseService extends DatasourceScoped {
     }
 
     /**
-     * The record, plus the capability gate a TENANT-ORIGINATED call must pass for this
-     * operation. Operator and system work (the nightly backup task, the reconciler) never
-     * reaches the gate; see {@code HohenheimAccess.requireDatabaseCapability}.
+     * Apply the tenant capability gate to the selected record, never to a later holder of its name.
      *
      * @param capability the capability required, or null when NO tenant may perform this
      *        operation at all (there is no verb for it)
      */
-    private Row requireWith(String name, @Nullable String capability) throws IOException {
-        Row row = require(name);
+    private static void requireAccess(@NonNull Row row, @Nullable String capability) {
         if (capability == null) {
             if (TenantWrites.isTenantOriginated()) {
                 throw HohenheimViolations.databaseNotPermitted();
             }
-            return row;
+            return;
         }
         Integer recordId = row.get(DatabaseModel.ID);
         if (recordId != null) {
             HohenheimAccess.requireDatabaseCapability(recordId, capability);
         }
-        return row;
     }
 
     private Row require(String name) throws IOException {

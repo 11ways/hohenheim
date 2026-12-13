@@ -5,7 +5,7 @@ import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.protoblast.common.Blast;
-import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -24,7 +24,6 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Records who signed in to a protected site: one {@code site_signed_in} fact on the site's history per sign-in, its
@@ -46,8 +45,8 @@ public final class SiteSignIns {
      *  on every request, and a log is no request counter. */
     static final Duration COALESCE = Duration.ofMinutes(15);
 
-    /** Entries kept before the expired ones are swept out. */
-    private static final int SWEEP_AT = 10_000;
+    /** Eviction allows an extra history fact, never the loss of a new sign-in. */
+    private static final int MAX_VISITORS = 10_000;
 
     /**
      * The last recorded sign-in per key, per database: a site id means a site of one database only.
@@ -56,7 +55,8 @@ public final class SiteSignIns {
      * earlier on another (every test class boots a fresh database in one JVM), so the second database's history
      * never got its row.
      */
-    private static final Map<Datasource, Map<String, Long>> LAST = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Datasource, Cache<String, Boolean>> LAST =
+        Collections.synchronizedMap(new WeakHashMap<>());
 
     /** Records that {@code subject} signed in to site {@code siteId} through the provider record {@code providerId}. */
     public static void record(@NonNull HttpServerExchange exchange, int siteId, int providerId,
@@ -93,21 +93,13 @@ public final class SiteSignIns {
     }
 
     /** @return whether this key has not been recorded within {@link #COALESCE}, marking it recorded now */
-    private static boolean firstInWindow(@NonNull String key) {
-        long now = Now.millis();
-        long window = COALESCE.toMillis();
-        Map<String, Long> last = LAST.computeIfAbsent(Db.currentOrDefault(), database -> new ConcurrentHashMap<>());
-        if (last.size() > SWEEP_AT) {
-            last.values().removeIf(at -> now - at >= window);
+    static boolean firstInWindow(@NonNull String key) {
+        Cache<String, Boolean> last = LAST.computeIfAbsent(Db.currentOrDefault(),
+            database -> new Cache<>(MAX_VISITORS, COALESCE.toMillis()));
+        synchronized (last) {
+            if (last.get(key) != null) return false;
+            last.set(key, true);
+            return true;
         }
-        boolean[] first = {false};
-        last.compute(key, (k, at) -> {
-            if (at == null || now - at >= window) {
-                first[0] = true;
-                return now;
-            }
-            return at;
-        });
-        return first[0];
     }
 }

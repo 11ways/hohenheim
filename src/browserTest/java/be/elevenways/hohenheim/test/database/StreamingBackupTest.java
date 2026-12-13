@@ -163,9 +163,10 @@ class StreamingBackupTest {
                 }
 
                 @Override
-                public Path backupToFile(String name, Path directory, String baseName,
+                public Path backupToFile(Row database, Path directory, String baseName,
                                          InstanceOperationLock.Contention contention, DumpForm form)
                         throws IOException {
+                    String name = database.get(DatabaseModel.NAME);
                     if ("broken".equals(name)) {
                         throw new IllegalStateException("boom: not an IOException");
                     }
@@ -190,13 +191,14 @@ class StreamingBackupTest {
                 .as("step 2: the healthy database was still backed up")
                 .hasSize(1);
 
-            // 3. The outcome is an honest partial: one dumped, one named failure -- the
-            //    executor turns a non-empty failure list into a FAILED history row.
+            // 3. One success and one named failure make a PARTIAL batch. Only public guidance reaches the report.
             assertThat(captured[0].backedUp())
                 .as("step 3: exactly the healthy database counted").isEqualTo(1);
             assertThat(captured[0].failures())
-                .as("step 3: the failure names the database and the reason")
-                .singleElement().asString().startsWith("broken: ").contains("boom");
+                .as("step 3: the failure names the database without exposing the exception")
+                .singleElement().asString()
+                .doesNotContain("boom", "IOException")
+                .isEqualTo("broken: Check that the database is running and the backup target has room and accepts writes.");
         } finally {
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("broken"));
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("healthy"));

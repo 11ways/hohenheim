@@ -148,6 +148,7 @@ public final class FakeNativeDaemons {
         if (current != streamsDatabase) {
             streamsDatabase = current;
             resetStreams();
+            STARTS.clear();
             DAEMONS.values().forEach(Map::clear);
             VOLUME_STORES.values().forEach(Map::clear);
             LINK_NETWORKS.values().forEach(Set::clear);
@@ -235,6 +236,12 @@ public final class FakeNativeDaemons {
         public final Map<String, String> data = new LinkedHashMap<>();
         final List<String> snapshots = new ArrayList<>();
         boolean running;
+        boolean statusUnavailable;
+        /** How many coming status reads go unanswered (UNREACHABLE) before the daemon answers again. */
+        int unansweredStatusReads;
+        boolean claimUnavailable;
+        boolean probeUnavailable;
+        int probes;
         /** The kernel OOM-killed the workload while the container kept running (sticky until a start). */
         boolean oomKilled;
         Identifier ownerModel;
@@ -794,6 +801,18 @@ public final class FakeNativeDaemons {
         }
 
         @Override
+        public @NonNull InstanceStatus observedStatus(@NonNull InstanceSpec spec, boolean probe) {
+            InstanceStatus status = InstanceRuntime.super.observedStatus(spec, probe);
+            if (!status.running()) return status;
+            FakeWorkload guest = this.daemon.get(spec.handle());
+            if (probe && guest != null) {
+                guest.probes++;
+                if (!guest.probeUnavailable) return status;
+            }
+            return new InstanceStatus(status.state(), status.publishedPorts(), WorkloadLiveness.UNKNOWN, status.health());
+        }
+
+        @Override
         public @NonNull InstanceStatus status(@NonNull String handle) {
             if (UNREACHABLE_HANDLES.contains(handle)) {
                 return new InstanceStatus(ContainerState.UNREACHABLE, null);
@@ -801,6 +820,9 @@ public final class FakeNativeDaemons {
             FakeWorkload workload = this.daemon.get(handle);
             if (workload == null) {
                 return new InstanceStatus(ContainerState.ABSENT, null);
+            }
+            if (workload.statusUnavailable || workload.unansweredStatusReads-- > 0) {
+                return new InstanceStatus(ContainerState.UNREACHABLE, null);
             }
             if (!workload.running) {
                 return new InstanceStatus(ContainerState.STOPPED, null);
@@ -1293,6 +1315,9 @@ public final class FakeNativeDaemons {
             FakeWorkload workload = this.daemon.get(spec.handle());
             if (workload == null) {
                 return WorkloadClaim.ABSENT;
+            }
+            if (workload.claimUnavailable) {
+                throw new IOException("No ownership answer for " + spec.handle());
             }
             OwnerLabels.Owner owner = ownerOf(spec);
             return owner.model().equals(workload.ownerModel)

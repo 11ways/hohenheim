@@ -185,12 +185,12 @@ final class ClusterCalls implements PeerCalls.Carrier {
         String name = server == null ? "" : String.valueOf((Object) server.get(LinkedServerModel.NAME));
         if (refused != null || server == null) {
             CarriedCallRefusal why = Objects.requireNonNullElse(refused, CarriedCallRefusal.GONE);
-            return refused(why, why == CarriedCallRefusal.GONE ? "" : name);
+            return PeerCalls.Refused.beforeDispatch(why.message(why == CarriedCallRefusal.GONE ? "" : name));
         }
-        // A person's order is never refused on a stale mark: a change asked of a server marked silent asks it once now.
-        // A read keeps answering from what this server remembers at once, as long as the mark lasts, and a prompt call
-        // (a live view's open) is no order: refused below before anything is sent (LinkedServersJourneyTest step 12).
-        if (call.writes()) {
+        // Core validates a held operation before creating its receipt. Check a stale link at that gate too,
+        // without turning the validation into a write (no order, hand-over, sync or uncertain dispatch).
+        boolean needsAnswer = call.writes() || CarriedOperations.isValidation(call);
+        if (needsAnswer) {
             server = LinkedServers.askedIfSilent(server);
         }
         Principal person = caller.principal();
@@ -198,9 +198,9 @@ final class ClusterCalls implements PeerCalls.Carrier {
         // A change asked of a server already known silent is refused before it is sent, in the words its things'
         // pages say it with: sent, it could only answer "may or may not have been made". A prompt call (a live
         // view's open) is refused so too: sent, it could only wait for its deadline.
-        if ((call.writes() || call.prompt())
+        if ((needsAnswer || call.prompt())
                 && LinkState.of(server) == LinkState.NOT_ANSWERING) {
-            return new PeerCalls.Refused(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_tool_silent")
+            return PeerCalls.Refused.beforeDispatch(HohenheimMicrocopy.LINKED_SERVER.of("linked_server_tool_silent")
                 .withArg("name", name).withArg("since", LinkedServers.silentSince(name,
                     server.get(LinkedServerModel.LAST_SEEN_AT), caller.getReader())));
         }
@@ -216,7 +216,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
         // write carries an order the managed server asks a Git connection be handed to it under (ConnectionHandOvers).
         AppMoveOrders.Ordered order = AppMoveOrders.orderFor(server, call);
         if (order.refusal() != null) {
-            return new PeerCalls.Refused(order.refusal());
+            return PeerCalls.Refused.beforeDispatch(order.refusal());
         }
         String ordered = order.id() != null ? order.id()
             : call.writes() ? ConnectionHandOvers.orderFor(server, call) : null;

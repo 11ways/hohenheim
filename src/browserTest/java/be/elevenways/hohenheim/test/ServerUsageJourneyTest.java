@@ -201,6 +201,7 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             assertThat(app.text()).as("step 5: the app's own levels")
                 .contains("processor: average 1.5 cores, highest 2 cores, 2 readings")
                 .contains("memory_used: average 2147483648 bytes, highest 3221225472 bytes, 2 readings")
+                .contains("network: received Unknown")
                 .doesNotContain("cores: ").doesNotContain("apps by");
 
             // 6. A wrong call is refused by the argument it names: an app has no apps to rank, a year is no period.
@@ -239,6 +240,17 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer theirs = own.call("usage_read", Map.of("code", serverCode, "period", "hour"));
             assertThat(theirs.error()).as("step 8: " + theirs.text()).isTrue();
             assertThat(theirs.text()).as("step 8: nothing of it").doesNotContain("processor:");
+
+            // 9. Missing app readings cannot make the host responsible for all memory in use.
+            onServer(application(cleanUp, "usage-unread-" + tag), server);
+            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text())
+                .contains("app memory unknown", "app usage-busy-" + tag).doesNotContain("the server itself");
+            TrafficFixtures.lost(HohenheimTraffic.Counted.APPS, TrafficGranularity.MINUTE, second);
+            assertThat(admin.call("usage_read", Map.of("code", serverCode, "period", "hour", "top", "apps")).text())
+                .contains("Traffic figures are incomplete", "network: received 6000000 bytes")
+                .doesNotContain("apps by processor", "apps by memory");
+            assertThat(admin.call("read", Map.of("codes", List.of(serverCode))).text())
+                .contains("Traffic figures are incomplete", "app memory unknown").doesNotContain("app usage-busy-");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }

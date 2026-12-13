@@ -143,11 +143,10 @@ public final class DatabaseAttention {
             RouteTarget backups = CmsRoutes.subpage(ADMIN, HohenheimSlugs.DATABASES, id, HohenheimSlugs.Tab.BACKUPS);
             Row attempt = latest.get(id);
             if (attempt != null && BackupStatus.FAILED.key().equals(attempt.get(DatabaseDumpModel.STATUS))) {
-                String error = attempt.get(DatabaseDumpModel.ERROR);
                 items.add(item(AttentionSeverity.ERROR, "box-archive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("database_backup").withArg("name", name),
-                    error == null || error.isBlank() ? HohenheimMicrocopy.ATTENTION_DETAIL.of("last_run_failed")
-                        : Microcopy.literal(error),
+                    // The administrators' dashboard: the failure's real cause, as it was stored.
+                    DatabaseBackups.causeOf(attempt),
                     backups, HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
             }
             if (threshold == null) {

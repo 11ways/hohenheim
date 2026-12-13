@@ -6,17 +6,21 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.BootSettle;
+import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.application.AppImageFollowers;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.DoomedRows;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -24,11 +28,13 @@ import be.elevenways.zenit.common.security.SystemPurpose;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Executor;
 
 /**
  * Asks the RUNTIME what is actually running and corrects the stored status column, so a
@@ -56,6 +62,7 @@ import java.util.Set;
  * @author Jelle De Loecker
  * @since  0.1.0
  */
+@BlastAutoLoad
 public final class InstanceStatusReconciler {
 
     /** What one record's reconciliation decided. */
@@ -66,6 +73,9 @@ public final class InstanceStatusReconciler {
 
         /** The daemon answered, disagreed, and the record was corrected to its answer. */
         CORRECTED,
+
+        /** A read-only observation beside an operation failure, never a correction of it. */
+        OBSERVED,
 
         /** The daemon could not be asked: NOTHING was written, and nothing is claimed. */
         COULD_NOT_ASK,
@@ -80,7 +90,7 @@ public final class InstanceStatusReconciler {
         SETTLED,
 
         /**
-         * The daemon says it is down and it comes back in its server's start order: NOTHING is written until its turn,
+         * The daemon says it is down and its restart is due: NOTHING is written until its turn,
          * so the record keeps claiming its workload and a later sweep finds it again (ServerStarts).
          */
         DUE
@@ -88,7 +98,7 @@ public final class InstanceStatusReconciler {
 
     /**
      * What one pass does with an app it decided to bring back: a sweep on a server that orders starts leaves it to that
-     * order unwritten, any other sweep corrects it and queues its bring-back at once; an app's turn corrects it and
+     * order unwritten, any other sweep queues its turn at once; an app's turn corrects it and
      * brings it back on the claim the turn holds, or records why its stack kept it down.
      */
     private static final class Pass {
@@ -135,6 +145,49 @@ public final class InstanceStatusReconciler {
                           ContainerState observed) {
     }
 
+    // Positive evidence belongs to this process, host and failure only. Never persist it as a successful
+    // operation or feed it to routing. A missed sweep ages it out; a negative or lost answer removes it.
+    private static final Cache<String, Observation> RUNNING_AFTER_ERROR =
+        new Cache<>(4096, Duration.ofMinutes(3).toMillis());
+
+    public static final Object LOADED = new Object();
+
+    static {
+        InstanceModel.SCHEMA.addAfterSaveHook(context -> {
+            Row row = context.getRow();
+            if (row != null && InstanceModel.SOFT_DELETE.isTrashed(row)) {
+                forgetAfterCommit(context.resolvedDatasource(), row.get(InstanceModel.ID));
+            }
+        });
+        DoomedRows.handOver(InstanceModel.SCHEMA,
+            context -> List.copyOf(context.doomedPrimaryKeys()), (context, keys) -> {
+                for (Object id : keys) forgetAfterCommit(context.resolvedDatasource(), (Integer) id);
+            });
+    }
+
+    private static void forgetAfterCommit(Datasource database, int id) {
+        database.afterCommit(() -> Db.run(database, () -> {
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
+            RUNNING_AFTER_ERROR.remove(handle);
+            InstanceConsoles.forgetCrashes(handle);
+        }));
+    }
+
+    private record Observation(int host, @Nullable Instant failure, @Nullable Instant updated) {
+        static @NonNull Observation of(@NonNull Row app) {
+            return new Observation(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)),
+                app.get(InstanceModel.STOPPAGE_AT), app.get(InstanceModel.UPDATED_AT));
+        }
+    }
+
+    /** Whether a recent sweep saw this failed record's own guest running, without judging its deployment. */
+    public static boolean runningAfterError(@NonNull Row app) {
+        Integer id = app.get(InstanceModel.ID);
+        return id != null && InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS))
+            && Observation.of(app).equals(RUNNING_AFTER_ERROR.get(ControllerScope.handle(
+                ControllerScope.KIND_INSTANCE, id)));
+    }
+
     private final @NonNull InstanceService instances;
 
     public InstanceStatusReconciler() {
@@ -146,29 +199,14 @@ public final class InstanceStatusReconciler {
     }
 
     /**
-     * The statuses that CLAIM a live workload and are therefore worth checking.
+     * Observe every possible live guest and finish interrupted operations.
      *
-     * AIDEV-NOTE: deliberately not {@code InstanceModel.LIVE_GUEST_STATUSES}, which is the
-     * isolation sweeps' list and includes {@code error} on purpose ("the daemon may
-     * disagree" -- an error record may well name a live guest a firewall must still
-     * verify). Correcting an {@code error} record to {@code stopped} would OVERWRITE the
-     * one status that tells an operator their last operation failed, replacing a reason
-     * with a shrug. {@code created} and {@code stopped} claim nothing live, so a sweep of
-     * them could only ever confirm what the record already says.
-     */
-    private static @NonNull Criteria claimsALiveWorkload() {
-        return Criteria.or(
-            InstanceModel.STATUS.eq(InstanceModel.STATUS_RUNNING),
-            InstanceModel.STATUS.eq(InstanceModel.STATUS_STARTING));
-    }
-
-    /**
-     * What the sweep visits: every live-claiming record, every record a destroy was left in to finish it, and every
-     * capture or restore an earlier process left, which the boot settle could not take while its claim was held.
+     * AIDEV-NOTE: the isolation sweeps' list includes ERROR because the daemon may disagree. Observe it
+     * without correcting it: a guest can run while its last operation really did fail.
      */
     private static @NonNull Criteria swept() {
-        return Criteria.or(claimsALiveWorkload(), InstanceModel.STATUS.in(InstanceModel.TERMINATING_STATUSES),
-            InstanceService.interruptedStatuses());
+        return Criteria.or(InstanceModel.STATUS.in(InstanceModel.LIVE_GUEST_STATUSES),
+            InstanceModel.STATUS.in(InstanceModel.TERMINATING_STATUSES), InstanceService.interruptedStatuses());
     }
 
     /**
@@ -257,14 +295,17 @@ public final class InstanceStatusReconciler {
         if (!InstanceModel.isOperable(instance)) {
             return new Outcome(instanceId, Verdict.SKIPPED, stored, null);
         }
-        // Mid-install: the deploy lane itself refuses here (requireInstalled), so the
-        // record is between steps of an operation that will stamp its own outcome.
-        if (!installSettled(instance)) {
+        if (!InstanceModel.LIVE_GUEST_STATUSES.contains(stored)) {
+            // A direct call or a delayed turn must never turn an operator stop into a crash.
+            return new Outcome(instanceId, Verdict.SKIPPED, stored, null);
+        }
+        // A failed installation is settled enough to observe a surviving guest, never to start one.
+        if (!InstanceOperationGuard.installed(instance) && !(InstanceModel.STATUS_ERROR.equals(stored)
+                && InstanceModel.INSTALL_FAILED.equals(instance.get(InstanceModel.INSTALL_STATE)))) {
             return new Outcome(instanceId, Verdict.SKIPPED, stored, null);
         }
         int serverId = HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID));
         Outcome[] outcome = {new Outcome(instanceId, Verdict.SKIPPED, stored, null)};
-        boolean[] ran = {false};
         // Mid-operation in THIS process (a deploy keeps the record's PREVIOUS status while
         // the container is being replaced, and the daemon honestly disagrees): the record
         // is busy and skipped, this thread's own operation included. An idle record is
@@ -272,24 +313,44 @@ public final class InstanceStatusReconciler {
         // The host lease is BORROWED, never seized (BootSettle's contract): a host a rival
         // controller holds is that controller's to reconcile, and one taken purely to
         // look is handed straight back.
-        boolean idle = this.instances.operations().runIfIdle(instanceId, () -> {
-            ran[0] = BootSettle.underBorrowedHostLease(this.instances.leases(), serverId,
-                () -> outcome[0] = observeAndCorrect(instanceId, serverId, stored, pass));
-            CrashRestart decided = pass.decided;
-            if (ran[0] && decided != null) {
-                // The turn's bring-back on the claim its correction was written under: no moment between the two
-                // where the record says stopped and nothing is bringing it back. The correction is the claim's staged
-                // outcome until settled, and the bring-back reads the record as it left it.
-                this.instances.operations().settle(instanceId);
-                if (pass.keptDown != null) {
-                    decided.refused(this.instances, instanceId, pass.keptDown);
-                } else {
-                    runWanted(this.instances, instanceId, decided.name(), decided);
-                }
-            }
-        });
-        if (!idle || !ran[0]) {
+        boolean idle = this.instances.operations().runIfIdle(instanceId,
+            () -> outcome[0] = underClaim(instanceId, serverId, stored, pass));
+        if (!idle) {
             return new Outcome(instanceId, Verdict.SKIPPED, stored, null);
+        }
+        if (outcome[0].verdict() == Verdict.DUE) {
+            if (pass.defers(serverId, instanceId)) {
+                pass.due.add(new ServerStarts.Due(instanceId, serverId,
+                    String.valueOf((Object) instance.get(InstanceModel.NAME)), instance));
+            } else {
+                // After releasing this claim, just like an ordered start. Recheck under the new claim:
+                // a person can stop it in between, and the daemon can recover or become unreachable.
+                HandlerSupport.inBackground(() -> takeTurn(instanceId, null));
+            }
+        }
+        return outcome[0];
+    }
+
+    /** A dependent app already holds the engine's claim; recheck under its host lease just as on an ordered turn. */
+    void recoverAttached(Row engine) {
+        if (!InstanceOperationGuard.installed(engine)) return;
+        underClaim(engine.get(InstanceModel.ID), HostModel.canonicalHostId(engine.get(InstanceModel.HOST_ID)),
+            engine.get(InstanceModel.STATUS), Pass.turn(null));
+    }
+
+    private Outcome underClaim(int instanceId, int serverId, String stored, Pass pass) {
+        Outcome[] outcome = {new Outcome(instanceId, Verdict.SKIPPED, stored, null)};
+        boolean ran = BootSettle.underBorrowedHostLease(this.instances.leases(), serverId,
+            () -> outcome[0] = observeAndCorrect(instanceId, serverId, stored, pass));
+        CrashRestart decided = pass.decided;
+        if (ran && decided != null) {
+            // Settle the correction before the bring-back reads it, without releasing the claim between them.
+            this.instances.operations().settle(instanceId);
+            if (pass.keptDown != null) {
+                decided.refused(this.instances, instanceId, pass.keptDown);
+            } else {
+                runWanted(this.instances, instanceId, decided.name(), decided);
+            }
         }
         return outcome[0];
     }
@@ -297,21 +358,26 @@ public final class InstanceStatusReconciler {
     /** Ask the daemon under the held lease, then write only what it actually answered. */
     private @NonNull Outcome observeAndCorrect(int instanceId, int serverId,
                                                @NonNull String stored, @NonNull Pass pass) {
+        boolean failed = InstanceModel.STATUS_ERROR.equals(stored);
+        String key = ControllerScope.handle(ControllerScope.KIND_INSTANCE, instanceId);
+        RUNNING_AFTER_ERROR.remove(key);
         InstanceStatus live;
         try {
-            live = this.instances.liveStatus(instanceId);
+            live = this.instances.observedStatus(instanceId, !failed);
         } catch (RuntimeException couldNotAsk) {
             // An unresolvable record or an unaddressable host: a NAMED refusal, and it
             // says nothing whatsoever about whether the workload is running.
+            InstanceConsoles.sampleRecovery(instanceId, null);
             return new Outcome(instanceId, Verdict.COULD_NOT_ASK, stored, null);
         }
         ContainerState state = live.state();
         if (state == ContainerState.UNREACHABLE) {
+            InstanceConsoles.sampleRecovery(instanceId, null);
             return new Outcome(instanceId, Verdict.COULD_NOT_ASK, stored, state);
         }
 
         String settled = settledStatusFor(stored, state);
-        if (settled == null) {
+        if (!failed && settled == null) {
             // A `starting` record whose container IS up: the container being up is not the
             // readiness the console matcher is still waiting for, so there is nothing here
             // this class is entitled to confirm.
@@ -324,13 +390,21 @@ public final class InstanceStatusReconciler {
         Row fresh = Models.get(InstanceModel.class).find()
             .where(InstanceModel.ID.eq(instanceId))
             .first();
-        if (fresh == null || !stored.equals(fresh.get(InstanceModel.STATUS))) {
+        if (fresh == null || !stored.equals(fresh.get(InstanceModel.STATUS))
+                || HostModel.canonicalHostId(fresh.get(InstanceModel.HOST_ID)) != serverId) {
             return new Outcome(instanceId, Verdict.SKIPPED, stored, state);
         }
 
+        if (failed) {
+            if (live.runningStill()) {
+                RUNNING_AFTER_ERROR.set(key, Observation.of(fresh));
+            }
+            return new Outcome(instanceId, Verdict.OBSERVED, stored, state);
+        }
+        InstanceConsoles.sampleRecovery(instanceId, live);
         boolean changed = !settled.equals(stored);
-        // A correction here is CRASH-SHAPED by construction: only live-claiming records
-        // are swept, and every operator-driven stop stamps `stopped` synchronously, so a
+        // A correction here is CRASH-SHAPED by construction: only live claims are
+        // corrected, and every operator-driven stop stamps `stopped` synchronously, so a
         // record still claiming a live workload the daemon says is gone died with nobody
         // watching. The crash policy decides what that becomes -- the SAME vocabulary the
         // console watch enforces for supervised workloads, one lane later. A guest its daemon
@@ -345,12 +419,9 @@ public final class InstanceStatusReconciler {
         boolean restart = changed && (startsWithServer ? InstanceModel.roleStartsAgain(role)
             : InstanceModel.CRASH_RESTART.equals(fresh.get(InstanceModel.CRASH_POLICY))
                 && InstanceModel.roleRestartsOnCrash(role));
-        if (restart && pass.defers(serverId, instanceId)) {
-            // Left to its server's start order, and written at its turn: deciding it here and writing it now would
-            // leave a STOPPED record nothing finds again if this process ends before its turn. The flap guard counts
-            // it at its turn, once.
-            pass.due.add(new ServerStarts.Due(instanceId, serverId, String.valueOf((Object) fresh.get(
-                InstanceModel.NAME)), fresh));
+        if (restart && pass.orders != null) {
+            // Even without an order, writing STOPPED before handing over would lose the restart on a
+            // controller exit and make a subsequent operator stop indistinguishable from our own write.
             return new Outcome(instanceId, Verdict.DUE, stored, state);
         }
         boolean flapping = restart && !startsWithServer && InstanceConsoles.flapExceeded(instanceId);
@@ -378,7 +449,7 @@ public final class InstanceStatusReconciler {
         if (!changed) {
             // The sweep's door of the containers that take their image from an app: a confirmed-running one still on
             // an older version than its app serves follows now (a switch's own attempt was refused or never queued).
-            // The row is in hand, so every other record pays nothing; a record in error is never swept here.
+            // The row is in hand; an error observation never reaches this branch.
             if (InstanceModel.STATUS_RUNNING.equals(stored)) {
                 AppImageFollowers.followFromSweep(fresh);
             }
@@ -410,18 +481,8 @@ public final class InstanceStatusReconciler {
         if (flapping) {
             InstanceConsoles.alertCrashLoop(instanceId, fresh.get(InstanceModel.NAME));
         } else if (restart) {
-            CrashRestart bringBack = new CrashRestart(serverId, String.valueOf((Object) fresh.get(InstanceModel.NAME)),
+            pass.decided = new CrashRestart(serverId, String.valueOf((Object) fresh.get(InstanceModel.NAME)),
                 Set.of(InstanceModel.STATUS_STOPPED), startsWithServer);
-            if (pass.orders == null) {
-                // An app's turn: brought back on the claim this correction holds (reconcile).
-                pass.decided = bringBack;
-            } else {
-                // The restart half of crash_policy = restart on a server without a start order, queued at once as
-                // before start orders existed: the queued job waits for this claim to leave.
-                Blast.log("INSTANCE RECONCILE: instance", instanceId, "died without an observed stop -",
-                    bringBack.what());
-                redeployInBackground(this.instances, instanceId, bringBack.name(), bringBack);
-            }
         }
         return new Outcome(instanceId, Verdict.CORRECTED, stored, state);
     }
@@ -487,9 +548,14 @@ public final class InstanceStatusReconciler {
      */
     public static void redeployInBackground(@NonNull InstanceService instances, int instanceId, @NonNull String name,
                                             @NonNull BackgroundRedeploy redeploy) {
+        redeployInBackground(instances, instanceId, name, redeploy, HandlerSupport::inBackground);
+    }
+
+    static void redeployInBackground(@NonNull InstanceService instances, int instanceId, @NonNull String name,
+                                     @NonNull BackgroundRedeploy redeploy, @NonNull Executor queue) {
         // The background pool carries the caller's datasource and identity, and a runtime stop waits for the redeploy
         // before the datasources close; a redeploy with a purpose of its own runs detached under it instead.
-        HandlerSupport.inBackground(() -> {
+        queue.execute(() -> {
             SystemPurpose purpose = redeploy.purpose();
             if (purpose == null) {
                 redeployUnderClaim(instances, instanceId, name, redeploy);
@@ -556,7 +622,8 @@ public final class InstanceStatusReconciler {
 
         @Override
         public boolean stillWanted(@NonNull Row current) {
-            return this.from.contains(current.get(InstanceModel.STATUS));
+            return this.from.contains(current.get(InstanceModel.STATUS))
+                && HostModel.canonicalHostId(current.get(InstanceModel.HOST_ID)) == this.serverId;
         }
 
         @Override
@@ -618,13 +685,6 @@ public final class InstanceStatusReconciler {
             case SERVING -> null;
             case UNKNOWN, RESTARTING -> stored;
         };
-    }
-
-    /** Whether the template install lifecycle is between steps right now. */
-    private static boolean installSettled(@NonNull Row instance) {
-        String state = instance.get(InstanceModel.INSTALL_STATE);
-        return state == null || InstanceModel.INSTALL_NONE.equals(state)
-            || InstanceModel.INSTALL_INSTALLED.equals(state);
     }
 
     /**

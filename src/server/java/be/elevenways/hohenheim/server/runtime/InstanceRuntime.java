@@ -58,6 +58,25 @@ public interface InstanceRuntime {
     @NonNull InstanceStatus status(@NonNull String handle);
 
     /**
+     * The daemon's evidence for reconciliation, with ownership: a name collision is no observation of our guest.
+     * @param probe whether to also probe inside a running guest (never needed for a power reading)
+     */
+    default @NonNull InstanceStatus observedStatus(@NonNull InstanceSpec spec, boolean probe) {
+        if (this instanceof WorkloadAttribution attribution) {
+            try {
+                return switch (attribution.claimOf(spec)) {
+                    case OURS -> status(spec.handle());
+                    case ABSENT -> new InstanceStatus(ContainerState.ABSENT, null);
+                    case FOREIGN -> new InstanceStatus(ContainerState.UNREACHABLE, null);
+                };
+            } catch (IOException unanswered) {
+                return new InstanceStatus(ContainerState.UNREACHABLE, null);
+            }
+        }
+        return new InstanceStatus(ContainerState.UNREACHABLE, null);
+    }
+
+    /**
      * Whether new memory and cpu ceilings reach a RUNNING workload in place, through {@link #updateCeilings}; false
      * means the ceilings are stamped at create and only a workload made anew carries them (Docker's).
      *

@@ -201,6 +201,7 @@ public final class LinkedServerParts {
         OperationHandlers.loader(SUBJECT, LinkedServerParts::load);
         OperationHandlers.attach(ADD)
             .availability((none, access) -> LinkedServers.whyCannotManage())
+            .preflightInput((surface, input) -> LinkedServers.checkAdd(input.name(), input.address()))
             .handle(call -> {
                 AddInput input = Objects.requireNonNull(call.input(), "the add form is the input");
                 Row added = LinkedServers.add(input.name(), input.address(), input.join_code());

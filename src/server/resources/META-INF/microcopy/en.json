@@ -1725,6 +1725,7 @@
       "target": "task_description"
     }
   ],
+  "hung_checks_queued": {"text": "Queued restart checks for {$count} unresponsive workloads", "scope": "instance"},
   "restart_hung_workloads": [
     {
       "text": "Restart hung apps",
@@ -1877,6 +1878,11 @@
     "text": "Show the run",
     "scope": "attention_action"
   },
+  "task_unknown": {"text": "The outcome of {$task} is unknown", "scope": "attention_title"},
+  "task_partial": {"text": "{$task} finished only partly", "scope": "attention_title"},
+  "last_run_unknown": {"text": "The last run has no confirmed outcome.", "scope": "attention_detail"},
+  "last_run_partial": {"text": "Some work was left incomplete.", "scope": "attention_detail"},
+  "backup_batch": {"text": "Databases backed up: {$done}. Failed: {$failed}. {$reasons}", "scope": "hohenheim"},
   "task_failed": {
     "text": "{$task} failed",
     "scope": "attention_title"
@@ -3196,7 +3202,7 @@
       "scope": "backup_target"
     },
     {
-      "text": "Provider test failed: {$reason}",
+      "text": "The provider could not be reached, or it refused the credentials ({$reason}). Check the base URL and the token, then test again.",
       "scope": "git_provider"
     },
     {
@@ -7068,8 +7074,13 @@
     "text": "{$name} follows the server {$host}: where it goes and how it signs in are that server's to change. To send backups elsewhere, add a new storage.",
     "scope": "violations"
   },
+  "backup_storage_unavailable": {"text": "Check the backup target's connection, credentials and access to its files.", "scope": "violations"},
+  "database_backup_check": {"text": "Check that the database is running and the backup target has room and accepts writes.", "scope": "violations"},
+  "database_restore_check": {"text": "Check the dump format and the database server's availability.", "scope": "violations"},
+  "database_dump_missing": {"text": "The stored dump is missing from its backup target.", "scope": "violations"},
+  "backup_read_check": {"text": "Check the backup target and the integrity of the archive.", "scope": "violations"},
   "backup_target_unusable": {
-    "text": "{$name} was not saved: {$reason} ({$diagnostic})",
+    "text": "{$name} was not saved: {$reason}",
     "scope": "violations"
   },
   "backup_target_unhealthy": {
@@ -11885,6 +11896,10 @@
     "text": "The owning peer refused the change: {$reason}",
     "scope": "dns_remote"
   },
+  "download_busy": {"text": "The database is busy. Try downloading the backup again when the current operation finishes.", "scope": "database_tab"},
+  "download_failed": {"text": "The database backup could not be downloaded. Check that the database is running and try again.", "scope": "database_tab"},
+  "database_target_changed": {"text": "The selected database has changed or no longer exists. Check the database before trying again.", "scope": "violations"},
+  "database_mongo_partial": {"text": "MongoDB reported that some documents could not be restored.", "scope": "violations"},
   "dump_required": {
     "text": "Pick a dump file to restore.",
     "scope": "database_tab"
@@ -15430,10 +15445,10 @@
     "text": "The provider could not be reached, or it refused the credentials. Check the base URL and the token, then test again.",
     "scope": "git_provider"
   },
-  "instance_operation_in_progress": {
-    "text": "Another operation on app {$name} is still running; try again when it has finished",
-    "scope": "violations"
-  },
+  "instance_operation_in_progress": [
+    {"text": "Another operation on app {$name} is still running; try again when it has finished", "scope": "violations"},
+    {"text": "Another operation is running on the database server. Wait for it to finish before restoring.", "scope": "database_dump"}
+  ],
   "repository_url_local_refused": {
     "text": "A repository on the Hohenheim server itself can only be used by an operator's source; use a remote repository URL (https, ssh or git)",
     "scope": "violations"
@@ -15530,6 +15545,7 @@
     "text": "the disk the dump is staged on ({$folder}) has {$free :bytes} free, and the dump needs {$needed :bytes} there so the disk does not fill. Nothing was written; free some space or move old backups off this host.",
     "scope": "alert"
   },
+  "database_backup_target_required": {"text": "Set {$setting} to the name of a backup target.", "scope": "violations"},
   "dump_target_no_room": {
     "text": "the backup target has {$free :bytes} free, and the dump needs {$needed :bytes} there so its disk does not fill. Nothing was stored; free some space on the target, keep fewer dumps or choose another target.",
     "scope": "alert"
@@ -16576,6 +16592,11 @@
     "text": "A build or release is under way.",
     "scope": "app_health"
   },
+  "running_after_error": [
+    {"text": "Running with a recorded error", "scope": "app_health"},
+    {"text": "{$name} is running with a recorded error", "scope": "attention_title"},
+    {"text": "The host reports it running. This does not confirm a successful deploy. Recorded error: {$cause}", "scope": "attention_detail"}
+  ],
   "stopped_after_error": [
     {
       "text": "Stopped after an error",
@@ -17175,7 +17196,7 @@
   "rule_signed_link_old_made_by_help": {"text": "The account id that made the old secret; Hohenheim writes it.", "scope": "help"},
   "rule_signed_link_old_until_help": {"text": "When the old secret stops working, as an ISO instant; Hohenheim writes it.", "scope": "help"},
   "access_rule_signed_link_secret_missing": {"text": "A signed link needs its secret: replace the secret on its protected path's Signed link tab.", "scope": "violations"},
-  "signed_link_no_account": {"text": "A signed link's secret is shown only to the account that made it, and no account stands behind this call.", "scope": "violations"},
+  "signed_link_no_account": {"text": "A signed link's secret is shown only to the account that made it. To create or replace it, sign in with a local account that manages the address on the installation that holds it. You can sign links for an existing signed path through the master.", "scope": "violations"},
   "signed_link_path_outside": {"text": "Give the file's full path in the site, starting with {$prefix}, as in {$example}.", "scope": "violations"},
   "signed_link_minutes_range": {"text": "A link works from 1 to {$longest} minutes.", "scope": "violations"},
   "signed_link_path_help": {"text": "The file's full path in the site, as the file tools take it: it starts with the protected path (/beta/my file.txt for /beta). As the file is named (a space as a space) or percent-encoded: both give one link.", "scope": "help"},
@@ -20621,9 +20642,9 @@
   "database_dump_source_gone": {"text": "The database this dump was taken from no longer exists; restore it into a new database instead.", "scope": "violations"},
   "database_restore_failed": {"text": "The restore failed.", "scope": "violations"},
   "database_restore_failed_unchanged_detail": {"text": "The restore of {$name} failed and was rolled back: the database is as it was. {$reason}", "scope": "violations"},
-  "database_restore_failed_mixed_detail": {"text": "The restore of {$name} failed part way: the database may now hold a mix of the restored backup and its previous contents. Restore the backup taken just before it, from {$before :datetime} (#{$dump}), to bring the database back. {$reason}", "scope": "violations"},
-  "database_restore_failed_dropped_detail": {"text": "The restore of {$name} failed part way. It drops each table or collection before it loads it again, so those it reached may now be empty or hold part of the backup, and the others are as they were. Restore the backup taken just before it, from {$before :datetime} (#{$dump}), to bring the database back. {$reason}", "scope": "violations"},
-  "database_restore_failed_swap_detail": {"text": "The restore of {$name} failed. {$reason} If the database does not hold what it should, restore the backup taken just before it, from {$before :datetime} (#{$dump}).", "scope": "violations"},
+  "database_restore_failed_mixed_detail": {"text": "Check the contents of {$name} after the restore. The database may hold a mix of the backup and its previous contents. To return to the previous contents, restore the backup taken just before it, from {$before :datetime} (#{$dump}). {$reason}", "scope": "violations"},
+  "database_restore_failed_dropped_detail": {"text": "Check the contents of {$name} after the restore. It drops each table or collection before it loads it again, so some may be empty or only partly loaded. To return to the previous contents, restore the backup taken just before it, from {$before :datetime} (#{$dump}). {$reason}", "scope": "violations"},
+  "database_restore_failed_swap_detail": {"text": "Check the contents of {$name} after the restore. {$reason} If the database does not hold what it should, restore the backup taken just before it, from {$before :datetime} (#{$dump}).", "scope": "violations"},
   "database_restore_backup_failed_check": {"text": "The backup failed its integrity check after its load had begun, so the load was stopped there.", "scope": "violations"},
   "database_restore_dump_unreadable": {"text": "The dump could not be read to its end after its load had begun, so the load was stopped there.", "scope": "violations"},
   "database_restore_dump_changed": {"text": "The dump file changed while it was loaded: it no longer has the length it had when the load began, so the load was stopped before its end.", "scope": "violations"},
@@ -20633,14 +20654,19 @@
   "database_restore_redis_aside_remains": {"text": "An earlier restore left {$file} in the data volume: the data Redis had before it. Rename it back to {$current} or remove it before restoring again; nothing was changed.", "scope": "violations"},
   "database_dump_failed_check": {"text": "it failed its integrity check: it was changed or damaged since it was stored, so nothing of it was used", "scope": "violations"},
   "database_dump_own_transaction": {"text": "line {$line :number} runs {$statement}, which ends or opens a transaction or gives psql a command of its own, while a restore loads the whole dump as one transaction it commits itself; remove it from the dump. Nothing was changed.", "scope": "violations"},
+  "database_dump_psql_command": {"text": "line {$line :number} contains a psql command that cannot run inside the restore transaction. Remove that command and try again. Nothing was changed.", "scope": "violations"},
   "database_dump_extensions_mixed": {"text": "line {$line :number} drops {$provided}, which Hohenheim provides itself, in one statement together with {$others}; a restore leaves out a statement about {$provided} whole and cannot leave out part of one, so put the drop of {$others} in a statement of its own in the dump. Nothing was changed.", "scope": "violations"},
+  "database_dump_extensions_split": {"text": "Split the DROP EXTENSION statement on line {$line :number} so extensions provided by Hohenheim are dropped separately. Nothing was changed.", "scope": "violations"},
+  "database_dump_interrupted": {"text": "The database server stopped answering during the backup. Nothing was kept. Back it up again once the server responds.", "scope": "violations"},
+  "database_dump_staging": {"text": "dump staging directory", "scope": "violations"},
+  "database_dump_permissions": {"text": "Restrict the dump staging directory to its owner before backing up again.", "scope": "violations"},
   "database_dump_statement_head_long": {"text": "the statement on line {$line :number} runs past {$limit :bytes} before its first words tell what it does, further than a restore reads ahead; shorten what comes before them in the dump, a long comment for example. Nothing was changed.", "scope": "violations"},
   "database_dump_strings_not_standard": {"text": "line {$line :number} sets standard_conforming_strings, or names it, in a way a restore cannot read as on; under any other value a backslash in a string means something a restore cannot read safely. Make the dump again with standard_conforming_strings on, as pg_dump has done since 9.1. Nothing was changed.", "scope": "violations"},
   "database_restore_memory_short_detail": {"text": "{$name} runs with {$cap :bytes} of memory, and restoring a dump of {$size :bytes} into it needs at least {$need :bytes}. Set {$setting} to at least {$needMb :integer} and restore again. Nothing was dumped or restored.", "scope": "violations"},
   "database_memory_setting_own": {"text": "its memory limit (memory_limit_mb)", "scope": "violations"},
   "database_memory_setting_server": {"text": "the memory limit (memory_limit_mb) of its database server {$server}", "scope": "violations"},
   "database_restore_out_of_memory_detail": {"text": "The restore of {$name} was stopped part way: its engine ran out of memory at its limit of {$cap :bytes} and was killed (exit 137, out of memory). Raise {$setting} and restore again; the backup taken just before it, from {$before :datetime} (#{$dump}), brings the database back as it was.", "scope": "violations"},
-  "database_restore_new_cleanup_failed_detail": {"text": "The restore into the new database {$name} failed ({$reason}), and the half-restored database could not be removed ({$cleanup}); delete it before using the name again.", "scope": "violations"},
+  "database_restore_new_cleanup_failed_detail": {"text": "Check whether {$name} still exists before using the name again. Its removal was not confirmed. {$reason}", "scope": "violations"},
   "database_busy": {"text": "A backup, restore or provisioning of this database is running; try again once it has finished.", "scope": "violations"},
   "database_dump_ended": {"text": "The dump of {$name} stopped before it finished: {$server}, the server that runs it, stopped answering while it ran, as it does while it is restarted or changed. Nothing was kept; back it up again once that server serves.", "scope": "violations"},
   "database_dump_whole_server": {"text": "A dump made with --create or pg_dumpall cannot be restored into one database.", "scope": "violations"},
@@ -20875,7 +20901,7 @@
   "install_instance_description": {"text": "Runs the install step of the app's template, or resumes or retries it, while that install is not done.", "scope": "hohenheim"},
   "reinstall_instance_description": {"text": "Runs the template's install step again as the template's data policy says: preserve runs it over the existing volumes; clear first removes the app and its data (its volumes and folders, the volumes its image keeps included), which cannot be undone.", "scope": "hohenheim"},
   "destroy_instance_data_description": {"text": "Deletes the app and removes its volumes and their data from the host. This cannot be undone; delete keeps the data.", "scope": "hohenheim"},
-  "delete_instance_description": {"text": "Deletes the app: its container is removed and its ports released. Its volumes and their data stay on the host, where the reconciler reports them; delete with data removes those too.", "scope": "hohenheim"},
+  "delete_instance_description": {"text": "Moves the app to the trash, removes its container, database attachments and schedules, and releases its ports. Administrators can restore the app stopped. Its volumes stay on the host unless you delete with data, which permanently removes their contents.", "scope": "hohenheim"},
   "attach_install_media_description": {"text": "Puts an ISO that is on the machine's host into the machine's drive, to boot an installer from. Only for a virtual machine with no ISO attached.", "scope": "hohenheim"},
   "detach_install_media_description": {"text": "Takes every ISO out of the machine's drives; the ISO files stay on the host.", "scope": "hohenheim"},
   "console_command_instance_description": {"text": "Sends one line to the app's main process, as if typed in its console. Nothing else changes.", "scope": "hohenheim"},
@@ -20945,7 +20971,7 @@
   "app_thing_static_site": {"text": "a Static site app", "scope": "hohenheim"},
   "mcp_tool_logs": {"text": "Reads a log. An app's code (AP12): the newest lines it printed, every secret value of the app masked; this works on a stopped app too. A build's code (BU60): that build's whole stored log. A deploy's code (RL77): that deploy's whole step log, which names servers and paths and so is for administrators only. app_deploy_list names them. The log is the app's own text, marked untrusted.", "scope": "hohenheim"},
   "mcp_code_logs": {"text": "Whose log to read: an app (AP12), a build (BU60) or a deploy (RL77). A code of any other kind is refused.", "scope": "hohenheim"},
-  "mcp_tool_delete": {"text": "Deletes one record by its code; refused while the record is in use, with the reason. A delete cannot be undone, except an address (S20), which goes to the trash (address_restore brings it back; permanent removes a trashed one for good). Lost for good: a database (DB12) or database server (DE3) with its data, a volume (VO5) or disk device (DV3) with its data, a backup (BK30), snapshot (SN14) or dump (DD41) with its file. An app goes to the trash, its volumes staying unless with_data; permanent deletes an app in the trash for good, its folders and their data with it, while its backups stay; a server only leaves the panel; a person (U4) goes with every session, a role (RO2) only once it has no members, and one of your own API keys (AK3) is revoked. A notification channel (NC2) goes at once and its alerts stop silently. Answers what was removed.", "scope": "hohenheim"},
+  "mcp_tool_delete": {"text": "Deletes one record by its code; refused while the record is in use, with the reason. An address (S20) or app (AP12) goes to the trash. Use address_restore or app_restore to bring it back; permanent removes a trashed record for good. Lost for good: a database (DB12) or database server (DE3) with its data, a volume (VO5) or disk device (DV3) with its data, a backup (BK30), snapshot (SN14) or dump (DD41) with its file. An app goes to the trash, its volumes staying unless with_data; permanent deletes an app in the trash for good, its folders and their data with it, while its backups stay; a server only leaves the panel; a person (U4) goes with every session, a role (RO2) only once it has no members, and one of your own API keys (AK3) is revoked. A notification channel (NC2) goes at once and its alerts stop silently. Answers what was removed.", "scope": "hohenheim"},
   "mcp_code_delete": {"text": "The record to delete, by the code the tools show for it.", "scope": "hohenheim"},
   "mcp_with_data": {"text": "Also removes the app's volumes and their data from its server, which cannot be undone; without it the server's check lists them as leftovers.", "scope": "hohenheim"},
   "mcp_force": {"text": "Removes the record without verifying its container and volume are gone, for an unreachable server. The server's check lists what survives as leftovers.", "scope": "hohenheim"},
@@ -21071,7 +21097,7 @@
   "stop_forcing_https_description": {"text": "Stops redirecting to HTTPS on the site's addresses that have no working certificate, so they answer over HTTP. Addresses with a working certificate are left alone.", "scope": "hohenheim"},
   "clone_site_description": {"text": "Makes a switched-off copy of the site under a new name, with its upstream, settings, sign-in provider and access list.", "scope": "hohenheim"},
   "manage_update_site_description": {"text": "Changes the site's name, description, whether it is on, and the settings of its kind its manager changes: what it shares and what its folders list. Only the fields given change.", "scope": "hohenheim"},
-  "delete_site_description": {"text": "Deletes the site and its preview deployments; its addresses stop answering. Its certificates and the app behind it are kept.", "scope": "hohenheim"},
+  "delete_site_description": {"text": "Moves the site to the trash and removes its previews. Its addresses stop answering; the app and certificates stay. Administrators can restore the site if its names and ports are available. Permanent deletion also removes its own files.", "scope": "hohenheim"},
   "rollback_release_description": {"text": "Rolls the site back to its application's retained release, through the same health check a deploy passes; it runs in the background. Refused when no earlier release is kept.", "scope": "hohenheim"},
   "check_address_reach_description": {"text": "Checks again whether the address reaches this server from outside, forgetting the last answer.", "scope": "hohenheim"},
   "delete_access_rule_description": {"text": "Deletes the access rule; deleting a group deletes every rule inside it.", "scope": "hohenheim"},
@@ -21089,7 +21115,7 @@
   "delete_project_description": {"text": "Deletes the project and the roles it owns. Refused while the project still owns records.", "scope": "hohenheim"},
   "remove_orphan_description": {"text": "Removes the leftover container the reconciler found on the host. Volumes are never removed this way.", "scope": "hohenheim"},
   "refresh_stack_description": {"text": "Reads the stack's live state from its host and answers its status; it changes nothing.", "scope": "hohenheim"},
-  "test_git_provider_description": {"text": "Tests the git connection by listing its repositories, and answers how many or why it failed; it changes nothing.", "scope": "hohenheim"},
+  "test_git_provider_description": {"text": "Lists the repositories and reports their count or what to check if the connection fails. It changes nothing.", "scope": "hohenheim"},
   "test_backup_target_description": {"text": "Checks whether the backup target can be reached, and answers why not when it cannot; it changes nothing.", "scope": "hohenheim"},
   "test_channel_description": {"text": "Sends a test alert through the notification channel.", "scope": "hohenheim"},
   "cordon_server_description": {"text": "Cordons the host: no new work is placed on it, while what already runs there keeps running.", "scope": "hohenheim"},
@@ -21203,7 +21229,7 @@
   "mcp_spam_list_of_unknown": {"text": "No spam client is named {$code}.", "scope": "hohenheim"},
   "mcp_tool_certificate_renew": {"text": "Renews a Let's Encrypt certificate now for the same names, as the nightly renewal would, or finishes its waiting manual DNS order once the TXT records are published; which one follows from the certificate. A manual order that waited past a restart of Hohenheim has expired: order again with certificate_order. Needs Let's Encrypt switched on; counts against the 5 orders and renewals an hour unless it is refused first. Uploaded certificates are not renewed here. Answers the certificate's code, or the failure, which is also stored on the certificate.", "scope": "hohenheim"},
   "mcp_code_certificate_renew": {"text": "The certificate (C8) to renew or finish.", "scope": "hohenheim"},
-  "mcp_tool_test": {"text": "Checks something now. A hostname (D4): whether its name reaches this Hohenheim from outside, forgetting the last answer; read the hostname for the result. A domain (Z7): its health, as the domain's page checks it; a secondary domain has none to check. A backup target (BT1): whether it can be reached, and why not. A notification channel (NC2): sends it a test alert and says whether it was delivered, only handed off or not sent. A git connection (G3): lists its repositories and says how many, or why not. A stack (ST2): reads its live state back and answers its status. It changes nothing else.", "scope": "hohenheim"},
+  "mcp_tool_test": {"text": "Checks something now. A hostname (D4): whether its name reaches this Hohenheim from outside, forgetting the last answer; read the hostname for the result. A domain (Z7): its health, as the domain's page checks it; a secondary domain has none to check. A backup target (BT1): whether it can be reached, and why not. A notification channel (NC2): sends it a test alert and says whether it was delivered, only handed off or not sent. A git connection (G3): reports the repository count or what to check if the connection fails. A stack (ST2): reads its live state back and answers its status. It changes nothing else.", "scope": "hohenheim"},
   "mcp_code_test": {"text": "The hostname, domain, backup target, notification channel, git connection or stack to check.", "scope": "hohenheim"},
   "mcp_tool_dns_record_list": {"text": "Reads a domain's records, all or one name or type: name, type, TTL (or the domain's default it uses), the value as a resolver prints it, and whether it is switched off, made by Hohenheim itself (a certificate proof) or updated by dynamic DNS. as_zone_text answers the whole domain as zone-file text instead, for administrators only. Someone who is no administrator sees the records of names they manage and records shared with them to view. A secondary domain's records are read from the Hohenheim or nameserver that keeps them, or from this Hohenheim's copy when it cannot be asked; the first line says which.", "scope": "hohenheim"},
   "mcp_code_dns_zone_read": {"text": "The domain (Z7, or its origin such as example.com) whose records to read.", "scope": "hohenheim"},
@@ -23399,7 +23425,7 @@
   "move_server_retired": {"text": "Taken out of service on {$server}", "scope": "instance_migrate"},
   "move_server_repointed": {"text": "{$count :integer} of {$of :integer} addresses repointed", "scope": "instance_migrate"},
   "move_server_restarted": {"text": "{$name} runs here again", "scope": "instance_migrate"},
-  "move_server_not_restarted": {"text": "{$name} stays stopped here: it did not start again", "scope": "instance_migrate"},
+  "move_server_not_restarted": {"text": "The restart of {$name} here was not confirmed", "scope": "instance_migrate"},
   "move_server_outcome": {"text": "{$code} runs on {$server} now, on {$host}, with the same code.", "scope": "instance_migrate"},
   "move_server_certificate_kept": {"text": "The certificate {$certificate} stays here for its other addresses; the moved ones were taken off it.", "scope": "instance_migrate"},
   "move_server_source_trashed": {"text": "{$code} is in the trash of {$server} with its folders; Delete for good there removes them.", "scope": "instance_migrate"},
@@ -23411,10 +23437,10 @@
   "move_server_other_build": {"text": "The other server does not know this step of a move, or this server does not know its answer: update the older of the two. Nothing was changed.", "scope": "instance_migrate"},
   "move_server_master_silent": {"text": "{$master} did not answer. The app is as it was.", "scope": "instance_migrate"},
   "move_server_land_unknown": {"text": "{$server} did not say whether {$name} runs there now: it stays stopped here, and this server asks {$server} again until it answers, then takes it out of service here or starts it here again.", "scope": "instance_migrate"},
-  "move_server_failed": {"text": "The move failed ({$reason}). The app is as it was.", "scope": "instance_migrate"},
-  "move_server_transfer_refused": {"text": "The other server refused the transfer. The app is as it was.", "scope": "instance_migrate"},
-  "move_server_transfer_broke": {"text": "The transfer broke off after {$sent :bytes}. Nothing stayed on the other server and the app is as it was.", "scope": "instance_migrate"},
-  "move_server_checksum": {"text": "What arrived on the other server differs from what was sent. Nothing stayed there and the app is as it was.", "scope": "instance_migrate"},
+  "move_server_failed": {"text": "The move failed ({$reason}).", "scope": "instance_migrate"},
+  "move_server_transfer_refused": {"text": "The other server did not confirm opening the transfer.", "scope": "instance_migrate"},
+  "move_server_transfer_broke": {"text": "The transfer stopped after the other server confirmed {$sent :bytes}.", "scope": "instance_migrate"},
+  "move_server_checksum": {"text": "What arrived on the other server differs from what was sent.", "scope": "instance_migrate"},
   "move_server_not_administrator": {"text": "Only an administrator moves an app to another server.", "scope": "instance_migrate"},
   "move_server_unknown": {"text": "There is no server {$server} in this cluster.", "scope": "instance_migrate"},
   "move_server_same": {"text": "The app already runs on {$server}.", "scope": "instance_migrate"},
@@ -23444,7 +23470,7 @@
   "move_server_left_elsewhere": {"text": "{$address} points at neither server and was left as it is.", "scope": "instance_migrate"},
   "move_server_make_alias": {"text": "{$address} is an alias of {$from}: make it an alias of a name of {$server}, or point it to {$to}.", "scope": "instance_migrate"},
   "move_server_staging_room": {"text": "{$server} has {$free :bytes} free to receive the app and needs {$needed :bytes}.", "scope": "instance_migrate"},
-  "move_server_land_not_landed": {"text": "{$name} never landed on {$server}: what it received was removed there, and the app is as it was here.", "scope": "instance_migrate"},
+  "move_server_land_not_landed": {"text": "{$server} confirmed that {$name} did not land there.", "scope": "instance_migrate"},
   "move_server_code_held": {"text": "{$code} is the code of {$holder} on {$server}, so the moved record cannot keep it. Give {$holder} another code or delete it on {$server}, then move again.", "scope": "instance_migrate"},
   "move_server_code_held_trashed": {"text": "{$code} is the code of {$holder}, which is in the trash of {$server}, so the moved record cannot keep it. Delete {$holder} for good from that trash, then move again.", "scope": "instance_migrate"},
   "move_server_holder_app": {"text": "the app {$name}", "scope": "instance_migrate"},
@@ -23640,7 +23666,7 @@
   "move_server_landing_since": {"text": "{$step}, since {$since :time}", "scope": "instance_migrate"},
   "move_server_landing_late": {"text": "{$step}, since {$since :time}: longer than expected. The move takes itself back at {$until :time}.", "scope": "instance_migrate"},
   "move_server_abandoning": {"text": "{$server} takes the landing of {$name} back", "scope": "instance_migrate"},
-  "move_server_landing_abandoned": {"text": "{$server} did not land {$name} within {$waited :duration style=hours precision=second}, so the move took itself back: nothing of it is left on {$server}.", "scope": "instance_migrate"},
+  "move_server_landing_abandoned": {"text": "{$server} confirmed that it cancelled the landing of {$name} after {$waited :duration style=hours precision=second}.", "scope": "instance_migrate"},
   "move_server_abandon_unanswered": {"text": "{$server} did not land {$name} within {$waited :duration style=hours precision=second} and did not answer the order to take it back, so {$name} stays stopped here: one app must never run on two servers. It starts here again by itself once {$server} answers that nothing of it is left there; until then {$server} needs a look, because it must answer this server again.", "scope": "instance_migrate"},
   "move_server_abandon_pending": {"text": "{$server} did not land {$name} within {$waited :duration style=hours precision=second} and was told to take it back, but did not say yet that nothing of it is left there, so {$name} stays stopped here: one app must never run on two servers. It starts here again by itself once {$server} says so; if it does not, look on {$server} at what holds the landing.", "scope": "instance_migrate"},
   "column_recent": {"text": "Recent", "scope": "outside_check"},
@@ -24266,6 +24292,8 @@
   "screen_app_stopped_lead": {"text": "Its screen shows here as soon as it starts.", "scope": "server_overview"},
   "screen_address": [{"text": "A web address", "scope": "server_overview"}, {"text": "An http or https address: a page opens full screen; a video plays in a loop, without sound.", "scope": "help"}],
   "screen_address_lead": {"text": "A page, or a video that plays in a loop", "scope": "server_overview"},
+  "screen_pending": {"text": "Waiting for a check of {$address}", "scope": "server_overview"},
+  "screen_pending_lead": {"text": "The server has not confirmed what this address shows yet.", "scope": "server_overview"},
   "screen_unreachable": {"text": "Cannot reach {$address}", "scope": "server_overview"},
   "screen_unreachable_lead": {"text": "{$server} tries again every minute. It last answered on {$at :date} at {$at :time}.", "scope": "server_overview"},
   "screen_unreachable_never": {"text": "{$server} tries again every minute. It has not answered yet.", "scope": "server_overview"},
@@ -24276,7 +24304,9 @@
   "screen_shows_head": {"text": "This screen shows", "scope": "server_overview"},
   "screen_waits_programs": {"text": "{$server}'s screen shows {$shows} once {$programs} is installed there: {$action} on the page of {$server} installs it. Nothing restarts.", "scope": "server_overview"},
   "screen_waits_helper": {"text": "{$server}'s screen is set to show {$shows}, but does not show it yet: {$said}", "scope": "server_overview"},
-  "screen_now_shows": {"text": "{$server}'s screen shows {$shows} from now on. Nothing restarts.", "scope": "server_overview"},
+  "screen_now_shows": {"text": "{$server}'s screen shows {$shows} from now on.", "scope": "server_overview"},
+  "screen_superseded": {"text": "The screen choice changed while this request was running.", "scope": "server_overview"},
+  "screen_unconfirmed": {"text": "Hohenheim could not confirm what {$server}'s screen shows.", "scope": "server_overview"},
   "screen_now": {"text": "{$server}'s screen shows {$shows}.", "scope": "server_overview"},
   "screen_note": {"text": "What has set hours comes before what shows always. What applies at the same moment takes turns. The hours are those of the office clock. Nobody is signed in on the screen, and the keyboard and mouse at {$server} do nothing in it: only the console takes the keyboard. An address that answers with a video plays in a loop, without sound.", "scope": "server_overview"},
   "device_held_screen_shows": {"text": "{$server}'s own screen, which shows", "scope": "server_overview"},
@@ -24311,6 +24341,8 @@
   "mcp_code_usage_read": {"text": "The server (SR3) or the app (AP12) whose use to read.", "scope": "hohenheim"},
   "usage_read_processor": {"text": "{$cores :number} of its {$count :integer} cores busy on average over the last minute", "scope": "hohenheim"},
   "usage_read_load": {"text": "{$load :number} over the last 5 minutes", "scope": "hohenheim"},
+  "measurement_unknown": {"text": "Unknown", "scope": "hohenheim"},
+  "usage_read_memory_unattributed": {"text": "{$used :bytes} in use of {$total :bytes} (app memory unknown); {$available :bytes} free, of which {$cache :bytes} disk cache; swap {$swap :bytes} of {$swap_total :bytes} in use", "scope": "hohenheim"},
   "usage_read_memory": {"text": "{$used :bytes} in use of {$total :bytes} (apps {$apps :bytes}, the server itself {$itself :bytes}); {$available :bytes} free, of which {$cache :bytes} disk cache; swap {$swap :bytes} of {$swap_total :bytes} in use", "scope": "hohenheim"},
   "usage_read_network": {"text": "{$received :bytes} a second received, {$sent :bytes} a second sent, over the last minute", "scope": "hohenheim"},
   "usage_read_since": {"text": "{$since :datetime}", "scope": "hohenheim"},
@@ -24353,6 +24385,7 @@
   "swap_used": {"text": "{$share :bytes}", "scope": "usage"},
   "cache_in_free": {"text": "Free includes {$cache :bytes} of disk cache.", "scope": "usage"},
   "itself": {"text": "{$name} itself", "scope": "usage"},
+  "unattributed": {"text": "Usage not attributed to an app or the server itself", "scope": "usage"},
   "nothing_kept": {"text": "Nothing was kept in this span.", "scope": "usage"},
   "vm_cache_counted": {"text": "Incus counts the disk cache inside a virtual machine as memory in use, so a virtual machine reads fuller than it is.", "scope": "usage"},
   "kept_there": {"text": "Its figures over time are kept on the server it runs on.", "scope": "usage"},
@@ -24612,6 +24645,16 @@
   "vpn_address_not_https": {"text": "The VPN's address must start with https://: over plain http the token would travel in clear text, also on a private network.", "scope": "vpn"},
   "vpn_token_required": {"text": "Give a token: none is stored for this address.", "scope": "vpn"},
   "vpn_saved": {"text": ".match {$devices :integer}\none {{Saved: the VPN at {$host} answered and knows 1 device.}}\n* {{Saved: the VPN at {$host} answered and knows {$devices :integer} devices.}}", "scope": "vpn"},
+  "vpn_replaced": {"text": "Saved {$address}. Outgoing changes are off. Save again to enable them for this VPN.", "scope": "vpn"},
+  "vpn_replaced_left": {"text": "Saved {$address}. Outgoing changes are off. Save again to enable them for this VPN. Hohenheim left its objects on the previous VPN at {$previous}. Remove them there if they are no longer needed.", "scope": "vpn"},
+  "vpn_connection_changed": {"text": "The VPN connection changed during the check. Review it and try again.", "scope": "vpn"},
+  "vpn_poll_failed": {"text": "The VPN device list could not be read. The previous names were kept.", "scope": "vpn"},
+  "vpn_connection_revision": {"text": "Reviewed VPN settings", "scope": "vpn"},
+  "vpn_connection_revision_help": {"text": "Omit this for a direct command. The panel sends the revision of the displayed settings to avoid overwriting later changes.", "scope": "vpn"},
+  "vpn_way_in_failed": {"text": "Could not update VPN access for network {$network}.", "scope": "vpn"},
+  "vpn_way_ins_failed": {"text": "Could not reach the VPN or get access to update networks.", "scope": "vpn"},
+  "vpn_lan_cleanup_failed": {"text": "Could not remove the previous local network route from the VPN.", "scope": "vpn"},
+  "mirror_failed": {"text": "Could not mirror DNS zones to: {$peers}.", "scope": "dns_peer"},
   "vpn_answered": {"text": ".match {$devices :integer}\none {{The VPN at {$host} answered and knows 1 device.}}\n* {{The VPN at {$host} answered and knows {$devices :integer} devices.}}", "scope": "vpn"},
   "vpn_token_set_line": {"text": "The token was stored on {$at :datetime}.", "scope": "vpn"},
   "vpn_answered_line": {"text": ".match {$devices :integer}\none {{It last answered on {$at :datetime} and knew 1 device then.}}\n* {{It last answered on {$at :datetime} and knew {$devices :integer} devices then.}}", "scope": "vpn"},
@@ -24623,6 +24666,8 @@
   "vpn_failure_no_answer": {"text": "The VPN did not answer: {$detail}", "scope": "vpn"},
   "vpn_failure_private_network": {"text": "The VPN's address is on a private network, which this server reaches only once its host declares {$detail} = true.", "scope": "vpn"},
   "vpn_failure_not_netbird": {"text": "The address answered with something that is not NetBird ({$detail}).", "scope": "vpn"},
+  "vpn_failure_write_unknown": {"text": "The VPN did not confirm the change ({$detail}). It may already have taken effect. Check the VPN before trying again.", "scope": "vpn"},
+  "vpn_failure_incomplete_policy": {"text": "The VPN may have omitted source groups from policy {$detail}. Provide all rules explicitly to change this policy.", "scope": "vpn"},
   "vpn_op_read": {"text": "Read a VPN {$subject}", "scope": "vpn"},
   "vpn_op_read_description": {"text": "Reads one {$subject} of the VPN by its id, or lists them all without one.", "scope": "vpn"},
   "vpn_op_set": {"text": "Change a VPN {$subject}", "scope": "vpn"},
@@ -24722,7 +24767,7 @@
   "settings.hohenheim.networks.vpn_interface.label": "VPN interface",
   "settings.hohenheim.networks.vpn_interface.help": "The network interface of this server's own VPN client (wt0 for NetBird). The devices of the VPN ask its address, on the inside name server's port, for their names; Hohenheim only reads it. Empty answers them nowhere.",
   "poll_vpn_names": [{"text": "Keep the VPN's names", "scope": "hohenheim", "target": "task_label"}, {"text": "The devices' names from the VPN, and the VPN told which servers answer them and, when switched on, your sites", "scope": "hohenheim", "target": "task_description"}],
-  "vpn_mcp_tool_connection_set": {"text": "Saves the one VPN connection (NetBird): address and token. The VPN is asked first; nothing is stored unless it answers and accepts the token. Left out, the stored token stays for the same address. Answers how many devices the VPN knows. send_private_names switches whether the VPN's devices are sent to Hohenheim for the private names (off by default: then nothing is written to the VPN); false deletes the rule Hohenheim made there, left out it stays as it is. open_networks switches whether a network ticked reachable over the VPN is opened to it (off by default: then a tick writes nothing to the VPN); false deletes everything Hohenheim made in the VPN for networks, left out it stays as it is. lan_route switches whether a server routes its local network into the VPN as a NetBird device of its own (off by default: nothing is installed or written for it); false takes it back: what Hohenheim made in the VPN for it is deleted, the forwarding put back and the client removed where Hohenheim installed it, and false is saved even while the VPN refuses the token. lan_server names that server (given alone, it switches the route on). lan_ranges lists the IPv4 blocks it routes (empty with a server given: its own local network), lan_groups the VPN's groups by name that may reach them (empty: none yet; never All). Left out, they stay as they are. send_site_names switches whether the VPN's devices are sent to Hohenheim for the names of the sites served on a local network the VPN reaches (off by default: then nothing is written to the VPN for them); false deletes the rule Hohenheim made for them, left out it stays as it is.", "scope": "vpn"},
+  "vpn_mcp_tool_connection_set": {"text": "Saves the one VPN connection (NetBird): address and token. The VPN is asked first; nothing is stored unless it answers and accepts the token. Left out, the stored token stays for the same address. Changing the address resets all switches and ignores route choices (enable them for the new VPN in a separate save); a new token for the same address keeps them. send_private_names switches whether the VPN's devices are sent to Hohenheim for the private names (off by default: then nothing is written to the VPN); false deletes the rule Hohenheim made there, left out it stays as it is. open_networks switches whether a network ticked reachable over the VPN is opened to it (off by default: then a tick writes nothing to the VPN); false deletes everything Hohenheim made in the VPN for networks, left out it stays as it is. lan_route switches whether a server routes its local network into the VPN as a NetBird device of its own (off by default: nothing is installed or written for it); false takes it back: what Hohenheim made in the VPN for it is deleted, the forwarding put back and the client removed where Hohenheim installed it, and false is saved even while the VPN refuses the token. lan_server names that server (given alone, it switches the route on). lan_ranges lists the IPv4 blocks it routes (empty with a server given: its own local network), lan_groups the VPN's groups by name that may reach them (empty: none yet; never All). Left out, they stay as they are. send_site_names switches whether the VPN's devices are sent to Hohenheim for the names of the sites served on a local network the VPN reaches (off by default: then nothing is written to the VPN for them); false deletes the rule Hohenheim made for them, left out it stays as it is.", "scope": "vpn"},
   "vpn_mcp_tool_connection_test": {"text": "Asks the stored VPN, with the stored token, how many devices it knows. Answers that count, or why the VPN did not answer.", "scope": "vpn"},
   "vpn_mcp_tool_read": {"text": "Reads the VPN (NetBird). about=connection reads the stored connection, never its token; any other about lists those things, or reads one by id. A setup key's key is never shown.", "scope": "vpn"},
   "vpn_mcp_tool_set": {"text": "Changes one thing in the VPN by its id: only the values given, the rest sent as it stands. Without an id it makes one where the VPN allows it; devices and setup keys are never made here. Answers what changed or the new id.", "scope": "vpn"},
@@ -25020,9 +25065,9 @@
   "vpn_lan_range_refused": {"text": "{$range} reaches into {$block}, which no route may lead to.", "scope": "vpn"},
   "vpn_lan_group_all": {"text": "The group All holds every device of the VPN; choose a group.", "scope": "vpn"},
   "vpn_lan_address_locked": {"text": "Switch the route of the local network off first, and wait until the page says nothing is left of it: what Hohenheim made for it lives in this VPN.", "scope": "vpn"},
-  "vpn_lan_off_saved_unanswered": {"text": "The route of the local network is off. The VPN does not accept the token now: the server is taken down at once, and what Hohenheim made in the VPN for it is deleted once a token is accepted.", "scope": "vpn"},
-  "vpn_lan_objects_waiting_line": {"text": "What Hohenheim made in the VPN to route a local network stays until the VPN accepts a token again; then it is deleted.", "scope": "vpn"},
-  "vpn_lan_token_refused_line": {"text": "The VPN does not accept the token: nothing is made or enrolled for the route until it accepts one.", "scope": "vpn"},
+  "vpn_lan_off_saved_unanswered": {"text": "The route of the local network is off. The VPN does not accept the token now: the server is taken down at once, and what Hohenheim made in the VPN for it is deleted once the stored token is accepted.", "scope": "vpn"},
+  "vpn_lan_objects_waiting_line": {"text": "What Hohenheim made in the VPN to route a local network stays until the VPN accepts the stored token again; then it is deleted.", "scope": "vpn"},
+  "vpn_lan_token_refused_line": {"text": "The VPN does not accept the token: nothing is made or enrolled for the route until it accepts the stored token.", "scope": "vpn"},
   "vpn_lan_left_line": {"text": "{$server} still has to be taken down (the client and its forwarding off): {$words} It is tried again every round.", "scope": "vpn"},
   "vpn_lan_left_untried": {"text": "it is tried at the next round.", "scope": "vpn"},
   "vpn_lan_trouble_key_unfetched": {"text": "NetBird's repository key could not be fetched on {$server}, so nothing was installed.", "scope": "vpn"},
@@ -25834,6 +25879,7 @@
   "glass_app_stopped_itself": {"text": ".match {$known :string}\nyes {{stopped by itself at {$at :time}}}\n* {{stopped by itself}}", "scope": "server_overview"},
   "glass_app_not_started": {"text": ".match {$known :string}\nyes {{could not start at {$at :time}}}\n* {{could not start}}", "scope": "server_overview"},
   "glass_app_deploy_failed": {"text": ".match {$known :string}\nyes {{its deploy failed at {$at :time}}}\n* {{its deploy failed}}", "scope": "server_overview"},
+  "glass_app_running_after_error": {"text": "running with a recorded error", "scope": "server_overview"},
   "glass_app_capturing": {"text": "running, being backed up", "scope": "server_overview"},
   "glass_app_restoring": {"text": "being restored", "scope": "server_overview"},
   "glass_app_moving": {"text": "moving to another server", "scope": "server_overview"},
@@ -25841,6 +25887,7 @@
   "glass_trouble_stopped_itself": {"text": ".match {$known :string}\nyes {{{$app} stopped by itself at {$at :time}.}}\n* {{{$app} stopped by itself.}}", "scope": "server_overview"},
   "glass_trouble_not_started": {"text": ".match {$known :string}\nyes {{{$app} could not be started at {$at :time}.}}\n* {{{$app} could not be started.}}", "scope": "server_overview"},
   "glass_trouble_deploy_failed": {"text": ".match {$known :string}\nyes {{The deploy of {$app} failed at {$at :time}.}}\n* {{The deploy of {$app} failed.}}", "scope": "server_overview"},
+  "glass_trouble_running_after_error": {"text": "{$app} is running with a recorded error.", "scope": "server_overview"},
   "glass_trouble_disk": {"text": "{$disk} is nearly full.", "scope": "server_overview"},
   "glass_trouble_backups": {"text": "The newest backup of {$apps} failed.", "scope": "server_overview"},
   "glass_backups_none": {"text": "No app has a backup yet.", "scope": "server_overview"},
@@ -25919,6 +25966,9 @@
   "screen_brightness": {"text": "Brightness", "scope": "server_overview"},
   "screen_bright_left": {"text": "Hohenheim leaves the backlight of {$server} as it is from now on.", "scope": "server_overview"},
   "screen_bright_waits": {"text": "The brightness of the screen of {$server} is kept, but not set yet: {$said}", "scope": "server_overview"},
+  "screen_bright_unread": {"text": "No backlight reading is available.", "scope": "server_overview"},
+  "screen_bright_held": {"text": "An app is using the graphics card.", "scope": "server_overview"},
+  "screen_bright_denied": {"text": "The privileged helper refused the brightness change.", "scope": "server_overview"},
   "screen_bright_now": {"text": "The screen of {$server} is at {$percent :percent} now.", "scope": "server_overview"},
   "screen_today": {"text": "Today on the screen of {$server}", "scope": "server_overview"},
   "screen_whole_time": {"text": "The whole time", "scope": "server_overview"},
@@ -25979,5 +26029,7 @@
   "screen_bright_refused": {"text": "The brightness of {$server} was not set: {$said}", "scope": "server_overview"},
   "screen_line_unread": {"text": "An entry this version of Hohenheim cannot read. It is kept as it is; remove it to drop it.", "scope": "server_overview"},
   "screen_read_row_unread": {"text": "{$number}. an entry this version cannot read, kept as it is", "scope": "server_overview"},
-  "screen_minutes_suffix": {"text": "minutes", "scope": "server_overview"}
+  "screen_minutes_suffix": {"text": "minutes", "scope": "server_overview"},
+  "site_files_moving": {"text": "The site's files are moving to another storage; try again when the move ends", "scope": "violations"},
+  "site_files_move_busy": {"text": "Uploads to this site are still running, so its files were not moved; try again when they end", "scope": "violations"}
 }

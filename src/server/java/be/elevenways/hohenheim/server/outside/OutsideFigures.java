@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.outside;
 
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.plumage.chart.MarkState;
 import be.elevenways.protoblast.common.value.Decimal;
 import be.elevenways.protoblast.common.value.Percent;
@@ -8,6 +9,7 @@ import be.elevenways.protoblast.common.value.Rounding;
 import be.elevenways.zenit.traffic.common.StatusClass;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficEvidence;
 import be.elevenways.zenit.traffic.server.TrafficReader;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
@@ -77,7 +79,7 @@ public final class OutsideFigures {
      * @param share        how much of the last {@link #SHARE_DAYS} days it answered, null when nothing was counted
      */
     public record Row(@NonNull List<MarkState> marks, @Nullable Instant last, @Nullable Double answerMillis,
-                      @Nullable Percent share) {
+                      @Nullable Percent share, @Nullable Microcopy marksWarning, @Nullable Microcopy shareWarning) {
 
         /** @return how many of its marks failed */
         public int failed() {
@@ -113,7 +115,7 @@ public final class OutsideFigures {
     public record Uptime(@NonNull Map<String, List<MarkState>> askers, @NonNull Instant from,
                          @Nullable Double answerMillis, @Nullable Percent day, @Nullable Percent month,
                          @Nullable Percent since, @Nullable LocalDate first, @Nullable Percent slower,
-                         @NonNull Duration slow, @NonNull List<Year> years) {
+                         @NonNull Duration slow, @NonNull List<Year> years, @Nullable Microcopy warning) {
     }
 
     /**
@@ -141,10 +143,12 @@ public final class OutsideFigures {
         Set<String> sources = Set.copyOf(keys);
         Instant minute = now.truncatedTo(ChronoUnit.MINUTES);
         Instant from = minute.minus(Duration.ofMinutes(LIST_MARKS));
-        Map<String, NavigableMap<Instant, TrafficTotals>> minutes = store.reader()
-            .collected(new TrafficQuery(sources, from, now, TrafficGranularity.MINUTE), false).periodsBySource();
-        Map<String, TrafficTotals> days = store.reader().collected(new TrafficQuery(sources,
-            now.minus(Duration.ofDays(SHARE_DAYS)), now, TrafficGranularity.DAY), false).totalsBySource();
+        TrafficEvidence recent = new TrafficEvidence();
+        TrafficEvidence month = new TrafficEvidence();
+        var minutes = recent.sources(store.reader().collected(new TrafficQuery(sources, from, now,
+            TrafficGranularity.MINUTE), false).periodsBySourceReport());
+        var days = month.sources(store.reader().collected(new TrafficQuery(sources,
+            now.minus(Duration.ofDays(SHARE_DAYS)), now, TrafficGranularity.DAY), false).totalsBySourceReport());
         for (String key : keys) {
             NavigableMap<Instant, TrafficTotals> counted = minutes.getOrDefault(key, new TreeMap<>());
             // The current minute stands at the right once its round was counted; until then the half hour before it.
@@ -152,7 +156,7 @@ public final class OutsideFigures {
             Map.Entry<Instant, TrafficTotals> newest = counted.lastEntry();
             rows.put(key, new Row(newestRight(marks(counted, start, LIST_MARKS, slowOf.apply(key))),
                 newest == null ? null : newest.getKey(), newest == null ? null : answered(newest.getValue()),
-                share(days.get(key))));
+                share(days.get(key)), recent.warning(), month.warning()));
         }
         return rows;
     }
@@ -171,12 +175,13 @@ public final class OutsideFigures {
         Instant from = minute.minus(Duration.ofMinutes(ASKER_MARKS - 1));
         TrafficStore store = HohenheimTraffic.store(HohenheimTraffic.Counted.ASKS);
         if (store == null) {
-            return new Uptime(Map.of(), from, null, null, null, null, null, null, slow, List.of());
+            return new Uptime(Map.of(), from, null, null, null, null, null, null, slow, List.of(), null);
         }
         TrafficReader reader = store.reader();
         // Every source of the hour, read once: the per-asker sources are not known by name before.
-        Map<String, NavigableMap<Instant, TrafficTotals>> hour = reader.collected(
-            TrafficQuery.all(from, now, TrafficGranularity.MINUTE), false).periodsBySource();
+        TrafficEvidence evidence = new TrafficEvidence();
+        var hour = evidence.sources(reader.collected(
+            TrafficQuery.all(from, now, TrafficGranularity.MINUTE), false).periodsBySourceReport());
         Map<String, List<MarkState>> counted = new TreeMap<>(
             String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder()));
         String prefix = key + CheckRounds.PER_ASKER;
@@ -200,8 +205,8 @@ public final class OutsideFigures {
             TrafficGranularity.HOUR));
         TrafficTotals month = reader.totals(TrafficQuery.of(key, now.minus(Duration.ofDays(SHARE_DAYS)), now,
             TrafficGranularity.DAY));
-        NavigableMap<Instant, TrafficTotals> since = reader.collected(TrafficQuery.of(key,
-                now.minus(Duration.ofDays(SINCE_DAYS - 1)), now, TrafficGranularity.DAY), false).periodsBySource()
+        NavigableMap<Instant, TrafficTotals> since = evidence.sources(reader.collected(TrafficQuery.of(key,
+            now.minus(Duration.ofDays(SINCE_DAYS - 1)), now, TrafficGranularity.DAY), false).periodsBySourceReport())
             .getOrDefault(key, new TreeMap<>());
         long sinceCounted = 0;
         long sinceFailed = 0;
@@ -210,32 +215,34 @@ public final class OutsideFigures {
             sinceFailed += failedOf(each);
         }
         long answeredMonth = month.requests() - failedOf(month);
-        Percent slower = answeredMonth <= 0 ? null
+        boolean monthKnown = evidence.accepts(month.coverage());
+        Percent slower = !monthKnown || answeredMonth <= 0 ? null
             : floored(month.times().countAbove(slow), answeredMonth);
         LocalDate today = LocalDate.ofInstant(now, zone);
         List<Year> years = new ArrayList<>();
         for (int year = today.getYear(); year >= today.getYear() - 1; year--) {
-            Year read = year(reader, key, year, now, zone);
+            Year read = year(reader, key, year, now, zone, evidence);
             if (read != null) {
                 years.add(read);
             }
         }
-        return new Uptime(ordered, from, answerMillis, share(day), share(month),
+        return new Uptime(ordered, from, answerMillis, evidence.accepts(day.coverage()) ? share(day) : null,
+            monthKnown ? share(month) : null,
             sinceCounted == 0 ? null : floored(sinceCounted - sinceFailed, sinceCounted),
             since.isEmpty() ? null : LocalDate.ofInstant(since.firstKey(), zone),
-            slower, slow, years);
+            slower, slow, years, evidence.warning());
     }
 
     /** @return one year of the months table from one read of its days, null when nothing was counted in it */
     private static @Nullable Year year(@NonNull TrafficReader reader, @NonNull String key, int year,
-                                       @NonNull Instant now, @NonNull ZoneId zone) {
+                                       @NonNull Instant now, @NonNull ZoneId zone, @NonNull TrafficEvidence evidence) {
         Instant start = LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant();
         Instant end = LocalDate.of(year + 1, 1, 1).atStartOfDay(zone).toInstant();
         if (!start.isBefore(now)) {
             return null;
         }
-        NavigableMap<Instant, TrafficTotals> days = reader.collected(TrafficQuery.of(key, start,
-            end.isBefore(now) ? end : now, TrafficGranularity.DAY), false).periodsBySource().get(key);
+        var days = evidence.sources(reader.collected(TrafficQuery.of(key, start,
+            end.isBefore(now) ? end : now, TrafficGranularity.DAY), false).periodsBySourceReport()).get(key);
         if (days == null || days.isEmpty()) {
             return null;
         }

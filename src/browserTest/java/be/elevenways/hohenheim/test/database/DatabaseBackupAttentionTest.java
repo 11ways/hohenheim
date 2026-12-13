@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.database;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.server.cms.DatabaseAttention;
@@ -9,6 +10,7 @@ import be.elevenways.hohenheim.server.database.DumpOverCap;
 import be.elevenways.hohenheim.server.database.ReservedDiskOutput;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -75,7 +77,7 @@ class DatabaseBackupAttentionTest {
             assertThat(raised()).as("step 1: only the durable running database, never backed up once it was due")
                 .containsExactly("database_backup_never warning /admin/databases/" + shop + "/page/backups");
 
-            // 2. Its newest attempt failed: the failure, in its own words, as an error.
+            // 2. Its newest attempt failed: the failure, in its own words, as an error on the administrators' dashboard.
             dump(shop, BackupStatus.FAILED, "No space left on device");
             List<AttentionItem> failing = collect();
             assertThat(failing).extracting(item -> item.title().key() + " " + item.severity().key())

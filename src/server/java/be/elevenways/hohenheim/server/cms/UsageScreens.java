@@ -37,7 +37,6 @@ import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.traffic.common.TrafficWindow;
-import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficReader;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -74,6 +73,7 @@ final class UsageScreens {
 
     /** The key of the series of what the server itself holds beyond its apps. */
     static final String ITSELF = "itself";
+    static final String UNATTRIBUTED = "unattributed";
 
     /** A waiting share from which its line warns: a tenth of the last minute. */
     private static final double WAITING_WATCH = 0.10;
@@ -103,10 +103,10 @@ final class UsageScreens {
         List<UsageReads.AppUse> byMemory = read.appsMemory() == null ? List.of() : read.appsMemory();
         UsageView.Graph processor = graph("processor", HohenheimMicrocopy.USAGE.of("processor_title"), ChartType.BAR, true,
             ChartValueKind.PERCENT, 100d, stacked(read, UsageLevel.PROCESSOR, byProcessor, name, 100 / base100),
-            opens);
+            opens, read.warning());
         UsageView.Graph memory = graph("memory", HohenheimMicrocopy.USAGE.of("memory_title"), ChartType.BAR, true,
             ChartValueKind.BYTES, total == null ? null : total.doubleValue(),
-            stacked(read, UsageLevel.MEMORY_USED, byMemory, name, 1), opens);
+            stacked(read, UsageLevel.MEMORY_USED, byMemory, name, 1), opens, read.warning());
         List<UsageView.Fact> processorFacts = new ArrayList<>();
         if (usage != null && usage.temperature() != null) {
             processorFacts.add(new UsageView.Fact("temperature", HohenheimMicrocopy.USAGE.of("temperature"),
@@ -132,6 +132,7 @@ final class UsageScreens {
             }
             memoryNote = HohenheimMicrocopy.USAGE.of("cache_in_free").withArg("cache", usage.cacheBytes());
         }
+        if (read.warning() != null) memoryNote = read.warning();
         return new UsageView(String.valueOf((Object) server.get(HostModel.ID)), true, HostReadings.measurable(server),
             TrafficScreens.choice(base, asked, read.query()), now, cores > 0 ? Double.valueOf(cores) : null, null,
             processor, memory,
@@ -178,10 +179,12 @@ final class UsageScreens {
         Microcopy name = Microcopy.literal(String.valueOf((Object) app.get(InstanceModel.NAME)));
         UsageView.Graph processor = graph("processor", HohenheimMicrocopy.USAGE.of("processor_title"), ChartType.BAR, false,
             ChartValueKind.PERCENT, cpus != null ? 100d : null,
-            read == null ? List.of() : own(read, UsageLevel.PROCESSOR, name, share), opens);
+            read == null ? List.of() : own(read, UsageLevel.PROCESSOR, name, share), opens,
+            read == null ? null : read.warning());
         UsageView.Graph memory = graph("memory", HohenheimMicrocopy.USAGE.of("memory_title"), ChartType.BAR, false,
             ChartValueKind.BYTES, memoryLimit == null ? null : memoryLimit.doubleValue(),
-            read == null ? List.of() : own(read, UsageLevel.MEMORY_USED, name, 1), opens);
+            read == null ? List.of() : own(read, UsageLevel.MEMORY_USED, name, 1), opens,
+            read == null ? null : read.warning());
         // A runtime that reads it no processor (a virtual machine whose guest agent does not answer) says so in words:
         // a graph that never fills reads as an idle app.
         boolean noProcessor = read != null && read.counted() && !read.levels().containsKey(UsageLevel.PROCESSOR);
@@ -197,10 +200,11 @@ final class UsageScreens {
                 : TrafficReads.query(Set.of(), asked.window().storageKey(), asked.until())),
             now, cpus, noProcessor ? HohenheimMicrocopy.INSTANCE_STATS.of("cpu_unreported") : null, processor,
             memory, read == null ? graph("network", HohenheimMicrocopy.USAGE.of("network_title"), ChartType.LINE, false,
-                ChartValueKind.BYTES_PER_SECOND, null, List.of(), Map.of()) : network(read, opens),
+                ChartValueKind.BYTES_PER_SECOND, null, List.of(), Map.of(), null) : network(read, opens),
             processorFacts, List.of(),
             // Incus counts a virtual machine's own disk cache as memory in use: its guest keeps it, the host cannot
             // tell it apart, so a VM reads fuller than a container doing the same work.
+            read != null && read.warning() != null ? read.warning() :
             vm ? HohenheimMicrocopy.USAGE.of("vm_cache_counted") : held ? HohenheimMicrocopy.USAGE.of("kept_there")
                 : null,
             null, List.of(), DiskFill.HIGH.fromPercent(), DiskFill.CRITICAL.fromPercent(), false);
@@ -231,7 +235,7 @@ final class UsageScreens {
     private static UsageView.@NonNull Graph graph(@NonNull String key, @NonNull Microcopy label, @NonNull ChartType type,
                                                   boolean stacked, @NonNull ChartValueKind kind, @Nullable Double yMax,
                                                   @NonNull List<ChartSeries> series,
-                                                  @NonNull Map<String, String> opens) {
+                                                  @NonNull Map<String, String> opens, @Nullable Microcopy warning) {
         boolean kept = false;
         for (ChartSeries each : series) {
             for (ChartPoint point : each.getPoints()) {
@@ -239,12 +243,12 @@ final class UsageScreens {
             }
         }
         return new UsageView.Graph(key, label, type, stacked, kind, yMax, series, opens,
-            kept ? null : HohenheimMicrocopy.USAGE.of("nothing_kept"));
+            kept ? null : warning != null ? warning : HohenheimMicrocopy.USAGE.of("nothing_kept"));
     }
 
     /**
      * A server's level stacked per app, every app in {@code ranked} order and the rest after them, then the server
-     * itself beyond their sum on top.
+     * itself when all apps were measured or the unattributed remainder otherwise.
      *
      * AIDEV-NOTE: the server itself is pinned (ChartSeries.asPinned), so pl-chart's own fold never folds it into the
      * apps however many there are; the apps past what a chart tells apart are pl-chart's to fold, never this screen's
@@ -256,7 +260,7 @@ final class UsageScreens {
                                                       @NonNull List<UsageReads.AppUse> ranked,
                                                       @NonNull String serverName, double scale) {
         DataBuckets own = read.steps().get(level);
-        DataSeries average = own == null ? null : seriesOf(own, TrafficReader.AVERAGE_SERIES);
+        DataSeries average = UsageReads.seriesOf(own, TrafficReader.AVERAGE_SERIES);
         if (average == null) {
             return List.of();
         }
@@ -273,13 +277,12 @@ final class UsageScreens {
             order.add(HohenheimTraffic.appSource(app.appId()));
         }
         order.addAll(appSeries.keySet());
-        double[] apps = new double[steps];
         List<ChartSeries> series = new ArrayList<>();
         for (String source : order) {
             DataSeries each = appSeries.get(source);
             if (each != null) {
                 ChartSeries drawn = drawn(source, Microcopy.literal(Objects.requireNonNullElse(each.label(), source)),
-                    each, scale, apps);
+                    each, scale);
                 ColorHue hue = ColorHue.forIdentity(source);
                 if (hue != null) {
                     drawn.setColorSet(hue.token());
@@ -288,15 +291,37 @@ final class UsageScreens {
             }
         }
         List<ChartPoint> itself = new ArrayList<>(steps);
+        List<ChartPoint> unattributed = new ArrayList<>(steps);
+        boolean incomplete = false;
         for (int i = 0; i < steps; i++) {
             DataBucket bucket = average.buckets().get(i);
-            itself.add(new ChartPoint(bucket.label(), bucket.value() == null ? null
-                : Math.max(0, bucket.value() * scale - apps[i])));
+            Double total = bucket.value() == null ? null : bucket.value() * scale;
+            boolean known = series.size() == read.expectedApps();
+            double sum = 0;
+            for (ChartSeries app : series) {
+                Double value = app.getPoints().get(i).getY();
+                if (value == null) known = false;
+                else sum += value;
+            }
+            // Samples taken at different times can disagree. Never draw more than the measured server.
+            if (total != null && sum > total) {
+                for (ChartSeries app : series) app.getPoints().get(i).setY(null);
+                known = false;
+                sum = 0;
+            }
+            Double remainder = total == null ? null : total - sum;
+            itself.add(new ChartPoint(bucket.label(), known ? remainder : null));
+            unattributed.add(new ChartPoint(bucket.label(), known ? null : remainder));
+            incomplete |= !known && total != null;
         }
         ChartSeries drawn = new ChartSeries(ITSELF, HohenheimMicrocopy.USAGE.of("itself").withArg("name", serverName),
             itself).asPinned();
         drawn.setColorSet(BadgeVariant.OUTLINE.token());
         series.add(drawn);
+        if (incomplete) {
+            series.add(new ChartSeries(UNATTRIBUTED, HohenheimMicrocopy.USAGE.of(UNATTRIBUTED),
+                unattributed).asPinned());
+        }
         return series;
     }
 
@@ -304,30 +329,27 @@ final class UsageScreens {
     private static @NonNull List<ChartSeries> own(UsageReads.@NonNull Read read, @NonNull UsageLevel level,
                                                   @NonNull Microcopy name, double scale) {
         DataBuckets own = read.steps().get(level);
-        DataSeries average = own == null ? null : seriesOf(own, TrafficReader.AVERAGE_SERIES);
+        DataSeries average = UsageReads.seriesOf(own, TrafficReader.AVERAGE_SERIES);
         return average == null ? List.of()
-            : List.of(drawn(level.storageKey(), name, average, scale, new double[average.buckets().size()]));
+            : List.of(drawn(level.storageKey(), name, average, scale));
     }
 
-    /** @return a read series as a chart's, scaled; {@code sums} gains each step's value */
+    /** @return a read series as a chart's, scaled */
     private static @NonNull ChartSeries drawn(@NonNull String key, @NonNull Microcopy label, @NonNull DataSeries read,
-                                              double scale, double @NonNull [] sums) {
+                                              double scale) {
         List<ChartPoint> points = new ArrayList<>(read.buckets().size());
         for (int i = 0; i < read.buckets().size(); i++) {
             DataBucket bucket = read.buckets().get(i);
             Double value = bucket.value() == null ? null : bucket.value() * scale;
-            if (value != null && i < sums.length) {
-                sums[i] += value;
-            }
             points.add(new ChartPoint(bucket.label(), value));
         }
         return new ChartSeries(key, label, points);
     }
 
     /**
-     * AIDEV-NOTE: the store's bytes are a count, 0 in a step nothing was read in; a step that kept no memory reading
-     * (every reading keeps one) is a gap here, never a rate of 0, so a span nothing was read in says so in words. A
-     * step's bytes are its whole period's, so its rate is over the part of the period that has passed, in
+     * AIDEV-NOTE: a missing transfer is a gap even when the baseline kept a memory reading; the store distinguishes
+     * this from counters that measured zero. A step's bytes are its whole period's, so its rate is over the part of
+     * the period that has passed, in
      * milliseconds: the whole period, or up to now for the one in progress.
      *
      * @return the bytes received and sent as a rate a second per step, the way the figures now say them
@@ -336,8 +358,6 @@ final class UsageScreens {
                                                    @NonNull Map<String, String> opens) {
         List<Instant> bounds = read.bounds();
         Instant now = Now.instant();
-        DataBuckets memory = read.steps().get(UsageLevel.MEMORY_USED);
-        DataSeries readings = memory == null ? null : seriesOf(memory, TrafficReader.AVERAGE_SERIES);
         List<ChartSeries> series = new ArrayList<>();
         for (DataSeries each : read.moved().series()) {
             boolean in = "bytes_received".equals(each.key());
@@ -346,10 +366,7 @@ final class UsageScreens {
                 DataBucket bucket = each.buckets().get(i);
                 long passed = i + 1 < bounds.size() ? Duration.between(bounds.get(i),
                     bounds.get(i + 1).isAfter(now) ? now : bounds.get(i + 1)).toMillis() : 0;
-                boolean wasRead = readings != null && i < readings.buckets().size()
-                    && readings.buckets().get(i).value() != null;
-                // A step nothing was read in is a gap, as is one that has not begun.
-                points.add(new ChartPoint(bucket.label(), !wasRead || bucket.value() == null || passed <= 0 ? null
+                points.add(new ChartPoint(bucket.label(), bucket.value() == null || passed <= 0 ? null
                     : bucket.value() * 1000 / passed));
             }
             ChartSeries drawn = new ChartSeries(each.key(), HohenheimMicrocopy.USAGE.of(in ? "in" : "out"), points);
@@ -357,32 +374,18 @@ final class UsageScreens {
             series.add(drawn);
         }
         return graph("network", HohenheimMicrocopy.USAGE.of("network_title"), ChartType.LINE, false,
-            ChartValueKind.BYTES_PER_SECOND, null, series, opens);
+            ChartValueKind.BYTES_PER_SECOND, null, series, opens, read.network().coverage().warning());
     }
 
     /** @return the span's highest processor reading as a link to its step one finer, null when none was kept */
     private static UsageView.@Nullable Fact highest(UsageReads.@NonNull Read read, @NonNull BoundEndpoint<?> base,
                                                    TrafficScreens.@NonNull Asked asked, double scale) {
-        DataBuckets steps = read.steps().get(UsageLevel.PROCESSOR);
-        DataSeries highest = steps == null ? null : seriesOf(steps, TrafficReader.HIGHEST_SERIES);
-        if (highest == null) {
-            return null;
-        }
-        int at = -1;
-        for (int i = 0; i < highest.buckets().size(); i++) {
-            Double value = highest.buckets().get(i).value();
-            if (value != null && (at < 0 || value > Objects.requireNonNull(highest.buckets().get(at).value()))) {
-                at = i;
-            }
-        }
-        if (at < 0) {
-            return null;
-        }
-        DataBucket step = highest.buckets().get(at);
-        Percent share = Percent.of(Math.round(Objects.requireNonNull(step.value()) * scale));
-        String href = finer(base, asked, read, at);
+        UsageReads.Peak peak = read.processorPeak();
+        if (peak == null) return null;
+        Percent share = Percent.of(Math.round(peak.value() * scale));
+        String href = finer(base, asked, read, peak.index());
         return new UsageView.Fact("highest", HohenheimMicrocopy.USAGE.of("highest"), HohenheimMicrocopy.USAGE
-            .of(href == null ? "highest_at" : "highest_in").withArg("share", share).withArg("step", step.label()),
+            .of(href == null ? "highest_at" : "highest_in").withArg("share", share).withArg("step", peak.step().label()),
             href, false);
     }
 
@@ -493,14 +496,5 @@ final class UsageScreens {
                 case HIGH -> BadgeVariant.WARNING.token();
                 case CRITICAL -> BadgeVariant.DESTRUCTIVE.token();
             });
-    }
-
-    private static @Nullable DataSeries seriesOf(@NonNull DataBuckets read, @NonNull String key) {
-        for (DataSeries each : read.series()) {
-            if (key.equals(each.key())) {
-                return each;
-            }
-        }
-        return null;
     }
 }

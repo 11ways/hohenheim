@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.instance;
 
+import be.elevenways.protoblast.common.cache.Cache;
 import be.elevenways.hohenheim.HohenheimChannels;
 import be.elevenways.hohenheim.HohenheimFigureFunctions;
 import be.elevenways.hohenheim.HohenheimIds;
@@ -128,11 +129,13 @@ public final class InstanceFigures {
     private static final Map<Integer, Session> SESSIONS = new ConcurrentHashMap<>();
 
     /**
-     * The newest figure each instance's sessions recorded, so a session started again within {@link #INTERVAL} of it
-     * holds it at once and its first round asks only what is due: a page reopened or a tool reading again never asks
-     * the service more often than one watching session would.
+     * A session reopened within {@link #INTERVAL} reuses its last answer unless newer instances displaced it.
      */
-    private static final Map<Integer, Figure> KEPT = new ConcurrentHashMap<>();
+    private static final Cache<Integer, Figure> KEPT = new Cache<>(MAX_SESSIONS, INTERVAL.toMillis());
+
+    static void remember(Figure figure) {
+        KEPT.set(figure.instanceId(), figure);
+    }
 
     /**
      * The askings' threads: a runtime member whose CANCEL stop interrupts an asking still running, which ends its
@@ -1003,7 +1006,7 @@ public final class InstanceFigures {
                 // state, never a count from before, and the asking reads the row again now.
                 held = notRunning(this.instanceId, target.status());
                 this.last = held;
-                KEPT.put(this.instanceId, held);
+                remember(held);
                 this.nudge.complete(null);
             }
             if (held != null) {
@@ -1058,7 +1061,7 @@ public final class InstanceFigures {
             synchronized (this) {
                 listsChanged = listsDiffer(this.last, figure, this.target);
                 this.last = figure;
-                KEPT.put(this.instanceId, figure);
+                if (!this.stopped) remember(figure);
                 heard = List.copyOf(this.viewers);
                 heard.forEach(attached -> attached.offer(figure));
             }

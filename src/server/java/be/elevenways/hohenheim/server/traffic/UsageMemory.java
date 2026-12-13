@@ -6,6 +6,7 @@ import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficStore;
+import be.elevenways.zenit.traffic.server.TrafficEvidence;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -64,8 +65,9 @@ public final class UsageMemory {
         Map<TrafficGranularity, Map<Integer, MemoryHealth.Track>> tracks = new EnumMap<>(TrafficGranularity.class);
         reads.forEach((steps, window) -> {
             Map<Integer, MemoryHealth.Track> read = new HashMap<>();
-            store.reader().collected(new TrafficQuery(bySource.keySet(), until.minus(window), until, steps), false)
-                .periodsBySource().forEach((source, periods) -> {
+            new TrafficEvidence().sources(store.reader().collected(
+                new TrafficQuery(bySource.keySet(), until.minus(window), until, steps), false)
+                .periodsBySourceReport()).forEach((source, periods) -> {
                     Integer appId = bySource.get(source);
                     MemoryHealth.Track track = trackOf(periods, steps, zone);
                     if (appId != null && !track.steps().isEmpty()) {

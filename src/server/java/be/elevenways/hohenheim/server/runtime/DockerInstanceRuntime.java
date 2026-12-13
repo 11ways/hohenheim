@@ -1285,6 +1285,15 @@ public final class DockerInstanceRuntime
 
     @Override
     public @NonNull InstanceStatus status(@NonNull String handle) {
+        return inspectedStatus(handle, null);
+    }
+
+    @Override
+    public @NonNull InstanceStatus observedStatus(@NonNull InstanceSpec spec, boolean probe) {
+        return inspectedStatus(spec.handle(), spec);
+    }
+
+    private @NonNull InstanceStatus inspectedStatus(@NonNull String handle, @Nullable InstanceSpec expected) {
         Map<String, Object> inspect;
         try {
             inspect = this.docker.inspectContainer(handle);
@@ -1294,8 +1303,17 @@ public final class DockerInstanceRuntime
         } catch (IOException e) {
             return new InstanceStatus(ContainerState.UNREACHABLE, null);
         }
+        // A guest with no owner labels is ours as before; only labels naming another owner make it foreign.
+        if (expected != null && OwnerLabels.namesAnother(OwnerLabels.parse(labelsOf(inspect)),
+                OwnerLabels.parse(expected.ownerLabels()))) {
+            return new InstanceStatus(ContainerState.UNREACHABLE, null);
+        }
         Object state = inspect.get("State");
-        boolean running = state instanceof Map<?, ?> s && Boolean.TRUE.equals(s.get("Running"));
+        if (!(state instanceof Map<?, ?> s) || !(s.get("Running") instanceof Boolean running)
+                || (expected != null && (Boolean.TRUE.equals(s.get("Paused"))
+                    || (!running && Boolean.TRUE.equals(s.get("Restarting")))))) {
+            return new InstanceStatus(ContainerState.UNREACHABLE, null);
+        }
         if (!running) {
             return new InstanceStatus(ContainerState.STOPPED, null);
         }
@@ -1367,10 +1385,7 @@ public final class DockerInstanceRuntime
             throw new IOException("InstanceSpec '" + spec.handle() + "' carries no valid"
                 + " owner labels; attribution cannot be decided without them");
         }
-        Object config = inspect.get("Config");
-        OwnerLabels.Owner held = OwnerLabels.parse(
-            config instanceof Map<?, ?> c && c.get("Labels") instanceof Map<?, ?> labels
-                ? labels : null);
+        OwnerLabels.Owner held = OwnerLabels.parse(labelsOf(inspect));
         return OwnerLabels.matches(held, mine) ? WorkloadClaim.OURS : WorkloadClaim.FOREIGN;
     }
 

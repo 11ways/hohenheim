@@ -53,6 +53,7 @@ public final class InstanceScheduleStepsPage implements RecordTab.Rendered<Row> 
 
         RelativeTimeWording wording = CmsSupport.timeWording(conduit);
         List<ScheduleRunView> runs = new ArrayList<>();
+        WithheldFailure failures = WithheldFailure.of(request);
         for (Row run : Models.get(RecordScheduleRunModel.class)
                 .findRecentForSchedule(scheduleId, 10)) {
             // The verdict's label, icon and colour come from ScheduleRunStatuses -- the ONE
@@ -64,8 +65,8 @@ public final class InstanceScheduleStepsPage implements RecordTab.Rendered<Row> 
                 run.get(RecordScheduleRunModel.ID),
                 ScheduleRunStatuses.badgeFor(run.get(RecordScheduleRunModel.STATUS)),
                 started != null ? new DateTimeCellState(started.toString(), wording) : null,
-                InstanceScheduleRunParts.describeSteps(run),
-                error != null ? error : ""));
+                InstanceScheduleRunParts.describeSteps(run, failures),
+                failures.shown(error)));
         }
 
         Map<String, Object> vars = new HashMap<>();

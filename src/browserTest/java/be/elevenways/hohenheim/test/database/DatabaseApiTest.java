@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.database;
 
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.server.database.EngineContention;
 import be.elevenways.hohenheim.model.*;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.host.HostPreflight;
@@ -139,6 +140,14 @@ class DatabaseApiTest extends HohenheimHttpTestBase {
         assertThat(list.body()).as("step 1: and never the stored credentials, a pending password included")
             .doesNotContain("db_password").doesNotContain(PREFIX + "secret-pw")
             .doesNotContain("pending_password").doesNotContain(PREFIX + "pending-pw");
+
+        // 1b. Another tenant holds only the engine, not this database. The download must answer before release.
+        EngineContention.whileHeld(engineId, () -> {
+            HttpResponse<String> busy = adminGet("/databases/" + PREFIX + "db/backup");
+            assertThat(busy.statusCode()).isEqualTo(409);
+            assertThat(busy.body()).isEqualTo(
+                "The database is busy. Try downloading the backup again when the current operation finishes.");
+        });
 
         // 2. A DELEGATE sees its own record with the /manage columns only. The engine a
         //    shared record lives on is another tenant's neighbour list, which is exactly

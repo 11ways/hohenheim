@@ -2,14 +2,16 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
+import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -18,6 +20,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.SystemPurpose;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.function.IntFunction;
 
 /**
@@ -67,60 +71,51 @@ public final class HungWorkloads {
     /** The path every probe asks: what the site's root request reaches. */
     private static final String PROBE_PATH = "/";
 
-    private static final Map<String, Integer> MISSES = new ConcurrentHashMap<>();
+    private record Target(int server, int port, @NonNull Instant started) {}
+    private record Streak(@NonNull Target target, int misses) {}
+
+    private static final Map<String, Streak> MISSES = new ConcurrentHashMap<>();
 
     private static final Map<String, Deque<Instant>> RESTARTS = new ConcurrentHashMap<>();
 
-    /** What restarts a hung workload. */
-    @FunctionalInterface
-    public interface Restart {
-
-        /** Restarts the workload; called under its claim, so it must queue the restart rather than run it here. */
-        void restart(int instanceId, int serverId, @NonNull String name);
-    }
-
     private final @NonNull InstanceService instances;
     private final @NonNull IntFunction<PublishedPortProbe> probes;
-    private final @NonNull Restart restart;
+    private final @NonNull Executor queue;
 
     public HungWorkloads() {
-        this(new InstanceService());
-    }
-
-    private HungWorkloads(@NonNull InstanceService instances) {
-        this(instances, PublishedPortProbe::forHost, (id, server, name) -> InstanceStatusReconciler
-            .redeployInBackground(instances, id, server, name, Set.of(InstanceModel.STATUS_RUNNING)));
+        this(new InstanceService(), PublishedPortProbe::forHost, HandlerSupport::inBackground);
     }
 
     /**
      * @param probes  the probe lane of a host, by server id
-     * @param restart what restarts a workload found hung
+     * @param queue background lane carrying the caller's datasource and identity
      */
     public HungWorkloads(@NonNull InstanceService instances, @NonNull IntFunction<PublishedPortProbe> probes,
-                         @NonNull Restart restart) {
+                         @NonNull Executor queue) {
         this.instances = instances;
         this.probes = probes;
-        this.restart = restart;
+        this.queue = queue;
     }
 
-    /** @return the ids of the workloads this sweep restarted */
+    /** @return the ids queued for a final check, not a claim that any restart succeeded */
     public @NonNull List<Integer> sweep() {
         Map<Integer, Integer> served = servedWorkloads();
         Set<String> keys = new HashSet<>();
         served.keySet().forEach(id -> keys.add(key(id)));
         MISSES.keySet().retainAll(keys);
-        List<Integer> restarted = new ArrayList<>();
+        List<Integer> queued = new ArrayList<>();
         served.forEach((instanceId, port) -> {
             try {
                 if (check(instanceId, port)) {
-                    restarted.add(instanceId);
+                    queued.add(instanceId);
                 }
             } catch (RuntimeException failed) {
+                MISSES.remove(key(instanceId));
                 // One record must never end the sweep for the rest.
                 Blast.log("HUNG WORKLOADS: could not check instance", instanceId, "-", failed.getMessage());
             }
         });
-        return restarted;
+        return queued;
     }
 
     /**
@@ -167,58 +162,82 @@ public final class HungWorkloads {
         return routable;
     }
 
-    /** @return whether this check restarted the workload */
+    /** @return whether the restart check was queued */
     private boolean check(int instanceId, int port) {
         String key = key(instanceId);
         Row instance = Models.get(InstanceModel.class).findById(instanceId);
-        if (instance == null || !restartable(instance)) {
+        Instant started = instance == null ? null : instance.get(InstanceModel.STARTED_AT);
+        if (instance == null || started == null || !restartable(instance)) {
             MISSES.remove(key);
             return false;
         }
-        int serverId = HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID));
-        // Probed holding no claim: a remote probe takes seconds, and a person's operation must not be refused for it.
-        Microcopy failure = unanswered(this.probes.apply(serverId), port);
-        if (failure == null) {
+        Target target = new Target(HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)), port, started);
+        if (unanswered(this.probes.apply(target.server()), port) == null) {
             MISSES.remove(key);
             return false;
         }
-        if (MISSES.merge(key, 1, Integer::sum) < MISSES_BEFORE_RESTART) {
-            return false;
-        }
-        boolean[] restarted = {false};
-        // The decision is taken under the claim, on the record as it is now: an operation that started meanwhile is
-        // that operation's, and the count waits for the next sweep.
-        this.instances.operations().runIfIdle(instanceId, () -> restarted[0] = restartUnderClaim(instanceId, failure));
-        return restarted[0];
-    }
-
-    private boolean restartUnderClaim(int instanceId, @NonNull Microcopy failure) {
-        String key = key(instanceId);
-        Row instance = Models.get(InstanceModel.class).findById(instanceId);
-        if (instance == null || !restartable(instance)) {
-            MISSES.remove(key);
-            return false;
-        }
-        MISSES.remove(key);
-        String name = String.valueOf((Object) instance.get(InstanceModel.NAME));
-        if (!roomForAnotherRestart(key)) {
-            Blast.log("HUNG WORKLOADS:", name, "keeps hanging after its restarts; automatic restarts suspended");
+        Streak streak = MISSES.compute(key, (k, old) -> old != null && old.target().equals(target)
+            ? new Streak(target, old.misses() + 1) : new Streak(target, 1));
+        if (streak.misses() < MISSES_BEFORE_RESTART || !MISSES.remove(key, streak)) return false;
+        String name = instance.get(InstanceModel.NAME);
+        if (!roomForAnotherRestart(key, false)) {
             InstanceConsoles.alertCrashLoop(instanceId, name);
             return false;
         }
-        Blast.log("HUNG WORKLOADS:", name, "accepts connections but answers nothing -",
-            HohenheimViolations.textOf(failure), "- restarting");
-        History.event(Models.get(InstanceModel.class), instanceId,
-            Change.fact(HohenheimActivityAction.RESTARTED_UNANSWERED,
-                Map.of(HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(failure,
-                    ConsoleRedaction.secretsOf(instanceId), DeployFailure.UNKNOWN.said(Map.of())))));
-        this.restart.restart(instanceId,
-            HostModel.canonicalHostId(instance.get(InstanceModel.HOST_ID)), name);
+        InstanceStatusReconciler.redeployInBackground(this.instances, instanceId, name,
+            new HungRestart(target), this.queue);
         return true;
     }
 
-    /** @return whether a restart fits the window, recording it when it does */
-    private static boolean roomForAnotherRestart(@NonNull String key) {
+    private final class HungRestart implements InstanceStatusReconciler.BackgroundRedeploy {
+        private final @NonNull Target target;
+
+        HungRestart(@NonNull Target target) {
+            this.target = target;
+        }
+
+        @Override
+        public @NonNull String what() {
+            return "restart of an unresponsive workload";
+        }
+
+        @Override
+        public @Nullable SystemPurpose purpose() {
+            return null;
+        }
+
+        @Override
+        public boolean stillWanted(@NonNull Row current) {
+            return restartable(current) && target.started().equals(current.get(InstanceModel.STARTED_AT))
+                && target.server() == HostModel.canonicalHostId(current.get(InstanceModel.HOST_ID))
+                && Integer.valueOf(target.port()).equals(servedWorkloads().get(current.get(InstanceModel.ID)));
+        }
+
+        @Override
+        public void run(@NonNull InstanceService service, int id) {
+            Microcopy failure = unanswered(probes.apply(target.server()), target.port());
+            if (failure == null) return;
+            if (!service.restartRunning(id, status -> {
+                if (status.liveness() != WorkloadLiveness.SERVING || !status.publishedKnown()
+                        || status.publishedPorts().stream().noneMatch(binding -> binding.hostPort() == target.port()
+                            && PortPublication.TCP.equals(binding.protocol()))) return false;
+                Row fresh = Models.get(InstanceModel.class).findById(id);
+                return fresh != null && stillWanted(fresh) && roomForAnotherRestart(key(id), true);
+            })) return;
+            History.event(Models.get(InstanceModel.class), id,
+                Change.fact(HohenheimActivityAction.RESTARTED_UNANSWERED,
+                    Map.of(HohenheimActivityAction.REASON_KEY, ConsoleRedaction.storedLine(failure,
+                        ConsoleRedaction.secretsOf(id), DeployFailure.UNKNOWN.said(Map.of())))));
+        }
+
+        @Override
+        public void refused(@NonNull InstanceService service, int id, @NonNull RuntimeException refused) {
+            // The restart owns its outcome. A failed check must never stamp a running workload as stopped.
+        }
+    }
+
+    /** Only attempts admitted under the claim spend the restart budget. */
+    private static boolean roomForAnotherRestart(@NonNull String key, boolean record) {
         Instant now = Now.instant();
         Deque<Instant> recent = RESTARTS.computeIfAbsent(key, k -> new ArrayDeque<>());
         synchronized (recent) {
@@ -228,14 +247,15 @@ public final class HungWorkloads {
             if (recent.size() >= RESTARTS_BEFORE_GIVING_UP) {
                 return false;
             }
-            recent.addLast(now);
+            if (record) recent.addLast(now);
             return true;
         }
     }
 
     private static boolean restartable(@NonNull Row instance) {
         return InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
-            && InstanceModel.CRASH_RESTART.equals(instance.get(InstanceModel.CRASH_POLICY));
+            && InstanceModel.CRASH_RESTART.equals(instance.get(InstanceModel.CRASH_POLICY))
+            && !InstanceKinds.isReleaseManaged(instance.get(InstanceModel.KIND));
     }
 
     /** @return why the port connects but answers no HTTP, null when it answers, refuses or could not be asked */

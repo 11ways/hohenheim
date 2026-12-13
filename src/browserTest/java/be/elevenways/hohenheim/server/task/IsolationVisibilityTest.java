@@ -175,6 +175,17 @@ class IsolationVisibilityTest {
             .as("step 3: but a persistent state alerts on the transition only")
             .isEqualTo(1);
 
+        // 3b. A second host is verified: the first still needs attention, without another notification.
+        VerifyWorkloadIsolation mixed = new VerifyWorkloadIsolation();
+        VerifyWorkloadIsolation.report(List.of(
+            new VerifyWorkloadIsolation.HostOutcome(HOST, false, List.of(), List.of(), List.of(),
+                List.of("per-workload enforcement is off")),
+            new VerifyWorkloadIsolation.HostOutcome("other", true, List.of("site-b"), List.of(), List.of(), List.of())))
+            .publish(new DefaultTaskContext(mixed));
+        mixed.markCompleted(null);
+        assertThat(mixed.getStatus()).isEqualTo(TaskStatus.PARTIAL);
+        assertThat(DELIVERIES.get()).isOne();
+
         // 4. CONTAINMENT is the sharp end: a tenant just lost availability so its
         //    neighbours would keep their boundary. That alerts every single run.
         IsolationFindings.IsolationUnresolved contained = catchThrowableOfType(
@@ -199,6 +210,17 @@ class IsolationVisibilityTest {
         assertThat(DELIVERIES.get())
             .as("step 4: containment is never damped")
             .isEqualTo(3);
+        // 4b. A confirmed escalation beside a confirmed host still FAILS the run: confirmed work elsewhere makes only
+        //     unconfirmed findings partial, never a contained workload.
+        VerifyWorkloadIsolation escalated = new VerifyWorkloadIsolation();
+        assertThatThrownBy(() -> VerifyWorkloadIsolation.report(List.of(
+                new VerifyWorkloadIsolation.HostOutcome(HOST, true, List.of(), List.of(),
+                    List.of("stopped instance " + HANDLE), List.of()),
+                new VerifyWorkloadIsolation.HostOutcome("other", true, List.of("site-b"), List.of(), List.of(),
+                    List.of()))).publish(new DefaultTaskContext(escalated)))
+            .as("step 4b: THE ASSERTION, the escalation fails the run")
+            .isInstanceOf(IsolationFindings.IsolationUnresolved.class);
+        assertThat(DELIVERIES.get()).as("step 4b: and notifies").isEqualTo(4);
 
         // 5. The Incus sweep is the same mechanism, so its findings publish identically.
         IsolationFindings.forgetTransitionStateForTest(null);
@@ -207,7 +229,7 @@ class IsolationVisibilityTest {
                     List.of(HANDLE), List.of()))).publish())
             .as("step 5: the Incus tier must publish through the same lane")
             .isInstanceOf(IsolationFindings.IsolationUnresolved.class);
-        assertThat(DELIVERIES.get()).as("step 5: and reach the same channel").isEqualTo(4);
+        assertThat(DELIVERIES.get()).as("step 5: and reach the same channel").isEqualTo(5);
 
         // 6. The dashboard half: a failed run of either sweep becomes an attention item.
         //    This is the projection the executor's throw is FOR -- before it, the task

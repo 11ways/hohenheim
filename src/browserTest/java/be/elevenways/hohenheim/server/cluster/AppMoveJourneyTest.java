@@ -77,6 +77,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.routing.Endpoint;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
@@ -165,6 +166,7 @@ import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.link;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.plant;
 import static be.elevenways.hohenheim.server.cluster.ClusterJourneys.settle;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An app moves between real Hohenheims: this JVM's served app is the master Robbedoes, forked JVMs are the linked
@@ -1513,6 +1515,11 @@ class AppMoveJourneyTest {
         settleLinked();
     }
 
+    private static String outcomeWords(OperationRunStatus status, String reason) {
+        return status == OperationRunStatus.ABANDONED
+            ? reason + " " + MovingApps.english(ZenitRefusalReason.OUTCOME_UNKNOWN.message()) : reason;
+    }
+
     /** How a move fails before the app runs on the other server, each a row of the failures table. */
     enum Failure {
         /** The app's database is used by another app here too: refused before anything stops, naming that app. */
@@ -1525,11 +1532,13 @@ class AppMoveJourneyTest {
         TRANSFER_BREAKS(ROBBEDOES, false),
         /** The transfer to the other linked server breaks after its first part arrived there. */
         TRANSFER_TO_LINKED_BREAKS(HADDOCK, false),
+        /** The transfer breaks and Kuifje never hears whether the other server discarded it. */
+        ABORT_UNANSWERED(ROBBEDOES, false),
         /** What arrived differs from what was sent. */
         CHECKSUM_MISMATCHES(ROBBEDOES, false),
         /** The app does not start on the other server. */
         START_FAILS(ROBBEDOES, false),
-        /** The app does not start on the other server, nor on Kuifje again: the run says it stays stopped there. */
+        /** Neither the destination start nor the attempt to restart on Kuifje succeeds. */
         TAKE_BACK_FAILS(ROBBEDOES, false),
         /** The app's code names another app living on the other server. */
         CODE_HELD(ROBBEDOES, false),
@@ -1565,9 +1574,7 @@ class AppMoveJourneyTest {
     }
 
     /**
-     * A move of Kuifje's app that fails before the app runs on the server it goes to leaves the app running on Kuifje
-     * as it was, with its file and its address, nothing on that server (no app, no site, no address and no transfer
-     * left in its staging), and the master's record saying Kuifje holds its code.
+     * A failed move keeps Kuifje's files and address and reports whether the source recovered.
      */
     @ParameterizedTest
     @EnumSource(Failure.class)
@@ -1616,7 +1623,10 @@ class AppMoveJourneyTest {
                     expected = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_name_taken")
                         .withArg("name", name));
                 }
-                case TRANSFER_BREAKS, TRANSFER_TO_LINKED_BREAKS -> {
+                case TRANSFER_BREAKS, TRANSFER_TO_LINKED_BREAKS, ABORT_UNANSWERED -> {
+                    if (failure == Failure.ABORT_UNANSWERED) {
+                        assertThat(kuifje.ask("lose-land abort")).isEqualTo("ok");
+                    }
                     assertThat(kuifje.ask("noise " + appKey + " noise.bin " + (AppMoveReceiver.PART_BYTES + 1024)))
                         .isEqualTo("ok");
                     assertThat(target.ask("break-parts on")).isEqualTo("ok");
@@ -1712,11 +1722,16 @@ class AppMoveJourneyTest {
             Long runId = moveAsked(appKey, failure.to.name(), TenantConduits.operator(), invocation);
             assertThat(runId).as("step 2: a run").isNotNull();
             String[] steps = after("run ", kuifje.ask("run " + invocation)).split(" \\| ");
+            OperationRunStatus status = failure == Failure.TAKE_BACK_FAILS || failure == Failure.ABORT_UNANSWERED
+                ? OperationRunStatus.ABANDONED : OperationRunStatus.REFUSED;
             assertThat(ended(runId).status()).as("step 2: the master's run (%s)", String.join(" | ", steps))
-                .isEqualTo(OperationRunStatus.REFUSED);
-            assertThat(steps[0]).as("step 2: Kuifje's run was refused").isEqualTo(OperationRunStatus.REFUSED.name());
+                .isEqualTo(status);
+            assertThat(steps[0]).as("step 2: Kuifje's run").isEqualTo(status.name());
+            if (status == OperationRunStatus.ABANDONED) {
+                assertThat(steps[steps.length - 1]).doesNotContain("as it was", "Nothing stayed");
+            }
             if (expected != null) {
-                assertThat(steps[steps.length - 1]).as("step 2: in its words").isEqualTo(expected);
+                assertThat(steps[steps.length - 1]).as("step 2: in its words").isEqualTo(outcomeWords(status, expected));
             } else {
                 assertThat(steps[steps.length - 1]).as("step 2: in words naming the holder")
                     .contains("Instance '" + heldHandle[0] + "' already exists at the server and was left as it is");
@@ -1729,6 +1744,9 @@ class AppMoveJourneyTest {
                     failure == Failure.START_FAILS ? "move_server_restarted" : "move_server_not_restarted")
                     .withArg("name", name));
                 assertThat(List.of(steps)).as("step 2: whether it runs on Kuifje again").contains(backHere);
+                if (failure == Failure.TAKE_BACK_FAILS) {
+                    assertThat(backHere).isEqualTo("The restart of " + name + " here was not confirmed");
+                }
             }
         } finally {
             assertThat(target.ask("break-parts off")).isEqualTo("ok");
@@ -1767,7 +1785,8 @@ class AppMoveJourneyTest {
             .isEqualTo("volume-file shop " + name);
         assertThat(kuifje.ask("serves " + hostname)).as("step 3: its address")
             .isEqualTo("serves " + name + "-site " + certificate);
-        if (failure == Failure.TRANSFER_BREAKS || failure == Failure.TRANSFER_TO_LINKED_BREAKS) {
+        if (failure == Failure.TRANSFER_BREAKS || failure == Failure.TRANSFER_TO_LINKED_BREAKS
+                || failure == Failure.ABORT_UNANSWERED) {
             assertThat(kuifje.ask("unfile " + appKey + " noise.bin")).isEqualTo("ok");
         }
 
@@ -1864,6 +1883,8 @@ class AppMoveJourneyTest {
         NOT_LANDED("unsent", false, "move_server_land_not_landed"),
         /** The master landed the app and its answer was lost on the way back. */
         LANDED("dropped", true, null),
+        /** HTTP 200 without a readable landing reply after the order reached the master. */
+        MALFORMED("malformed", true, null),
         /** Kuifje stopped between sending the archive and its landing's answer, and settles its stored fact. */
         SOURCE_RESTARTS(null, false, null),
         /**
@@ -1919,12 +1940,15 @@ class AppMoveJourneyTest {
             UUID invocation = Uuids.v7();
             Long runId = moveAsked(appKey, "Robbedoes", TenantConduits.operator(), invocation);
             String[] steps = after("run ", kuifje.ask("run " + invocation)).split(" \\| ");
+            OperationRunStatus status = lost.refusedIn == null ? OperationRunStatus.SUCCEEDED
+                : lost.onMaster ? OperationRunStatus.ABANDONED : OperationRunStatus.REFUSED;
             assertThat(ended(runId).status()).as("step 1: the master's run (%s)", String.join(" | ", steps))
-                .isEqualTo(lost.refusedIn == null ? OperationRunStatus.SUCCEEDED : OperationRunStatus.REFUSED);
+                .isEqualTo(status);
+            assertThat(steps[0]).as("step 1: Kuifje's own run").isEqualTo(status.name());
             if (lost.refusedIn != null) {
-                assertThat(steps[steps.length - 1]).as("step 1: in its words").isEqualTo(MovingApps.english(
-                    HohenheimMicrocopy.INSTANCE_MIGRATE.of(lost.refusedIn).withArg("name", name)
-                        .withArg("server", "Robbedoes")));
+                String words = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of(lost.refusedIn)
+                    .withArg("name", name).withArg("server", "Robbedoes"));
+                assertThat(steps[steps.length - 1]).as("step 1: in its words").isEqualTo(outcomeWords(status, words));
             }
             if (lost == Lost.SOURCE_STOPS_AFTER_LANDING || lost == Lost.ORDERS_LOST) {
                 if (lost == Lost.ORDERS_LOST) {
@@ -2071,7 +2095,7 @@ class AppMoveJourneyTest {
                 switch (ending) {
                     case SOURCE_RESTARTS, SOURCE_RESTARTS_WHILE_IT_HANGS -> {
                         assertThat(ended(runId).status()).as("step 2: its run ended as a stop leaves it")
-                            .isEqualTo(OperationRunStatus.REFUSED);
+                            .isEqualTo(OperationRunStatus.ABANDONED);
                         recovering = Thread.ofVirtual().start(() -> {
                             try {
                                 recovered[0] = kuifje.ask("recover " + appKey);
@@ -2177,8 +2201,8 @@ class AppMoveJourneyTest {
                         .startsWith(OperationRunStatus.REFUSED.name())
                         .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_restarted")
                             .withArg("name", name)))
-                        .contains("Robbedoes did not land " + name + " within ")
-                        .contains(", so the move took itself back: nothing of it is left on Robbedoes.");
+                        .contains("Robbedoes confirmed that it cancelled the landing of " + name + " after ")
+                        .doesNotContain("nothing of it is left");
                     assertThat(kuifje.ask("started " + appKey)).as("step 3: it runs on Kuifje again")
                         .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
                 }
@@ -3146,10 +3170,10 @@ class AppMoveJourneyTest {
         return switch (verb) {
             case START -> refusedIn(() -> instanceAsked(InstanceOperations.START, appKey));
             case STOP -> refusedIn(() -> instanceAsked(InstanceOperations.STOP, appKey));
-            case DEPLOY -> refusedIn(() -> instanceAsked(InstanceOperations.DEPLOY, appKey));
+            case DEPLOY -> unavailableWhileMoving(InstanceOperations.DEPLOY, appKey);
             case BACKUP -> refusedIn(() -> instanceAsked(InstanceOperations.BACKUP, appKey));
-            case DESTROY -> refusedIn(() -> instanceAsked(InstanceOperations.DELETE, appKey));
-            case DELETE_FOR_GOOD -> refusedIn(() -> instanceAsked(InstanceOperations.DESTROY_WITH_DATA, appKey));
+            case DESTROY -> unavailableWhileMoving(InstanceOperations.DELETE, appKey);
+            case DELETE_FOR_GOOD -> unavailableWhileMoving(InstanceOperations.DESTROY_WITH_DATA, appKey);
             case MOVE -> refusedIn(() -> OperationPipeline.invoke(OperationRequest.of(InstanceOperations.MOVE_TO_SERVER,
                     CmsPlacementSurface.ADMIN_ACTION).caller(operator).subjectKeys(List.of(appKey))
                 .form(Map.of(InstanceOperations.TARGET_SERVER.getName(), "Haddock")).invocation(Uuids.v7())).run());
@@ -3173,6 +3197,13 @@ class AppMoveJourneyTest {
                 Models.get(SiteDomainModel.class).save(domain);
             });
         };
+    }
+
+    private static String unavailableWhileMoving(Operation<Row, ?, ?> operation, String appKey) {
+        DomainRefusal blocked = assertThrows(DomainRefusal.class, () -> instanceAsked(operation, appKey));
+        assertThat(blocked.reason()).isEqualTo(ZenitRefusalReason.OPERATION_UNAVAILABLE);
+        assertThat(blocked.externalReceiptKey()).as("the move blocked the call before its claim").isNull();
+        return wordsOf(blocked);
     }
 
     /** @return the run of an operation the operator asks of the master's own app */

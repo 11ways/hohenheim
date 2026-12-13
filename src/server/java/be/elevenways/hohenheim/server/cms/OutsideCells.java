@@ -132,10 +132,12 @@ final class OutsideCells {
     /** @return one address's cells from its figures and its open outage row */
     private static @NonNull Cells cells(@NonNull String key, OutsideFigures.@NonNull Row row, @Nullable Row outage,
                                         @NonNull AccessContext access) {
-        OutsideCell recent = OutsideCell.marks(row.marks(), reading(row.counted(), row.failed(), row.slow(),
+        OutsideCell recent = row.marksWarning() != null ? OutsideCell.words(row.marksWarning(), true)
+            : OutsideCell.marks(row.marks(), reading(row.counted(), row.failed(), row.slow(),
             row.last()).resolve(OfficeZone.reader(access), access.messageResolver()));
         OutsideCell answer = answer(key, row, outage);
-        OutsideCell share = row.share() == null ? null
+        OutsideCell share = row.shareWarning() != null ? OutsideCell.words(row.shareWarning(), true)
+            : row.share() == null ? null
             : OutsideCell.words(HohenheimMicrocopy.OUTSIDE_CHECK.of("share_value").withArg("share", row.share()),
                 false);
         return new Cells(recent, answer, share);

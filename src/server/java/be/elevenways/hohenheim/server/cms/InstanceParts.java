@@ -604,6 +604,10 @@ public final class InstanceParts {
         Row app = Models.get(InstanceModel.class).findById(picked);
         if (app == null) return null;
         String code = RecordCodes.code(InstanceModel.MODEL_ID, String.valueOf(picked), context.accessContext());
+        return imageAppRefusal(app, code);
+    }
+
+    static @NonNull Microcopy imageAppRefusal(@NonNull Row app, @Nullable String code) {
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));
         return HohenheimMicrocopy.VIOLATIONS.of("image_from_app_not_application")
             .withArg("app", code == null ? name : code + " " + name);

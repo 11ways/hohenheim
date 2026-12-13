@@ -50,6 +50,7 @@ public class KeepVpnWayIns extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        VpnWayIns.keepAll();
+        if (ctx.stopAtCheckpoint()) return;
+        VpnWayIns.keepAll().reportTo(ctx);
     }
 }

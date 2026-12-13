@@ -15,6 +15,9 @@ import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.security.SecurityEventTypes;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.datasource.DataSourceException;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -172,6 +175,30 @@ class BanServiceTest {
         assertThat(service.reconcileKernel()).as("step 4: nothing behind").isFalse();
         assertThat(nftCommands).as("step 4: no firewall call").isEmpty();
         service.lift(again, "Test Admin");
+
+        // 5. A confirmed rollback of the enclosing transaction must not publish the replacement.
+        SqlDatasource source = (SqlDatasource) Models.get(BanModel.class).getResolvedDatasource();
+        nftCommands.clear();
+        assertThatThrownBy(() -> source.withTransaction(tx -> {
+            service.banAgain(ip, "aborted", BanModel.SOURCE_MANUAL, BanScope.WEB, null, "Test Admin");
+            throw new IllegalStateException("abort");
+        })).hasMessage("abort");
+        assertThat(service.isBanned(ip)).isFalse();
+        assertThat(service.reconcileKernel()).isFalse();
+        assertThat(nftCommands).isEmpty();
+
+        // 6. The database commits but the writer never receives its reply.
+        try (DatasourceProbe.Armed lost = DatasourceProbe.on(source).failAfterNextCommit(false)) {
+            assertThatThrownBy(() -> service.banAgain(ip, "durable", BanModel.SOURCE_MANUAL,
+                BanScope.WEB, null, "Test Admin")).isInstanceOf(DataSourceException.class);
+            assertThat(lost.fired()).isTrue();
+        }
+        assertThat(service.isBanned(ip)).as("step 6: the proxy sees the durable ban").isTrue();
+        assertThat(nftCommands).as("step 6: no speculative kernel mutation").isEmpty();
+        assertThat(service.reconcileKernel()).isTrue();
+        assertThat(nftCommands).contains("add element inet " + element + " }");
+        assertThat(service.reconcileKernel()).isFalse();
+        service.lift(service.blockingNow(ip).getFirst(), "Test Admin");
     }
 
     @Test

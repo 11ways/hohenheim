@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
-import be.elevenways.hohenheim.server.instance.ConsoleEpisodes;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
 import be.elevenways.hohenheim.server.util.Tar;
@@ -72,6 +71,9 @@ public class ManagedDatabase {
     /** A mysqldump {@code USE `name`;} statement on a line of its own, from its first column. */
     private static final Pattern MYSQL_USE = Pattern.compile("USE\\s+`(?:[^`]|``)+`\\s*;\\s*",
         Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern MONGO_FAILED_DOCUMENTS = Pattern.compile(
+        "\\b[1-9][0-9]*\\s+document(?:\\(s\\)|s)?\\s+failed to restore\\b", Pattern.CASE_INSENSITIVE);
 
     /** The options every mysqldump of a database runs with: the move's dump and the content fingerprint alike. */
     private static final List<String> MYSQL_DUMP_OPTIONS = List.of(
@@ -926,7 +928,7 @@ public class ManagedDatabase {
                     + MONGO_AUTH_FILE
                     + " from=\"${5:-$3}\";"
                     + " head -c \"$1\" | mongorestore --config=\"$d/auth.yaml\" --username \"$2\""
-                    + " --authenticationDatabase admin --drop --nsInclude=\"$from.*\""
+                    + " --authenticationDatabase admin --stopOnError --drop --nsInclude=\"$from.*\""
                     + " --nsFrom=\"$from.*\" --nsTo=\"$3.*\" --archive";
                 case REDIS -> throw new UnsupportedOperationException(
                     "redis restore goes through restoreFromFile (RDB swap + restart), not a client command");
@@ -2180,7 +2182,7 @@ public class ManagedDatabase {
             engine.dumpCommand(user, database), engine.dumpEnv(password), DockerClient.LONG_OP_TIMEOUT_MS);
         if (result.exitCode() != 0) {
             throw new IOException("Database backup of '" + handle + "' failed (exit "
-                + result.exitCode() + "): " + result.stderr().trim());
+                + result.exitCode() + ")");
         }
         return result.stdout();
     }
@@ -2275,14 +2277,13 @@ public class ManagedDatabase {
             List.of("stat", "-c", "%s", containerPath));
         if (stat.exitCode() != 0) {
             throw new IOException("Could not size the dump in '" + handle + "' before fetching"
-                + " it: " + stat.stderr().trim());
+                + " it (exit " + stat.exitCode() + ")");
         }
         long bytes;
         try {
             bytes = Long.parseLong(stat.stdout().trim());
         } catch (NumberFormatException e) {
-            throw new IOException("Could not size the dump in '" + handle + "': stat answered '"
-                + stat.stdout().trim() + "'");
+            throw new IOException("Could not size the dump in '" + handle + "': invalid byte count");
         }
         if (bytes > capBytes) {
             throw DumpOverCap.sized(handle, bytes, capBytes);
@@ -2323,7 +2324,7 @@ public class ManagedDatabase {
                 }
                 if (result.exitCode() != 0) {
                     throw new IOException("Database backup of '" + handle + "' failed (exit "
-                        + result.exitCode() + "): " + result.stderr().trim());
+                        + result.exitCode() + ")");
                 }
             });
             case REDIS -> {
@@ -2334,8 +2335,7 @@ public class ManagedDatabase {
                         List.of("redis-cli", "--rdb", rdbPath), engine.readyEnv(password),
                         DockerClient.LONG_OP_TIMEOUT_MS);
                     if (save.exitCode() != 0) {
-                        throw new IOException("redis dump failed for '" + handle + "': "
-                            + save.stderr().trim());
+                        throw new IOException("redis dump failed for '" + handle + "' (exit " + save.exitCode() + ")");
                     }
                     if (form instanceof DumpForm.Plain) {
                         // Its written bytes are the RDB's own: an RDB over the bound is refused before it is fetched.
@@ -2364,8 +2364,8 @@ public class ManagedDatabase {
                             engine.mongoDumpCommand(directory, user, database), engine.dumpEnv(password), plain,
                             Long.MAX_VALUE);
                         if (result.exitCode() != 0) {
-                            throw new IOException("mongodump failed for '" + handle + "': "
-                                + result.stderr().trim());
+                            throw new IOException("mongodump failed for '" + handle + "' (exit "
+                                + result.exitCode() + ")");
                         }
                     });
                 } finally {
@@ -2392,8 +2392,8 @@ public class ManagedDatabase {
         String directory = "/tmp/hohenheim-dump-" + SecureTokens.randomToken(12);
         DockerClient.ExecResult made = docker.exec(handle, List.of("mkdir", "-m", "700", directory));
         if (made.exitCode() != 0) {
-            throw new IOException("Could not create a private dump directory in '" + handle + "': "
-                + made.stderr().trim());
+            throw new IOException("Could not create a private dump directory in '" + handle + "' (exit "
+                + made.exitCode() + ")");
         }
         return directory;
     }
@@ -2417,11 +2417,11 @@ public class ManagedDatabase {
             DockerClient.ExecResult removed = docker.exec(handle, command, List.of(), DockerClient.LONG_OP_TIMEOUT_MS);
             if (removed.exitCode() != 0) {
                 Blast.log("DB: could not remove dump directory", directory, "in", handle, "-",
-                    removed.stderr().trim());
+                    removed.exitCode());
             }
         } catch (IOException | RuntimeException failed) {
             Blast.log("DB: could not remove dump directory", directory, "in", handle, "-",
-                failed.getMessage());
+                failed.getClass().getSimpleName());
         }
     }
 
@@ -2448,9 +2448,7 @@ public class ManagedDatabase {
      * @param ownerRole the role that must own what the restore creates (a shared record's
      *                  user), or null to restore as {@code user}; see
      *                  {@link Engine#restoreFromStdinCommand}
-     * @return the last line the engine's client wrote on its error stream, cut after {@link #CLIENT_SAID_CHARS}
-     *     (mongorestore's count of restored and failed documents, the last notice of psql or mysql); empty when it
-     *     wrote none, and for Redis, which loads no dump through a client
+     * @return the recognised Mongo document tally, otherwise empty; client notices can quote arbitrary dump content
      * @throws UnsupportedOperationException for an ephemeral Redis (its tmpfs data dir is wiped
      *                                       by the restart the restore requires)
      */
@@ -2472,33 +2470,31 @@ public class ManagedDatabase {
             result = docker.execWithStdin(handle, command, engine.restoreEnv(password), in);
         }
         // AIDEV-NOTE: a load killed for memory is named as such (EngineOutOfMemory), so the restore says which limit
-        // to raise; any other failed exit stays the client's own words.
+        // to raise; a psql script error also establishes rollback.
         if (result.exitCode() != 0) {
             EngineOutOfMemory killed = EngineOutOfMemory.of(handle, result.exitCode(),
                 result.exitCode() == EngineOutOfMemory.KILLED_EXIT ? inspectedOrNull(handle) : null);
             if (killed != null) {
                 throw killed;
             }
-            throw new IOException("Database restore of '" + handle + "' failed (exit "
-                + result.exitCode() + "): " + result.stderr().trim());
+            throw RestoreFailure.clientExit(handle, engine, result.exitCode());
         }
-        // AIDEV-NOTE: a client that exits 0 may still have loaded less than the dump holds (mongorestore names what
-        // failed and exits 0), so its closing line travels to whoever shows the restore, never only to a log.
-        String said = ConsoleEpisodes.lastLines(result.stderr(), 1);
-        if (said == null) {
-            return "";
+        // AIDEV-NOTE: a confirmed partial load is a failure even on exit zero, before extracting a tally.
+        if (engine == Engine.MONGO && (MONGO_FAILED_DOCUMENTS.matcher(result.stderr()).find()
+                || MONGO_FAILED_DOCUMENTS.matcher(result.stdout()).find())) {
+            throw RestoreFailure.partialMongo(handle);
         }
-        if (said.length() <= CLIENT_SAID_CHARS) {
-            return said;
-        }
-        // Never between the two halves of one character.
-        int cut = Character.isHighSurrogate(said.charAt(CLIENT_SAID_CHARS - 1)) ? CLIENT_SAID_CHARS - 1
-            : CLIENT_SAID_CHARS;
-        return said.substring(0, cut) + "...";
+        return engine == Engine.MONGO ? restoreTally(result.stderr()) : "";
     }
 
-    /** How much of a client's closing line a restore hands on, before the dots that say it was cut. */
-    static final int CLIENT_SAID_CHARS = 300;
+    private static final Pattern RESTORE_TALLY = Pattern.compile(
+        "(?<![0-9])[0-9]{1,19} document\\(s\\) restored successfully\\. 0 document\\(s\\) failed to restore\\.\\s*\\z");
+
+    /** @return only the count sentence, never the logger prefix or an arbitrary last line */
+    static @NonNull String restoreTally(@NonNull String output) {
+        var tally = RESTORE_TALLY.matcher(output);
+        return tally.find() ? tally.group().stripTrailing() : "";
+    }
 
     /** @return the container's inspection, null when the daemon cannot give it (the container is gone) */
     private @Nullable Map<String, Object> inspectedOrNull(String handle) {
@@ -2641,7 +2637,7 @@ public class ManagedDatabase {
         if (intake.exitCode() != 0) {
             this.removeIncoming(handle, data);
             throw RestoreFailure.redisNotTaken(handle, new IOException("the RDB was not written beside the data (exit "
-                + intake.exitCode() + "): " + intake.stderr().trim()));
+                + intake.exitCode() + ")"));
         }
 
         // 2. Autosave off, the data aside, the backup in its place.
@@ -2659,28 +2655,24 @@ public class ManagedDatabase {
         }
         if (swap.exitCode() != 0) {
             throw RestoreFailure.redisNotTaken(handle, new IOException("the RDB was not renamed into place (exit "
-                + swap.exitCode() + "): " + swap.stderr().trim()));
+                + swap.exitCode() + ")"));
         }
         String[] swapped = swap.stdout().split("\n", -1);
         String state = swapped[0].trim();
         String autosave = swapped.length > 1 ? swapped[1].trim() : "";
 
         // 3. Down without a save, judged by the container stopping: redis-cli's own answer to SHUTDOWN is unreliable.
-        String said;
         try {
-            DockerClient.ExecResult shutdown = docker.exec(handle,
+            docker.exec(handle,
                 List.of("redis-cli", "-p", port, "--no-auth-warning", "SHUTDOWN", "NOSAVE"), auth);
-            said = (shutdown.stdout() + shutdown.stderr()).trim();
         } catch (IOException gone) {
             // The server took its container down before the exec answered.
-            said = "";
         }
         try {
             waitForStopped(handle, 10_000);
         } catch (IOException running) {
             this.putBack(handle, port, data, state, autosave, auth, running);
-            throw RestoreFailure.redisNotTaken(handle, new IOException("SHUTDOWN NOSAVE left the server running"
-                + (said.isEmpty() ? "" : " (" + said + ")"), running));
+            throw RestoreFailure.redisNotTaken(handle, new IOException("SHUTDOWN NOSAVE left the server running"));
         }
 
         // 4. Up on the backup.
@@ -2700,10 +2692,10 @@ public class ManagedDatabase {
                     List.of());
                 if (dropped.exitCode() != 0) {
                     Blast.log("DB: redis", handle, "serves the restored RDB but kept", RDB_ASIDE, "-",
-                        dropped.stderr().trim());
+                        dropped.exitCode());
                 }
             } catch (IOException kept) {
-                Blast.log("DB: redis", handle, "serves the restored RDB but kept", RDB_ASIDE, "-", kept.getMessage());
+                Blast.log("DB: redis", handle, "serves the restored RDB but kept", RDB_ASIDE);
             }
         }
     }
@@ -2714,10 +2706,10 @@ public class ManagedDatabase {
             DockerClient.ExecResult removed = docker.exec(handle, List.of("rm", "-f", data + "/" + RDB_INCOMING),
                 List.of());
             if (removed.exitCode() != 0) {
-                Blast.log("DB: redis", handle, "kept", RDB_INCOMING, "of a failed restore -", removed.stderr().trim());
+                Blast.log("DB: redis", handle, "kept", RDB_INCOMING, "after restore, exit", removed.exitCode());
             }
         } catch (IOException | RuntimeException kept) {
-            Blast.log("DB: redis", handle, "kept", RDB_INCOMING, "of a failed restore -", kept.getMessage());
+            Blast.log("DB: redis", handle, "kept", RDB_INCOMING, "of a failed restore");
         }
     }
 
@@ -2728,7 +2720,7 @@ public class ManagedDatabase {
             DockerClient.ExecResult back = docker.exec(handle, List.of("sh", "-c", REDIS_PUT_BACK_SCRIPT,
                 "hohenheim-restore-put-back", port, data, state, autosave), auth);
             if (back.exitCode() != 0) {
-                failure.addSuppressed(new IOException("its data was not put back: " + back.stderr().trim()));
+                failure.addSuppressed(new IOException("its data was not put back, exit " + back.exitCode()));
             }
         } catch (IOException | RuntimeException notBack) {
             failure.addSuppressed(notBack);

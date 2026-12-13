@@ -330,17 +330,14 @@ public final class InstanceFiles {
             return false;
         }
         try {
-            target.opened().admit(root, target.path(), written.length);
-            target.opened().files().writeFile(target.opened().handle(), target.path().absolute(), written,
-                target.mode(), target.opened().ownerLabels());
+            target.put(root, written.length, () -> target.opened().files().writeFile(target.opened().handle(),
+                target.path().absolute(), written, target.mode(), target.opened().ownerLabels()));
             if (owner != null) {
                 OwnedFileParts.ownersWritten(owner, target.path().absolute());
             }
             return true;
         } catch (IOException e) {
             throw failure(e);
-        } finally {
-            changed(root);
         }
     }
 
@@ -450,19 +447,15 @@ public final class InstanceFiles {
                 if (written == null) {
                     return;
                 }
-                opened.admit(root, target.path(), written.length);
                 opened.files().writeFile(opened.handle(), target.path().absolute(), written, target.mode(),
                     opened.ownerLabels());
                 OwnedFileParts.ownersWritten(owner, target.path().absolute());
                 return;
             }
-            opened.admit(root, target.path(), Files.size(source));
-            opened.files().writeFileFrom(opened.handle(), target.path().absolute(), source,
-                target.mode(), opened.ownerLabels());
+            target.put(root, Files.size(source), () -> opened.files().writeFileFrom(opened.handle(),
+                target.path().absolute(), source, target.mode(), opened.ownerLabels()));
         } catch (IOException e) {
             throw failure(e);
-        } finally {
-            changed(root);
         }
     }
 
@@ -644,16 +637,23 @@ public final class InstanceFiles {
                 ? limits -> format.read(Objects.requireNonNull(spool[0]), limits) : null;
             ArchiveUnpack.Plan plan = judged.plan() != null ? judged.plan() : unpack.check(Objects.requireNonNull(pass),
                 probe);
-            opened.admit(root, folder, plan.bytes());
+            // The room is reserved while the entries land, never under the site's lock: the files are counted again
+            // and only then is the reservation given back, whether the unpack ended whole or part way.
             try {
-                if (pass != null) {
-                    this.unpackInto(opened, folder, unpack.entries(plan, pass), plan, written, progress);
-                } else {
-                    files.readFileWhileWriting(opened.handle(), archive.absolute(), cap, body -> {
-                        this.unpackInto(opened, folder,
-                            unpack.entries(plan, limits -> format.read(kept(body), limits)), plan, written, progress);
-                        return null;
-                    });
+                SiteFiles.Admitted admitted = opened.admit(root, plan.bytes(), 0);
+                try {
+                    if (pass != null) {
+                        this.unpackInto(opened, folder, unpack.entries(plan, pass), plan, written, progress);
+                    } else {
+                        files.readFileWhileWriting(opened.handle(), archive.absolute(), cap, body -> {
+                            this.unpackInto(opened, folder,
+                                unpack.entries(plan, limits -> format.read(kept(body), limits)), plan, written,
+                                progress);
+                            return null;
+                        });
+                    }
+                } finally {
+                    admitted.changed();
                 }
             } catch (IOException | RuntimeException partWay) {
                 if (partWay instanceof Violations refused) {
@@ -867,19 +867,23 @@ public final class InstanceFiles {
         }
 
         /**
-         * Refuses a write of {@code bytes} at the target that would take a site's files past their limit; an app's
-         * volumes are bounded by their host's own quota.
+         * Refuses a write of {@code bytes} at the target that would take a site's files past their limit, else reserves
+         * its room; an app's volumes are bounded by their host's own quota.
+         *
+         * @param replaced the size of the file the write replaces, 0 for none
          */
-        void admit(@NonNull FileRoot root, @NonNull InstanceFilePath target, long bytes) throws IOException {
-            switch (root) {
-                case FileRoot.App app -> {
-                }
-                case FileRoot.Site site -> {
-                    StoredFileTree tree = (StoredFileTree) files();
-                    SiteFiles.requireRoom(tree, site.siteId(), bytes, tree.objectAt(target.absolute()));
-                }
-            }
+        SiteFiles.@NonNull Admitted admit(@NonNull FileRoot root, long bytes, long replaced) throws IOException {
+            return switch (root) {
+                case FileRoot.App app -> SiteFiles.Admitted.NONE;
+                case FileRoot.Site site -> SiteFiles.requireRoom((StoredFileTree) files(), site.siteId(), bytes,
+                    replaced);
+            };
         }
+    }
+
+    @FunctionalInterface
+    private interface Put {
+        void write() throws IOException;
     }
 
     /**
@@ -890,7 +894,24 @@ public final class InstanceFiles {
      * @param leaf  the regular file already there, null for none
      */
     private record FileTarget(@NonNull Opened opened, @NonNull InstanceFilePath path, @NonNull String mode,
-                              @Nullable Row owner, InstanceFileSupport.@Nullable Entry leaf) {}
+                              @Nullable Row owner, InstanceFileSupport.@Nullable Entry leaf) {
+
+        /**
+         * Writes the file through {@code put} on room admitted for it; a failed write has the files counted again
+         * before its room is given back.
+         */
+        void put(FileRoot root, long bytes, Put put) throws IOException {
+            // A refusal of the room is no write: only a write that may have landed counts the files again.
+            SiteFiles.Admitted admitted = opened.admit(root, bytes, leaf == null ? 0 : leaf.size());
+            try {
+                put.write();
+            } catch (IOException | RuntimeException | Error failure) {
+                admitted.changed();
+                throw failure;
+            }
+            admitted.landed();
+        }
+    }
 
     /**
      * The shared preamble of both write lanes, the capability already asked: contained, not managed (a file

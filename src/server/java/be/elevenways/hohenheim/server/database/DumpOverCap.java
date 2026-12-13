@@ -21,6 +21,36 @@ import java.io.IOException;
  * @since  0.10.0
  */
 public final class DumpOverCap extends IOException {
+    private static final Microcopy SIZED = HohenheimMicrocopy.ALERT.of("dump_over_cap");
+    private static final Microcopy CUT = HohenheimMicrocopy.ALERT.of("dump_cut_off");
+    private static final Microcopy UNPACKED = HohenheimMicrocopy.ALERT.of("dump_unpacked_over_cap");
+    private static final Microcopy STAGING = HohenheimMicrocopy.ALERT.of("dump_no_room");
+    private static final Microcopy SHORT = HohenheimMicrocopy.ALERT.of("dump_ran_short");
+    private static final Microcopy TARGET = HohenheimMicrocopy.ALERT.of("dump_target_no_room");
+
+    /** Rebuilds the known byte counts only; a historical staging path is never a trusted argument. */
+    static @Nullable Microcopy stored(@NonNull Microcopy words) {
+        if (!words.filters().equals(SIZED.filters()) || words.isLiteral()) return null;
+        String key = words.key();
+        if (key.equals(SIZED.key())) return measured(words, SIZED, "size", "cap");
+        if (key.equals(CUT.key())) return measured(words, CUT, "cap");
+        if (key.equals(UNPACKED.key())) return measured(words, UNPACKED, "packed", "cap");
+        if (key.equals(TARGET.key())) return measured(words, TARGET, "free", "needed");
+        if (!key.equals(STAGING.key()) && !key.equals(SHORT.key())) return null;
+        Microcopy disk = key.equals(STAGING.key()) ? STAGING : SHORT;
+        return measured(words, disk.withArg("folder", HohenheimMicrocopy.VIOLATIONS.of("database_dump_staging")),
+            "free", "needed");
+    }
+
+    static @Nullable Microcopy measured(@NonNull Microcopy words, @NonNull Microcopy copy,
+                                        @NonNull String... counts) {
+        for (String count : counts) {
+            Object value = words.args().get(count);
+            if (!(value instanceof Long || value instanceof Integer) || ((Number) value).longValue() < 0) return null;
+            copy = copy.withArg(count, (Number) value);
+        }
+        return copy;
+    }
 
     private final transient Microcopy words;
 
@@ -39,7 +69,7 @@ public final class DumpOverCap extends IOException {
         long needed = Math.ceilDiv(dumpBytes, ByteUnit.MEGABYTE.factor());
         return new DumpOverCap("Dump of '" + handle + "' is over the configured cap (setting database.max_dump_mb);"
             + " set database.max_dump_mb to at least " + needed + " (nothing was transferred)",
-            HohenheimMicrocopy.ALERT.of("dump_over_cap").withArg("size", dumpBytes).withArg("cap", capBytes), null);
+            SIZED.withArg("size", dumpBytes).withArg("cap", capBytes), null);
     }
 
     /**
@@ -50,7 +80,7 @@ public final class DumpOverCap extends IOException {
      */
     static @NonNull DumpOverCap cutOff(@NonNull String handle, long capBytes, @Nullable Throwable cause) {
         return new DumpOverCap("Dump of '" + handle + "' exceeds the configured cap (setting database.max_dump_mb);"
-            + " the partial file was deleted", HohenheimMicrocopy.ALERT.of("dump_cut_off").withArg("cap", capBytes),
+            + " the partial file was deleted", CUT.withArg("cap", capBytes),
             cause);
     }
 
@@ -63,7 +93,7 @@ public final class DumpOverCap extends IOException {
     static @NonNull DumpOverCap unpackedPast(@NonNull String handle, long packedBytes, long capBytes) {
         return new DumpOverCap("Dump of '" + handle + "' unpacks past the configured cap (setting"
             + " database.max_dump_mb), which counts the unpacked dump; the unpacked part was deleted",
-            HohenheimMicrocopy.ALERT.of("dump_unpacked_over_cap").withArg("packed", packedBytes)
+            UNPACKED.withArg("packed", packedBytes)
                 .withArg("cap", capBytes), null);
     }
 
@@ -78,7 +108,7 @@ public final class DumpOverCap extends IOException {
     static @NonNull DumpOverCap noRoom(@NonNull String name, @NonNull String folder, long freeBytes,
                                        long neededBytes) {
         return new DumpOverCap("Dump of database '" + name + "' refused: its staging disk (" + folder + ") has too"
-            + " little free space for it (nothing was written)", HohenheimMicrocopy.ALERT.of("dump_no_room")
+            + " little free space for it (nothing was written)", STAGING
             .withArg("folder", folder).withArg("free", freeBytes).withArg("needed", neededBytes), null);
     }
 
@@ -94,7 +124,7 @@ public final class DumpOverCap extends IOException {
                                          long neededBytes) {
         return new DumpOverCap("Dump of database '" + name + "' stopped: its staging disk (" + folder + ") ran short"
             + " of free space while it was written; the partial file was deleted",
-            HohenheimMicrocopy.ALERT.of("dump_ran_short").withArg("folder", folder).withArg("free", freeBytes)
+            SHORT.withArg("folder", folder).withArg("free", freeBytes)
                 .withArg("needed", neededBytes), null);
     }
 
@@ -106,7 +136,7 @@ public final class DumpOverCap extends IOException {
      */
     static @NonNull DumpOverCap noTargetRoom(@NonNull String name, long freeBytes, long neededBytes) {
         return new DumpOverCap("Dump of database '" + name + "' refused: its backup target has too little free space"
-            + " for it (nothing was stored)", HohenheimMicrocopy.ALERT.of("dump_target_no_room")
+            + " for it (nothing was stored)", TARGET
             .withArg("free", freeBytes).withArg("needed", neededBytes), null);
     }
 

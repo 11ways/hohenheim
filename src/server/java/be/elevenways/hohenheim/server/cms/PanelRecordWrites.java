@@ -27,6 +27,7 @@ import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
+import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -67,6 +68,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -428,8 +430,7 @@ public final class PanelRecordWrites {
             .description(HohenheimMicrocopy.HOHENHEIM.of("create_" + builder.word + "_description"))
             .happened(ChangeOp.CREATE.happened())
             .noSubject()
-            // The resource's create decides who may, as it does for the panel's form.
-            .gate(OperationGate.open())
+            .gate(builder.createGate)
             .input(OperationInput.derived(this.form(true)))
             .result(Integer.class)
             .createdRecord(this.model, id -> id)
@@ -452,11 +453,18 @@ public final class PanelRecordWrites {
         this.create = create;
         this.change = change;
         if (create != null) {
-            OperationHandlers.attach(create).handle(call -> this.created(Objects.requireNonNull(call.input()),
+            Attachment<Void, OperationInput.Values, Integer> creation = OperationHandlers.attach(create);
+            if (builder.createPreflight != null) {
+                creation.preflightInput((surface, input) -> builder.createPreflight.accept(input));
+            }
+            creation.handle(call -> this.created(Objects.requireNonNull(call.input()),
                 Objects.requireNonNull(call.access(), "a create has its caller"), null));
         }
         Attachment<Row, OperationInput.Values, String> changes = OperationHandlers.attach(change)
             .patchBase(PatchBase.ofValues(change, (record, access) -> this.stored(Objects.requireNonNull(record))));
+        if (builder.changePreflight != null) {
+            changes.preflight(builder.changePreflight);
+        }
         if (builder.applies != null) {
             changes = changes.applies(builder.applies).notApplicable(Objects.requireNonNull(builder.notApplicable));
         }
@@ -541,6 +549,7 @@ public final class PanelRecordWrites {
             .description(HohenheimMicrocopy.HOHENHEIM.of("delete_" + word + "_description"))
             .happened(ChangeOp.DELETE.happened())
             .one(subject)
+            .verb(OperationVerb.DELETE)
             // The resource's delete decides who may, as it does for the panel's button.
             .gate(OperationGate.open())
             .result(Integer.class)
@@ -1227,6 +1236,8 @@ public final class PanelRecordWrites {
         private @Nullable Fill fill;
         private @Nullable Field<?, ?> container;
         private OperationCommand creates = CREATES;
+        private OperationGate createGate = OperationGate.open();
+        private @Nullable Consumer<OperationInput.Values> createPreflight;
         private OperationCommand changes = CmsCommands.TRANSACTIONAL;
         private @Nullable SubjectType<Row> keyedUnder;
         private @Nullable Field<?, ?> keyedColumn;
@@ -1235,6 +1246,7 @@ public final class PanelRecordWrites {
         private final List<BooleanField> removeOptions = new ArrayList<>();
         private @Nullable Removal removal;
         private @Nullable Changing changing;
+        private @Nullable BiConsumer<Row, OperationInput.Values> changePreflight;
         private @Nullable Applicability<Row> applies;
         private @Nullable Function<Row, DomainRefusal> notApplicable;
         private boolean neverCreated;
@@ -1460,6 +1472,14 @@ public final class PanelRecordWrites {
             return this;
         }
 
+        /** Checks the typed create input only after its gate has admitted the caller. */
+        public @NonNull Builder preflightCreate(@NonNull OperationGate gate,
+                                                 @NonNull Consumer<OperationInput.Values> check) {
+            this.createGate = gate;
+            this.createPreflight = check;
+            return this;
+        }
+
         /**
          * Declares the record set by its natural key under its parent instead of made by a create and a change: one
          * operation {@code set_<word>} on the parent creates the record its keys name, or changes it. The keys are
@@ -1497,6 +1517,12 @@ public final class PanelRecordWrites {
             this.removeOptions.addAll(options);
             this.removal = removal;
             return this.removable(help);
+        }
+
+        /** Checks the complete input of a change before its command is claimed. */
+        public @NonNull Builder preflightChange(@NonNull BiConsumer<Row, OperationInput.Values> check) {
+            this.changePreflight = check;
+            return this;
         }
 
         /** Runs every change of an existing record through {@code changing}, which reads the arguments it was given. */

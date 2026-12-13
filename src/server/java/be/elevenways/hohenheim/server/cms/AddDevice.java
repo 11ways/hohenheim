@@ -70,10 +70,10 @@ import java.util.Set;
 public final class AddDevice {
 
     /** The choice of a new disk. */
-    static final String DISK = "disk";
+    static final String DISK = InstanceDeviceModel.TYPE_DISK;
 
     /** The choice of a network card. */
-    static final String NIC = "nic";
+    static final String NIC = InstanceDeviceModel.TYPE_NIC;
 
     /** The choice of a device of the server. */
     static final String SERVER = "server";
@@ -155,7 +155,8 @@ public final class AddDevice {
             .authorize((app, input, access) -> InstanceDevices.mayChangeDevicesOf(access, app.get(InstanceModel.ID))
                 ? null : new DomainRefusal(ZenitRefusalReason.NOT_FOUND, "app " + app.get(InstanceModel.ID)
                     + " takes no device from this caller"))
-            .handle(call -> added(call.subject(), Objects.requireNonNull(call.input(), "the dialog has its input")));
+            .preflight((app, input) -> attachment(app, input))
+            .handle(call -> attachment(call.subject(), call.input()).attach());
     }
 
     private AddDevice() {
@@ -346,25 +347,34 @@ public final class AddDevice {
         return serverId == null ? "-" : HostModel.labelOf(serverId);
     }
 
-    /** @return the new row's id: a disk or network card by its name, a device of the server named by its kind */
-    private static @NonNull Integer added(@NonNull Row app, @NonNull NewDevice input) {
+    private record Attachment(int app, @NonNull DeviceType type, @NonNull String name, int size,
+                              @NonNull String device) {
+        int attach() {
+            return RawValues.intOr(InstanceAttachmentParts.attach(app, type, name, size, device), 0);
+        }
+    }
+
+    /** The dialog's read-only checks, repeated at submission against the current list and occupied names. */
+    private static @NonNull Attachment attachment(@NonNull Row app, @NonNull NewDevice input) {
         int appId = app.get(InstanceModel.ID);
-        Object id;
-        if (DISK.equals(input.give())) {
-            id = InstanceAttachmentParts.attach(appId, DeviceType.DISK, Objects.toString(input.name(), ""),
-                input.size_gb() == null ? 0 : input.size_gb(), "");
-        } else if (NIC.equals(input.give())) {
-            id = InstanceAttachmentParts.attach(appId, DeviceType.NIC, Objects.toString(input.name(), ""), 0, "");
-        } else if (SERVER.equals(input.give())) {
+        if (DISK.equals(input.give()) || NIC.equals(input.give())) {
+            boolean disk = DISK.equals(input.give());
+            String name = Objects.toString(input.name(), "");
+            InstanceDeviceModel.requireName(name, true);
+            if (disk) InstanceDeviceModel.requireDiskSize(input.size_gb());
+            InstanceDevices.requireAbsentRow(appId, name);
+            return new Attachment(appId, disk ? DeviceType.DISK : DeviceType.NIC, name,
+                disk ? Objects.requireNonNull(input.size_gb()) : 0, "");
+        }
+        if (SERVER.equals(input.give())) {
             boolean file = FILE.equals(input.device());
             String device = Objects.toString(file ? input.path() : input.device(), "").trim();
             DeviceType type = file ? DeviceType.DEVICE_FILE : listedType(app, device);
-            id = InstanceAttachmentParts.attach(appId, type, freeName(appId, type), 0, device);
-        } else {
-            throw Violations.ofField(GIVE.getName(), input.give(),
-                HohenheimMicrocopy.VIOLATIONS.of("device_add_choice"));
+            Microcopy invalid = file ? InstanceDevices.invalidFile(device) : null;
+            if (invalid != null) throw Violations.ofField(PATH.getName(), device, invalid);
+            return new Attachment(appId, type, freeName(appId, type), 0, device);
         }
-        return RawValues.intOr(id, 0);
+        throw Violations.ofField(GIVE.getName(), input.give(), HohenheimMicrocopy.VIOLATIONS.of("device_add_choice"));
     }
 
     /** @return the kind of the device the server's read lists under {@code device}; refused in words when none */

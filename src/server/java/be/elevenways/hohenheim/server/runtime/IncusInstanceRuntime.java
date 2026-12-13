@@ -1540,22 +1540,44 @@ public final class IncusInstanceRuntime
 
     @Override
     public @NonNull InstanceStatus status(@NonNull String handle) {
+        return inspectedStatus(handle, null, true);
+    }
+
+    @Override
+    public @NonNull InstanceStatus observedStatus(@NonNull InstanceSpec spec, boolean probe) {
+        return inspectedStatus(spec.handle(), spec, probe);
+    }
+
+    private @NonNull InstanceStatus inspectedStatus(@NonNull String handle, @Nullable InstanceSpec expected,
+                                                     boolean probe) {
         Map<String, Object> state;
         try {
-            state = this.incus.instanceState(handle);
+            // The definition gives ownership and power in ONE answer, before any exec for liveness.
+            state = expected == null ? this.incus.instanceState(handle) : this.incus.instance(handle);
         } catch (IncusClient.ApiException e) {
             return new InstanceStatus(e.isNotFound()
                 ? ContainerState.ABSENT : ContainerState.UNREACHABLE, null);
         } catch (IOException e) {
             return new InstanceStatus(ContainerState.UNREACHABLE, null);
         }
+        // A guest with no owner labels is ours as before; only labels naming another owner make it foreign.
+        if (expected != null && OwnerLabels.namesAnother(IncusDefinitions.ownerOf(state),
+                OwnerLabels.parse(expected.ownerLabels()))) {
+            return new InstanceStatus(ContainerState.UNREACHABLE, null);
+        }
         boolean running = IncusPublishedPorts.runs(state);
+        if (!running && !"Stopped".equalsIgnoreCase(String.valueOf(state.get("status")))) {
+            // Frozen, transitional or unknown is not a death.
+            return new InstanceStatus(ContainerState.UNREACHABLE, null);
+        }
         // A published port is a NAT proxy device, which forwards only while the workload runs.
-        List<InstanceStatus.PublishedPort> published = running
-            ? IncusPublishedPorts.readPublished(this.incus, handle) : List.of();
+        List<InstanceStatus.PublishedPort> published = !running ? List.of()
+            : expected == null ? IncusPublishedPorts.readPublished(this.incus, handle)
+            : IncusPublishedPorts.publishedOf(state);
         return new InstanceStatus(running ? ContainerState.RUNNING : ContainerState.STOPPED,
             published == null ? List.of() : published,
-            running ? liveness(handle) : WorkloadLiveness.UNKNOWN, InstanceStatus.HealthState.NONE, published != null);
+            running && probe ? liveness(handle) : WorkloadLiveness.UNKNOWN, InstanceStatus.HealthState.NONE,
+            published != null);
     }
 
     /** The cgroup-v2 file that carries the kill counter, as the instance itself sees it. */

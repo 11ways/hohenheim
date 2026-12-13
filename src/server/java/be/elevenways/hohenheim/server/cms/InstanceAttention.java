@@ -94,7 +94,9 @@ public final class InstanceAttention {
             AttentionSubject subject = AttentionSubject.instance(instance.get(InstanceModel.ID));
             WorkloadErrors.Reading reading = WorkloadErrors.readingOf(instance, true);
             items.add(item(AttentionSeverity.ERROR, "box",
-                WorkloadErrors.stoppageOf(instance).title(instance.get(InstanceModel.NAME)),
+                reading.observedRunning() ? HohenheimMicrocopy.ATTENTION_TITLE.of("running_after_error")
+                    .withArg("name", instance.get(InstanceModel.NAME))
+                    : WorkloadErrors.stoppageOf(instance).title(instance.get(InstanceModel.NAME)),
                 reading.worded(),
                 InstanceParts.recordRoute(ADMIN, instance, HohenheimSlugs.Tab.CONSOLE),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_console"))

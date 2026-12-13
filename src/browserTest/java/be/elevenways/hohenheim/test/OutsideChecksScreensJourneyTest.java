@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.outside.CheckFailure;
 import be.elevenways.hohenheim.server.outside.CheckFamily;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.outside.CheckRounds;
+import be.elevenways.hohenheim.server.outside.OutsideFigures;
 import be.elevenways.hohenheim.server.outside.CheckTarget;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
@@ -29,6 +30,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.common.TrafficHit;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import com.microsoft.playwright.Locator;
@@ -510,6 +512,17 @@ class OutsideChecksScreensJourneyTest extends HohenheimTestBase {
                 site.set(SiteModel.ENABLED, false);
                 Models.get(SiteModel.class).save(site);
             }
+
+            // 9. Missing days invalidate shares, not intact hourly probes with deliberately unknown body sizes.
+            Instant end = END.atZone(zone()).toInstant();
+            TrafficFixtures.lost(HohenheimTraffic.Counted.ASKS, TrafficGranularity.DAY, end);
+            var damaged = OutsideFigures.uptime(filmsKey, Duration.ofSeconds(1), List.of(own), end, zone());
+            assertThat(damaged.warning().key()).isEqualTo("partial_periods");
+            assertThat(damaged.day()).isNotNull();
+            assertThat(damaged.month()).isNull();
+            assertThat(damaged.since()).isNull();
+            assertThat(damaged.slower()).isNull();
+            assertThat(damaged.years()).extracting(OutsideFigures.Year::year).containsExactly(2026);
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();

@@ -347,11 +347,11 @@ class LargeDumpStagingLiveTest {
         final List<List<String>> files = new ArrayList<>();
 
         @Override
-        public Path backupToFile(String name, Path directory, String baseName,
+        public Path backupToFile(Row database, Path directory, String baseName,
                                  InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
                 throws IOException {
             this.directories.add(directory);
-            Path written = super.backupToFile(name, directory, baseName, contention, form);
+            Path written = super.backupToFile(database, directory, baseName, contention, form);
             try (Stream<Path> listed = Files.list(directory)) {
                 this.files.add(listed.map(file -> file.getFileName().toString()).sorted().toList());
             }

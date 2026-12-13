@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.database;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.ContainerVolumeMoves;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -15,6 +16,7 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -30,7 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Lifecycle of SHARED database engines ({@link DatabaseEngineModel}): choosing or creating the engine a new database
@@ -47,7 +48,7 @@ public final class DatabaseEngines {
     /** The GeneratedRows source token, and the Accountability origin of every write here. */
     public static final String SOURCE = "database_engine";
 
-    private static final Map<Integer, Object> LOCKS = new ConcurrentHashMap<>();
+    private static final KeyedLocks<Integer> LOCKS = new KeyedLocks<>();
 
     private DatabaseEngines() {
     }
@@ -213,7 +214,7 @@ public final class DatabaseEngines {
      *         with the reason
      */
     public static void ensureRunning(int engineId) throws IOException {
-        synchronized (lockOf(engineId)) {
+        try (var ignored = LOCKS.hold(engineId)) {
             Row row = require(engineId);
             EngineHost host = EngineHost.ofEngine(row);
             ManagedDatabase.LiveStatus live = DatabaseInstances.liveStatus(host);
@@ -305,7 +306,7 @@ public final class DatabaseEngines {
      * its link networks are rejoined inside the deploy (DatabaseServingLinkHook).
      */
     public static void redeploy(int engineId) throws IOException {
-        synchronized (lockOf(engineId)) {
+        try (var ignored = LOCKS.hold(engineId)) {
             Row row = require(engineId);
             try {
                 DatabaseInstances.deploy(EngineHost.ofEngine(row));
@@ -334,13 +335,22 @@ public final class DatabaseEngines {
      * INSIDE it, so no exec can hand the engine a password the record is about to stop naming.
      */
     static <T> T underLock(int engineId, @NonNull LockedWork<T> work) throws IOException {
-        synchronized (lockOf(engineId)) {
+        try (var ignored = LOCKS.hold(engineId)) {
             return work.run();
         }
     }
 
-    private static @NonNull Object lockOf(int engineId) {
-        return LOCKS.computeIfAbsent(engineId, key -> new Object());
+    /** A download must not queue behind another tenant's provisioning or password change. */
+    static <T> T underLock(int engineId, int databaseId, InstanceOperationLock.@NonNull Contention contention,
+                           @NonNull LockedWork<T> work) throws IOException {
+        KeyedLocks.@Nullable Held claim = switch (contention) {
+            case QUEUE -> LOCKS.hold(engineId);
+            case REFUSE -> LOCKS.tryHold(engineId);
+        };
+        if (claim == null) throw DatabaseContentLock.busy(databaseId);
+        try (claim) {
+            return work.run();
+        }
     }
 
     /** {@link #ensureRunning} on the provisioning pool, flipping the row's status. */

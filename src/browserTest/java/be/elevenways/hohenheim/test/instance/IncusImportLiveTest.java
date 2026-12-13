@@ -184,7 +184,7 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             () -> LiveIncusHost.ipv4Of(incus, vmHandle))).as("step 3: the VM boots and takes an address").isNotBlank();
         assertThat(remote.hostCommand("incus", "config", "get", vmHandle, "volatile.base_image"))
             .as("step 3: made from an image the store no longer holds")
-            .isNotIn(remote.hostCommand("incus", "image", "list", "-c", "F", "--format", "csv").split("\n"));
+            .isNotIn(List.of(remote.hostCommand("incus", "image", "list", "-c", "F", "--format", "csv").split("\n")));
 
         // 3b. The disk was judged by what it unpacks to, as qemu-img on the server reads it, never less than its
         //     file's blocks: the catalog's cloud disk is compressed, so it takes more once made than its file does.

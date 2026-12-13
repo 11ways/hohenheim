@@ -89,7 +89,9 @@ class AppOverviewJourneyTest extends HohenheimTestBase {
             //     actions under the verdict.
             assertThat(page).as("step 1b: the overview draws the record heading")
                 .contains("data-cms-record-head")
-                .containsPattern("<h1[^>]*>app-<wbr>journey-<wbr>healthy<wbr></h1>");
+                .containsPattern("<h1[^>]*><span class=\"pl-text-part\">app-</span><wbr>"
+                    + "<span class=\"pl-text-part\">journey-</span><wbr>"
+                    + "<span class=\"pl-text-part\">healthy</span><wbr></h1>");
             assertThat(page.split("data-cms-record-actions", -1).length - 1)
                 .as("step 1b: exactly one action band on the page").isEqualTo(1);
             assertThat(page).as("step 1b: and no record-actions widget repeating it")

@@ -22,6 +22,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A NetBird management server in this process, over TLS at {@link #ADDRESS}: its REST API under {@code /api} answers the one
@@ -81,9 +82,18 @@ public final class FakeNetbird implements AutoCloseable {
     /** Per path, what a GET of it answers instead of its collection, a 200 holding no list (null: a blank 200). */
     private final Map<String, Optional<Object>> insteadOf = new ConcurrentHashMap<>();
 
-    private FakeNetbird() throws IOException {
+    private final AtomicReference<Runnable> duringPeers = new AtomicReference<>();
+    private record Reply(int status, Object body) {}
+    private final Map<String, Reply> nextReply = new ConcurrentHashMap<>();
+
+    /** Replace the response after the provider has processed the request, including any write. */
+    void replyOnce(String method, String path, int status, Object body) {
+        this.nextReply.put(method + " " + path, new Reply(status, body));
+    }
+
+    private FakeNetbird(String host) throws IOException {
         this.server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        this.route = OutboundFixture.routeTls(HOST, this.server.getAddress().getPort());
+        this.route = OutboundFixture.routeTls(host, this.server.getAddress().getPort());
         this.server.setHttpsConfigurator(new HttpsConfigurator(this.route.serverContext()));
         this.server.createContext("/api/", this::handle);
         this.server.start();
@@ -94,7 +104,16 @@ public final class FakeNetbird implements AutoCloseable {
     }
 
     public static FakeNetbird start() throws IOException {
-        return new FakeNetbird();
+        return start(HOST);
+    }
+
+    static FakeNetbird start(String host) throws IOException {
+        return new FakeNetbird(host);
+    }
+
+    /** Runs a competing save while the caller waits for the next device list. */
+    void duringNextPeers(Runnable work) {
+        this.duringPeers.set(work);
     }
 
     /** @return the loopback port the same API answers on in plain HTTP */
@@ -228,6 +247,24 @@ public final class FakeNetbird implements AutoCloseable {
             .put(String.valueOf(value.get("id")), value);
     }
 
+    /** POST and PUT accept peer ids but return PeerMinimum objects. */
+    private void applyRequest(String collection, Map<String, Object> stored, Map<String, Object> asked) {
+        stored.putAll(asked);
+        if (collection.equals("/groups")) {
+            groupPeers(stored, asked.get("peers") instanceof List<?> peers ? peers : List.of());
+        }
+    }
+
+    void groupPeers(Map<String, Object> stored, List<?> peers) {
+        List<Object> members = new ArrayList<>();
+        for (Object peer : peers) {
+            Map<String, Object> device = held("/peers", String.valueOf(peer));
+            members.add(object("id", peer, "name", device == null ? "" : device.get("name")));
+        }
+        stored.put("peers", members);
+        stored.put("peers_count", members.size());
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         String method = exchange.getRequestMethod();
         String path = exchange.getRequestURI().getPath().substring("/api".length());
@@ -235,6 +272,12 @@ public final class FakeNetbird implements AutoCloseable {
         Object body = text.isBlank() ? null : new Dry().parse(text);
         String authorization = exchange.getRequestHeaders().getFirst("Authorization");
         this.requests.add(new Request(method, path, authorization, body));
+        if ("GET".equals(method) && "/peers".equals(path)) {
+            Runnable work = this.duringPeers.getAndSet(null);
+            if (work != null) {
+                work.run();
+            }
+        }
         if (!("Token " + this.accepted).equals(authorization)) {
             answer(exchange, 401, object("message", "token invalid", "code", 401));
             return;
@@ -292,19 +335,11 @@ public final class FakeNetbird implements AutoCloseable {
                 Map<String, Object> stored = new LinkedHashMap<>();
                 String id = String.format("cs1new%014d", this.made.incrementAndGet());
                 stored.put("id", id);
-                stored.putAll(asked);
+                applyRequest(path, stored, asked);
                 if (path.equals("/setup-keys")) {
                     // NetBird shows a key once, in the answer that made it.
                     stored.put("key", "B1B" + id.toUpperCase());
                     stored.put("revoked", false);
-                } else if (path.equals("/groups")) {
-                    // NetBird answers a group's peers as PeerMinimum.
-                    List<Object> members = new ArrayList<>();
-                    for (Object peer : asked.get("peers") instanceof List<?> given ? given : List.of()) {
-                        Map<String, Object> device = held("/peers", String.valueOf(peer));
-                        members.add(object("id", peer, "name", device == null ? "" : device.get("name")));
-                    }
-                    stored.put("peers", members);
                 } else if (path.equals("/networks")) {
                     stored.put("resources", new ArrayList<>());
                     stored.put("routers", new ArrayList<>());
@@ -333,7 +368,7 @@ public final class FakeNetbird implements AutoCloseable {
             case "GET" -> answer(exchange, 200, held);
             case "PUT" -> {
                 Map<String, Object> changed = new LinkedHashMap<>(held);
-                changed.putAll(asMap(body));
+                applyRequest(path.substring(0, slash), changed, asMap(body));
                 String refusedName = path.substring(0, slash).equals("/dns/nameservers")
                     ? nameserverRefusal(changed.get("name"), id) : null;
                 if (refusedName != null) {
@@ -353,7 +388,7 @@ public final class FakeNetbird implements AutoCloseable {
                 } else if (parentPath.startsWith("/networks/")) {
                     listOf(parentPath).remove(id);
                 }
-                answer(exchange, 200, null);
+                answer(exchange, 200, Map.of());
             }
             default -> answer(exchange, 405, object("message", "method not allowed", "code", 405));
         }
@@ -407,8 +442,14 @@ public final class FakeNetbird implements AutoCloseable {
         return map;
     }
 
-    private static void answer(HttpExchange exchange, int status, Object body) throws IOException {
-        byte[] bytes = body == null ? new byte[0] : Json.stringify(body).getBytes(StandardCharsets.UTF_8);
+    private void answer(HttpExchange exchange, int status, Object body) throws IOException {
+        Reply reply = this.nextReply.remove(exchange.getRequestMethod() + " "
+            + exchange.getRequestURI().getPath().substring("/api".length()));
+        if (reply != null) {
+            status = reply.status();
+            body = reply.body();
+        }
+        byte[] bytes = body == null && reply == null ? new byte[0] : Json.stringify(body).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         if (bytes.length > 0) {

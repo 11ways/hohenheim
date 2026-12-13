@@ -74,7 +74,7 @@ final class InstanceConsoleSession {
     private final List<Consumer<String>> listeners = new CopyOnWriteArrayList<>();
     private final CountDownLatch ended = new CountDownLatch(1);
 
-    private final long generation;
+    private final InstanceConsoles.Generation generation;
 
     private volatile boolean stopObserved;
     private volatile boolean settledByOperation;
@@ -101,7 +101,7 @@ final class InstanceConsoleSession {
                            @Nullable String stopCommand,
                            @NonNull KnownValueRedactor redactor,
                            InstanceConsoleLogs.@Nullable Sink logSink,
-                           long generation,
+                           InstanceConsoles.Generation generation,
                            @NonNull ExitListener exitListener) {
         this.instanceId = instanceId;
         this.scopeKey = scopeKey;
@@ -366,7 +366,7 @@ final class InstanceConsoleSession {
     }
 
     /** The instance's console generation this session was opened in (see InstanceConsoles#isCurrent). */
-    long generation() {
+    InstanceConsoles.Generation generation() {
         return this.generation;
     }
 

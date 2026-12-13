@@ -1,5 +1,7 @@
 package be.elevenways.hohenheim.server.mcp;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.cms.TrafficReads;
 import be.elevenways.hohenheim.server.cms.UsageReads;
@@ -101,7 +103,8 @@ final class HohenheimTrafficTools {
             response.line("cores: " + read.cores() + "; processor is cores busy on average, " + read.cores()
                 + " is every core busy");
         }
-        if (!read.counted()) {
+        warn(context, response, read.warning());
+        if (read.network().coverage().periodsComplete() && !read.counted()) {
             response.line("levels: none kept in this span; servers and apps are read every minute while Hohenheim"
                 + " runs");
         }
@@ -110,20 +113,15 @@ final class HohenheimTrafficTools {
                 level.getValue().average()) + ", highest " + UsageReads.value(level.getKey(),
                 level.getValue().highest()) + ", " + level.getValue().count() + " readings");
         }
-        response.line("network: received " + read.network().bytesReceived() + " bytes, sent "
-            + read.network().bytesSent() + " bytes");
-        DataBuckets processor = read.steps().get(UsageLevel.PROCESSOR);
-        DataBucket peak = null;
-        if (processor != null && processor.series().size() > 1) {
-            for (DataBucket bucket : processor.series().get(1).buckets()) {
-                if (bucket.value() != null && (peak == null || bucket.value() > orZero(peak.value()))) {
-                    peak = bucket;
-                }
-            }
+        if (read.network().coverage().periodsComplete()) {
+            response.line("network: received " + amount(context, read.network().exactBytesReceived())
+                + " bytes, sent " + amount(context, read.network().exactBytesSent()) + " bytes");
         }
+        DataBuckets processor = read.steps().get(UsageLevel.PROCESSOR);
+        UsageReads.Peak peak = read.processorPeak();
         if (peak != null) {
-            response.line("processor highest moment: the step of " + peak.key() + ", "
-                + UsageReads.value(UsageLevel.PROCESSOR, orZero(peak.value())));
+            response.line("processor highest moment: the step of " + peak.step().key() + ", "
+                + UsageReads.value(UsageLevel.PROCESSOR, peak.value()));
         }
         if (read.counted()) {
             response.line("steps, each its start, then for " + String.join(" and ", UsageReads.STEPPED.stream()
@@ -153,7 +151,7 @@ final class HohenheimTrafficTools {
                 + " bytes, highest " + Math.round(disk.used().highest()) + " bytes"
                 + (disk.size() == null ? "" : ", size " + Math.round(disk.size().highest()) + " bytes"));
         }
-        if (read.apps() != null) {
+        if (read.apps() != null && read.appsWarning() == null) {
             apps(context, response, "apps by processor", read.apps(), UsageLevel.PROCESSOR);
             apps(context, response, "apps by memory", Objects.requireNonNull(read.appsMemory()),
                 UsageLevel.MEMORY_USED);
@@ -203,12 +201,12 @@ final class HohenheimTrafficTools {
 
     /** A site's counted traffic, or every site's at once, in a site's words. */
     static @NonNull McpResponse siteTraffic(@NonNull McpToolContext context, TrafficReads.@Nullable Read read) {
-        return counted(read, "requests", "visitors");
+        return counted(context, read, "requests", "visitors");
     }
 
     /** A zone's counted questions, in a zone's words. */
     static @NonNull McpResponse zoneQuestions(@NonNull McpToolContext context, TrafficReads.@Nullable Read read) {
-        return counted(read, "questions", "resolvers");
+        return counted(context, read, "questions", "resolvers");
     }
 
     /**
@@ -219,7 +217,8 @@ final class HohenheimTrafficTools {
      * @param asked   the word for what was counted
      * @param askers  the word for who asked
      */
-    private static @NonNull McpResponse counted(TrafficReads.@Nullable Read read, @NonNull String asked,
+    private static @NonNull McpResponse counted(@NonNull McpToolContext context, TrafficReads.@Nullable Read read,
+                                                @NonNull String asked,
                                                 @NonNull String askers) {
         McpResponse response = McpResponse.create();
         if (read == null) {
@@ -229,8 +228,16 @@ final class HohenheimTrafficTools {
         TrafficTotals totals = read.totals();
         response.line("span: " + local(query.from()) + " to " + local(query.to()) + " office time, per "
             + query.granularity().storageKey());
-        response.line(asked + ": " + totals.requests() + "; the span before, as long: " + read.before().requests());
-        response.line("sent: " + totals.bytesSent() + " bytes; received: " + totals.bytesReceived() + " bytes");
+        warn(context, response, totals.coverage().warning());
+        if (!totals.coverage().periodsComplete()) return response;
+        warn(context, response, read.tableWarning());
+        TrafficTotals before = read.before();
+        if (!before.coverage().periodsComplete()) warn(context, response, before.coverage().warning());
+        response.line(asked + ": " + totals.requests() + (before.coverage().periodsComplete()
+            ? "; the span before, as long: " + before.requests() : ""));
+        response.line("sent: " + amount(context, totals.exactBytesSent()) + " bytes; received: "
+            + amount(context, totals.exactBytesReceived())
+            + " bytes");
         response.line(askers + ": " + totals.visitors());
         List<String> classes = new ArrayList<>();
         for (StatusClass statusClass : StatusClass.values()) {
@@ -239,8 +246,8 @@ final class HohenheimTrafficTools {
         }
         response.line("answered: " + (classes.isEmpty() ? "none" : String.join(", ", classes)));
         response.line(totals.medianMillis() == null ? "response time: none"
-            : "response time: median " + millis(totals.medianMillis()) + " ms, slowest 5 percent from "
-                + millis(totals.slowestMillis()) + " ms");
+            : "response time: median " + rounded(totals.medianMillis()) + " ms, slowest 5 percent from "
+                + rounded(totals.slowestMillis()) + " ms");
         // A zone's steps go per exact DNS outcome; a site's per status class.
         DataBuckets stepped = read.outcomes() != null ? read.outcomes() : read.steps();
         String per = read.outcomes() != null ? "DNS outcome" : "status class";
@@ -283,10 +290,10 @@ final class HohenheimTrafficTools {
             for (DataTable.Line line : table.lines()) {
                 boolean other = RecordFacet.MORE_SLUG.equals(line.groups().getLast().key());
                 StringBuilder row = new StringBuilder().append(line.records()).append(' ')
-                    .append(Math.round(orZero(line.value("bytes_sent").number())));
+                    .append(rounded(line.value("bytes_sent").number()));
                 if (timed && !other) {
-                    row.append(' ').append(millis(line.value("median_ms").number())).append(' ')
-                        .append(millis(line.value("slowest_ms").number()));
+                    row.append(' ').append(rounded(line.value("median_ms").number())).append(' ')
+                        .append(rounded(line.value("slowest_ms").number()));
                 }
                 Double seen = line.values().containsKey("last_seen") ? line.value("last_seen").number() : null;
                 if (last && seen != null) {
@@ -307,7 +314,7 @@ final class HohenheimTrafficTools {
         List<String> rows = new ArrayList<>();
         if (ranking != null && !ranking.series().isEmpty()) {
             for (DataBucket bucket : ranking.series().getFirst().buckets()) {
-                rows.add(Math.round(orZero(bucket.value())) + " " + bucket.label());
+                rows.add(rounded(bucket.value()) + " " + bucket.label());
             }
         }
         response.line(what + ", each its count then its site" + (ranking != null && ranking.omitted() > 0
@@ -320,12 +327,16 @@ final class HohenheimTrafficTools {
         return at.atZone(OfficeZone.office()).toLocalDateTime().truncatedTo(ChronoUnit.MINUTES).toString();
     }
 
-    /** @return milliseconds as whole ones, "-" for none */
-    private static @NonNull String millis(@Nullable Double value) {
+    static @NonNull String rounded(@Nullable Double value) {
         return value == null ? "-" : String.valueOf(Math.round(value));
     }
 
-    private static double orZero(@Nullable Double value) {
-        return value == null ? 0 : value;
+    static @NonNull String amount(@NonNull McpToolContext context, @Nullable Long value) {
+        return value == null ? context.access().text(HohenheimMicrocopy.HOHENHEIM.of("measurement_unknown"))
+            : value.toString();
+    }
+
+    static void warn(@NonNull McpToolContext context, @NonNull McpResponse response, @Nullable Microcopy warning) {
+        if (warning != null) response.line(context.access().text(warning));
     }
 }

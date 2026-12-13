@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -331,6 +332,22 @@ public final class InstanceMigrations {
             () -> migrateToLocked(instanceId, targetServerId, databaseServerId));
     }
 
+    /** The operation source projects only the id; read the current placement at the holder. */
+    static void checkTarget(int instanceId, int targetServerId, @Nullable Integer databaseServerId) {
+        Row app = Models.get(InstanceModel.class).findById(instanceId);
+        if (app == null) throw InstanceOperationLock.notFound(instanceId);
+        requireDifferentHost(app, targetServerId);
+        // The plan only reads; the move plans again under the app lock before acquiring database leases.
+        new DatabaseServerMoves(new DatabaseService()).plan(app, targetServerId, databaseServerId);
+    }
+
+    private static void requireDifferentHost(@NonNull Row app, int targetServerId) {
+        if (targetServerId == HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID))) {
+            throw Violations.ofField(InstanceOperations.TARGET_HOST.name(), targetServerId,
+                HohenheimViolations.instanceRefusalText("migrate_same_host", app, null));
+        }
+    }
+
     /** {@link #migrateTo}'s body; the caller holds the instance's operation lock. */
     private @NonNull List<Microcopy> migrateToLocked(int instanceId, int targetServerId,
                                                      @Nullable Integer databaseServerId) {
@@ -343,9 +360,7 @@ public final class InstanceMigrations {
             throw Violations.ofForm(HohenheimViolations.instanceRefusalText("instance_busy", resolved.row(), null)
                 .withArg("status", InstanceModel.INSTALL_INSTALLING));
         }
-        if (targetServerId == resolved.serverId()) {
-            throw HohenheimViolations.instanceRefusal("migrate_same_host", resolved.row(), null);
-        }
+        requireDifferentHost(resolved.row(), targetServerId);
         // The one host a container that takes its image from an app can run on is its app's.
         Microcopy followsApp = followsAppRefusal(resolved);
         if (followsApp != null) {
@@ -445,7 +460,14 @@ public final class InstanceMigrations {
         databases.requireCurrent(plan, resolved.row());
 
         String handle = resolved.spec().handle();
-        boolean wasRunning = resolved.liveStatus().running();
+        ContainerState source = resolved.runtime().observedStatus(resolved.spec(), false).state();
+        // An ABSENT source (a record whose container is gone) moves as before; only an unanswered or foreign one
+        // is refused, since the move ends by removing the source.
+        if (source == ContainerState.UNREACHABLE) {
+            throw HohenheimViolations.instanceRefusal("instance_migrate_failed", resolved.row(),
+                new IOException("Cannot verify source workload " + handle));
+        }
+        boolean wasRunning = source == ContainerState.RUNNING;
         this.instances.leases().requireFence(resolved.serverId());
         this.instances.leases().requireFence(targetServerId);
 
@@ -453,10 +475,7 @@ public final class InstanceMigrations {
         // collision hazard and refuses the whole migration; an OURS leftover is a
         // previous attempt's debris (the record still points at the source, which
         // holds the authoritative data) and is removed before the fresh import.
-        // AIDEV-NOTE: only the volume transport DEMANDS attribution on both ends; the
-        // native one does not, so a native-only destination has no claim to answer and
-        // simply skips the pre-flight (the same reading `settle` takes -- an
-        // unattributed target counts as ABSENT there).
+        // AIDEV-NOTE: native snapshots include attribution; volume transports require it explicitly.
         if (targetRuntime instanceof WorkloadAttribution targetAttribution) {
             try {
                 WorkloadClaim claim = targetAttribution.claimOf(resolved.spec());
@@ -509,6 +528,9 @@ public final class InstanceMigrations {
             + UtcStamp.now());
         Microcopy outputNotKept;
         try {
+            if (resolved.runtime().observedStatus(resolved.spec(), false).state() != source) {
+                throw new IOException("Source workload changed before stop: " + handle);
+            }
             InstanceConsoles.markStopExpected(instanceId);
             InstanceConsoles.closeSession(instanceId);
             InstanceShell.closeSessionsOf(instanceId, InstanceShell.EndReason.WORKLOAD_ENDED);
@@ -549,22 +571,18 @@ public final class InstanceMigrations {
                 InstanceVolumes.restoreAll(instanceId, targetName, hostContents,
                     resolved.handler().volumeOwnerUid(instanceId, targetName));
             }
-            transport.importOnTarget();
+            InstanceSpec landing = transport.importOnTarget();
             this.checkpoint.accept("imported");
-            // "The API said yes" and "the destination holds a workload" are
-            // independent facts; a move that leaves nothing on the far side must
-            // never report success.
-            if (targetRuntime.status(handle).state() == ContainerState.ABSENT) {
-                throw new IOException("Import of '" + handle + "' on '" + targetName
-                    + "' was accepted but the destination daemon holds no such workload");
-            }
-            // The last refusal while the source still holds the app: a password changed while its database copied.
+            // Refuse while the source still holds the app if a password changed while its database copied.
             databases.requireUnchanged(plan);
 
+            requireStoppedSource(resolved);
             // The source container's last output is kept before it goes, as a redeploy keeps the run it replaces:
             // the destination's container is a new one with no output of its own (S1, F52). Best effort: a write that
             // fails is said in the move's run and the move goes on (S2).
             outputNotKept = InstanceConsoles.keepReplacedOutput(resolved, instanceId);
+            requireLanded(targetRuntime, landing, targetName);
+            requireStoppedSource(resolved);
             // Who may reach its ports goes from the source's machine before its copy does: a chain left there would
             // filter the next holder of the port. A move within one machine keeps the chain its import wrote.
             if (!OwnNetworkMachine.sameMachine(Objects.requireNonNull(Models.get(HostModel.class)
@@ -573,7 +591,7 @@ public final class InstanceMigrations {
                 PortReach.remove(instanceId, resolved.serverId());
             }
             resolved.runtime().destroy(handle);
-            if (resolved.liveStatus().state() != ContainerState.ABSENT) {
+            if (resolved.runtime().observedStatus(resolved.spec(), false).state() != ContainerState.ABSENT) {
                 throw new IOException("Source copy of '" + handle + "' still exists on '"
                     + HostModel.nameOf(resolved.serverId())
                     + "' after its removal was accepted");
@@ -592,8 +610,7 @@ public final class InstanceMigrations {
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetServerId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(resolved.row()),
-                arrival.told() == null ? null : arrival.settings(), InstanceService.imageOf(targetRuntime,
-                    resolved.spec()));
+                arrival.told() == null ? null : arrival.settings(), InstanceService.imageOf(targetRuntime, landing));
             this.checkpoint.accept("flipped");
         } catch (IOException | RuntimeException error) {
             // The same deterministic settle a killed controller gets at boot; it
@@ -612,7 +629,8 @@ public final class InstanceMigrations {
                 if (row != null && InstanceModel.STATUS_STOPPED
                         .equals(row.get(InstanceModel.STATUS))
                         && resolved.serverId() == HostModel.canonicalHostId(
-                            row.get(InstanceModel.HOST_ID))) {
+                            row.get(InstanceModel.HOST_ID))
+                        && resolved.runtime().observedStatus(resolved.spec(), false).state() == ContainerState.STOPPED) {
                     redeployBestEffort(instanceId);
                 }
             }
@@ -722,12 +740,12 @@ public final class InstanceMigrations {
 
     /**
      * Boot recovery: settle every record a killed controller left mid-migration.
-     * Rules, in order, all decided from daemon attribution ({@code claimOf}):
+     * Rules, in order, all decided from daemon attribution:
      * the record's host still holds the workload -> ROLL BACK (delete an OURS
-     * destination copy, close the window, STOPPED); the record's host holds nothing
+     * destination copy, close the window at the observed power); the record's host holds nothing
      * but the destination holds OURS -> COMPLETE the handoff (the copies were equal
      * by construction -- the source was stopped before export); neither holds it ->
-     * ERROR, loudly. An unreachable daemon defers the settle to the next boot rather
+     * ERROR, loudly. An unreachable daemon or foreign source defers the settle to the next boot rather
      * than manufacturing a verdict. Never auto-started: recovery restores a single
      * truthful owner, an operator restores service.
      */
@@ -796,38 +814,34 @@ public final class InstanceMigrations {
                 || targetId == null) {
             return true;   // nothing mid-flight
         }
-        if (!(resolved.runtime() instanceof WorkloadAttribution sourceAttribution)) {
-            // Every transport requires attribution on both ends, so a runtime without
-            // it cannot have been moved by this lane; nothing daemon-side to settle.
-            return true;
-        }
+        ContainerState source = resolved.runtime().observedStatus(resolved.spec(), false).state();
+        if (source == ContainerState.UNREACHABLE) return false;
         String targetName = HostModel.nameOf(targetId);
         // Same funnel as the submit lane: a thrown Violations reaches settle's callers
         // as the loud "settling failed" log line instead of a raw HostTrustException.
         InstanceRuntime targetRuntime = InstanceService.runtimeFor(resolved.handler(),
             targetName);
-        WorkloadAttribution targetAttribution = targetRuntime instanceof WorkloadAttribution t
-            ? t : null;
+        if (!(targetRuntime instanceof WorkloadAttribution targetAttribution)) {
+            return false;
+        }
 
-        WorkloadClaim sourceClaim;
         WorkloadClaim targetClaim;
         try {
-            sourceClaim = sourceAttribution.claimOf(resolved.spec());
-            targetClaim = targetAttribution != null
-                ? targetAttribution.claimOf(resolved.spec()) : WorkloadClaim.ABSENT;
+            targetClaim = targetAttribution.claimOf(resolved.spec());
         } catch (IOException unreachable) {
             return false;   // refusing to answer is not evidence; defer
         }
 
         this.instances.leases().requireFence(resolved.serverId());
         String handle = resolved.spec().handle();
-        if (sourceClaim == WorkloadClaim.OURS) {
+        if (source == ContainerState.STOPPED || source == ContainerState.RUNNING) {
             // Roll back: the record's host is the data authority and still holds it. Host-directory volumes the
-            // window landed on the destination go whether or not its workload got there.
+            // window landed there go too, unless the destination now holds a foreign workload.
             try {
                 if (targetClaim == WorkloadClaim.OURS) {
                     removeMigrationCopy(targetRuntime, resolved, targetName);
-                } else if (!InstanceVolumes.sameStorage(HostModel.nameOf(resolved.serverId()), targetName)) {
+                } else if (targetClaim == WorkloadClaim.ABSENT
+                        && !InstanceVolumes.sameStorage(HostModel.nameOf(resolved.serverId()), targetName)) {
                     InstanceVolumes.removeFrom(instanceId, targetName);
                 }
             } catch (IOException | RuntimeException undeletable) {
@@ -843,20 +857,27 @@ public final class InstanceMigrations {
             releaseClaimsOn(instanceId, targetId);
             InstanceOperationGuard.clearMigration(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
-                InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row), null);
+                source == ContainerState.RUNNING ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED,
+                InstanceModel.nameOf(row), null);
             Blast.log("MIGRATE: rolled back interrupted migration of", handle,
                 "- source host keeps it");
             return true;
         }
+        // A foreign source is not proof of removal. Preserve both copies and their claims for inspection.
+        if (source != ContainerState.ABSENT) return false;
         if (targetClaim == WorkloadClaim.OURS) {
             // Forward: the only copy lives on the destination; complete the handoff. What the source host holds beside
             // the removed workload (data disks, named volumes, host-directory volumes) is the remnant the window may
             // have left: tenant data on the old host.
             this.instances.leases().requireFence(targetId);
+            InstancePlacement.Arrival arrival = InstancePlacement.poolOnArrival(targetId, resolved.serverId(),
+                InstanceModel.settingsOf(row));
+            InstanceSpec landing = landingSpec(resolved, arrival.told() != null);
             // What the copy runs there is pinned by the handoff, read before anything is changed.
             String image;
             try {
-                image = InstanceService.imageOf(targetRuntime, resolved.spec());
+                requireLanded(targetRuntime, landing, targetName);
+                image = InstanceService.imageOf(targetRuntime, landing);
                 removeRemnants(resolved.runtime(), resolved, HostModel.nameOf(resolved.serverId()), targetName);
             } catch (IOException undeletable) {
                 Blast.log("MIGRATE: completing", handle, "could not read the destination's image or remove the"
@@ -867,10 +888,6 @@ public final class InstanceMigrations {
             // The databases were copied and checked before the source copy went: they finish their switch with the
             // record, and their old copies are retired last, once the record is handed over.
             DatabaseServerMoves.switchAll(row, targetId);
-            // The pool the import landed on is read off the destination as the move decided it, so a record whose pool
-            // the destination lacks is handed over on its default pool here too.
-            InstancePlacement.Arrival arrival = InstancePlacement.poolOnArrival(targetId, resolved.serverId(),
-                InstanceModel.settingsOf(row));
             InstanceOperationGuard.handoff(this.instances.leases(), instanceId,
                 resolved.serverId(), targetId,
                 InstanceModel.STATUS_STOPPED, InstanceModel.nameOf(row),
@@ -936,7 +953,27 @@ public final class InstanceMigrations {
         long exportFromSource(@NonNull Path staging) throws IOException;
 
         /** Materialize the staged payload on the destination as a STOPPED workload. */
-        void importOnTarget() throws IOException;
+        @NonNull InstanceSpec importOnTarget() throws IOException;
+    }
+
+    private static @NonNull InstanceSpec landingSpec(@NonNull Resolved resolved, boolean toDefaultPool) {
+        return toDefaultPool ? resolved.spec().withStoragePool(null) : resolved.spec();
+    }
+
+    private static void requireStoppedSource(@NonNull Resolved resolved) throws IOException {
+        if (!resolved.runtime().observedStatus(resolved.spec(), false).state().confirmedDown()) {
+            throw new IOException("Cannot verify stopped or absent source workload " + resolved.spec().handle());
+        }
+    }
+
+    /** An accepted import is not proof that the destination holds our workload. */
+    private static void requireLanded(@NonNull InstanceRuntime runtime, @NonNull InstanceSpec spec,
+                                      @NonNull String server) throws IOException {
+        ContainerState state = runtime.observedStatus(spec, false).state();
+        if (state != ContainerState.STOPPED && state != ContainerState.RUNNING) {
+            throw new IOException("Cannot verify ownership and presence of '" + spec.handle()
+                + "' on '" + server + "' after import (" + state + ")");
+        }
     }
 
     /** Deletes every port claim the app holds on one host: what a move leaves behind on the host it is not on. */
@@ -1020,17 +1057,17 @@ public final class InstanceMigrations {
         }
 
         @Override
-        public void importOnTarget() throws IOException {
+        public @NonNull InstanceSpec importOnTarget() throws IOException {
             if (this.export == null) {
                 throw new IOException("importOnTarget before exportFromSource");
             }
             // The extra interfaces are read off the record's rows, so the destination's bridge comes through the
             // import's one ensure before the daemon validates the definition naming it.
-            InstanceSpec landing = this.toDefaultPool ? this.resolved.spec().withStoragePool(null)
-                : this.resolved.spec();
+            InstanceSpec landing = landingSpec(this.resolved, this.toDefaultPool);
             this.target.importBackup(landing, this.export, this.disks,
                 !InstanceDevices.extraNicsOf(this.resolved.row().get(InstanceModel.ID)).isEmpty(),
                 LandingSupport.Made.UNNOTED);
+            return landing;
         }
     }
 
@@ -1082,7 +1119,7 @@ public final class InstanceMigrations {
         }
 
         @Override
-        public void importOnTarget() throws IOException {
+        public @NonNull InstanceSpec importOnTarget() throws IOException {
             InstanceSpec spec = Objects.requireNonNull(this.claimed, "importOnTarget before claimOnTarget");
             // Leftover same-named volumes on the destination (an earlier attempt's
             // debris the container-claim pre-flight cannot see) would make the
@@ -1092,6 +1129,7 @@ public final class InstanceMigrations {
             this.target.removeVolumesForRestore(spec, this.volumes, this.volumes.keySet());
             this.instances.createPrepared(this.there, this.resolved.row().get(InstanceModel.ID), spec);
             this.target.restoreVolumes(spec, this.volumes, this.tars);
+            return spec;
         }
     }
 

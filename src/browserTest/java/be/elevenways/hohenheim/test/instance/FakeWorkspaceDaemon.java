@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
+import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -40,10 +41,12 @@ import java.util.Map;
  * ({@link #remove}) or unanswerable ({@link #setUnreachable}) -- the last one being the
  * distinction the trigger policy turns on.
  */
-final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeSnapshotSupport {
+final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeSnapshotSupport, WorkloadAttribution {
 
     /** Handles the fake daemon knows about, and whether each is running. */
     private final Map<String, Boolean> workloads = new LinkedHashMap<>();
+    private final Map<String, InstanceSpec> definitions = new LinkedHashMap<>();
+    int starts;
 
     /** Every script this daemon was asked to exec, in order. */
     final List<String> execs = new ArrayList<>();
@@ -102,6 +105,10 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
      * @param buildCommand the declared build command, or null for none
      */
     static int sourceWorkspace(@NonNull String name, int hostId, @Nullable String buildCommand) {
+        return sourceWorkspace(name, hostId, buildCommand, null);
+    }
+
+    static int sourceWorkspace(@NonNull String name, int hostId, @Nullable String buildCommand, @Nullable Integer port) {
         RuntimeImageModel images = Models.get(RuntimeImageModel.class);
         Row image = images.findByName("push-policy-image");
         if (image == null) {
@@ -117,6 +124,7 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("repository_url", "https://git.example.test/team/app.git");
         settings.put("branch", "main");
+        if (port != null) settings.put("container_port", port);
         if (buildCommand != null) {
             settings.put(GitSourceSchema.BUILD_COMMAND, buildCommand);
         }
@@ -143,6 +151,7 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
     /** The workload is gone from the daemon entirely. */
     void remove(@NonNull String handle) {
         this.workloads.remove(handle);
+        this.definitions.remove(handle);
     }
 
     boolean isRunning(@NonNull String handle) {
@@ -153,6 +162,7 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
         requireReachable();
         this.created.add(spec);
+        this.definitions.put(spec.handle(), spec);
         this.events.add("create:" + spec.handle());
         this.workloads.putIfAbsent(spec.handle(), false);
         return spec.handle();
@@ -172,6 +182,7 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
         if (this.failStart) {
             throw new IOException("scripted start failure");
         }
+        this.starts++;
         this.workloads.put(handle, true);
     }
 
@@ -195,6 +206,14 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
     }
 
     @Override
+    public @NonNull WorkloadClaim claimOf(@NonNull InstanceSpec spec) throws IOException {
+        requireReachable();
+        InstanceSpec held = this.definitions.get(spec.handle());
+        if (held == null) return WorkloadClaim.ABSENT;
+        return held.ownerLabels().equals(spec.ownerLabels()) ? WorkloadClaim.OURS : WorkloadClaim.FOREIGN;
+    }
+
+    @Override
     public @NonNull InstanceStatus status(@NonNull String handle) {
         if (this.unreachable) {
             return new InstanceStatus(ContainerState.UNREACHABLE, null);
@@ -202,6 +221,10 @@ final class FakeWorkspaceDaemon implements InstanceRuntime, ExecSupport, VolumeS
         Boolean running = this.workloads.get(handle);
         if (running == null) {
             return new InstanceStatus(ContainerState.ABSENT, null);
+        }
+        InstanceSpec spec = this.definitions.get(handle);
+        if (running && spec != null && !spec.publications().isEmpty()) {
+            return new InstanceStatus(ContainerState.RUNNING, 49171, "127.0.0.1");
         }
         return new InstanceStatus(running ? ContainerState.RUNNING : ContainerState.STOPPED,
             null);

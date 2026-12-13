@@ -160,7 +160,8 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
     public void executor(TaskContext ctx) {
         // A sweep this server's own stop cut short still says everything it did before the cut (S2): what it repaired
         // or cut off is said as always, only the verdict the stop killed is dropped (sweep's note).
-        report(sweep()).publish(ctx);
+        if (ctx.stopAtCheckpoint()) return;
+        report(sweep(() -> IsolationFindings.draining(ctx))).publish(ctx);
     }
 
     /**
@@ -213,8 +214,8 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
      * not the kernel, and a sweep that judged it cut apps off during a deploy's restart (Starfleet 2026-12-04). A kill
      * from outside while the server is not stopping stays the finding it always was. Everything the sweep did before
      * the cut stays in the cut host's outcome and is published (S2): a workload it already cut off is stopped after the
-     * restart too, and only this sweep's findings say why. The cut host is kept among the planned ones, so its
-     * destination accounting stands as it was.
+     * restart too, and only this sweep's findings say why. Only a full sweep can retire destination accounting
+     * for hosts it did not plan.
      */
     public static @NonNull List<HostOutcome> sweep(@NonNull BooleanSupplier stopping) {
         Map<Integer, List<Expected>> inventory = new LinkedHashMap<>();
@@ -233,13 +234,12 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
             outcomes.add(sweepHost(serverId, inventory.getOrDefault(serverId, List.of()),
                 inventoryErrors.getOrDefault(serverId, List.of()), planned, cut));
             if (cut.happened()) {
-                planned.add(serverId);
                 Blast.log(SWEEP, "stopped judging at", HostModel.nameOf(serverId),
                     "- this server is stopping; what it did before is said");
                 break;
             }
         }
-        AppDestinations.retain(planned);
+        if (!cut.happened()) AppDestinations.retain(planned);
         return List.copyOf(outcomes);
     }
 

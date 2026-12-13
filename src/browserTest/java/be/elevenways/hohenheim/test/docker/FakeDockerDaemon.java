@@ -472,6 +472,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         this.unreachable.add(handle);
     }
 
+    /** The container under this handle reads as made otherwise than its spec declares (a group it was not given). */
+    public void drift(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        workload.owned = new DockerInstanceRuntime.OwnedBinds(workload.owned.binds(), Set.of("drifted-group"));
+    }
+
     /** The daemon under this handle answers again. */
     public void answers(@NonNull String handle) {
         this.unreachable.remove(handle);

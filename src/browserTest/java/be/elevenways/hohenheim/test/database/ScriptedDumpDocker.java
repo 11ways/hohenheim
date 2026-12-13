@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.util.StreamRead;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,10 +28,20 @@ final class ScriptedDumpDocker extends DockerClient {
     final List<List<String>> envs = new ArrayList<>();
     final List<String> fetched = new ArrayList<>();
     private final byte[] dumpBytes;
+    ExecResult restoreResult = new ExecResult(0, "", "");
 
     ScriptedDumpDocker(byte[] dumpBytes) {
         super((DockerTransport) null);
         this.dumpBytes = dumpBytes;
+    }
+
+    @Override
+    public ExecResult execWithStdin(String containerId, List<String> command, List<String> env,
+                                    InputStream in) throws IOException {
+        this.commands.add(List.copyOf(command));
+        this.envs.add(List.copyOf(env));
+        in.transferTo(OutputStream.nullOutputStream());
+        return this.restoreResult;
     }
 
     /** The terminal overload: every shorter one, whatever deadline it passes, lands here. */

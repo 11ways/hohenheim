@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.zenit.common.task.TaskBatch;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Backoff;
@@ -123,7 +124,8 @@ public final class LocalNetworks {
      * AIDEV-NOTE: any other network with names off is inert by the clock: no host command, no write, no log line. Its
      * page reads it on demand ({@link #readOnDemand}).
      */
-    public static void keep() {
+    public static @NonNull TaskBatch keep() {
+        TaskBatch batch = new TaskBatch();
         LocalNetworkModel networks = Models.get(LocalNetworkModel.class);
         Map<Integer, Row> byServer = new HashMap<>();
         for (Row network : networks.find().all()) {
@@ -143,19 +145,23 @@ public final class LocalNetworks {
             if (network == null) {
                 network = keepRowOf(server);
             }
-            if (network != null && Boolean.TRUE.equals(network.get(LocalNetworkModel.NAMES_ON))
-                    && onLocalMachine(server)) {
-                anyOn = true;
-                if (due(network.get(LocalNetworkModel.ID))) {
-                    read(network, server);
+            if (network == null) continue;
+            boolean answering = Boolean.TRUE.equals(network.get(LocalNetworkModel.NAMES_ON)) && onLocalMachine(server);
+            anyOn |= answering;
+            int id = network.get(LocalNetworkModel.ID);
+            if (answering ? due(id) : ServerScreens.chosen(server, servers).shows().readsLocalNetwork()
+                    && needsRead(network, READ_STANDS)) {
+                if (read(network, server)) {
+                    batch.succeeded();
+                } else {
+                    batch.failed(unreadable(server));
                 }
-            } else if (network != null && ServerScreens.chosen(server, servers).shows().readsLocalNetwork()) {
-                readOnDemand(network, READ_STANDS);
             }
         }
         if (anyOn || LocalNetworkListener.holdsAny()) {
             LocalNetworkListener.follow();
         }
+        return batch;
     }
 
     /**
@@ -169,9 +175,8 @@ public final class LocalNetworks {
      * @return the network as stored after it
      */
     public static @NonNull Row readOnDemand(@NonNull Row network, @NonNull Duration freshFor) {
-        Instant read = network.get(LocalNetworkModel.READ_AT);
         Integer id = network.get(LocalNetworkModel.ID);
-        if (read != null && !read.isBefore(Now.instant().minus(freshFor)) || !due(id)) {
+        if (!needsRead(network, freshFor)) {
             return network;
         }
         Row server = Models.get(HostModel.class).findById(network.get(LocalNetworkModel.SERVER_ID));
@@ -186,9 +191,19 @@ public final class LocalNetworks {
         return READ_FAILED.get(localNetworkId);
     }
 
+    private static boolean needsRead(@NonNull Row network, @NonNull Duration freshFor) {
+        Instant read = network.get(LocalNetworkModel.READ_AT);
+        return (read == null || read.isBefore(Now.instant().minus(freshFor))) && due(network.get(LocalNetworkModel.ID));
+    }
+
     private static boolean due(int localNetworkId) {
         Instant next = READ_NEXT.get(localNetworkId);
         return next == null || !Now.instant().isBefore(next);
+    }
+
+    private static @NonNull Microcopy unreadable(@NonNull Row server) {
+        return HohenheimMicrocopy.LOCAL_NETWORK.of("ln_read_failed")
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)));
     }
 
     /**
@@ -208,8 +223,7 @@ public final class LocalNetworks {
         try {
             read = NetworkSubnets.readLocalNetwork(OwnNetworkMachine.of(server).shell(), parent.trim());
         } catch (IOException | RuntimeException silent) {
-            Microcopy failure = HohenheimMicrocopy.LOCAL_NETWORK.of("ln_read_failed")
-                .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)));
+            Microcopy failure = unreadable(server);
             if (READ_FAILED.put(id, failure) == null) {
                 Blast.log("LOCAL NETWORK: the network of", server.get(HostModel.NAME), "could not be read:",
                     silent.getMessage());

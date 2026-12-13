@@ -47,12 +47,19 @@ public final class StoredFileTree implements InstanceFileSupport {
     private static final String FOLDER_MODE = "0755";
 
     private final @NonNull StorageAdapter storage;
+    private final List<StorageAdapter> stores;
     private final @NonNull String prefix;
 
     /** @param prefix the folder key every file of the tree is stored under */
-    StoredFileTree(@NonNull StorageAdapter storage, @NonNull String prefix) {
+    StoredFileTree(@NonNull StorageAdapter storage, List<StorageAdapter> stores, @NonNull String prefix) {
+        this.stores = stores;
         this.storage = storage;
         this.prefix = prefix;
+    }
+
+    /** The underlying mounts, stable across new read-through wrappers but different after a rebind. */
+    List<StorageAdapter> stores() {
+        return this.stores;
     }
 
     /** @return the storage the tree's files are kept in */

@@ -588,8 +588,13 @@ public final class InstancePlacement {
         if (refusal == null) {
             refusal = imageRefusalOn(serverId, kind, settings);
         }
-        return refusal != null ? refusal
-            : InstanceCapacity.roomRefusal(serverId, Workload.of(kind, settings).footprintMb());
+        return refusal != null ? refusal : roomRefusalOn(serverId, kind, settings);
+    }
+
+    /** Prices the requested settings without reserving any of the server's memory. */
+    public static @Nullable Microcopy roomRefusalOn(int serverId, @NonNull InstanceKindHandler kind,
+                                                    @NonNull Map<String, Object> settings) {
+        return InstanceCapacity.roomRefusal(serverId, Workload.of(kind, settings).footprintMb());
     }
 
     /**

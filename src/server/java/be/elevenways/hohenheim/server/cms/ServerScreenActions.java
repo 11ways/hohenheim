@@ -9,16 +9,11 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.ScreenLineView;
 import be.elevenways.hohenheim.host.ServerScreenCard;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
-import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ScreenHours;
 import be.elevenways.hohenheim.server.host.ScreenProgramme;
 import be.elevenways.hohenheim.server.host.ScreenShows;
-import be.elevenways.hohenheim.server.host.ServerProgram;
-import be.elevenways.hohenheim.server.host.ServerProgramCheck;
-import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.plumage.component.CalendarEdits;
@@ -249,27 +244,27 @@ public final class ServerScreenActions {
             int index = placeIn(Objects.requireNonNull(call.input()), programme.rows().size());
             return choose(call.subject(), programme.withoutRow(index), Objects.requireNonNull(call.access()));
         });
-        OperationHandlers.attach(SET_BRIGHTNESS).handle(call -> brighten(call.subject(),
-            ServerScreens.programmeOf(call.subject()).withBrightness(percentOf(Objects.requireNonNull(call.input())
-                .get(PERCENT))), Objects.requireNonNull(call.access())));
+        OperationHandlers.attach(SET_BRIGHTNESS)
+            .preflight((server, input) -> percentOf(Objects.requireNonNull(input).get(PERCENT)))
+            .handle(call -> brighten(call.subject(), ServerScreens.programmeOf(call.subject())
+                .withBrightness(percentOf(Objects.requireNonNull(call.input()).get(PERCENT))), false));
         OperationHandlers.attach(CLEAR_BRIGHTNESS).handle(call -> {
             ScreenProgramme programme = ServerScreens.programmeOf(call.subject());
             if (!programme.brightnessHours().isEmpty()) {
-                throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "brightness kept while hours exist",
+                throw screenRefused("brightness kept while hours exist",
                     HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_clear_hours")
                         .withArg("count", programme.brightnessHours().size()));
             }
-            return brighten(call.subject(), programme.withBrightness(null), Objects.requireNonNull(call.access()));
+            return brighten(call.subject(), programme.withBrightness(null), true);
         });
         OperationHandlers.attach(ADD_BRIGHTNESS_HOURS).handle(call -> setHours(call.subject(),
-            Objects.requireNonNull(call.input()), Objects.requireNonNull(call.access()), false));
+            Objects.requireNonNull(call.input()), false));
         OperationHandlers.attach(CHANGE_BRIGHTNESS_HOURS).handle(call -> setHours(call.subject(),
-            Objects.requireNonNull(call.input()), Objects.requireNonNull(call.access()), true));
+            Objects.requireNonNull(call.input()), true));
         OperationHandlers.attach(REMOVE_BRIGHTNESS_HOURS).handle(call -> {
             ScreenProgramme programme = ServerScreens.programmeOf(call.subject());
             int index = placeIn(Objects.requireNonNull(call.input()), programme.brightnessHours().size());
-            return brighten(call.subject(), programme.withoutBrightnessHours(index),
-                Objects.requireNonNull(call.access()));
+            return brighten(call.subject(), programme.withoutBrightnessHours(index), true);
         });
     }
 
@@ -346,7 +341,7 @@ public final class ServerScreenActions {
 
     /** Adds or changes hours with another brightness, then sets the brightness they hold now. */
     private static @NonNull Microcopy setHours(@NonNull Row server, OperationInput.@NonNull Values values,
-                                               @NonNull AccessContext caller, boolean changes) {
+                                               boolean changes) {
         ScreenProgramme programme = ServerScreens.programmeOf(server);
         if (programme.brightness() == null) {
             // Hours of another brightness stand against a usual one, which the backlight returns to after them.
@@ -356,7 +351,7 @@ public final class ServerScreenActions {
         Integer index = changes ? placeIn(values, programme.brightnessHours().size()) : null;
         ScreenProgramme.Brightness hours = new ScreenProgramme.Brightness(percentOf(values.get(PERCENT)),
             hoursFrom(values));
-        return brighten(server, programme.withBrightnessHours(index, hours), caller);
+        return brighten(server, programme.withBrightnessHours(index, hours), false);
     }
 
     /**
@@ -378,10 +373,11 @@ public final class ServerScreenActions {
         }
         LocalTime from = timeOf(values, FROM);
         LocalTime until = timeOf(values, UNTIL);
-        if (from.equals(until)) {
+        try {
+            return new ScreenHours(days, from, until);
+        } catch (IllegalArgumentException empty) {
             throw Violations.ofField(UNTIL, values.get(UNTIL), HohenheimMicrocopy.VIOLATIONS.of("screen_hours_none"));
         }
-        return new ScreenHours(days, from, until);
     }
 
     private static @NonNull LocalTime timeOf(OperationInput.@NonNull Values values, @NonNull String entry) {
@@ -415,36 +411,41 @@ public final class ServerScreenActions {
         return percent;
     }
 
+    /** A failed prerequisite establishes the screen decision, not a rollback of other server settings. */
+    private static @NonNull DomainRefusal screenRefused(@NonNull String diagnostic, @NonNull Microcopy words) {
+        return new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, diagnostic, words).asFinalReport();
+    }
+
     /**
-     * THE change of a screen's brightness: refused where its display cannot be dimmed or its helper is older than the
-     * arm, else stored with the rows as they are and the brightness it holds now set at once.
+     * A lost capability bars new brightness settings but never traps the old ones.
      *
      * @return what it did, in words
      * @throws DomainRefusal {@code screen_refused} in its words
      */
     private static @NonNull Microcopy brighten(@NonNull Row server, @NonNull ScreenProgramme programme,
-                                               @NonNull AccessContext caller) {
+                                               boolean removing) {
         ServerScreens.Machine machine = ServerScreens.machineOf(server);
         String name = machine.name();
         Microcopy unreached = ServerScreens.unreached(machine);
         if (unreached != null) {
-            throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "brightness of " + name + " not set",
-                unreached);
+            throw screenRefused("brightness of " + name + " not set", unreached);
         }
         Microcopy not = ServerScreens.notDimmable(server);
-        if (not != null && (programme.brightness() != null || !programme.brightnessHours().isEmpty())) {
-            throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "brightness of " + name + " not set", not);
+        if (not != null && !removing) {
+            throw screenRefused("brightness of " + name + " not set", not);
         }
-        ServerScreens.store(server, programme, accountOf(caller));
-        Integer now = programme.brightnessAt(OfficeZone.now());
-        if (now == null) {
+        Row kept = ServerScreens.storeBrightness(machine, programme);
+        ServerScreens.BrightnessWrite write = not == null || !programme.brightnessSet()
+            ? ServerScreens.brighten(kept) : new ServerScreens.BrightnessWrite(null, not);
+        if (write.deferred() != null) {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_waits")
+                .withArg("server", name).withArg("said", write.deferred());
+        }
+        if (write.percent() == null) {
             return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_left").withArg("server", name);
         }
-        Microcopy refused = ServerScreens.brighten(server);
-        return refused != null ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_waits")
-            .withArg("server", name).withArg("said", refused)
-            : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_now").withArg("server", name)
-                .withArg("percent", Percent.of(now));
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_now").withArg("server", name)
+            .withArg("percent", Percent.of(write.percent()));
     }
 
     private ServerScreenActions() {
@@ -529,19 +530,10 @@ public final class ServerScreenActions {
     public static @NonNull Microcopy choose(@NonNull Row server, @NonNull ScreenProgramme programme,
                                             @NonNull AccessContext caller) {
         ServerScreens.Machine machine = ServerScreens.machineOf(server);
-        Row keeper = machine.keeper();
         String name = machine.name();
         Microcopy unreached = ServerScreens.unreached(machine);
         if (unreached != null) {
-            throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "screen of " + name + " not chosen",
-                unreached);
-        }
-        ServerScreens.Showing after = ServerScreens.showingOn(programme, Now.instant());
-        ScreenShows.Helper helper = after.helper();
-        boolean pages = false;
-        for (ScreenProgramme.Row row : programme.readableRows()) {
-            pages |= Objects.requireNonNull(ServerScreens.choiceOf(row.shows())).shows().helper()
-                == ScreenShows.Helper.PAGE;
+            throw screenRefused("screen of " + name + " not chosen", unreached);
         }
         // An app that has the card whole makes the screen its monitor: the choice is kept for when the card is the
         // server's again, the helper is not asked (its stored check judges), and the read's missing display is the
@@ -554,57 +546,10 @@ public final class ServerScreenActions {
             Microcopy not = ServerScreens.notChoosable(taken || through == null ? server
                 : PrivilegedHelperCheck.askedForVerb(through, PrivilegedHelper.Verb.SCREEN_SHOW), taken);
             if (not != null) {
-                throw new DomainRefusal(HohenheimRefusalReason.SCREEN_REFUSED, "screen of " + name + " not chosen",
-                    not);
+                throw screenRefused("screen of " + name + " not chosen", not);
             }
         }
-        ServerScreens.Showing before = ServerScreens.showingOf(keeper);
-        ServerScreens.Read read = ServerScreens.readOf(keeper);
-        boolean inPlace = read != null && read.showing(helper) && before.helper() == helper
-            && (helper == ScreenShows.Helper.PAGE ? ServerScreenLinks.live(keeper)
-                && (!programme.turns() || read.glass() >= ServerScreens.GLASS_SINCE) : programme.turns());
-        if (!pages) {
-            ServerScreenLinks.end(keeper, caller);
-        }
-        // The browser that shows an outside page itself is out of the open page's reach: it starts on it anew. A
-        // screen taking turns never left its first page (ServerScreenPages).
-        boolean outside = !before.programme().turns() && ServerScreens.addressOf(before.chosen()) != null
-            && ServerScreens.askedOf(keeper).answer() == ServerScreens.Answer.PAGE;
-        // A programme of no row leaves no record holding one, so the screen may be kept on another record after it.
-        Row kept = ServerScreens.store(server, programme, accountOf(caller));
-        Microcopy shows = after.chosen().words(name);
-        if (taken) {
-            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_saved_held").withArg("server", name)
-                .withArg("shows", shows);
-        }
-        if (ServerScreens.addressOf(after.chosen()) != null) {
-            ServerScreens.askNow(kept);
-        }
-        if (inPlace && !outside) {
-            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_now_shows").withArg("server", name)
-                .withArg("shows", shows);
-        }
-        List<String> missing = new ArrayList<>();
-        HostShell shell = machine.shell();
-        Map<String, Boolean> present = shell == null ? Map.of()
-            : ServerProgramCheck.ask(shell, ProgramUses.SERVER_SCREEN.neededOn(kept));
-        for (ServerProgram program : ProgramUses.SERVER_SCREEN.neededOn(kept)) {
-            if (Boolean.FALSE.equals(present.get(program.command()))) {
-                missing.add(program.command());
-            }
-        }
-        if (!missing.isEmpty()) {
-            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_waits_programs").withArg("server", name)
-                .withArg("shows", shows).withArg("programs", Microcopy.list(missing.stream()
-                    .map(Microcopy::literal).toList())).withArg("action", ServerPrograms.INSTALL_ACTION);
-        }
-        Microcopy refused = ServerScreens.apply(kept);
-        if (refused != null) {
-            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_waits_helper").withArg("server", name)
-                .withArg("shows", shows).withArg("said", refused);
-        }
-        return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_now_shows").withArg("server", name)
-            .withArg("shows", shows);
+        return ServerScreens.apply(server, programme, caller, accountOf(caller));
     }
 
     /**
@@ -748,7 +693,7 @@ public final class ServerScreenActions {
          *
          * AIDEV-NOTE: read from the server's record as stored NOW, never the row the request bound: an applying form's
          * answer reopens on these values after its write (PanelActionInvocations.reopened hands the subject as bound
-         * before the write), and a lost write later returns the slider to the last answer's values.
+         * before the write); a lost answer requires a fresh read rather than assuming the write failed.
          */
         private static @NonNull Map<String, Object> usualOf(@NonNull Row bound) {
             Row stored = Models.get(HostModel.class).findById(bound.get(HostModel.ID));
@@ -794,7 +739,7 @@ public final class ServerScreenActions {
 
         @Override
         public boolean visibleFor(@NonNull Row server, @NonNull AccessContext access) {
-            return ServerScreens.readOf(server) != null;
+            return ServerScreens.readOf(server) != null || ServerScreens.programmeOf(server).brightnessSet();
         }
 
         @Override
@@ -833,7 +778,7 @@ public final class ServerScreenActions {
                 : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_held_lead").withArg("server", name)
                     .withArg("app", Microcopy.list(takenBy.stream().map(Microcopy::literal).toList()))
                     .withArg("shows", showing.chosen().words(name));
-            // Brightness: shown only where the display can be dimmed from Linux; else one line says so.
+            // A lost backlight leaves only the controls that remove existing settings.
             Microcopy notDimmable = ServerScreens.notDimmable(server);
             ServerScreens.Read read = ServerScreens.readOf(server);
             boolean dimmable = notDimmable == null && read != null && read.backlight() != null;
@@ -847,12 +792,14 @@ public final class ServerScreenActions {
                     brightness = null;
                 }
             }
-            Microcopy brightnessLead = !dimmable ? (notDimmable != null && read != null && read.backlight() != null
-                ? notDimmable : null)
+            Microcopy brightnessLead = !dimmable ? (programme.brightnessSet()
+                ? Objects.requireNonNullElseGet(notDimmable,
+                    () -> HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_unread"))
+                : read != null && read.backlight() != null ? notDimmable : null)
                 : programme.brightness() == null ? HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_left_lead")
                     .withArg("server", name)
                 : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_brightness_lead").withArg("server", name);
-            String refused = dimmable ? ServerScreens.brightnessRefused(server) : null;
+            Microcopy refused = dimmable && programme.brightnessSet() ? ServerScreens.brightnessRefused(server) : null;
             List<ScreenLineView> lit = new ArrayList<>();
             for (int index = 0; index < programme.brightnessHours().size(); index++) {
                 ScreenProgramme.Brightness each = programme.brightnessHours().get(index);
@@ -867,8 +814,8 @@ public final class ServerScreenActions {
                 lit.add(new ScreenLineView(HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_percent")
                     .withArg("percent", Percent.of(each.percent())).asString(conduit), "",
                     Objects.requireNonNull(each.hours()).words().asString(conduit), "", false,
-                    relabel(CmsSupport.tabAction(request, CHANGE_HOURS, HohenheimSlugs.HOSTS, server, this.slug(),
-                        item, pageUrl), "screen_change"), remove));
+                    dimmable ? relabel(CmsSupport.tabAction(request, CHANGE_HOURS, HohenheimSlugs.HOSTS, server,
+                        this.slug(), item, pageUrl), "screen_change") : null, remove));
             }
             List<ScreenLineView> rows = new ArrayList<>();
             for (int index = 0; index < programme.rows().size(); index++) {
@@ -915,7 +862,7 @@ public final class ServerScreenActions {
                     .withArg("server", name).withArg("said", refused).asString(conduit), lit,
                 dimmable ? CmsSupport.tabAction(request, ADD_HOURS, HohenheimSlugs.HOSTS, server, this.slug(),
                     pageUrl) : null,
-                dimmable && programme.brightness() != null && programme.brightnessHours().isEmpty()
+                programme.brightness() != null && programme.brightnessHours().isEmpty()
                     ? CmsSupport.tabAction(request, CLEAR, HohenheimSlugs.HOSTS, server, this.slug(), pageUrl) : null,
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_today").withArg("server", name).asString(conduit),
                 today.toString(), strips(programme, today, name, dimmable), rows, form,

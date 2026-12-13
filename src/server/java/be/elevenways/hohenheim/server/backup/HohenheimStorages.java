@@ -382,7 +382,7 @@ public final class HohenheimStorages implements DeclaredStorages {
                 Storages.refreshDeclared(name);
             } catch (RuntimeException unreadable) {
                 // A save of a storage or a host never fails over another storage's release.
-                Blast.log("STORAGE: could not refresh the declared storage", name, ":", unreadable.getMessage());
+                Blast.log("STORAGE: could not refresh the declared storage", name);
             }
         }
     }

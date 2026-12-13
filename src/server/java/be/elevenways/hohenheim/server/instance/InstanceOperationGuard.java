@@ -86,13 +86,17 @@ final class InstanceOperationGuard {
      * @throws Violations {@code install_incomplete}
      */
     static void requireInstalled(@NonNull Row row) {
-        String state = row.get(InstanceModel.INSTALL_STATE);
-        if (state == null || InstanceModel.INSTALL_NONE.equals(state)
-                || InstanceModel.INSTALL_INSTALLED.equals(state)) {
+        if (installed(row)) {
             return;
         }
+        String state = row.get(InstanceModel.INSTALL_STATE);
         throw Violations.ofForm(HohenheimViolations.instanceRefusalText("install_incomplete", row, null)
             .withArg("state", state));
+    }
+
+    static boolean installed(Row row) {
+        String state = row.get(InstanceModel.INSTALL_STATE);
+        return state == null || InstanceModel.INSTALL_NONE.equals(state) || InstanceModel.INSTALL_INSTALLED.equals(state);
     }
 
     /**

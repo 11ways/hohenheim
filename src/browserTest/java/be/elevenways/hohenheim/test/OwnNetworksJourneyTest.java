@@ -43,6 +43,7 @@ import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
+import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.database.EngineHandles;
@@ -66,6 +67,8 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
@@ -653,6 +656,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             // 7b. The VPN's way in (board FO154 screens 2, 3 and 6), against a NetBird in this process. Connected with
             //     both switches off, as every stored connection is: the tick is kept, nothing is asked of the VPN, and
             //     the page says why.
+            int healthyId;
             try (FakeNetbird vpn = FakeNetbird.start()) {
                 WayIns wayIns = new WayIns();
                 VpnWayIns.overrideWorkloadsForTest(wayIns);
@@ -666,7 +670,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 int asked = vpn.requests().size();
                 tick(networkId, true);
                 assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7b: the round settled").isTrue();
-                VpnWayIns.keepAll();
+                KeepVpnWayIns upkeep = new KeepVpnWayIns();
+                upkeep.executor(new DefaultTaskContext(upkeep));
                 assertThat(vpn.requests().subList(asked, vpn.requests().size())).as("step 7b: nothing asked").isEmpty();
                 assertThat((Object) Models.get(NetworkModel.class).findById(networkId).get(NetworkModel.VPN))
                     .as("step 7b: the tick is kept").isEqualTo(true);
@@ -730,13 +735,15 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
                     .assign(NetworkModel.VPN_NAMESERVER_GROUP, (Object) null).updateAll();
                 asked = vpn.requests().size();
-                VpnWayIns.keepAll();
+                assertThatThrownBy(() -> upkeep.executor(new DefaultTaskContext(upkeep)))
+                    .isInstanceOfSatisfying(Violations.class, failure ->
+                        assertThat(failure.all().getFirst().message().key()).isEqualTo("vpn_way_in_failed"));
                 assertThat(writes(vpn, asked)).as("step 7c: the lost own group: nothing written").isEmpty();
                 assertThat(madeFor(networkId).get("vpn_nameserver_group")).as("step 7c: and none adopted").isNull();
                 Models.get(NetworkModel.class).find().where(NetworkModel.ID.eq(networkId))
                     .assign(NetworkModel.VPN_NAMESERVER_GROUP, ids.get("vpn_nameserver_group")).updateAll();
                 asked = vpn.requests().size();
-                VpnWayIns.keepAll();
+                upkeep.executor(new DefaultTaskContext(upkeep));
                 assertThat(writes(vpn, asked)).as("step 7c: the id back, in step").isEmpty();
 
                 times.step("7d");
@@ -806,6 +813,39 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).as("step 7g: the round settled").isTrue();
                 Map<String, String> again = madeFor(networkId);
                 assertThat(again.values()).as("step 7g: made again").doesNotContainNull();
+                // A failed way in must not prevent a second network from getting its own on the same tick.
+                String healthy = "healthy-" + tag;
+                assertThat(admin.call("network_set", Map.of("server", incusCode, "name", healthy)).error()).isFalse();
+                NetworkModel networks = Models.get(NetworkModel.class);
+                healthyId = networks.findFirst(NetworkModel.NAME, healthy).get(NetworkModel.ID);
+                try {
+                    networks.find().where(NetworkModel.ID.eq(networkId))
+                        .assign(NetworkModel.VPN_NAMESERVER_GROUP, (Object) null).updateAll();
+                    networks.find().where(NetworkModel.ID.eq(healthyId)).assign(NetworkModel.VPN, true).updateAll();
+                    KeepVpnWayIns mixed = new KeepVpnWayIns();
+                    mixed.executor(new DefaultTaskContext(mixed));
+                    mixed.markCompleted(null);
+                    assertThat(mixed.getStatus()).isEqualTo(TaskStatus.PARTIAL);
+                    assertThat(MicrocopyText.say(mixed.partialReason())).contains(name).doesNotContain(healthy);
+                    assertThat(wayIns.deployed).contains(VpnWayIns.wayInOf(healthyId));
+                    String healthyGroup = madeFor(healthyId).get("vpn_nameserver_group");
+                    networks.find().where(NetworkModel.ID.eq(healthyId))
+                        .assign(NetworkModel.VPN_NAMESERVER_GROUP, (Object) null).updateAll();
+                    try {
+                        assertThatThrownBy(() -> upkeep.executor(new DefaultTaskContext(upkeep)))
+                            .isInstanceOfSatisfying(Violations.class, failure ->
+                                assertThat(MicrocopyText.say(failure.all().getFirst().message())).contains(name, healthy));
+                    } finally {
+                        networks.find().where(NetworkModel.ID.eq(healthyId))
+                            .assign(NetworkModel.VPN_NAMESERVER_GROUP, healthyGroup).updateAll();
+                    }
+                } finally {
+                    networks.find().where(NetworkModel.ID.eq(networkId))
+                        .assign(NetworkModel.VPN_NAMESERVER_GROUP, again.get("vpn_nameserver_group")).updateAll();
+                    tick(healthyId, false);
+                    assertThat(VpnWayIns.awaitIdle(Duration.ofSeconds(20))).isTrue();
+                    HardDeletes.byId(networks, healthyId);
+                }
                 asked = vpn.requests().size();
                 McpHttpSession.Answer closed = admin.call("vpn_connection_set", Map.of("address",
                     FakeNetbird.ADDRESS, "open_networks", false));
@@ -1384,7 +1424,8 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
             assertThat(records(zone, name)).as("step 8: its names, the added one too").isEmpty();
             assertThat(Models.get(NetworkNameModel.class).findOfNetworks(List.of(networkId)))
                 .as("step 8: its added names go with it").isEmpty();
-            assertThat(machine.removed).as("step 8: its machine's parts").containsExactly(networkId);
+            assertThat(machine.removed).as("step 8: only the temporary network and then this one lost their parts")
+                .containsExactly(healthyId, networkId);
         } finally {
             times.print();
             while (!cleanUp.isEmpty()) cleanUp.pop().run();

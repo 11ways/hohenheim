@@ -4,8 +4,10 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.dns.DnsRecordDeleteResponse;
 import be.elevenways.hohenheim.dns.DnsRecordDto;
 import be.elevenways.hohenheim.dns.DnsRecordListResponse;
+import be.elevenways.hohenheim.dns.DnsRecordMutationResponse;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
@@ -690,16 +692,17 @@ class DnsFederationTest {
                     String[] segments = path.split("/");
                     this.records.remove(Integer.valueOf(segments[segments.length - 2]));
                     rebuild();
-                    response = "{}";
+                    response = Zenit.DRY.toJson(DnsRecordDeleteResponse.DELETED);
                 }
                 else {
                     Map<String, String> fields = form(body);
-                    add(new DnsRecordDto(nextId++, fields.get("name"), fields.get("type"),
+                    int id = nextId++;
+                    add(new DnsRecordDto(id, fields.get("name"), fields.get("type"),
                         fields.get("ttl") != null ? Integer.valueOf(fields.get("ttl")) : null,
                         fields.get("value"), null, null, null, true,
                         fields.get(DnsRecordModel.MANAGED_BY.getName())));
                     rebuild();
-                    response = "{}";
+                    response = Zenit.DRY.toJson(new DnsRecordMutationResponse(id));
                 }
             }
             catch (Exception e) {

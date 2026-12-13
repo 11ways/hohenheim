@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
@@ -73,6 +74,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.orm.history.RecordHistories;
@@ -83,6 +85,7 @@ import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -154,6 +157,12 @@ class InstanceBackupsTest {
     @AfterAll
     static void tearDown() {
         BackupLaneFixture.uninstall();
+    }
+
+    /** The restore journeys share the test operator's deploy bucket. */
+    @BeforeEach
+    void freshDeployBudget() {
+        RateLimitMiddleware.limiter().clear();
     }
 
     /**
@@ -791,18 +800,22 @@ class InstanceBackupsTest {
                 FakeNativeDaemons.DURING_START.set(() -> {
                     throw new IllegalStateException("the guest's init cannot run");
                 });
-                Throwable notPutBack = catchThrowable(() -> backups.restoreInPlace(backupBefore, () -> { }));
+                OperationRun stranded = restoreRun(inPlaceRequest(nativeBackup, TenantConduits.operator()), "step 6c");
                 FakeNativeDaemons.DURING_START.set(null);
                 Row heldRow = freshRow(nativeId);
                 String heldWayBack = heldRow.get(InstanceModel.RESTORE_WAY_BACK);
-                assertThat(List.of(violationKeys(notPutBack), String.valueOf((Object) heldRow.get(InstanceModel.STATUS)),
+                assertThat(stranded.status()).as("step 6c: a failed put-back cannot settle the restore")
+                    .isEqualTo(OperationRunStatus.ABANDONED);
+                List<Microcopy> report = Objects.requireNonNull(stranded.outcome()).parts();
+                assertThat(report.getLast()).isEqualTo(ZenitRefusalReason.OUTCOME_UNKNOWN.message());
+                assertThat(List.of(report.getFirst().key(), String.valueOf((Object) heldRow.get(InstanceModel.STATUS)),
                         String.valueOf((Object) heldRow.get(InstanceModel.STOPPAGE_CAUSE)),
                         String.valueOf(heldWayBack).startsWith("hib-restore-"),
                         Boolean.TRUE.equals(heldRow.get(InstanceModel.RESTORE_PUT_BACK)), machine.running,
                         FakeNativeDaemons.FakeNativeRuntime.holdsWayBack(machineHandle, String.valueOf(heldWayBack)),
                         violationKeys(catchThrowable(() -> service.deploy(nativeId)))))
                     .as("step 6c: THE ASSERTION, refused as stranded, held in error, its way back kept and recorded")
-                    .containsExactly("instance_restore_stranded ", InstanceModel.STATUS_ERROR,
+                    .containsExactly("instance_restore_stranded", InstanceModel.STATUS_ERROR,
                         HohenheimActivityAction.WORKLOAD_RESTORE_STRANDED.id().getPath(), true, true, false, true,
                         "instance_restore_held ");
                 backdate(nativeId);

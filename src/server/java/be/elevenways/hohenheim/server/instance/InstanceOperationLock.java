@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.host.HostLeases;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.ClaimedRows;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
@@ -98,6 +99,7 @@ public final class InstanceOperationLock {
 
     /** The refusal of a record with no live row to hold, {@link #exclusive}'s answer once another claim ended it. */
     private static final String NOT_FOUND = "instance_not_found";
+    private static final String IN_PROGRESS = "instance_operation_in_progress";
 
     private static final Map<HostLeases, InstanceOperationLock> BY_CONTROLLER = new ConcurrentHashMap<>();
 
@@ -382,8 +384,7 @@ public final class InstanceOperationLock {
 
     /** Whether any thread is waiting for the record's claim (a test seam for the ordering proofs). */
     public boolean isQueued(int instanceId) {
-        Set<Thread> threads = this.waiting.get(instanceId);
-        return threads != null && !threads.isEmpty();
+        return this.waiting.containsKey(instanceId);
     }
 
     private ClaimedRows<Integer>.@Nullable Held hold(int instanceId, @NonNull Contention contention) {
@@ -392,22 +393,31 @@ public final class InstanceOperationLock {
 
     private ClaimedRows<Integer>.@Nullable Held hold(int instanceId, @NonNull Contention contention, boolean stored) {
         int wait = contention.waitSeconds();
-        Set<Thread> threads = this.waiting.computeIfAbsent(instanceId, ignored -> ConcurrentHashMap.newKeySet());
         Thread current = Thread.currentThread();
         ClaimedRows<Integer>.Held own = this.rows.heldHere(instanceId);
         if (own != null) {
             // A nested operation reads the record as the enclosing one's writes left it.
             own.settle();
         }
-        if (wait > 0 && own == null) {
-            threads.add(current);
+        boolean queue = wait > 0 && own == null;
+        if (queue) {
+            this.waiting.compute(instanceId, (ignored, present) -> {
+                Set<Thread> threads = present == null ? ConcurrentHashMap.newKeySet() : present;
+                threads.add(current);
+                return threads;
+            });
         }
         ClaimedRows<Integer>.Held held;
         try {
             held = this.rows.hold(instanceId, wait, InstanceModel.ID.isNotNull(),
                 stored ? query -> query.withTrashed() : UnaryOperator.identity());
         } finally {
-            threads.remove(current);
+            if (queue) {
+                this.waiting.computeIfPresent(instanceId, (ignored, threads) -> {
+                    threads.remove(current);
+                    return threads.isEmpty() ? null : threads;
+                });
+            }
         }
         if (held == null || own != null) {
             return held;
@@ -434,7 +444,17 @@ public final class InstanceOperationLock {
         if (row == null) {
             return notFound(instanceId);
         }
-        return HohenheimViolations.instanceRefusal("instance_operation_in_progress", row, null);
+        return HohenheimViolations.instanceRefusal(IN_PROGRESS, row, null);
+    }
+
+    public static boolean refusedAsBusy(@NonNull Microcopy words) {
+        return !words.isLiteral() && IN_PROGRESS.equals(words.key());
+    }
+
+    /** Whether another operation still holds the claim, as distinct from a missing record. */
+    public static boolean refusedAsBusy(@NonNull Violations refused) {
+        return !refused.isEmpty()
+            && refused.all().stream().allMatch(violation -> refusedAsBusy(violation.message()));
     }
 
     /** @return the refusal of a record with no live row, the one answer every lookup of a missing instance gives */

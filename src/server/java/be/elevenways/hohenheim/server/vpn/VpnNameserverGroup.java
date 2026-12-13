@@ -267,8 +267,7 @@ final class VpnNameserverGroup {
         body.put("search_domains_enabled", false);
         String standing = name;
         if (ours == null) {
-            Object made = api.post("/dns/nameservers", body).get("id");
-            VpnConnections.ownGroup(kept.column(), made instanceof String text && NetbirdApi.isId(text) ? text : null);
+            VpnConnections.ownGroup(kept.column(), NetbirdApi.madeId(api.post("/dns/nameservers", body)));
         } else if (!same(ours, body) && NetbirdApi.isId(id)) {
             api.put("/dns/nameservers/" + id, body);
         } else {
@@ -292,13 +291,7 @@ final class VpnNameserverGroup {
         if (!NetbirdApi.isId(id)) {
             return false;
         }
-        try {
-            api.delete("/dns/nameservers/" + id);
-        } catch (NetbirdApi.Refused refused) {
-            if (refused.failure() != NetbirdApi.Failure.NOT_FOUND) {
-                throw refused;
-            }
-        }
+        api.deleteGone("/dns/nameservers/" + id);
         return true;
     }
 

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.task.UpdateSystemIpAddresses;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.typed.eval.Truth;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.net.AddressScope;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
@@ -528,10 +529,16 @@ public final class BanService {
                 stampLifted(bans, ban, liftedBy);
             }
             made[0] = savedBan(bans, normalized, reason, source, null, scope, ttl);
-            // After the commit: the kernel never drops what a rolled-back write would have kept.
-            datasource.afterCommit(() -> replaceElement(scope, normalized, ttl, !replaced.isEmpty()));
+            datasource.afterTransactionDecision(decision -> {
+                if (decision == Truth.FALSE) return;
+                synchronized (this) {
+                    // A lost reply can hide a durable ban. Only the table may tell the sweep what to program.
+                    if (decision == Truth.UNDECIDED) this.kernelBehind = true;
+                    refreshCache(true);
+                    if (decision == Truth.TRUE) replaceElement(scope, normalized, ttl, !replaced.isEmpty());
+                }
+            });
         });
-        refreshCache();
         Blast.log("BANS: banned", normalized, "again (" + source + "/" + scope.token() + ")",
             ttl != null ? "for " + ttl : "permanently");
         return made[0];
@@ -604,7 +611,7 @@ public final class BanService {
     public @NonNull List<Row> listActive() {
         BanModel bans = Models.get(BanModel.class);
         List<Row> result = new ArrayList<>();
-        for (Row row : bans.find().where(BanModel.ACTIVE.eq(true)).all()) {
+        for (Row row : bans.find().noCache().where(BanModel.ACTIVE.eq(true)).all()) {
             if (BanModel.blockedNow(row, Now.instant())) {
                 result.add(row);
             }
@@ -719,6 +726,10 @@ public final class BanService {
 
     /** Rebuild the in-memory active-IP set from the database. */
     public synchronized void refreshCache() {
+        refreshCache(false);
+    }
+
+    private void refreshCache(boolean invalidateOnFailure) {
         try {
             // WEB scope only: this cache IS the proxy's HTTP/TLS refusal, and an SSH
             // brute-forcer was never declared unwelcome on a customer's website.
@@ -734,7 +745,8 @@ public final class BanService {
                 return Set.copyOf(ips);
             }));
         } catch (RuntimeException e) {
-            // Datasource not up yet (early boot): stay empty, retry on next mutation/check.
+            // Replace atomically on success. A stale snapshot after a possible commit must allow a retry.
+            if (invalidateOnFailure) this.cache.clear();
             Blast.log("BANS: cache refresh failed -", e.getMessage());
         }
     }

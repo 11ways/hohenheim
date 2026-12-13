@@ -3,17 +3,21 @@ package be.elevenways.hohenheim.server.backup;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.storage.CommonStorageProblem;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.server.storage.StorageCheck;
-import be.elevenways.zenit.server.storage.StorageException;
 import be.elevenways.zenit.server.storage.StorageRoom;
 import be.elevenways.zenit.server.storage.Storages;
 import be.elevenways.zenit.server.storage.StorageReadings;
+import be.elevenways.zenit.server.storage.StorageProblem;
+import be.elevenways.zenit.storage.s3.server.S3MountProblem;
+import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -24,6 +28,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -45,6 +50,38 @@ public final class BackupStorages {
     private static final String SSH_STAGING_SUFFIX = ".part";
 
     private BackupStorages() {}
+
+    /** A storage refusal carrying only its public category, never an adapter exception or endpoint. */
+    public static final class Failure extends IOException {
+        private final transient Microcopy words;
+
+        public Failure(@NonNull Microcopy words) {
+            super(HohenheimViolations.textOf(words));
+            this.words = words;
+        }
+
+        public @NonNull Microcopy words() {
+            return words;
+        }
+    }
+
+    public static @NonNull Microcopy unavailable() {
+        return HohenheimMicrocopy.VIOLATIONS.of("backup_storage_unavailable");
+    }
+
+    /** A receipt must match a shipped diagnosis in full, including its scope, fallback and absence of arguments. */
+    public static @Nullable Microcopy knownProblem(@Nullable Microcopy words) {
+        if (words == null) return null;
+        if (unavailable().equals(words)) return unavailable();
+        for (StorageProblem[] family : List.of(CommonStorageProblem.values(), SftpStorageProblem.values(),
+                S3MountProblem.values())) {
+            for (StorageProblem problem : family) {
+                Microcopy copy = problem.copy();
+                if (copy.equals(words)) return copy;
+            }
+        }
+        return null;
+    }
 
     /**
      * @return the storage the record with this id declares
@@ -76,7 +113,7 @@ public final class BackupStorages {
             throw refused;
         } catch (RuntimeException unreadable) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_invalid")
-                .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(unreadable)));
+                .withArg("name", name).withArg("reason", unavailable()));
         }
         try {
             return Storages.get(name);
@@ -85,8 +122,7 @@ public final class BackupStorages {
         } catch (RuntimeException unusable) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_invalid")
                 .withArg("name", name)
-                .withArg("reason", HohenheimViolations.reasonOf(unusable.getCause() != null ? unusable.getCause()
-                    : unusable)));
+                .withArg("reason", unavailable()));
         }
     }
 
@@ -94,12 +130,17 @@ public final class BackupStorages {
      * Checks the storage can be reached and written now, before a backup spends any downtime or disk on it; what it
      * found is what the storages list says of it next ({@link StorageReadings}).
      *
-     * @throws IOException carrying the check's own diagnostic when it cannot
+     * @throws IOException carrying the check's problem category when it cannot
      */
     public static void requireUsable(@NonNull StorageAdapter storage) throws IOException {
-        StorageCheck check = StorageReadings.check(storage);
+        StorageCheck check;
+        try {
+            check = StorageReadings.check(storage);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
+        }
         if (!check.isUsable()) {
-            throw new IOException(check.diagnostic());
+            throw new Failure(Objects.requireNonNull(check.problem()).copy());
         }
     }
 
@@ -113,8 +154,8 @@ public final class BackupStorages {
             throws IOException {
         try {
             storage.put(key, file, PutOptions.builder().contentLength(Files.size(file)).durable().build());
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 
@@ -123,8 +164,8 @@ public final class BackupStorages {
             throws IOException {
         try {
             return storage.storedSha256(key);
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 
@@ -132,8 +173,8 @@ public final class BackupStorages {
     public static boolean exists(@NonNull StorageAdapter storage, @NonNull String key) throws IOException {
         try {
             return storage.exists(key);
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 
@@ -146,8 +187,8 @@ public final class BackupStorages {
             throws IOException {
         try (InputStream in = open(storage, key)) {
             Files.copy(in, destination, StandardCopyOption.REPLACE_EXISTING);
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (IOException | RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 
@@ -159,8 +200,8 @@ public final class BackupStorages {
     public static @NonNull InputStream open(@NonNull StorageAdapter storage, @NonNull String key) throws IOException {
         try {
             return storage.get(key);
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 
@@ -175,8 +216,8 @@ public final class BackupStorages {
         List<String> keys;
         try {
             keys = storage.list(prefix);
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
         List<String> committed = new ArrayList<>(keys.size());
         for (String key : keys) {
@@ -200,8 +241,8 @@ public final class BackupStorages {
             if (slash > 0) {
                 storage.deleteFolder(key.substring(0, slash));
             }
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 
@@ -213,8 +254,8 @@ public final class BackupStorages {
     public static @NonNull Optional<Long> freeBytes(@NonNull StorageAdapter storage) throws IOException {
         try {
             return StorageReadings.room(storage).map(StorageRoom::freeBytes);
-        } catch (StorageException failed) {
-            throw new IOException(failed.getMessage(), failed);
+        } catch (RuntimeException failed) {
+            throw new Failure(unavailable());
         }
     }
 }

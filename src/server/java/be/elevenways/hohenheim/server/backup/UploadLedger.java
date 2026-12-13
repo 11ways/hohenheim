@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.backup;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.protoblast.common.Blast;
@@ -62,8 +61,7 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
                 } catch (IOException | RuntimeException unreachable) {
                     error += "; the possibly-committed artifact could not be removed"
                         + " and may remain on the target under " + key;
-                    Blast.log(this.lane + ": could not remove interrupted upload", key, ":",
-                        HohenheimViolations.reasonOf(unreachable));
+                    Blast.log(this.lane + ": could not remove interrupted upload", key);
                 }
             }
             row.set(this.status, BackupStatus.FAILED.key());
@@ -105,7 +103,7 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
                 BackupStorages.delete(target, key);
             } catch (IOException | RuntimeException unreachable) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_delete_failed")
-                    .withArg("reason", HohenheimViolations.reasonOf(unreachable)));
+                    .withArg("reason", BackupStorages.unavailable()));
             }
         }
         Models.get(this.model).find().where(this.id.eq(row.get(this.id))).delete();

@@ -2,8 +2,10 @@ package be.elevenways.hohenheim.server.task;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
@@ -62,7 +64,8 @@ public class BackupControlPlane extends ScheduledTask {
      * AIDEV-NOTE: a backup with no destination chosen is NOT SET UP, not a failure: no alert, and the run's refusal
      * folds on the dashboard under the item saying where to choose one (AttentionCollector.failedTasks). A real failure
      * is alerted and stored as a sentence naming the target; the exception's own text (setting paths, target lists,
-     * transport errors) goes to the log and the alert only, never to the run's stored reason the dashboard reads.
+     * transport errors), its credentials redacted, goes to the log and the administrators' alert only, never to the
+     * run's stored reason the dashboard reads.
      */
     @Override
     public void executor(TaskContext ctx) {
@@ -73,11 +76,12 @@ public class BackupControlPlane extends ScheduledTask {
         try {
             ControlPlaneBackups.backupNow();
         } catch (Exception error) {
-            Blast.log("TASK: BackupControlPlane failed:", error.getMessage());
+            String cause = ConsoleRedaction.withoutUrlCredentials(HohenheimViolations.reasonOf(error));
+            Blast.log("TASK: BackupControlPlane failed:", cause);
             Alerts.trySend(NotificationEvents.BACKUP_FAILED, Alerts.INSTALLATION,
                 HohenheimMicrocopy.ALERT.of("control_plane_backup_failed_subject"),
                 HohenheimMicrocopy.ALERT.of("control_plane_backup_failed_body")
-                    .withArg("reason", String.valueOf(error.getMessage())));
+                    .withArg("reason", cause));
             // Rethrow so the task run is recorded as FAILED, not green-with-a-log-line.
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("control_plane_backup_failed")
                 .withArg("target", target));

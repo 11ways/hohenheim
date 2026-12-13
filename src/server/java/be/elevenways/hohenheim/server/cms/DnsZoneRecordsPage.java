@@ -12,7 +12,6 @@ import be.elevenways.hohenheim.dns.DnsRecordView;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
-import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.dns.DnsPeerApi;
 import be.elevenways.hohenheim.server.dns.DnsZoneSnapshot;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
@@ -59,6 +58,8 @@ import be.elevenways.zenit.common.data.RecordPage;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.rules.RuleCompiler;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
 import be.elevenways.zenit.common.result.RenderTemplateResult;
 import be.elevenways.zenit.common.routing.BoundEndpoint;
@@ -424,7 +425,7 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
         Map<String, PageFormState> deletes = new LinkedHashMap<>();
         if (editable) {
             for (DnsRecordView record : records) {
-                PageFormState form = remoteForm(request, zone, Map.of("action", "delete", "record_id", record.id()));
+                PageFormState form = remoteForm(request, zone, Map.of("action", DELETE, "record_id", record.id()));
                 if (form != null) deletes.put(record.id(), form);
             }
         }
@@ -457,6 +458,22 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
         }
     }
 
+    private static final String DELETE = "delete";
+
+    /** Only a save with no id creates a record. */
+    static @Nullable Integer remoteRecordId(DnsOperations.@NonNull RemoteInput input) {
+        String action = input.action();
+        if (action != null && !action.isEmpty() && !DELETE.equals(action)) {
+            throw Violations.ofField("action", action, HohenheimMicrocopy.VIOLATIONS.of("dns_remote_action_invalid"));
+        }
+        String id = input.record_id();
+        Integer recordId = RawValues.positiveInt(id);
+        if (recordId == null && (DELETE.equals(action) || id != null && !id.isEmpty())) {
+            throw Violations.ofField("record_id", id, HohenheimMicrocopy.VIOLATIONS.of("dns_remote_action_invalid"));
+        }
+        return recordId;
+    }
+
     /**
      * Forward a secondary zone's remote-record save or delete to its owning peer, its copy pulled after.
      *
@@ -472,19 +489,11 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
         }
 
         String origin = zone.get(DnsZoneModel.ORIGIN);
-        String action = input.action() == null ? "" : input.action();
-        if (!action.isEmpty() && !"delete".equals(action)) {
-            throw Violations.ofField("action", action, HohenheimMicrocopy.VIOLATIONS.of("dns_remote_action_invalid"));
-        }
-        String recordText = input.record_id() == null ? "" : input.record_id();
-        Integer recordId = HandlerSupport.submittedInteger(Map.of("record_id", recordText), "record_id");
-        if (!recordText.isEmpty() && recordId == null) {
-            return CmsActionResult.refresh();
-        }
+        Integer recordId = remoteRecordId(input);
         Map<String, String> fields = input.fields();
 
         try {
-            if ("delete".equals(action) && recordId != null) {
+            if (DELETE.equals(input.action())) {
                 api.deleteRecord(origin, recordId);
             }
             else if (recordId != null) {
@@ -495,8 +504,10 @@ public final class DnsZoneRecordsPage implements RecordTab.Rendered<Row> {
             }
         }
         catch (DnsPeerApi.PeerApiException e) {
-            // A validation refusal round-trips by microcopy key (same catalogs on both instances); a transport
-            // failure shows the raw message.
+            if (!e.unreached() && !(e.status() == 422 && e.getViolationKey() != null)) {
+                throw DomainRefusal.caused(ZenitRefusalReason.OUTCOME_UNKNOWN,
+                    "DNS owner did not confirm the edit", e);
+            }
             return CmsActionResult.errorToast(e.getViolationKey() != null
                 ? HohenheimMicrocopy.VIOLATIONS.of(e.getViolationKey())
                 : HohenheimMicrocopy.DNS_REMOTE.of("peer_call_failed")

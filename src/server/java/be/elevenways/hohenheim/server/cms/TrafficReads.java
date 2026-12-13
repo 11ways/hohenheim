@@ -42,6 +42,7 @@ import be.elevenways.zenit.traffic.common.TrafficTable;
 import be.elevenways.zenit.traffic.common.TrafficWindow;
 import be.elevenways.zenit.traffic.server.TopRead;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficEvidence;
 import be.elevenways.zenit.traffic.server.TrafficReader;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
@@ -261,7 +262,8 @@ public final class TrafficReads {
     public record Read(@NonNull TrafficQuery query, @NonNull TrafficTotals totals, @NonNull TrafficTotals before,
                        @NonNull DataBuckets steps, @Nullable DataBuckets outcomes, @NonNull DataBuckets sent,
                        @NonNull DataBuckets times, @Nullable Top top, @NonNull Map<Top, DataTable> tables,
-                       @Nullable DataBuckets sitesByRequests, @Nullable DataBuckets sitesBySent) {
+                       @Nullable DataBuckets sitesByRequests, @Nullable DataBuckets sitesBySent,
+                       @Nullable Microcopy tableWarning) {
 
         public Read {
             EnumMap<Top, DataTable> copied = new EnumMap<>(Top.class);
@@ -381,10 +383,12 @@ public final class TrafficReads {
             outcomes = outcomeSteps(span.series(TrafficMeasure.REQUESTS_BY_STATUS_CODE, chain, resolver), caller);
         }
         Map<Top, DataTable> tables = new EnumMap<>(Top.class);
+        TrafficEvidence evidence = new TrafficEvidence();
         for (Top each : asked) {
             if (each == Top.APPS_SENDING) {
                 // An app's connections are the apps store's: its own read, its destinations named for the caller.
-                tables.put(each, AppsSendingReads.table(query, caller, chain, resolver));
+                var report = AppsSendingReads.table(query, caller, chain, resolver);
+                if (evidence.accepts(report.coverage())) tables.put(each, report.data());
                 continue;
             }
             TrafficTable table = each.table;
@@ -394,18 +398,21 @@ public final class TrafficReads {
             int rows = screen != null && each == Top.BROWSERS ? TopRead.MAX_LIMIT : TOP_ROWS;
             TopRead listed = new TopRead(table, rows, each.order,
                 each.order == TopRead.Order.SLOWEST ? SLOWEST_LEAST_REQUESTS : 0, each.perSite(reach));
-            DataTable found = each == Top.UNSERVED_NAMES
-                ? reader.top(new TrafficQuery(Set.of(HohenheimTraffic.UNSERVED), query.from(), query.to(),
+            var report = each == Top.UNSERVED_NAMES
+                ? reader.topReport(new TrafficQuery(Set.of(HohenheimTraffic.UNSERVED), query.from(), query.to(),
                     query.granularity()), listed, chain, resolver)
-                : span.top(listed, chain, resolver);
+                : span.topReport(listed, chain, resolver);
+            if (!evidence.accepts(report.coverage())) continue;
+            DataTable found = report.data();
             tables.put(each, each == Top.OUTCOMES ? outcomes(found, caller) : found);
         }
-        boolean sites = asked.contains(Top.SITES);
-        return new Read(query, span.totals(), reader.totals(query.before()), steps, outcomes,
+        TrafficTotals totals = span.totals();
+        boolean sites = asked.contains(Top.SITES) && totals.coverage().periodsComplete();
+        return new Read(query, totals, reader.totals(query.before()), steps, outcomes,
             span.series(TrafficMeasure.BYTES_SENT, chain, resolver),
             span.series(TrafficMeasure.RESPONSE_TIME, chain, resolver), top, tables,
             sites ? span.rank(TrafficMeasure.REQUESTS, TOP_ROWS, chain, resolver) : null,
-            sites ? span.rank(TrafficMeasure.BYTES_SENT, TOP_ROWS, chain, resolver) : null);
+            sites ? span.rank(TrafficMeasure.BYTES_SENT, TOP_ROWS, chain, resolver) : null, evidence.warning());
     }
 
     /**

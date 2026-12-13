@@ -10,6 +10,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.KeyedRegistry;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.value.Percent;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -113,6 +114,9 @@ public final class ServerScreens {
     private static final long ASK_SECONDS = 30;
 
     private static final char SEPARATOR = ':';
+
+    private static final KeyedLocks<String> SELECTIONS = new KeyedLocks<>();
+    private static final Map<Selection, Object> LATEST_ASK = new ConcurrentHashMap<>();
 
     private ServerScreens() {
     }
@@ -278,7 +282,14 @@ public final class ServerScreens {
         VIDEO,
 
         /** Nothing: it did not answer, or answered a failure. */
-        NONE
+        NONE;
+
+        private boolean answered() {
+            return switch (this) {
+                case PAGE, VIDEO -> true;
+                case NONE -> false;
+            };
+        }
     }
 
     /**
@@ -293,6 +304,11 @@ public final class ServerScreens {
                         @Nullable Instant answeredAt) {
 
         static final Asked NEVER = new Asked(null, null, null, null);
+
+        /** A probe of a different address says nothing about the one on the screen. */
+        public @NonNull Asked forAddress(@Nullable String chosen) {
+            return chosen != null && chosen.equals(this.address) ? this : NEVER;
+        }
     }
 
     /**
@@ -565,7 +581,13 @@ public final class ServerScreens {
      * @return the record the machine's screen is kept on after it
      */
     public static @NonNull Row store(@NonNull Row server, @NonNull ScreenProgramme programme, @Nullable UUID by) {
-        Machine machine = machineOf(server);
+        try (KeyedLocks.Held held = SELECTIONS.hold(ServerMachines.keyOf(server))) {
+            return storeSelection(server, machineOf(server), programme, by);
+        }
+    }
+
+    private static @NonNull Row storeSelection(@NonNull Row server, @NonNull Machine machine,
+                                               @NonNull ScreenProgramme programme, @Nullable UUID by) {
         HostModel servers = Models.get(HostModel.class);
         boolean readable = programme.rows().isEmpty() || programme.rows().stream()
             .anyMatch(ScreenProgramme.Row::readable);
@@ -581,6 +603,7 @@ public final class ServerScreens {
                 "a server chosen for is stored");
             fresh.set(HostModel.SCREEN, keeps ? spelled : null);
             Map<String, Object> keyed = new LinkedHashMap<>();
+            keyed.put(ASK_KEY, null);
             keyed.put(PROGRAMME_KEY, keeps && !ScreenProgramme.NONE.equals(programme)
                 ? programme.document(spelled) : null);
             if (keeps) {
@@ -588,7 +611,11 @@ public final class ServerScreens {
                 kept.put("by", by == null ? null : by.toString());
                 keyed.put(CHOSEN_KEY, kept);
             }
-            HostPreflight.recordKeyed(fresh, keyed, Now.instant());
+            Instant at = Now.instant();
+            Instant previous = HostPreflight.factMeasuredAt(fresh, CHOSEN_KEY);
+            // Even two choices in one clock tick must have distinct versions.
+            HostPreflight.recordKeyed(fresh, keyed, previous != null && !at.isAfter(previous)
+                ? previous.plusNanos(1) : at);
             servers.save(fresh);
             if (Objects.equals(record.get(HostModel.ID), server.get(HostModel.ID))) {
                 server.set(HostModel.SCREEN, fresh.get(HostModel.SCREEN));
@@ -596,6 +623,20 @@ public final class ServerScreens {
             }
         }
         return machineOf(server).keeper();
+    }
+
+    /** A brightness edit owns neither the rollback column nor the account and time of the content choice. */
+    public static @NonNull Row storeBrightness(@NonNull Machine machine, @NonNull ScreenProgramme programme) {
+        HostModel servers = Models.get(HostModel.class);
+        Row keeper = Objects.requireNonNull(servers.findById(machine.keeper().get(HostModel.ID)));
+        ScreenProgramme updated = new ScreenProgramme(programmeOn(keeper).rows(), programme.brightness(),
+            programme.brightnessHours());
+        Map<String, Object> keyed = new LinkedHashMap<>();
+        keyed.put(PROGRAMME_KEY, ScreenProgramme.NONE.equals(updated) ? null
+            : updated.document(keeper.get(HostModel.SCREEN)));
+        HostPreflight.recordKeyed(keeper, keyed, Now.instant());
+        servers.save(keeper);
+        return keeper;
     }
 
     /** @return the account that chose what the screen of the server's machine shows, null when none was kept */
@@ -751,24 +792,106 @@ public final class ServerScreens {
         return kept;
     }
 
-    /**
-     * Makes the screen of the server's machine show what is chosen through its helper, then reads it again; a page's
-     * link is made first where none lives (ServerScreenLinks), its address the helper's alone. Nothing is asked of the
-     * helper while an app has the screen's card.
-     *
-     * @return why it does not show it: the helper's words, or why no page's link could be made; null when it shows it
-     *         now, or while an app has the card
-     */
-    public static @Nullable Microcopy apply(@NonNull Row server) {
-        return applyOn(machineOf(server));
+    /** @return the outcome of the new choice, including one superseded while its address was being checked */
+    public static @NonNull Microcopy apply(@NonNull Row server, @NonNull ScreenProgramme programme,
+                                           @NonNull AccessContext caller, @Nullable UUID by) {
+        Row kept;
+        Selection selection;
+        boolean restart;
+        try (KeyedLocks.Held held = SELECTIONS.hold(ServerMachines.keyOf(server))) {
+            Row fresh = Objects.requireNonNull(Models.get(HostModel.class).findById(server.get(HostModel.ID)));
+            Machine machine = machineOf(fresh);
+            Row keeper = machine.keeper();
+            Instant now = Now.instant();
+            Showing before = showingOn(programmeFor(machine), now);
+            ScreenShows.Helper helper = showingOn(programme, now).helper();
+            Read read = readOn(keeper);
+            boolean inPlace = read != null && read.showing(helper) && before.helper() == helper
+                && (helper == ScreenShows.Helper.PAGE ? ServerScreenLinks.live(keeper)
+                    && (!programme.turns() || read.glass() >= GLASS_SINCE) : programme.turns());
+            // Only a browser that left the screen page entirely needs restarting to follow another page.
+            boolean outside = !before.programme().turns() && askedOn(keeper)
+                .forAddress(addressOf(before.chosen())).answer() == Answer.PAGE;
+            restart = !inPlace || outside;
+            if (programme.readableRows().stream().noneMatch(row ->
+                    Objects.requireNonNull(choiceOf(row.shows())).shows().helper() == ScreenShows.Helper.PAGE)) {
+                ServerScreenLinks.end(keeper, caller);
+            }
+            kept = storeSelection(server, machine, programme, by);
+            selection = new Selection(kept);
+        }
+        askNowOn(kept, selection);
+        return finishChoice(selection, restart);
     }
 
-    private static @Nullable Microcopy applyOn(@NonNull Machine machine) {
-        Row keeper = machine.keeper();
-        HostShell shell = machine.shell();
-        if (machine.taken() || shell == null) {
-            return null;
+    private static @NonNull Microcopy finishChoice(@NonNull Selection selection, boolean restart) {
+        Chosen expected = selection.chosen();
+        try (KeyedLocks.Held held = SELECTIONS.hold(selection.machine())) {
+            Machine current = selection.current();
+            if (current == null) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_superseded");
+            }
+            String name = current.name();
+            Microcopy shows = expected.words(name);
+            if (current.taken()) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_saved_held").withArg("server", name)
+                    .withArg("shows", shows);
+            }
+            Microcopy unconfirmed = HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_unconfirmed").withArg("server", name);
+            HostShell shell = current.shell();
+            if (shell == null) {
+                return unconfirmed;
+            }
+            if (restart) {
+                List<ServerProgram> needed = ProgramUses.SERVER_SCREEN.neededOn(current.keeper());
+                Map<String, Boolean> present = ServerProgramCheck.ask(shell, needed);
+                var missing = needed.stream().map(ServerProgram::command)
+                    .filter(command -> Boolean.FALSE.equals(present.get(command))).map(Microcopy::literal).toList();
+                if (!missing.isEmpty()) {
+                    return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_waits_programs").withArg("server", name)
+                        .withArg("shows", shows).withArg("programs", Microcopy.list(missing))
+                        .withArg("action", ServerPrograms.INSTALL_ACTION);
+                }
+                Microcopy refused = applyOn(current, shell);
+                if (refused != null) {
+                    return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_waits_helper").withArg("server", name)
+                        .withArg("shows", shows).withArg("said", refused);
+                }
+            }
+            String address = addressOf(expected);
+            if (address != null) {
+                Answer answer = askedOn(current.keeper()).forAddress(address).answer();
+                if (answer == null || !answer.answered()) {
+                    return unconfirmed;
+                }
+            }
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_now_shows").withArg("server", name)
+                .withArg("shows", shows);
         }
+    }
+
+    /** Capture the choice before a shell call, since even the caller's row can change while it waits. */
+    private record Selection(@NonNull String machine, int keeper, @Nullable Instant version, @NonNull Chosen chosen) {
+
+        Selection(@NonNull Row row) {
+            this(ServerMachines.keyOf(row), row.get(HostModel.ID), HostPreflight.factMeasuredAt(row, CHOSEN_KEY),
+                chosenOn(row));
+        }
+
+        /** @return the machine under its selection lock, unless another choice or programme turn superseded this one */
+        @Nullable Machine current() {
+            Row fresh = Models.get(HostModel.class).findById(this.keeper);
+            if (fresh == null || !equals(new Selection(fresh))) {
+                return null;
+            }
+            Machine current = machineOf(fresh);
+            return current.keeps(fresh) ? current : null;
+        }
+    }
+
+    /** The caller holds the machine's selection lock and has confirmed the helper can drive its screen. */
+    private static @Nullable Microcopy applyOn(@NonNull Machine machine, @NonNull HostShell shell) {
+        Row keeper = machine.keeper();
         String name = machine.name();
         ScreenShows.Helper helper = showingOn(programmeOn(keeper), Now.instant()).helper();
         ServerScreenLinks.Made made = helper == ScreenShows.Helper.PAGE && !ServerScreenLinks.live(keeper)
@@ -824,27 +947,42 @@ public final class ServerScreens {
      * @return how many machines were applied to
      */
     public static int applyWhereNotShown() {
+        return applyWhereNotShown(Models.get(HostModel.class).find().all());
+    }
+
+    /** The shared sweep snapshot only nominates candidates; the locked read decides whether to restart. */
+    public static int applyWhereNotShown(@NonNull Collection<Row> all) {
         int applied = 0;
-        List<Row> all = Models.get(HostModel.class).find().all();
         for (Row server : all) {
             Machine machine = machineOf(server, all);
-            if (!machine.keeps(server) || machine.through() == null || machine.taken()) {
+            if (!machine.keeps(server) || !needsApply(machine)) {
                 continue;
             }
-            Read read = readOn(server);
-            Showing showing = showingOn(programmeOn(server), Now.instant());
-            ScreenShows.Helper wanted = showing.helper();
-            if (read == null || read.showing(wanted) && !owesGlass(showing, read)) {
-                continue;
+            Selection selection = new Selection(server);
+            try (KeyedLocks.Held held = SELECTIONS.hold(selection.machine())) {
+                Machine current = selection.current();
+                if (current != null && needsApply(current)) {
+                    HostShell shell = current.shell();
+                    if (shell != null) {
+                        applyOn(current, shell);
+                        applied++;
+                    }
+                }
             }
-            Instant tried = appliedOn(server).at();
-            if (tried != null && (read.readAt() == null || !read.readAt().isAfter(tried))) {
-                continue;
-            }
-            applyOn(machine);
-            applied++;
         }
         return applied;
+    }
+
+    private static boolean needsApply(@NonNull Machine machine) {
+        Row keeper = machine.keeper();
+        Read read = readOn(keeper);
+        if (read == null || machine.taken() || machine.through() == null) {
+            return false;
+        }
+        Showing showing = showingOn(programmeOn(keeper), Now.instant());
+        Instant tried = appliedOn(keeper).at();
+        return (!read.showing(showing.helper()) || owesGlass(showing, read))
+            && (tried == null || read.readAt() != null && read.readAt().isAfter(tried));
     }
 
     /**
@@ -871,26 +1009,20 @@ public final class ServerScreens {
         List<Row> all = Models.get(HostModel.class).find().all();
         for (Row server : all) {
             Machine machine = machineOf(server, all);
-            if (machine.keeps(server) && brightenOn(machine, false) == null && brightened(machine)) {
+            if (machine.keeps(server) && brightenOn(machine, false).percent() != null) {
                 set++;
             }
         }
         return set;
     }
 
-    /** @return whether the last brightness apply of the machine was this minute's */
-    private static boolean brightened(@NonNull Machine machine) {
-        Instant at = HostPreflight.factMeasuredAt(machine.keeper(), BRIGHT_KEY);
-        return at != null && !at.isBefore(Now.instant().minusSeconds(5));
+    /** Only a successful helper write has a percentage; an intentional no-op has neither value. */
+    public record BrightnessWrite(@Nullable Integer percent, @Nullable Microcopy deferred) {
+        private static final BrightnessWrite SKIPPED = new BrightnessWrite(null, null);
     }
 
-    /**
-     * Sets the backlight of the server's machine to the brightness its programme holds now, at once.
-     *
-     * @return why it was not set, in words: the display cannot be dimmed, or the helper's words; null when it was set
-     *         or nothing was to be set
-     */
-    public static @Nullable Microcopy brighten(@NonNull Row server) {
+    /** @return what the helper actually applied, or why the saved brightness waits */
+    public static @NonNull BrightnessWrite brighten(@NonNull Row server) {
         return brightenOn(machineOf(server), true);
     }
 
@@ -908,22 +1040,28 @@ public final class ServerScreens {
     }
 
     /** @param again whether it is written even where the last write was of the same brightness in this boot */
-    private static @Nullable Microcopy brightenOn(@NonNull Machine machine, boolean again) {
+    private static @NonNull BrightnessWrite brightenOn(@NonNull Machine machine, boolean again) {
         Row keeper = machine.keeper();
-        HostShell shell = machine.shell();
-        Read read = machine.reachable() ? readOn(keeper) : null;
         Integer wanted = backlightWanted(programmeFor(machine), Now.instant());
-        if (shell == null || read == null || wanted == null || machine.taken()) {
-            return null;
+        if (wanted == null) {
+            return BrightnessWrite.SKIPPED;
         }
-        if (read.backlight() == null || !read.backlight().dimmable()) {
-            return read.backlight() == null ? null
-                : HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_not_dimmable").withArg("server", machine.name());
+        if (machine.taken()) {
+            return new BrightnessWrite(null, HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_held"));
+        }
+        HostShell shell = machine.shell();
+        Read read = readOn(keeper);
+        if (shell == null || read == null || read.backlight() == null) {
+            return new BrightnessWrite(null, HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_unread"));
+        }
+        if (!read.backlight().dimmable()) {
+            return new BrightnessWrite(null, HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_not_dimmable")
+                .withArg("server", machine.name()));
         }
         Map<?, ?> kept = stored(keeper, BRIGHT_KEY);
         if (!again && kept != null && Objects.equals(whole(kept.get("percent")), wanted)
                 && Objects.equals(kept.get("boot"), read.boot())) {
-            return null;
+            return BrightnessWrite.SKIPPED;
         }
         HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.SCREEN_BRIGHT,
             String.valueOf(wanted)), ASK_SECONDS);
@@ -941,13 +1079,18 @@ public final class ServerScreens {
             Models.get(HostModel.class).save(fresh);
             keeper.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
         }
-        return said == null ? null : Microcopy.literal(said);
+        return said == null ? new BrightnessWrite(wanted, null)
+            : new BrightnessWrite(null, brightnessDenied());
     }
 
-    /** @return the helper's words of the last refused write of the backlight of the server's machine, null for none */
-    public static @Nullable String brightnessRefused(@NonNull Row server) {
+    private static @NonNull Microcopy brightnessDenied() {
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("screen_bright_denied");
+    }
+
+    /** @return the last refusal in the reader's language, null for none */
+    public static @Nullable Microcopy brightnessRefused(@NonNull Row server) {
         Map<?, ?> kept = stored(machineOf(server).keeper(), BRIGHT_KEY);
-        return kept != null && kept.get("refused") instanceof String said ? said : null;
+        return kept != null && kept.get("refused") instanceof String ? brightnessDenied() : null;
     }
 
     private static @Nullable Integer whole(@Nullable Object value) {
@@ -968,7 +1111,7 @@ public final class ServerScreens {
         List<Row> all = Models.get(HostModel.class).find().all();
         for (Row server : all) {
             Machine machine = machineOf(server, all);
-            if (machine.keeps(server) && askNowOn(machine)) {
+            if (machine.keeps(server) && askNowOn(server, new Selection(server))) {
                 asked++;
             }
         }
@@ -983,36 +1126,60 @@ public final class ServerScreens {
      *         screen shows no page then, and nothing is asked of the server for it)
      */
     public static boolean askNow(@NonNull Row server) {
-        return askNowOn(machineOf(server));
+        Row keeper = machineOf(server).keeper();
+        return askNowOn(keeper, new Selection(keeper));
     }
 
-    private static boolean askNowOn(@NonNull Machine machine) {
-        Row keeper = machine.keeper();
-        Chosen chosen = chosenOn(keeper);
+    private static boolean askNowOn(@NonNull Row keeper, @NonNull Selection selection) {
+        Chosen chosen = selection.chosen();
         String address = chosen.shows().helper() == ScreenShows.Helper.PAGE ? addressOf(chosen) : null;
-        HostShell shell = machine.shell();
-        if (address == null || shell == null || machine.taken()) {
+        if (address == null) {
             return false;
         }
-        Asked before = askedOn(keeper);
-        Answer answer = ask(shell, address);
-        Instant now = Now.instant();
-        Map<String, Object> kept = new LinkedHashMap<>();
-        kept.put("address", address);
-        kept.put("answer", answer.name());
-        Instant answered = answer != Answer.NONE ? now
-            : address.equals(before.address()) ? before.answeredAt() : null;
-        kept.put("answered_at", answered == null ? null : answered.toString());
-        Row fresh = Models.get(HostModel.class).findById(keeper.get(HostModel.ID));
-        if (fresh != null) {
+        // The newest start owns the answer, even if it finishes first or both started in one clock tick.
+        Object ticket = new Object();
+        HostShell shell;
+        try (KeyedLocks.Held held = SELECTIONS.hold(selection.machine())) {
+            Machine current = selection.current();
+            if (current == null || current.taken() || (shell = current.shell()) == null) {
+                return false;
+            }
+            LATEST_ASK.put(selection, ticket);
+        }
+        Answer answer;
+        try {
+            answer = ask(shell, address);
+        } catch (RuntimeException | Error failure) {
+            LATEST_ASK.remove(selection, ticket);
+            throw failure;
+        }
+        try (KeyedLocks.Held held = SELECTIONS.hold(selection.machine())) {
+            if (!LATEST_ASK.remove(selection, ticket)) {
+                return true;
+            }
+            Machine current = selection.current();
+            if (current == null || current.taken()) {
+                return true;
+            }
+            Row fresh = current.keeper();
+            Asked before = askedOn(fresh).forAddress(address);
+            Instant now = Now.instant();
+            Map<String, Object> kept = new LinkedHashMap<>();
+            kept.put("address", address);
+            kept.put("answer", answer.name());
+            Instant answered = answer.answered() ? now : before.answeredAt();
+            kept.put("answered_at", answered == null ? null : answered.toString());
             HostPreflight.recordKeyed(fresh, Map.of(ASK_KEY, kept), now);
             Models.get(HostModel.class).save(fresh);
             keeper.set(HostModel.CAPABILITIES, fresh.get(HostModel.CAPABILITIES));
             // A browser that left for the address itself (a screen that takes no turns) is started on the screen's
             // page anew; one taking turns shows the address in a tab of its own, which the page closes itself.
-            if (before.answer() == Answer.PAGE && answer != Answer.PAGE && address.equals(before.address())
+            if (before.answer() == Answer.PAGE && answer != Answer.PAGE
                     && !programmeOn(fresh).turns()) {
-                applyOn(new Machine(fresh, machine.records(), machine.name()));
+                HostShell through = current.shell();
+                if (through != null) {
+                    applyOn(current, through);
+                }
             }
         }
         return true;

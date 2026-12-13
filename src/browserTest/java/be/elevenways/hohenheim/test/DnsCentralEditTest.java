@@ -11,10 +11,12 @@ import be.elevenways.hohenheim.server.cms.DnsPeerParts;
 import be.elevenways.hohenheim.server.cms.DnsZoneRecordsPage;
 import be.elevenways.hohenheim.server.dns.DnsPeerApi;
 import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
+import be.elevenways.hohenheim.server.task.MirrorDnsPeers;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.test.support.EndpointConduit;
@@ -27,6 +29,8 @@ import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.OutboundTlsStub;
@@ -295,7 +299,6 @@ class DnsCentralEditTest extends HohenheimTestBase {
 
         // Update and delete address the owner's record id.
         stub.calls.clear();
-        stub.body = "";
         var updated = adminPostForm(remoteSubmit(zoneId), invocation()
             + "record_id=6&name=api&type=CNAME&value=other.example.&enabled=true");
         assertThat(landingOf(updated)).doesNotContain("saved");
@@ -304,6 +307,7 @@ class DnsCentralEditTest extends HohenheimTestBase {
         assertThat(stub.calls.get(0).path()).isEqualTo("/api/dns/zones/central.example/records/6");
 
         stub.calls.clear();
+        stub.body = "{\"status\":\"deleted\"}";
         var deleted = adminPostForm(remoteSubmit(zoneId), invocation() + "action=delete&record_id=6");
         assertThat(landingOf(deleted)).doesNotContain("saved");
         assertThat(popFlash(deleted)).isNotNull()
@@ -350,10 +354,13 @@ class DnsCentralEditTest extends HohenheimTestBase {
         // An unknown local action is refused before any request reaches the owner; the refused form is drawn again on
         // the zone's records tab, which reads the owner's records to show them (a GET), and nothing else is sent.
         stub.calls.clear();
-        var unknownAction = adminPostForm(remoteSubmit(zoneId), invocation() + "action=unsupported&record_id=6");
+        String attempt = invocation();
+        var unknownAction = adminPostForm(remoteSubmit(zoneId), attempt + "action=unsupported&record_id=6");
         assertThat(unknownAction.statusCode()).as("an unknown DNS action is a field refusal").isEqualTo(422);
         assertThat(unknownAction.body()).as("the DNS-owned refusal resolves locally")
                 .contains("Unknown DNS record action");
+        var missingId = adminPostForm(remoteSubmit(zoneId), attempt + "action=delete");
+        assertThat(missingId.statusCode()).as("delete without an id cannot create a record").isEqualTo(422);
         assertThat(stub.calls).as("a refused action never reaches the peer, only the tab's read of its records")
             .allSatisfy(call -> assertThat(call.method()).isEqualTo("GET"));
 
@@ -361,8 +368,10 @@ class DnsCentralEditTest extends HohenheimTestBase {
         stub.calls.clear();
         stub.status = 422;
         stub.body = "{\"error\":\"validation\",\"field\":\"value\",\"key\":\"dns_record_duplicate\"}";
-        var refused = adminPostForm(remoteSubmit(zoneId), invocation()
+        var refused = adminPostForm(remoteSubmit(zoneId), attempt
             + "name=www&type=A&value=198.51.100.9&enabled=true");
+        assertThat(stub.calls).as("the corrected invocation reaches the owner once")
+            .filteredOn(call -> call.method().equals("POST")).hasSize(1);
         String location = landingOf(refused);
         assertThat(location)
             .describedAs("the refusal rides the session flash, never the URL")
@@ -371,6 +380,16 @@ class DnsCentralEditTest extends HohenheimTestBase {
         // toast resolves in the reader's own locale rather than the peer's.
         assertThat(popFlash(refused)).isNotNull()
             .extracting(flash -> flash.message().key()).isEqualTo("dns_record_duplicate");
+
+        // Neither a 2xx alone nor an answer about a different record confirms the edit.
+        String delete = "action=delete&record_id=6";
+        String create = "name=api&type=CNAME&value=owned.example.&enabled=true";
+        unconfirmedEdit(stub, zoneId, delete, 500, "");
+        unconfirmedEdit(stub, zoneId, delete, 200, "{\"status\":\"pending\"}");
+        unconfirmedEdit(stub, zoneId, delete, 202, "{\"status\":\"deleted\"}");
+        unconfirmedEdit(stub, zoneId, create, 200, "{");
+        unconfirmedEdit(stub, zoneId, create, 200, "{\"id\":0}");
+        unconfirmedEdit(stub, zoneId, "record_id=6&" + create, 200, "{\"id\":7}");
 
         // A read-only zone (trashed, or under a trashed record) still reads its owner's records, but offers no add,
         // no edit and no delete: the framework refuses its submit, and the tab says the same.
@@ -421,6 +440,20 @@ class DnsCentralEditTest extends HohenheimTestBase {
         }
     }
 
+    private void unconfirmedEdit(PeerStub stub, int zoneId, String fields, int status, String body) throws Exception {
+        stub.calls.clear();
+        stub.status = status;
+        stub.body = body;
+        String uncertain = invocation() + fields;
+        for (int delivery = 1; delivery <= 2; delivery++) {
+            assertThat(popFlash(adminPostForm(remoteSubmit(zoneId), uncertain)))
+                .as("unconfirmed edit (%s %s), delivery %s", status, body, delivery).isNotNull()
+                .extracting(flash -> flash.message().key()).isEqualTo(CmsMicrocopy.UNCONFIRMED.key());
+        }
+        assertThat(stub.calls).as("an unconfirmed edit is never sent again")
+            .filteredOn(call -> call.method().equals("POST")).hasSize(1);
+    }
+
     private void remoteRecordDeleteConfirms(PeerStub stub) throws Exception {
         int peerId = apiPeer("confirm-peer", stub.baseUrl());
         int zoneId = createZone("confirm.example", DnsZoneModel.ROLE_SECONDARY, peerId);
@@ -451,8 +484,9 @@ class DnsCentralEditTest extends HohenheimTestBase {
         // 2. Confirm forwards the delete to the owning peer.
         click(deleteButton);
         assertIsVisible(".pl-alertdialog-modal[data-open]", "step 2: delete opens the confirmation again");
-        click("[data-cms-confirm-ok]");
         String deletePath = "/api/dns/zones/confirm.example/records/7/delete";
+        stub.bodies.put(deletePath, "{\"status\":\"deleted\"}");
+        click("[data-cms-confirm-ok]");
         page.waitForCondition(() -> stub.calls.stream()
             .anyMatch(call -> deletePath.equals(call.path())));
 
@@ -688,7 +722,9 @@ class DnsCentralEditTest extends HohenheimTestBase {
             .satisfies(thrown -> assertThat(((Violations) thrown).all()).anySatisfy(violation ->
                 assertThat(violation.message().key()).isEqualTo("dns_peer_mirror_needs_hohenheim")));
 
-        try (PeerStub stub = new PeerStub()) {
+        try (PeerStub down = new PeerStub(); PeerStub stub = new PeerStub()) {
+            down.status = 503;
+            int broken = apiPeer("offline-mirror", down.baseUrl());
             // 5. The sending half: a Hohenheim peer with no transfer key yet gets one negotiated, every enabled
             //    primary zone linked to it, and the full list of them; secondary zones are never named.
             int peerId = apiPeer("mirror-peer", stub.baseUrl());
@@ -724,6 +760,36 @@ class DnsCentralEditTest extends HohenheimTestBase {
             assertThat(DnsPeerMirrors.awaitIdle(Duration.ofSeconds(20))).as("step 6: the round ended").isTrue();
             assertThat(formValue(stub.calls.get(stub.calls.size() - 1).body(), "origins").lines().toList())
                 .as("step 6: a new zone is mirrored at once").contains("late.example");
+
+            // 7. A failed key negotiation leaves a partial run without starving the healthy mirror.
+            peers.find().where(DnsPeerModel.ID.eq(broken)).assign(DnsPeerModel.MIRRORS_ALL_ZONES, true).updateAll();
+            MirrorDnsPeers task = new MirrorDnsPeers();
+            long before = mirrorCalls(stub);
+            task.executor(new DefaultTaskContext(task));
+            task.markCompleted(null);
+            assertThat(task.getStatus()).isEqualTo(TaskStatus.PARTIAL);
+            assertThat(MicrocopyText.say(task.partialReason())).isEqualTo("Could not mirror DNS zones to: offline-mirror.");
+            assertThat(mirrorCalls(stub)).isEqualTo(before + 1);
+            assertThat((String) peers.findById(peerId).get(DnsPeerModel.TSIG_KEY_NAME)).isEqualTo(keyName);
+
+            // 8. Intentionally disabled peers do not fail the run or receive requests.
+            peers.find().where(DnsPeerModel.ID.eq(broken)).assign(DnsPeerModel.ENABLED, false).updateAll();
+            int attempts = down.calls.size();
+            MirrorDnsPeers clean = new MirrorDnsPeers();
+            clean.executor(new DefaultTaskContext(clean));
+            clean.markCompleted(null);
+            assertThat(clean.getStatus()).isEqualTo(TaskStatus.COMPLETED);
+            assertThat(down.calls).hasSize(attempts);
+            assertThat(mirrorCalls(stub)).isEqualTo(before + 2);
+
+            // 9. Acknowledging a stop before dispatch makes no further call to the healthy mirror.
+            MirrorDnsPeers stopped = new MirrorDnsPeers();
+            stopped.markStarted();
+            assertThat(stopped.requestStop()).isTrue();
+            stopped.executor(new DefaultTaskContext(stopped));
+            stopped.markCompleted(null);
+            assertThat(stopped.getStatus()).isEqualTo(TaskStatus.STOPPED);
+            assertThat(mirrorCalls(stub)).isEqualTo(before + 2);
         }
     }
 

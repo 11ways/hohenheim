@@ -142,12 +142,18 @@ public final class InstanceBackups {
         InstanceBackupModel.STATUS_COMPLETE, HohenheimSettings.Backup.RETENTION, "BACKUP");
 
     private final @NonNull InstanceService instances;
+    private final @NonNull Function<Violations, RuntimeException> prerequisite;
 
     public InstanceBackups() {
         this(new InstanceService());
     }
 
     InstanceBackups(@NonNull InstanceService instances) {
+        this(instances, refused -> refused);
+    }
+
+    InstanceBackups(@NonNull InstanceService instances, @NonNull Function<Violations, RuntimeException> prerequisite) {
+        this.prerequisite = prerequisite;
         this.instances = instances;
     }
 
@@ -179,13 +185,13 @@ public final class InstanceBackups {
         Row row = requireRow(instanceId);
         Microcopy noTarget = backupRefusal(row);
         if (noTarget != null) {
-            throw Violations.ofForm(noTarget);
+            throw prerequisite(noTarget);
         }
         Target target = targetOf(row);
         if (target == null) {
             // Its default named a storage that is gone since the offer was judged: said by that name.
             String named = DatabaseBackups.configuredTargetName();
-            throw Violations.ofForm(named == null ? noTarget(row)
+            throw prerequisite(named == null ? noTarget(row)
                 : HohenheimMicrocopy.DATABASE.of("back_up_target_missing").withArg("target", named));
         }
         return backupNow(instanceId, target.id(), BackupStorages.forTarget(target.id()), keepsFailed);
@@ -459,7 +465,8 @@ public final class InstanceBackups {
                 BackupStorages.requireUsable(Objects.requireNonNull(target, "a backup's target"));
             } catch (IOException unhealthy) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_unhealthy")
-                    .withArg("reason", HohenheimViolations.reasonOf(unhealthy)));
+                    .withArg("reason", unhealthy instanceof BackupStorages.Failure storage
+                        ? storage.words() : BackupStorages.unavailable()));
             }
         }
         InstanceStatus live = resolved.liveStatus();
@@ -743,8 +750,7 @@ public final class InstanceBackups {
             // by/at the target -- never the bytes still in local staging.
             String storedSha = BackupStorages.storedSha256(target, key);
             if (!storedSha.equals(localSha)) {
-                throw new IOException("Stored artifact does not match what was uploaded"
-                    + " (local sha256 " + localSha + ", target holds " + storedSha + ")");
+                throw new IOException("Stored artifact does not match what was uploaded");
             }
             // AIDEV-NOTE: a NARROW write, never Models.save of the row held here. The row
             // was created before the archive/encrypt/upload/verify phase, which is a
@@ -780,12 +786,12 @@ public final class InstanceBackups {
             try {
                 BackupStorages.delete(target, key);
             } catch (IOException | RuntimeException cleanupFailed) {
-                Blast.log("BACKUP: could not remove partial artifact", key, ":",
-                    HohenheimViolations.reasonOf(cleanupFailed));
+                Blast.log("BACKUP: could not remove partial artifact", key);
             }
             if (attempt.keepsFailed) {
                 backup.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_FAILED);
-                backup.set(InstanceBackupModel.ERROR, HohenheimViolations.reasonOf(error));
+                backup.set(InstanceBackupModel.ERROR, ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, instanceId,
+                    error));
                 backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
                 this.instances.operations().afterRelease(instanceId, () -> publish(backup));
             } else {
@@ -970,7 +976,7 @@ public final class InstanceBackups {
      * @throws DomainRefusal INSTANCE_NOT_PERMITTED, BACKUP_SOURCE_GONE or BACKUP_RESTORE_TEMPLATE_REQUIRED
      * @throws Violations {@code instance_create_not_permitted} or {@code template_not_approved}
      */
-    private static @Nullable TenantRestore tenantRestore(@NonNull Row backup) {
+    private @Nullable TenantRestore tenantRestore(@NonNull Row backup) {
         if (TenantWrites.actsAsOperator()) {
             return null;
         }
@@ -978,25 +984,39 @@ public final class InstanceBackups {
         Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
         if (ctx == null || !HohenheimAccess.hasInstanceCapability(ctx, sourceId, HohenheimCapabilities.BACKUPS)) {
             throw new DomainRefusal(HohenheimRefusalReason.INSTANCE_NOT_PERMITTED,
-                "restore-to-new of backup " + backup.get(InstanceBackupModel.ID) + " without backups on its instance");
+                "restore-to-new of backup " + backup.get(InstanceBackupModel.ID) + " without backups on its instance")
+                .asFinalReport();
         }
         Row source = Models.get(InstanceModel.class).findById(sourceId);
         if (source == null) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_SOURCE_GONE,
-                "backup " + backup.get(InstanceBackupModel.ID) + " names instance " + sourceId + ", which is gone");
+                "backup " + backup.get(InstanceBackupModel.ID) + " names instance " + sourceId + ", which is gone")
+                .asFinalReport();
         }
         if (!HohenheimAccess.canCreateInstances(ctx)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_create_not_permitted"));
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("instance_create_not_permitted"));
         }
         Integer templateId = source.get(InstanceModel.TEMPLATE_ID);
         Row template = templateId == null ? null : Models.get(InstanceTemplateModel.class).findById(templateId);
         if (template == null) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_TEMPLATE_REQUIRED,
-                "instance " + sourceId + " has no template a tenant restore could be bound to");
+                "instance " + sourceId + " has no template a tenant restore could be bound to").asFinalReport();
         }
-        InstanceTemplates.requireSelectable(template, ctx);
+        checkRestore(() -> InstanceTemplates.requireSelectable(template, ctx));
         return new TenantRestore(ctx, HostModel.canonicalHostId(source.get(InstanceModel.HOST_ID)),
             source.get(InstanceModel.ENVIRONMENT_ID), templateId);
+    }
+
+    private @NonNull RuntimeException prerequisite(@NonNull Microcopy words) {
+        return this.prerequisite.apply(Violations.ofForm(words));
+    }
+
+    private void checkRestore(@NonNull Runnable check) {
+        try {
+            check.run();
+        } catch (Violations refused) {
+            throw this.prerequisite.apply(refused);
+        }
     }
 
     /**
@@ -1086,7 +1106,7 @@ public final class InstanceBackups {
                                           @Nullable Object serverSpelling) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
         if (backup == null || !InstanceBackupModel.isRestorable(backup)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
                 .withArg("id", backupId));
         }
         // BEFORE the target resolves: a broken target answering backup_target_missing to a tenant would be a probe
@@ -1103,12 +1123,12 @@ public final class InstanceBackups {
      *
      * AIDEV-NOTE: a backup whose computer was purged names a record that is gone, so it is not recognised here.
      */
-    private static void refuseComputerCopy(@NonNull Row backup) {
+    private void refuseComputerCopy(@NonNull Row backup) {
         Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
         Microcopy computer = sourceId == null ? null : Computers.copyRefusal(Models.get(InstanceModel.class).find()
             .withTrashed().where(InstanceModel.ID.eq(sourceId)).first());
         if (computer != null) {
-            throw Violations.ofForm(computer);
+            throw prerequisite(computer);
         }
     }
 
@@ -1117,7 +1137,7 @@ public final class InstanceBackups {
                                           @Nullable String newName,
                                           @Nullable Object serverSpelling) {
         if (!InstanceBackupModel.isRestorable(backup)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
                 .withArg("id", backup.get(InstanceBackupModel.ID)));
         }
         TenantRestore tenant = tenantRestore(backup);
@@ -1143,8 +1163,7 @@ public final class InstanceBackups {
             try {
                 opened = openVerified(backup, target, staging);
             } catch (IOException corrupt) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
-                    .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
+                throw this.prerequisite.apply(unreadableBackup(corrupt));
             }
             String name = newName != null && !newName.isBlank() ? newName
                 : opened.manifest().instanceName() + "-restored-" + stamp;
@@ -1243,8 +1262,7 @@ public final class InstanceBackups {
             }
         } catch (RuntimeException unended) {
             failure.addSuppressed(unended);
-            Blast.log("MOVE: the arrival", instanceId, "that never landed was not ended cleanly -",
-                unended.getMessage());
+            Blast.log("MOVE: the arrival", instanceId, "that never landed was not ended cleanly");
         }
     }
 
@@ -1362,8 +1380,8 @@ public final class InstanceBackups {
         BackupManifest manifest = opened.manifest();
         InstanceKindHandler restoredKind = InstanceKinds.getHandler(manifest.kind());
         if (restoredKind == null) {
-            throw Violations.ofField("kind", manifest.kind(),
-                HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", manifest.kind()));
+            throw this.prerequisite.apply(Violations.ofField("kind", manifest.kind(),
+                HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", manifest.kind())));
         }
         // Everything the archive names but this controller cannot honour lands in notRestored (see Restored).
         List<String> notRestored = new ArrayList<>();
@@ -1381,13 +1399,13 @@ public final class InstanceBackups {
         if (tenant != null && (templateId == null || templateId != tenant.templateId())) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_TEMPLATE_REQUIRED,
                 "the backup's template " + templateId + " is not its instance's approved "
-                    + tenant.templateId());
+                    + tenant.templateId()).asFinalReport();
         }
         // A copy of a container that takes its image from an app would be a second container of that app: refused
         // in words before anything is made. Restore it onto the container itself (unchanged); an older manifest
         // names no app and restores as it always did.
         if (profile != null && profile.imageAppName() != null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("restore_follows_app")
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("restore_follows_app")
                 .withArg("app", profile.imageAppName()));
         }
         Map<String, Object> settings = InstanceKindFields.typedNumbers(InstanceModel.SETTINGS, manifest.kind(),
@@ -1414,22 +1432,24 @@ public final class InstanceBackups {
             manifest.landsFolders());
         if (refused != null && tenant != null) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_HOST_REFUSED,
-                "the source's host " + serverId + " cannot take the restore", refused);
+                "the source's host " + serverId + " cannot take the restore", refused).asFinalReport();
         }
         if (refused != null) {
-            throw Violations.ofForm(refused);
+            throw prerequisite(refused);
         }
         // The data disks count at their declared size: that is what each restored volume claims on the host, on
         // the pool the copy lands on.
-        RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()),
-            Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-        RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
+        checkRestore(() -> {
+            RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()),
+                Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
+            RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
+        });
         boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
         Integer runtimeImageId = null;
         if (application) {
             requireApplicationInventory(manifest);
-            RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(),
-                Math.addExact(manifest.application().artifact().size(), manifest.application().image().size())));
+            checkRestore(() -> RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(),
+                Math.addExact(manifest.application().artifact().size(), manifest.application().image().size()))));
             runtimeImageId = bindRuntimeImage(manifest.application().runtimeImage());
         } else if (manifest.application() != null) {
             throw new IllegalStateException("Application payload belongs to a non-application kind");
@@ -1652,8 +1672,7 @@ public final class InstanceBackups {
             + newId);
         abandonRestore(newId, interrupted);
         if (interrupted.getSuppressed().length > 0) {
-            Blast.log("BACKUP: could not take back the app", newId, "a restart cut off before it landed -",
-                interrupted.getSuppressed()[0].getMessage());
+            Blast.log("BACKUP: could not take back the app", newId, "a restart cut off before it landed");
             return false;
         }
         Blast.log("BACKUP: took back the app", newId, "a restart cut off before it landed");
@@ -1687,8 +1706,7 @@ public final class InstanceBackups {
             HohenheimAccess.revokeCreatorManage(InstanceModel.MODEL_ID, newId, TenantWrites.acting());
         } catch (RuntimeException cleanupFailed) {
             failure.addSuppressed(cleanupFailed);
-            Blast.log("BACKUP: could not take back the record of a failed restore", newId, "-",
-                cleanupFailed.getMessage());
+            Blast.log("BACKUP: could not take back the record of a failed restore", newId);
             return false;
         }
         return true;
@@ -1717,9 +1735,15 @@ public final class InstanceBackups {
                 Files.deleteIfExists(archive);
             } catch (IOException stuck) {
                 // The staging folder's own cleanup removes it; the verdict above stands.
-                Blast.log("BACKUP: could not remove the retrieved archive", archive, "-", stuck.getMessage());
+                Blast.log("BACKUP: could not remove the retrieved archive", archive);
             }
         }
+    }
+
+    private static @NonNull Violations unreadableBackup(@NonNull IOException failed) {
+        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
+            .withArg("reason", failed instanceof BackupStorages.Failure storage
+                ? storage.words() : HohenheimMicrocopy.VIOLATIONS.of("backup_read_check")));
     }
 
     /**
@@ -1773,13 +1797,13 @@ public final class InstanceBackups {
     public @NonNull InPlace restoreInPlace(int backupId, @NonNull Runnable checked) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
         if (backup == null || !InstanceBackupModel.isRestorable(backup)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
+            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
                 .withArg("id", backupId));
         }
         Integer instanceId = backup.get(InstanceBackupModel.INSTANCE_ID);
         if (instanceId == null) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_SOURCE_GONE,
-                "backup " + backupId + " names no instance");
+                "backup " + backupId + " names no instance").asFinalReport();
         }
         // Replacing the instance's data ends what it holds now, and the fresh backup taken first is a backup: the
         // destroy authority and BACKUPS, asked before anything of the instance or the target is read. A trashed
@@ -1788,7 +1812,7 @@ public final class InstanceBackups {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
         if (Models.get(InstanceModel.class).findById(instanceId) == null) {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_SOURCE_GONE,
-                "backup " + backupId + " names instance " + instanceId + ", which is gone");
+                "backup " + backupId + " names instance " + instanceId + ", which is gone").asFinalReport();
         }
         StorageAdapter target = BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
         return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
@@ -1848,12 +1872,11 @@ public final class InstanceBackups {
             try {
                 manifest = checkReadable(backup, target);
             } catch (IOException corrupt) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
-                    .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
+                throw this.prerequisite.apply(unreadableBackup(corrupt));
             }
             boolean export = BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload());
             if (!kind.equals(manifest.kind()) || export != (machine != null)) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
+                throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_payload_mismatch")
                     .withArg("payload", manifest.payload())
                     .withArg("kind", kind));
             }
@@ -1871,7 +1894,7 @@ public final class InstanceBackups {
             if (!held.containsAll(carried)) {
                 throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
                     "backup " + backupId + " carries volumes " + carried + ", instance " + instanceId
-                        + " declares " + held);
+                        + " declares " + held).asFinalReport();
             }
             // A host volume lands where its declaration still mounts it, or the restore refuses before anything stops.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
@@ -1880,12 +1903,14 @@ public final class InstanceBackups {
                     throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
                         "backup " + backupId + " carries host volume " + volume.declaration().name() + " at "
                             + volume.declaration().containerPath() + ", instance " + instanceId + " declares "
-                            + declared);
+                            + declared).asFinalReport();
                 }
             }
-            RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
-                Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-            RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, manifest.totalHostVolumeBytes());
+            checkRestore(() -> {
+                RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
+                    Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
+                RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, manifest.totalHostVolumeBytes());
+            });
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
 
@@ -1906,7 +1931,7 @@ public final class InstanceBackups {
                     Files.deleteIfExists(opened.zip());
                 } catch (IOException stuck) {
                     // The staging folder's cleanup below covers it; the verdict stands.
-                    Blast.log("BACKUP: could not remove the opened archive", opened.zip(), "-", stuck.getMessage());
+                    Blast.log("BACKUP: could not remove the opened archive", opened.zip());
                 }
             }
             // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why); the
@@ -1928,8 +1953,7 @@ public final class InstanceBackups {
                 "after backup", before);
             return new InPlace(before, live.running(), null);
         } catch (IOException unreadable) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
-                .withArg("reason", HohenheimViolations.reasonOf(unreadable)));
+            throw unreadableBackup(unreadable);
         } finally {
             FileTrees.deleteQuietly(staging);
         }
@@ -1958,8 +1982,7 @@ public final class InstanceBackups {
             try {
                 manifest = checkReadable(backup, target);
             } catch (IOException corrupt) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
-                    .withArg("reason", HohenheimViolations.reasonOf(corrupt)));
+                throw this.prerequisite.apply(unreadableBackup(corrupt));
             }
             if (!kind.equals(manifest.kind()) || manifest.folders().isEmpty()) {
                 throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
@@ -1998,8 +2021,7 @@ public final class InstanceBackups {
                 "after backup", before);
             return new InPlace(before, true, put);
         } catch (IOException unreadable) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_corrupt")
-                .withArg("reason", HohenheimViolations.reasonOf(unreadable)));
+            throw unreadableBackup(unreadable);
         } finally {
             FileTrees.deleteQuietly(staging);
         }
@@ -2017,7 +2039,7 @@ public final class InstanceBackups {
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
         return new DomainRefusal(HohenheimRefusalReason.BACKUP_RESTORE_IN_PLACE_UNSUPPORTED,
-            "backup " + backupId + " cannot be restored in place: " + why);
+            "backup " + backupId + " cannot be restored in place: " + why).asFinalReport();
     }
 
     /** @return the whole-machine export an instance_export archive carries */
@@ -3008,16 +3030,16 @@ public final class InstanceBackups {
      *
      * @throws Violations {@code backup_restore_in_place_no_room} naming the folder, the sizes and what is free
      */
-    private static void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
-                                                  @Nullable Long dataBytes) {
+    private void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
+                                           @Nullable Long dataBytes) {
         Object restored = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY)).get("volume_bytes");
         requireRestoreInPlaceRoom(instance, backup, restored instanceof Number bytes ? bytes.longValue() : null,
             dataBytes);
     }
 
     /** {@link #requireRestoreInPlaceRoom(Row, Row, Long)} of a restore unpacking {@code restoredBytes}. */
-    private static void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
-                                                  @Nullable Long restoredBytes, @Nullable Long dataBytes) {
+    private void requireRestoreInPlaceRoom(@NonNull Row instance, @NonNull Row backup,
+                                           @Nullable Long restoredBytes, @Nullable Long dataBytes) {
         Long archive = backup.get(InstanceBackupModel.SIZE_BYTES);
         if (archive == null || restoredBytes == null || dataBytes == null) {
             return;
@@ -3032,14 +3054,14 @@ public final class InstanceBackups {
         }
         long needed = restoreInPlaceRoom(archive, restoredBytes.longValue(), dataBytes);
         if (needed > free) {
-            throw noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
+            throw this.prerequisite.apply(noRoom(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_in_place_no_room")
                 .withArg("name", String.valueOf((Object) instance.get(InstanceModel.NAME)))
                 .withArg("backup", InstanceBackupModel.title(backup)).withArg("needed", needed)
                 .withArg("short", needed - free)
                 .withArg("data", dataBytes).withArg("archive", archive.longValue())
                 .withArg("restored", restoredBytes.longValue())
                 .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free)
-                .withArg("folder", root.toAbsolutePath().toString()), root);
+                .withArg("folder", root.toAbsolutePath().toString()), root));
         }
     }
 
@@ -3082,8 +3104,7 @@ public final class InstanceBackups {
             }
             return data == null || host == null ? null : data + host + owned;
         } catch (IOException | RuntimeException uncounted) {
-            Blast.log("BACKUP: could not count the data of instance", instanceId, "before its capture; the capture's"
-                + " own bound judges it:", HohenheimViolations.reasonOf(uncounted));
+            Blast.log("BACKUP: could not count the data of instance", instanceId, "before its capture");
             return null;
         }
     }

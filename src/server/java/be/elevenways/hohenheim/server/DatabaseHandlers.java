@@ -5,16 +5,19 @@ import be.elevenways.domino.common.DominoFile;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.server.cms.DatabaseDumpParts;
 import be.elevenways.hohenheim.server.cms.HohenheimFlash;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.util.Closeables;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -40,6 +43,13 @@ import java.util.Objects;
  */
 final class DatabaseHandlers {
 
+    private static void downloadFailure(@NonNull Conduit conduit, boolean busy) {
+        conduit.setResponseStatus(busy ? 409 : 503);
+        conduit.endWithContentType("text/plain; charset=utf-8",
+            HohenheimMicrocopy.DATABASE_TAB.of(busy ? "download_busy" : "download_failed")
+                .resolve(conduit.getLocales(), conduit.getMessageResolver()));
+    }
+
     private DatabaseHandlers() {
     }
 
@@ -61,17 +71,14 @@ final class DatabaseHandlers {
                 return null;
             }
             String name = conduit.getParameter(HohenheimEndpoints.DATABASE_NAME);
-            if (Models.get(DatabaseModel.class).find()
-                    .where(DatabaseModel.NAME.eq(name)).first() == null) {
-                // Absence answers exactly like refusal below -- see the note there.
-                conduit.notFound();
-                return null;
-            }
             DatabaseService.BackupStream dump;
             try {
                 // STREAMED: the dump is never held in the heap (a large database used to be
                 // a controller OOM reachable by any backups holder), and its size is a long.
                 dump = databaseService.backupStream(name);
+            } catch (DomainRefusal refused) {
+                downloadFailure(conduit, refused.is(HohenheimRefusalReason.DATABASE_BUSY));
+                return null;
             } catch (Violations refused) {
                 // AIDEV-NOTE: absence and refusal are ONE answer here. The URL is keyed by
                 // NAME, so distinguishing them would turn this endpoint into an oracle
@@ -81,10 +88,11 @@ final class DatabaseHandlers {
                 conduit.notFound();
                 return null;
             } catch (IOException e) {
-                // A real failure for a caller who PASSED the gate (daemon down, no engine
-                // instance yet): they may know, so this stays the operator's redirect.
-                Blast.log("DB: backup of", name, "failed -", e.getMessage());
-                return HandlerSupport.redirect(CmsRoutes.list(HohenheimSlugs.ADMIN, HohenheimSlugs.DATABASES));
+                // A real failure for a caller who PASSED the gate (daemon down, no engine instance yet): the server
+                // log names its cause, the caller reads the safe words.
+                Blast.log("DB: backup of", name, "failed -", ConsoleRedaction.withoutUrlCredentials(e.getMessage()));
+                downloadFailure(conduit, false);
+                return null;
             }
             try {
                 recordOn(name, Change.fact(HohenheimActivityAction.BACKUP_DOWNLOADED));

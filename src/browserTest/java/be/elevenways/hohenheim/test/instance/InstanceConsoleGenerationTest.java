@@ -130,7 +130,25 @@ class InstanceConsoleGenerationTest {
                 () -> !InstanceModel.STATUS_RUNNING.equals(status(instanceId))
                     || PortLedger.claimsOf(InstanceModel.MODEL_ID, instanceId).isEmpty());
             assertThat(claims.isQueued(instanceId)).as("step 4: and it is no longer waiting").isFalse();
+
+            // 5. The end forgets the key even though A's stream was already dropped before B opened.
+            InstanceConsoles.closeAll();
+            assertThat(InstanceConsoles.liveSessionCount()).as("step 5: B ended").isZero();
+            assertThat(registry(InstanceConsoles.class, null, "GENERATIONS"))
+                .as("step 5: no tombstones needed to fence A").isEmpty();
+            assertThat(registry(InstanceOperationLock.class, claims, "waiting").containsKey(instanceId))
+                .as("step 5: the last waiter leaves no set behind").isFalse();
         });
+    }
+
+    private static Map<?, ?> registry(Class<?> owner, Object instance, String name) {
+        try {
+            var field = owner.getDeclaredField(name);
+            field.setAccessible(true);
+            return (Map<?, ?>) field.get(instance);
+        } catch (ReflectiveOperationException failed) {
+            throw new AssertionError(failed);
+        }
     }
 
     /**

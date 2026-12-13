@@ -60,6 +60,7 @@ public final class HostingRecordWrites {
             HostModel.LAN_PARENT))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
             IncusStores.Kind.BACKUPS.entry()), HostingRecordWrites::alsoWritten)
+        .preflightChange((host, input) -> ScreenShowsKinds.checkScreenText(input.get(ServerScreenActions.SCREEN)))
         // Enrolling spends a trust token on the daemon, outside the receipt's transaction, as the panel's save does.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)
         .build();

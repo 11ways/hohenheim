@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.database;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.test.support.LogLines;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.zenit.test.support.ServedAppBinding;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -26,9 +27,16 @@ import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
+import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
+import be.elevenways.hohenheim.server.task.BackupDatabases;
+import be.elevenways.zenit.common.task.DefaultTaskContext;
+import be.elevenways.zenit.common.task.TaskStatus;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.BlastLog;
 import be.elevenways.zenit.auth.model.GrantModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -46,6 +54,7 @@ import be.elevenways.zenit.common.orm.history.ChangeModel;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.setting.DrySettingsWriter;
@@ -67,9 +76,11 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Platform alerting through zenit-notifications: channel-row-to-recipient mapping,
@@ -356,7 +367,8 @@ class AlertsTest {
      */
     @Test
     void aNightlyDumpIsBoundedByItsRoomAndAFailedOneIsAlertedAndRead() throws Exception {
-        seedUser("cap-admin@hohenheim.local", true, true);
+        // The MCP reader is also the sole inbox recipient throughout the journey.
+        AccessContext operator = TenantConduits.operator();
         Integer previous = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Database.MAX_DUMP_MB);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, 1);
         try (DumpTargetFixture target = DumpTargetFixture.install("cap-alert-target")) {
@@ -367,9 +379,18 @@ class AlertsTest {
             AtomicReference<IOException> refusal = new AtomicReference<>();
             DatabaseService service = new DatabaseService() {
                 @Override
-                public Path backupToFile(String name, Path directory, String baseName,
+                public List<Summary> summaries() {
+                    return List.of(engine("offline", ContainerState.UNREACHABLE, false),
+                        engine("temporary", ContainerState.UNREACHABLE, true),
+                        engine("stopped", ContainerState.STOPPED, false),
+                        engine("shop", ContainerState.RUNNING, false));
+                }
+
+                @Override
+                public Path backupToFile(Row database, Path directory, String baseName,
                                          InstanceOperationLock.@NonNull Contention contention,
                                          @NonNull DumpForm form) throws IOException {
+                    String name = database.get(DatabaseModel.NAME);
                     IOException refused = refusal.getAndSet(null);
                     if (refused != null) {
                         throw refused;
@@ -390,27 +411,86 @@ class AlertsTest {
                 .as("step 1: as its newest backup").isNotNull();
             assertThat(Models.get(NotificationInboxModel.class).find().all()).as("step 1: no alert").isEmpty();
 
-            // 2. The next night's dump fails: the administrator reads why in words.
-            refusal.set(new IOException("redis-cli: Could not connect to Redis"));
-            assertThat(DatabaseBackups.backUpOrAlert(service, "shop", InstanceOperationLock.Contention.QUEUE))
-                .as("step 2: the run names the failure").contains("Could not connect to Redis");
+            // 2. The next night's dump fails: the administrator reads why in words, the server log too, and a credential
+            //    the client quoted is redacted from all of them.
+            String marker = "synthetic-redis-credential";
+            refusal.set(new IOException("redis-cli: Could not connect to Redis at redis://user:" + marker + "@fixture"));
+            List<String> logged = new CopyOnWriteArrayList<>();
+            BlastLog.LogSink previousSink = BlastLog.getLogSink();
+            String shopFailure;
+            LogLines.captureInto(logged);
+            try {
+                shopFailure = DatabaseBackups.backUpOrAlert(service, "shop", InstanceOperationLock.Contention.QUEUE);
+            } finally {
+                BlastLog.setLogSink(previousSink);
+            }
+            assertThat(shopFailure).as("step 2: the run names the failure").startsWith("shop: ")
+                .contains("Could not connect to Redis").doesNotContain(marker);
+            assertThat(String.join("\n", logged)).as("step 2: the log names the cause")
+                .contains("BACKUP: database shop failed:").contains("Could not connect to Redis").doesNotContain(marker);
             List<Row> items = Models.get(NotificationInboxModel.class).find().all();
             assertThat(items).as("step 2: one inbox item").hasSize(1);
-            assertThat((String) items.get(0).get(NotificationInboxModel.BODY))
-                .as("step 2: the reason in words").startsWith("The scheduled backup of database shop failed")
-                .contains("Could not connect to Redis");
+            String shopAlert = items.get(0).get(NotificationInboxModel.BODY);
+            assertThat(shopAlert).as("step 2: the reason in words")
+                .startsWith("The scheduled backup of database shop failed")
+                .contains("Could not connect to Redis").doesNotContain(marker);
 
             // 3. THE ASSERTION: the database's read says its newest backup failed and why, and when the last one that
             //    succeeded was taken. Red before: the read said nothing of its backups.
-            String said = McpCalls.readLines(DatabaseModel.MODEL_ID, shop.get(DatabaseModel.ID),
-                TenantConduits.operator()).get(DatabaseParts.BACKUP_LINE);
+            String said = McpCalls.readLines(DatabaseModel.MODEL_ID, shop.get(DatabaseModel.ID), operator)
+                .get(DatabaseParts.BACKUP_LINE);
             assertThat(said).as("step 3: THE ASSERTION, the read's backup line")
-                .startsWith("Last backup failed: ").contains("Could not connect to Redis")
+                .startsWith("Last backup failed: ").contains("Could not connect to Redis").doesNotContain(marker)
                 .contains("the last backup that succeeded was taken");
+
+            // 4. A probe that cannot answer leaves a partial run without costing the healthy database its dump.
+            int previousDump = DatabaseBackups.newest(shop.get(DatabaseModel.ID)).id();
+            BackupDatabases.Outcome outcome = BackupDatabases.backupAll(service);
+            assertThat(outcome.backedUp()).isOne();
+            assertThat(DatabaseBackups.newest(shop.get(DatabaseModel.ID)).id()).isGreaterThan(previousDump);
+            String unreachable = "Database offline cannot be reached";
+            assertThat(outcome.failures()).as("step 4: stopped and temporary databases do not count")
+                .containsExactly(unreachable);
+            BackupDatabases mixed = new BackupDatabases();
+            outcome.reportTo(new DefaultTaskContext(mixed));
+            mixed.markCompleted(null);
+            assertThat(mixed.getStatus()).isEqualTo(TaskStatus.PARTIAL);
+            assertThat(mixed.getReports()).containsExactly(unreachable, mixed.partialReason());
+            assertThat(operator.text(mixed.partialReason()))
+                .isEqualTo("Databases backed up: 1. Failed: 1. " + unreachable);
+            String offlineAlert = "The scheduled backup of database offline failed: " + unreachable;
+            assertThat(Models.get(NotificationInboxModel.class).find().all())
+                .as("step 4: just the prior alert and the unreachable persistent engine")
+                .extracting(item -> (String) item.get(NotificationInboxModel.BODY))
+                .containsExactlyInAnyOrder(shopAlert, offlineAlert);
+
+            // 5. If neither eligible database can be backed up the task still fails.
+            refusal.set(new IOException("redis-cli: Could not connect to Redis at redis://user:" + marker + "@fixture"));
+            BackupDatabases.Outcome failed = BackupDatabases.backupAll(service);
+            assertThat(failed.backedUp()).isZero();
+            assertThat(failed.failures()).containsExactly(unreachable, shopFailure);
+            BackupDatabases allFailed = new BackupDatabases();
+            assertThatThrownBy(() -> failed.reportTo(new DefaultTaskContext(allFailed)))
+                .isInstanceOfSatisfying(Violations.class, violations ->
+                    assertThat(operator.text(violations.all().getFirst().message()))
+                        .contains("Databases backed up: 0. Failed: 2.", unreachable, shopFailure));
+            assertThat(allFailed.getReports()).containsExactly(unreachable, shopFailure);
+            assertThat(Models.get(NotificationInboxModel.class).find().all())
+                .as("step 5: each eligible database alerted once more")
+                .allSatisfy(item -> assertThat((Integer) item.get(NotificationInboxModel.REPEATS)).isEqualTo(2))
+                .extracting(item -> (String) item.get(NotificationInboxModel.BODY))
+                .containsExactlyInAnyOrder(shopAlert, offlineAlert);
         } finally {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Database.MAX_DUMP_MB, previous);
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.NAME.eq("shop"));
         }
+    }
+
+    private static DatabaseService.Summary engine(String name, ContainerState state, boolean ephemeral) {
+        boolean running = state == ContainerState.RUNNING;
+        return new DatabaseService.Summary(name, DatabaseModel.ENGINE_POSTGRES, "", "appdb", "appuser",
+            ephemeral, "local", DatabaseModel.STATUS_ACTIVE, running, state, null,
+            running ? WorkloadLiveness.SERVING : WorkloadLiveness.UNKNOWN, DatabaseModel.PLACEMENT_DEDICATED, null);
     }
 
     private static Microcopy lit(String text) {

@@ -18,6 +18,9 @@ import be.elevenways.zenit.traffic.server.TrafficTotals;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import static be.elevenways.hohenheim.server.mcp.HohenheimTrafficTools.amount;
+import static be.elevenways.hohenheim.server.mcp.HohenheimTrafficTools.warn;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -114,14 +117,19 @@ final class HohenheimAppNetworkTools {
         TrafficTotals before = read.before();
         response.line("span: " + HohenheimTrafficTools.local(query.from()) + " to "
             + HohenheimTrafficTools.local(query.to()) + " office time, per " + query.granularity().storageKey());
-        response.line("received: " + totals.bytesReceived() + " bytes; sent: " + totals.bytesSent()
-            + " bytes; the span before, as long: received " + before.bytesReceived() + ", sent "
-            + before.bytesSent());
+        warn(context, response, totals.coverage().warning());
+        if (totals.coverage().periodsComplete()) {
+            warn(context, response, before.coverage().warning());
+            response.line("received: " + amount(context, totals.exactBytesReceived()) + " bytes; sent: "
+                + amount(context, totals.exactBytesSent()) + " bytes;" + (before.coverage().periodsComplete()
+                    ? " the span before, as long: received " + amount(context, before.exactBytesReceived())
+                        + ", sent " + amount(context, before.exactBytesSent()) : ""));
+        }
         List<DataSeries> series = read.steps().series();
-        if (!read.counted()) {
+        if (!read.counted() && totals.coverage().warning() == null) {
             response.line("steps: none, nothing counted in this span: the app's counters are read every minute"
                 + " while it runs, every second while someone watches its Metrics tab");
-        } else {
+        } else if (read.counted()) {
             response.line("steps, each its start, then bytes received and sent; steps without bytes are left out:");
             int steps = series.isEmpty() ? 0 : series.getFirst().buckets().size();
             for (int step = 0; step < steps; step++) {
@@ -129,9 +137,8 @@ final class HohenheimAppNetworkTools {
                 boolean any = false;
                 for (DataSeries each : series) {
                     Double value = each.buckets().get(step).value();
-                    long amount = value == null ? 0 : Math.round(value);
-                    if (amount > 0) any = true;
-                    amounts.add(String.valueOf(amount));
+                    if (value != null && value > 0) any = true;
+                    amounts.add(HohenheimTrafficTools.rounded(value));
                 }
                 if (any) response.line(series.getFirst().buckets().get(step).key() + ": " + String.join(" ", amounts));
             }
@@ -142,7 +149,9 @@ final class HohenheimAppNetworkTools {
         }
         Map<String, String> codes = keys.isEmpty() ? Map.of()
             : RecordCodes.codes(SiteModel.MODEL_ID, keys, context.access());
-        if (read.sites().isEmpty()) {
+        if (read.sitesWarning() != null) {
+            warn(context, response, read.sitesWarning());
+        } else if (read.sites().isEmpty()) {
             response.line("sites: none points at this app");
         } else {
             response.line("sites, each its code, requests answered and bytes sent to visitors in the span:");
@@ -152,8 +161,8 @@ final class HohenheimAppNetworkTools {
                     + site.bytesSent());
             }
         }
-        response.line("to visitors: " + read.toVisitors() + " bytes through the proxy");
-        destinations(response, read.destinations());
+        response.line("to visitors: " + amount(context, read.toVisitors()) + " bytes through the proxy");
+        destinations(context, response, read.destinations());
         return response;
     }
 
@@ -161,7 +170,7 @@ final class HohenheimAppNetworkTools {
      * The destinations an app's read asked for (top=destinations): one line each, then the one holding every
      * destination not listed; names a person gave, as untrusted text.
      */
-    private static void destinations(@NonNull McpResponse response,
+    private static void destinations(@NonNull McpToolContext context, @NonNull McpResponse response,
                                      AppNetworkReads.@Nullable Destinations destinations) {
         if (destinations == null) {
             return;
@@ -179,7 +188,8 @@ final class HohenheimAppNetworkTools {
         for (AppNetworkReads.Destination destination : destinations.listed()) {
             AppDestinations.Destination where = destination.where();
             AppNetworkReads.Moved moved = destination.moved();
-            rows.add(moved.connections() + " " + moved.bytesSent() + " " + moved.bytesReceived() + " "
+            rows.add(moved.connections() + " " + amount(context, moved.bytesSent()) + " "
+                + amount(context, moved.bytesReceived()) + " "
                 + (destination.lastSeen() == null ? "-" : HohenheimTrafficTools.local(destination.lastSeen())) + " "
                 + where.kind().storageKey() + (where.kind().internal() ? " internal" : "")
                 + (destination.name() == null ? "" : " " + destination.name()) + " " + where.address() + " "
@@ -187,7 +197,8 @@ final class HohenheimAppNetworkTools {
         }
         AppNetworkReads.Moved other = destinations.other();
         if (other != null) {
-            rows.add(other.connections() + " " + other.bytesSent() + " " + other.bytesReceived() + " other");
+            rows.add(other.connections() + " " + amount(context, other.bytesSent()) + " "
+                + amount(context, other.bytesReceived()) + " other");
         }
         response.untrusted("destinations", String.join("\n", rows));
     }

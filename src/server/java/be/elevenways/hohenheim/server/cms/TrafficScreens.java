@@ -209,6 +209,10 @@ final class TrafficScreens {
         List<TrafficView.Table> wide = new ArrayList<>();
         Microcopy empty = null;
         String step = query.granularity().storageKey();
+        if (!read.totals().coverage().periodsComplete()) {
+            return new TrafficView(choice, List.of(), charts, paired, wide, tables, read.totals().coverage().warning(),
+                note);
+        }
         if (read.totals().requests() == 0) {
             empty = zone ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("traffic_empty_zone")
                 : HohenheimMicrocopy.TRAFFIC_SCREEN.of("traffic_empty");
@@ -232,8 +236,8 @@ final class TrafficScreens {
             DataBuckets byRequests = read.sitesByRequests();
             DataBuckets bySent = read.sitesBySent();
             if (byRequests != null && bySent != null) {
-                tables.add(ranking("sites_by_requests", byRequests, false, links));
-                tables.add(ranking("sites_by_sent", bySent, true, links));
+                ranking(tables, "sites_by_requests", byRequests, false, read.totals().requests(), links);
+                ranking(tables, "sites_by_sent", bySent, true, read.totals().bytesSent(), links);
             }
             for (Map.Entry<TrafficReads.Top, DataTable> listed : read.tables().entrySet()) {
                 if (listed.getKey() != TrafficReads.Top.OUTCOMES) {
@@ -243,6 +247,7 @@ final class TrafficScreens {
                 }
             }
         }
+        if (read.tableWarning() != null) note = read.tableWarning();
         return new TrafficView(choice,
             zone ? zoneFigures(read) : figures(read, reach), charts, paired, wide, tables, empty, note);
     }
@@ -270,7 +275,7 @@ final class TrafficScreens {
             series(read.series(TrafficMeasure.RESPONSE_TIME, viewer.locales(), viewer.messageResolver()),
                 key -> null, words));
         return new TrafficView(choice(base, asked, query), List.of(), List.of(times), List.of(), List.of(), List.of(),
-            null, null);
+            null, read.coverage().periodsComplete() ? null : read.coverage().warning());
     }
 
     /**
@@ -329,16 +334,15 @@ final class TrafficScreens {
                                                               TrafficReads.@NonNull Reach reach) {
         TrafficTotals totals = read.totals();
         TrafficTotals before = read.before();
-        boolean counted = before.requests() > 0;
         boolean server = reach == TrafficReads.Reach.SERVER;
         List<TrafficView.Figure> figures = new ArrayList<>();
-        figures.add(compared("requests", HohenheimMicrocopy.TRAFFIC_SCREEN.of("figure_requests"),
-            count(totals.requests()), totals.requests(), before.requests(), counted
-                ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("before_count").withArg("count", before.requests())
-                : HohenheimMicrocopy.TRAFFIC_SCREEN.of("nothing_before")));
-        figures.add(compared("sent", HohenheimMicrocopy.TRAFFIC_SCREEN.of("figure_sent"), bytes(totals.bytesSent()),
-            totals.bytesSent(), before.bytesSent(), counted
-                ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("before_bytes").withArg("bytes", before.bytesSent())
+        figures.add(requests("requests", read));
+        Long sent = totals.exactBytesSent();
+        Long previous = before.exactBytesSent();
+        figures.add(compared("sent", HohenheimMicrocopy.TRAFFIC_SCREEN.of("figure_sent"),
+            sent == null ? HohenheimMicrocopy.HOHENHEIM.of("measurement_unknown") : bytes(sent),
+            sent, before, previous, previous != null
+                ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("before_bytes").withArg("bytes", previous)
                 : HohenheimMicrocopy.TRAFFIC_SCREEN.of("nothing_before")));
         figures.add(new TrafficView.Figure("visitors", HohenheimMicrocopy.TRAFFIC_SCREEN.of("figure_visitors"),
             count(totals.visitors()), null, false,
@@ -384,18 +388,14 @@ final class TrafficScreens {
 
     /** @return a zone's headline figures: its questions against the span before, and each outcome's count */
     private static @NonNull List<TrafficView.Figure> zoneFigures(TrafficReads.@NonNull Read read) {
-        TrafficTotals totals = read.totals();
-        TrafficTotals before = read.before();
         DataTable outcomes = read.tables().get(TrafficReads.Top.OUTCOMES);
         List<TrafficView.Figure> figures = new ArrayList<>();
-        figures.add(compared("questions", HohenheimMicrocopy.TRAFFIC_SCREEN.of("figure_questions"),
-            count(totals.requests()), totals.requests(), before.requests(), before.requests() > 0
-                ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("before_count").withArg("count", before.requests())
-                : HohenheimMicrocopy.TRAFFIC_SCREEN.of("nothing_before")));
+        figures.add(requests("questions", read));
+        if (outcomes == null) return figures;
         for (DnsTraffic.Outcome outcome : List.of(DnsTraffic.Outcome.ANSWERED, DnsTraffic.Outcome.NO_SUCH_NAME,
                 DnsTraffic.Outcome.REFUSED)) {
             long asked = 0;
-            for (DataTable.Line line : outcomes == null ? List.<DataTable.Line>of() : outcomes.lines()) {
+            for (DataTable.Line line : outcomes.lines()) {
                 if (DnsTraffic.Outcome.ofStatus(line.groups().getLast().key()) == outcome) {
                     asked = line.records();
                 }
@@ -405,11 +405,24 @@ final class TrafficScreens {
         return figures;
     }
 
+    private static TrafficView.@NonNull Figure requests(@NonNull String key, TrafficReads.@NonNull Read read) {
+        long now = read.totals().requests();
+        TrafficTotals before = read.before();
+        return compared(key, HohenheimMicrocopy.TRAFFIC_SCREEN.of("figure_" + key), count(now), now, before,
+            before.requests(), before.requests() > 0
+                ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("before_count").withArg("count", before.requests())
+                : HohenheimMicrocopy.TRAFFIC_SCREEN.of("nothing_before"));
+    }
+
     /** @return a figure with its change against the span before, none when nothing was counted then */
     private static TrafficView.@NonNull Figure compared(@NonNull String key, @NonNull Microcopy label,
-                                                        @NonNull Microcopy value, long now, long then,
+                                                        @NonNull Microcopy value, @Nullable Long now,
+                                                        @NonNull TrafficTotals before, @Nullable Long then,
                                                         @NonNull Microcopy description) {
-        if (then <= 0) {
+        if (!before.coverage().periodsComplete()) {
+            return new TrafficView.Figure(key, label, value, null, false, before.coverage().warning());
+        }
+        if (now == null || then == null || then <= 0) {
             return new TrafficView.Figure(key, label, value, null, false, description);
         }
         long change = Math.round((now - then) * 100.0 / then);
@@ -484,22 +497,19 @@ final class TrafficScreens {
         };
     }
 
-    /** @return a ranking of sites as a table: each site, its count and its share as a bar */
-    private static TrafficView.@NonNull Table ranking(@NonNull String key, @NonNull DataBuckets ranked, boolean sent,
-                                                      @NonNull Links links) {
+    /** Shares use the span total, including sites outside the ranking. */
+    private static void ranking(@NonNull List<TrafficView.Table> tables, @NonNull String key,
+                                @NonNull DataBuckets ranked, boolean sent, long whole, @NonNull Links links) {
         List<DataBucket> buckets = ranked.series().isEmpty() ? List.of() : ranked.series().getFirst().buckets();
-        double whole = 0;
-        for (DataBucket bucket : buckets) {
-            whole += bucket.value() == null ? 0 : bucket.value();
-        }
         List<TrafficView.Line> rows = new ArrayList<>();
         for (DataBucket bucket : buckets) {
-            long value = bucket.value() == null ? 0 : Math.round(bucket.value());
+            if (bucket.value() == null) return;
+            long value = Math.round(bucket.value());
             rows.add(new TrafficView.Line(bucket.key(), List.of(
                 cell(Microcopy.literal(bucket.label()), false, links.site(bucket.key())),
                 figure(sent ? bytes(value) : count(value)), share(value, whole)), List.of()));
         }
-        return new TrafficView.Table(key, sent ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("table_sites_by_sent")
+        tables.add(new TrafficView.Table(key, sent ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("table_sites_by_sent")
                 : HohenheimMicrocopy.TRAFFIC_SCREEN.of("table_sites_by_requests"),
             ranked.omitted() > 0 ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("table_more_sites")
                 .withArg("count", ranked.omitted()) : null,
@@ -507,7 +517,7 @@ final class TrafficScreens {
                 new TrafficView.Column(sent ? HohenheimMicrocopy.TRAFFIC_SCREEN.of("column_sent")
                     : HohenheimMicrocopy.TRAFFIC_SCREEN.of("column_requests"), true, false),
                 new TrafficView.Column(HohenheimMicrocopy.TRAFFIC_SCREEN.of("column_share"), false, true)),
-            rows, HohenheimMicrocopy.TRAFFIC_SCREEN.of("table_empty"));
+            rows, HohenheimMicrocopy.TRAFFIC_SCREEN.of("table_empty")));
     }
 
     /** @return a top table as its screen lays it out */
@@ -694,7 +704,8 @@ final class TrafficScreens {
             case SHARE -> share(line.records(), requests);
             case SENT -> {
                 Double sent = number(line, "bytes_sent");
-                yield figure(bytes(sent == null ? 0 : Math.round(sent)));
+                yield figure(sent == null ? HohenheimMicrocopy.HOHENHEIM.of("measurement_unknown")
+                    : bytes(Math.round(sent)));
             }
             case MEDIAN -> figure(other ? Microcopy.literal("") : millis(number(line, "median_ms")));
             case SLOWEST -> figure(other ? Microcopy.literal("") : millis(number(line, "slowest_ms")));

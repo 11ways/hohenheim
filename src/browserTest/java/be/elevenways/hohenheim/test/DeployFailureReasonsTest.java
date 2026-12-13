@@ -18,8 +18,11 @@ import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import org.junit.jupiter.api.Test;
 
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.util.ArrayDeque;
 import java.util.Comparator;
@@ -55,6 +58,7 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
 
     @Test
     void aFailedDeployOfAContainerSaysWhyInItsRunItsLogsAndItsHistory() throws Exception {
+        RateLimitMiddleware.limiter().clear();
         URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
         McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         Deque<Runnable> cleanUp = new ArrayDeque<>();
@@ -120,6 +124,7 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
             daemon.failNextCreate((Exception) pull);
             String pullRun = deployRun(admin, appCode, "step 3");
             assertThat(McpCalls.followed(admin, pullRun, "step 3").text()).as("step 3: the run says why")
+                .contains("status: " + OperationRunStatus.REFUSED.storageKey())
                 .contains("could not be found or pulled").doesNotContain(BARE_FAILURE)
                 .doesNotContain("pull access denied").doesNotContain("HTTP 404");
 
@@ -127,8 +132,20 @@ class DeployFailureReasonsTest extends HohenheimHttpTestBase {
             daemon.failNextCreate(new IllegalStateException("token=hunter2 nobody planned for this"));
             String unknownRun = deployRun(admin, appCode, "step 4");
             assertThat(McpCalls.followed(admin, unknownRun, "step 4").text()).as("step 4: the run says why")
+                .contains("status: " + OperationRunStatus.ABANDONED.storageKey())
                 .contains("does not recognise the reason").contains("under " + unknownRun)
                 .doesNotContain(BARE_FAILURE).doesNotContain("hunter2");
+
+            // 4b. A recognised timeout is still no answer from the daemon.
+            daemon.failNextCreate(new SocketTimeoutException("token=hunter2"));
+            String timeout = deployRun(admin, appCode, "step 4b");
+            assertThat(McpCalls.followed(admin, timeout, "step 4b").text())
+                .contains("status: " + OperationRunStatus.ABANDONED.storageKey())
+                .contains(MicrocopyText.say(ZenitRefusalReason.OUTCOME_UNKNOWN.message()))
+                .doesNotContain("hunter2");
+
+            // The remaining apps exercise redeploys in a fresh budget window for the same administrator.
+            RateLimitMiddleware.limiter().clear();
 
             // 5. A run that printed why it failed keeps that output past its redeploy (F52): with no container left,
             //    the logs answer the replaced run's last lines in words instead of only refusing.

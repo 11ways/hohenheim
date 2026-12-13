@@ -70,6 +70,15 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
     private static final String POSTGRES_IMAGE = "postgres:17-alpine";
     private static final String BOUNDARY = "HohenheimRestoreTestBoundary";
 
+    private void assertDownloadBusy(String name) throws Exception {
+        long asked = Now.millis();
+        HttpResponse<String> reply = adminGet("/databases/" + name + "/backup");
+        assertThat(Now.millis() - asked).as("download never queues behind the claim").isLessThan(10_000L);
+        assertThat(reply.statusCode()).isEqualTo(409);
+        assertThat(reply.body()).isEqualTo(
+            "The database is busy. Try downloading the backup again when the current operation finishes.");
+    }
+
     @Test
     void restoreWithoutFileRedirectsWithError() throws Exception {
         HttpResponse<String> response = adminPostForm("/databases/whatever/restore", "unused=1");
@@ -103,13 +112,14 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
             assertThat(busy.statusCode()).isEqualTo(302);
             assertThat(popFlash(busy)).as("step 1: the refusal is toasted in words").isNotNull()
                 .extracting(flash -> flash.message().key()).isEqualTo("database_busy");
+            assertDownloadBusy(name);
             release.countDown();
             assertThat(running.await(Duration.ofSeconds(30)).failure()).as("step 1: the dump itself finished")
                 .isNull();
             assertThat(DatabaseBackups.stored(recordId)).as("step 1: only the running dump was stored").hasSize(1);
 
             // 2. An operation holds the engine instance's claim: the run's pre-restore dump meets the gate (a
-            //    Violations), and the run ends refused in its words, having stored nothing.
+            //    Violations), and the run ends failed in its words, having stored nothing.
             String handle = EngineHandles.plant(recordId, name, "postgres", InstanceModel.STATUS_RUNNING);
             assertThat(handle).isNotBlank();
             int engineInstance = DatabaseInstances.owned(recordId).get(InstanceModel.ID);
@@ -127,6 +137,7 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
                     return null;
                 }));
             assertThat(claimed.await(30, TimeUnit.SECONDS)).as("step 2 anchor: the claim is held").isTrue();
+            assertDownloadBusy(name);
             HttpResponse<String> gated = postMultipartFile("/databases/" + name + "/restore", "dump", "up.sql", dump);
             assertThat(gated.statusCode()).as("step 2: an ordinary answer, not a failed request").isEqualTo(302);
             OperationRun refusedRun = RunWaits.ended(runOf(gated), TenantConduits.operator(), "step 2");
@@ -135,6 +146,9 @@ class DatabaseRestoreUploadTest extends HohenheimTestBase {
                 OperationRunStatus.FAILED);
             assertThat(Objects.requireNonNull(refusedRun.outcome()).key()).as("step 2: in the gate's words")
                 .isEqualTo("instance_operation_in_progress");
+            assertThat(TenantConduits.operator().text(refusedRun.outcome()))
+                .as("step 2: the gate survives history without a stored app name")
+                .contains("Another operation is running on the database server").doesNotContain(handle);
             assertThat(operation.await(Duration.ofSeconds(30)).failure()).isNull();
             assertThat(DatabaseBackups.stored(recordId)).as("step 2: no dump was stored").hasSize(1);
         } finally {

@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
@@ -20,6 +21,7 @@ import be.elevenways.hohenheim.test.database.DumpTargetFixture;
 import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -28,11 +30,14 @@ import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.orm.command.CommandReceiptModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -115,18 +120,24 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
 
             // 2. The database moves with the app, so a host that cannot hold it refuses the move by the database's name
             //    before anything stops, and nothing moved.
-            McpHttpSession.Answer refused = admin.call("app_move", Map.of("code", appCode, "host", betaCode));
+            String moveRequest = UUID.randomUUID().toString();
+            Map<String, Object> move = Map.of("code", appCode, "host", betaCode, "request", moveRequest);
+            McpHttpSession.Answer refused = admin.call("app_move", move);
             assertThat(refused.error()).as("step 2: " + refused.text()).isTrue();
             assertThat(refused.text()).as("step 2: the database is named").contains(PREFIX + "db-" + tag)
                 .contains("cannot move with the app");
             assertThat((Integer) Models.get(InstanceModel.class).findById(appId).get(InstanceModel.HOST_ID))
                 .as("step 2: the app stayed").isEqualTo(HostModel.localHostId());
+            CommandReceiptModel receipts = new CommandReceiptModel(Models.get(InstanceModel.class)
+                .getResolvedDatasource());
+            assertThat(receipts.find().where(CommandReceiptModel.KEY.eq(moveRequest)).count())
+                .as("step 2: the refused move claimed no request").isZero();
 
             // 3. Detached (delete DL), that reason is gone.
             String linkCode = McpCalls.code(InstanceDatabaseModel.MODEL_ID, linkId, operator);
             McpHttpSession.Answer detached = admin.call("delete", Map.of("code", linkCode));
             assertThat(detached.error()).as("step 3: " + detached.text()).isFalse();
-            assertThat(admin.call("app_move", Map.of("code", appCode, "host", betaCode)).text())
+            assertThat(admin.call("app_move", move).text())
                 .as("step 3: no database holds the app back").doesNotContain("cannot move with the app");
 
             // 4. A database's move routes by cleanup_only: no earlier move left an engine to remove.
@@ -261,7 +272,8 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                     .storageKey());
 
             // 6. A backup target on a folder of this machine is tested by its code.
-            Path folder = Files.createTempDirectory("hh-data-tools");
+            String marker = "fixture-secret-folder-" + tag;
+            Path folder = Files.createTempDirectory(marker);
             cleanUp.push(() -> folder.toFile().delete());
             int targetId = record(BackupTargetModel.class, cleanUp, row -> {
                 row.set(BackupTargetModel.NAME, PREFIX + "target-" + tag);
@@ -272,6 +284,38 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID, targetId, operator)));
             assertThat(tested.error()).as("step 6: " + tested.text()).isFalse();
             assertThat(tested.text()).as("step 6: it can be reached").contains("test: passed");
+
+            // 6a. Make the probe's scratch folder unwritable even to root. Its diagnostic quotes the path.
+            Path probe = folder.resolve(".tmp");
+            Files.deleteIfExists(probe);
+            Files.writeString(probe, marker);
+            cleanUp.push(() -> probe.toFile().delete());
+            String targetCode = McpCalls.code(BackupTargetModel.MODEL_ID, targetId, operator);
+            Map<String, Object> check = Map.of("code", targetCode, "request", UUID.randomUUID().toString());
+            McpHttpSession.Answer unavailable = admin.call("test", check);
+            assertThat(unavailable.error()).isFalse();
+            assertThat(unavailable.text()).as("step 6a: the operator reads the check's own reason")
+                .contains("test failed: ");
+            Files.delete(probe);
+            assertThat(admin.call("test", check).text()).as("step 6a: same safe receipt after repair")
+                .isEqualTo(unavailable.text());
+            assertThat(admin.call("test", Map.of("code", targetCode)).text()).contains("test: passed");
+
+            // 6b. Replay the former wire shape after repair: a diagnostic could itself be valid DRY.
+            String request = (String) check.get("request");
+            Microcopy trust = SftpStorageProblem.HOST_KEY_UNKNOWN.copy();
+            for (String legacy : List.of(marker, Zenit.DRY.stringify(Microcopy.literal(marker)),
+                    Zenit.DRY.stringify(trust.withArg("detail", marker)),
+                    Zenit.DRY.stringify(trust.withFallback(marker)), Zenit.DRY.stringify(trust))) {
+                String result = Zenit.DRY.stringify(new BackupTargetParts.TestOutcome(PREFIX + "target-" + tag,
+                    legacy, null));
+                assertThat(receipts.find().where(CommandReceiptModel.KEY.eq(request))
+                    .assign(CommandReceiptModel.RESULT, result).updateAll()).isEqualTo(1);
+                McpHttpSession.Answer replayed = admin.call("test", check);
+                assertThat(replayed.error()).isFalse();
+                assertThat(replayed.text()).contains("test failed: ")
+                    .contains(legacy.equals(Zenit.DRY.stringify(trust)) ? "host key" : "Check the backup target");
+            }
 
             // 7. A snapshot's note is changed by its code; a call naming neither a snapshot nor an app is refused, and
             //    an incomplete snapshot is not put back.

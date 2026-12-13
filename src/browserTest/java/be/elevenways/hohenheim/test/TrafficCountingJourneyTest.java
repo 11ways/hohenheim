@@ -210,6 +210,14 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer every = own.call("traffic_read", Map.of());
             assertThat(every.error()).as("step 6: every site is an administrator's read: " + every.text()).isTrue();
             assertThat(every.text()).as("step 6: nothing of it").doesNotContain("requests:");
+
+            // 7. A request of unknown size still supports request counts and top pages, not received bytes.
+            Objects.requireNonNull(HohenheimTraffic.store(HohenheimTraffic.Counted.WEB)).record(new TrafficHit(
+                Now.instant(), HohenheimTraffic.sourceOf(quiet), hostOf(quiet), "/upload", "POST", 200,
+                42, -1, 1000, "127.0.0.1", null, null));
+            assertThat(admin.call("traffic_read", Map.of("site", McpCalls.code(SiteModel.MODEL_ID, quiet, operator),
+                "top", "pages")).text()).contains("requests: 1;", "sent: 42 bytes; received: Unknown",
+                    "Received bytes are incomplete", "/upload").doesNotContain("received: 0 bytes");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
@@ -446,9 +454,11 @@ class TrafficCountingJourneyTest extends HohenheimHttpTestBase {
     private static long unservedAsks(String name, Instant began) {
         return Poll.value(name + " is counted as unserved", WAIT, () -> {
             TrafficStore store = Objects.requireNonNull(HohenheimTraffic.store(HohenheimTraffic.Counted.WEB));
-            DataTable hosts = store.reader().top(TrafficQuery.of(HohenheimTraffic.UNSERVED, began.minusSeconds(60),
+            var report = store.reader().topReport(TrafficQuery.of(HohenheimTraffic.UNSERVED, began.minusSeconds(60),
                 Now.instant().plusSeconds(60), TrafficGranularity.MINUTE), TopRead.busiest(TrafficTable.HOSTS,
                 TopRead.MAX_LIMIT), null, null);
+            assertThat(report.coverage().periodsComplete()).isTrue();
+            DataTable hosts = report.data();
             return hosts.lines().stream().filter(line -> line.groups().getLast().key().equals(name)).findFirst()
                 .map(DataTable.Line::records).orElse(null);
         });

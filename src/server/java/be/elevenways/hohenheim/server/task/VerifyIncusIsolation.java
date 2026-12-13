@@ -118,7 +118,8 @@ public class VerifyIncusIsolation extends ScheduledTask {
     public void executor(TaskContext ctx) {
         // A sweep this server's own stop cut short still says everything it did before the cut (S2):
         // VerifyWorkloadIsolation#sweep's note.
-        report(sweep()).publish(ctx);
+        if (ctx.stopAtCheckpoint()) return;
+        report(sweep(new IsolationFindings.StopCut(() -> IsolationFindings.draining(ctx)))).publish(ctx);
     }
 
     /**
@@ -152,7 +153,11 @@ public class VerifyIncusIsolation extends ScheduledTask {
      * differently is how one of them ends up wrong without anyone noticing.
      */
     public static @NonNull List<HostOutcome> sweep() {
-        return sweep(IncusKernelIsolation::forHost, id -> new InstanceService().stop(id));
+        return sweep(new IsolationFindings.StopCut(IsolationFindings::serverStopping));
+    }
+
+    private static @NonNull List<HostOutcome> sweep(IsolationFindings.@NonNull StopCut cut) {
+        return sweep(IncusKernelIsolation::forHost, id -> new InstanceService().stop(id), cut);
     }
 
     /**
@@ -164,6 +169,11 @@ public class VerifyIncusIsolation extends ScheduledTask {
      */
     static @NonNull List<HostOutcome> sweep(@NonNull Function<Row, IncusKernelIsolation> verifiers,
                                             @NonNull IntConsumer stop) {
+        return sweep(verifiers, stop, new IsolationFindings.StopCut(IsolationFindings::serverStopping));
+    }
+
+    private static @NonNull List<HostOutcome> sweep(@NonNull Function<Row, IncusKernelIsolation> verifiers,
+                                                    @NonNull IntConsumer stop, IsolationFindings.@NonNull StopCut cut) {
         Map<Integer, List<Row>> byServer = new LinkedHashMap<>();
         for (Row instance : Models.get(InstanceModel.class).find()
                 .where(InstanceModel.STATUS.in(InstanceModel.LIVE_GUEST_STATUSES))
@@ -176,7 +186,6 @@ public class VerifyIncusIsolation extends ScheduledTask {
         }
 
         List<HostOutcome> outcomes = new ArrayList<>();
-        IsolationFindings.StopCut cut = new IsolationFindings.StopCut(IsolationFindings::serverStopping);
         for (Map.Entry<Integer, List<Row>> entry : byServer.entrySet()) {
             String name = HostModel.nameOf(entry.getKey());
             try {

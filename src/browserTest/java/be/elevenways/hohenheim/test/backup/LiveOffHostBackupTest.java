@@ -13,9 +13,12 @@ import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.zenit.server.storage.StorageAdapter;
+import be.elevenways.zenit.storage.sftp.server.SftpStorageAdapter;
+import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
@@ -31,6 +34,8 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
+import be.elevenways.protoblast.common.util.Cleanups;
+import be.elevenways.protoblast.common.util.Closeables;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.Subprocess;
 import org.junit.jupiter.api.AfterAll;
@@ -77,7 +82,8 @@ class LiveOffHostBackupTest {
     private static String previousSnapshotPath;
     private static String previousStagingPath;
     private static String previousDataPath;
-    private static String remoteBase;
+    private static String previousVolumeRoot;
+    private static Path volumeRoot;
     /** An independent ssh lane to the remote, never through the backup target. */
     private static LiveRemoteHost.Shell shell;
     private static int remoteServerId;
@@ -101,6 +107,7 @@ class LiveOffHostBackupTest {
         previousStagingPath = Zenit.SETTINGS_VALUES.getValue(
             HohenheimSettings.Backup.STAGING_PATH);
         previousDataPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
+        previousVolumeRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_PATH,
             workRoot.resolve("snapshots").toString());
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH,
@@ -110,9 +117,6 @@ class LiveOffHostBackupTest {
         FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(
             workRoot.resolve("test-keyring.keys")));
 
-        // A per-run remote directory, so a crashed run can never make a later one pass
-        // on somebody else's artifact.
-        remoteBase = remote.backupPath() + "/run-" + System.nanoTime();
         shell = remote.verifiedShell();
         // The destination is an ENROLLED HOST, walked through the real ceremony: enrol,
         // scan, and confirm the digest the operator recorded out of band. Nothing here
@@ -132,12 +136,23 @@ class LiveOffHostBackupTest {
     }
 
     @AfterAll
-    static void tearDown() throws IOException {
-        if (remote != null && remoteBase != null) {
-            shell.exec("rm -rf " + HostShell.quote(remoteBase));
+    static void tearDown() throws Exception {
+        if (workRoot == null) {
+            return;
         }
-        PrivateNetns.uninstall(netns);
-        netns = null;
+        Closeables.closeAll(List.<AutoCloseable>of(
+            () -> {
+                if (shell != null) {
+                    shell.removeBackupDirectory();
+                }
+            },
+            () -> PrivateNetns.uninstall(netns),
+            LiveOffHostBackupTest::restoreSettings,
+            LiveOffHostBackupTest::removeEmptyVolumeRoot,
+            () -> deleteTree(workRoot)));
+    }
+
+    private static void restoreSettings() {
         FieldEncryption.installKeyring(null);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_PATH,
             previousSnapshotPath);
@@ -145,7 +160,15 @@ class LiveOffHostBackupTest {
             previousStagingPath);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH,
             previousDataPath);
-        deleteTree(workRoot);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, previousVolumeRoot);
+    }
+
+    private static void removeEmptyVolumeRoot() throws IOException {
+        // The product removes the subvolumes and their owner directories. Never walk a surviving mount.
+        if (volumeRoot != null) {
+            Files.deleteIfExists(volumeRoot.resolve(VolumeOperations.SNAPSHOT_DIRECTORY));
+            Files.delete(volumeRoot);
+        }
     }
 
     /**
@@ -161,13 +184,19 @@ class LiveOffHostBackupTest {
         LiveLane.require(LiveLane.Need.NETNS, netns != null,
             "no private netns: the instance tier refuses to deploy unprotected");
 
+        // The JVM temp directory can be tmpfs. Keep real volumes in a private, worker-owned directory on disk.
+        Path parent = Path.of(System.getProperty("hohenheim.live.local.volumeParent", "build")).toRealPath();
+        volumeRoot = Files.createTempDirectory(parent, "hohenheim-offhost-volumes-");
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, volumeRoot.toString());
         Db.run(datasource, () -> {
             // Measured, not only admitted: the restore in step 6 places a new instance, and placement refuses a host
             // whose capacity is unproven (host_capacity_unproven, run 1960).
             HostFixtures.makeLocalPlaceable(4096);
+            LiveLane.requireLocalVolumeRoot();
 
             // 1. A configured SSH target pointing at the ENROLLED host record for the
             //    OTHER machine, whose pin an operator confirmed out of band in setUp.
+            String remoteBase = run(shell::createBackupDirectory);
             Row targetRow = Models.get(BackupTargetModel.class).createEmptyRow();
             targetRow.set(BackupTargetModel.NAME, "offhost");
             targetRow.set(BackupTargetModel.KIND, "hohenheim:ssh");
@@ -185,12 +214,9 @@ class LiveOffHostBackupTest {
                 BackupStorages.requireUsable(target);
                 return null;
             });
-            assertThat(run(() -> shell.exec("test -d " + HostShell.quote(remoteBase)
-                + " && echo YES || echo NO")))
-                .as("step 1: the health check created the base directory ON THE REMOTE")
-                .isEqualTo("YES");
+            assertThat(run(shell::backupFiles))
+                .as("step 1: the SFTP check removed its probe from the provisioned directory").isEmpty();
 
-            LiveLane.requireLocalVolumeRoot();
             int id = instanceRecord("offhost-source", alpineSettings());
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
                 .assign(InstanceModel.BACKUP_TARGET_ID,
@@ -199,8 +225,8 @@ class LiveOffHostBackupTest {
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             InstanceService service = new InstanceService();
             InstanceBackups backups = new InstanceBackups();
-            Integer newId = null;
-            String newHandle = null;
+            Cleanups instances = new Cleanups();
+            instances.add(() -> service.destroyWithData(id));
             try {
                 // 2. Deploy the source instance locally and plant a marker in its volume.
                 service.deploy(id);
@@ -238,10 +264,8 @@ class LiveOffHostBackupTest {
                 assertThat(Long.parseLong(answer[2]))
                     .as("step 4: with real bytes, not an empty committed name")
                     .isGreaterThan(0L);
-                assertThat(run(() -> shell.exec("test -f " + HostShell.quote(remoteFile
-                    + ".part") + " && echo YES || echo NO")))
-                    .as("step 4: and no staging debris survived the commit")
-                    .isEqualTo("NO");
+                assertThat(run(shell::backupFiles))
+                    .as("step 4: only the committed archive, no staging debris").isEqualTo(key);
 
                 // 5. Nothing of the artifact is left on this machine: staging is empty,
                 //    so the restore below can only come across the wire.
@@ -250,16 +274,16 @@ class LiveOffHostBackupTest {
 
                 // 6. Restore to a NEW instance, reading the bytes back from the other
                 //    machine and re-verifying them before anything is created.
-                newId = backups.restoreToNew(backupId, "offhost-clone",
+                int newId = backups.restoreToNew(backupId, "offhost-clone",
                     Models.get(InstanceModel.class).findById(id).get(InstanceModel.HOST_ID)).instanceId();
-                newHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, newId);
+                String newHandle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, newId);
                 assertThat(newId).as("step 6: the restore produced a NEW instance")
                     .isNotEqualTo(id);
+                instances.add(() -> service.destroyWithData(newId));
                 Row restored = Models.get(InstanceModel.class).findById(newId);
                 assertThat((String) restored.get(InstanceModel.STATUS))
                     .as("step 6: which is running").isEqualTo(InstanceModel.STATUS_RUNNING);
-                String finalHandle = newHandle;
-                assertThat(run(() -> exec(docker, finalHandle, "cat /data/marker")))
+                assertThat(run(() -> exec(docker, newHandle, "cat /data/marker")))
                     .as("step 6: with the volume data that crossed the wire twice")
                     .isEqualTo("off-host-precious");
 
@@ -275,10 +299,17 @@ class LiveOffHostBackupTest {
                     LiveOffHostBackupTest::foreignHostKeyLine));
                 serverModel.save(destination);
                 // The pin change released the storage opened on the old one; resolving again reads the new pin.
-                assertThat(catchThrowable(() -> BackupStorages.exists(BackupStorages.of(targetRow), key)))
-                    .as("step 7: a pin the real host contradicts RAISES, never 'absent'")
-                    .isInstanceOfSatisfying(IOException.class, failure ->
-                        assertThat(failure.getMessage()).contains("does not pin"));
+                SftpStorageAdapter changed = (SftpStorageAdapter) BackupStorages.of(targetRow);
+                assertThat(changed.presentedHostKey()).isNull();
+                assertThat(catchThrowable(() -> BackupStorages.exists(changed, key)))
+                    .as("step 7: an exchange with an untrusted server never answers absent")
+                    .isInstanceOf(BackupStorages.Failure.class).hasNoCause();
+                assertThat(changed.presentedHostKey() != null)
+                    .as("step 7: that exists exchange itself encountered an unpinned key").isTrue();
+                assertThat(catchThrowable(() -> BackupStorages.requireUsable(changed)))
+                    .as("step 7: the exact trust refusal, without the key or endpoint")
+                    .isInstanceOfSatisfying(BackupStorages.Failure.class, failure ->
+                        assertThat(failure.words()).isEqualTo(SftpStorageProblem.HOST_KEY_UNKNOWN.copy()));
 
                 // 7b. QUARANTINE, against the real machine: with the true pin back in
                 //     place but an offered key on record, the destination is refused by
@@ -305,14 +336,16 @@ class LiveOffHostBackupTest {
                     .isEqualTo("NO");
                 assertThat(run(() -> BackupStorages.exists(BackupStorages.of(targetRow), key)))
                     .as("step 8: which the target now reports as absent").isFalse();
-            } finally {
-                destroyQuietly(service, id);
-                cleanup(docker, handle);
-                if (newId != null) {
-                    destroyQuietly(service, newId);
-                    cleanup(docker, newHandle);
+            } catch (Throwable failed) {
+                // A missing volume privilege can refuse both deployment and removal. Keep the first refusal.
+                try {
+                    instances.runReversed();
+                } catch (Throwable cleanupFailed) {
+                    failed.addSuppressed(cleanupFailed);
                 }
+                throw failed;
             }
+            instances.runReversed();
         });
     }
 
@@ -351,7 +384,8 @@ class LiveOffHostBackupTest {
     private static int instanceRecord(String name, Map<String, Object> settings) {
         Row row = Models.get(InstanceModel.class).createEmptyRow();
         row.set(InstanceModel.NAME, name);
-        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.KIND, TestWorkloads.DOCKER_KIND);
+        row.set(InstanceModel.HOST_ID, HostModel.localHostId());
         row.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(row);
         int id = row.get(InstanceModel.ID);
@@ -362,7 +396,7 @@ class LiveOffHostBackupTest {
     private static Map<String, Object> alpineSettings() {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("image", TestImages.ALPINE);
-        settings.put("command", "sleep 300");
+        settings.put("command", TestImages.IDLE_UNTIL_STOPPED_LINE);
         settings.put("container_port", 8080);
         return settings;
     }
@@ -388,34 +422,12 @@ class LiveOffHostBackupTest {
         }
     }
 
-    /** Destroys the instance with its data folder; the daemon-level cleanup after it is the backstop. */
-    private static void destroyQuietly(InstanceService service, int id) {
-        try {
-            service.destroyWithData(id);
-        } catch (RuntimeException ignored) {
-            // the daemon-level cleanup below is the backstop
-        }
-    }
-
-    private static void cleanup(DockerClient docker, String handle) {
-        try {
-            docker.removeContainer(handle, true);
-        } catch (IOException ignored) {
-            // already gone
-        }
-    }
-
-    private static void deleteTree(Path root) {
-        if (root == null || !Files.exists(root)) {
-            return;
-        }
+    private static void deleteTree(Path root) throws IOException {
         try (var walk = Files.walk(root)) {
             List<Path> paths = new ArrayList<>(walk.toList());
             for (int index = paths.size() - 1; index >= 0; index--) {
                 Files.deleteIfExists(paths.get(index));
             }
-        } catch (IOException ignored) {
-            // a leftover temp directory is not worth failing a green run over
         }
     }
 }

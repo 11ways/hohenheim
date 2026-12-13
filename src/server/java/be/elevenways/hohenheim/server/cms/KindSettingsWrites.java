@@ -35,6 +35,7 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationHandlers.Attachment;
 import be.elevenways.zenit.server.operation.PatchBase;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -74,6 +75,13 @@ public final class KindSettingsWrites {
     public static final String CHANGE_KIND = "change_kind";
 
     private KindSettingsWrites() {
+    }
+
+    /** Attaches the family's input checks before either write claims its request. */
+    @FunctionalInterface
+    interface Admission {
+        void attach(@NonNull Kind kind, @NonNull Attachment<Void, OperationInput.Values, Integer> create,
+                    @NonNull Attachment<Row, OperationInput.Values, String> change);
     }
 
     /** A family's create: the record made of one kind from the call's input, answering its key. */
@@ -176,6 +184,7 @@ public final class KindSettingsWrites {
         private OperationCommand changes;
         private Creates creator;
         private Changes changer;
+        private @Nullable Admission admission;
         private @Nullable Templates templates;
 
         private Family(@NonNull String noun, @NonNull Identifier model, @NonNull SubjectType<Row> subject,
@@ -223,6 +232,11 @@ public final class KindSettingsWrites {
         public @NonNull Family commands(@NonNull OperationCommand creates, @NonNull OperationCommand changes) {
             this.creates = creates;
             this.changes = changes;
+            return this;
+        }
+
+        @NonNull Family admission(@NonNull Admission admission) {
+            this.admission = admission;
             return this;
         }
 
@@ -310,15 +324,18 @@ public final class KindSettingsWrites {
                 : this.templateChange(word, declared);
             Kind kind = new Kind(this, id, schema, declared, tool, described, thing, List.copyOf(needed), create,
                 change, template);
-            OperationHandlers.attach(create).handle(call -> this.creator.create(kind,
-                Objects.requireNonNull(call.input()), Objects.requireNonNull(call.access(), "a create has its caller")));
+            var creation = OperationHandlers.attach(create);
             // A record of another kind is a subject too: its change refuses it in words naming its kind's tool, unless
             // the call turns it into this kind.
-            OperationHandlers.attach(change)
+            var changing = OperationHandlers.attach(change)
                 .patchBase(PatchBase.ofValues(change, (record, access) -> this.stored(kind,
                     Objects.requireNonNull(record))))
-                .handle(call -> this.changed(kind, call.subject(), Objects.requireNonNull(call.input()),
-                    call.patched(), Objects.requireNonNull(call.access(), "a change has its caller")));
+                .preflight((record, input) -> checkKind(kind, record, input));
+            if (this.admission != null) this.admission.attach(kind, creation, changing);
+            creation.handle(call -> this.creator.create(kind, Objects.requireNonNull(call.input()),
+                Objects.requireNonNull(call.access(), "a create has its caller")));
+            changing.handle(call -> this.changed(kind, call.subject(), Objects.requireNonNull(call.input()),
+                call.patched(), Objects.requireNonNull(call.access(), "a change has its caller")));
             if (template != null) {
                 OperationHandlers.attach(template)
                     .patchBase(PatchBase.ofValues(template, (record, access) -> this.storedSettings(kind,
@@ -341,21 +358,30 @@ public final class KindSettingsWrites {
                 Object given = input.get(field.getInputName());
                 if (given != null) raw.put(field.getInputName(), given);
             }
+            raw.put(this.settingsField.getInputName(), createSettings(kind, input));
+            return raw;
+        }
+
+        @NonNull Map<String, Object> createSettings(@NonNull Kind kind, OperationInput.@NonNull Values input) {
             Map<String, Object> settings = new LinkedHashMap<>();
             for (Field<?, ?> field : kind.settings()) {
                 Object given = input.get(field.getInputName());
                 if (given != null) settings.put(field.getInputName(), given);
             }
-            raw.put(this.settingsField.getInputName(), settings);
-            return raw;
+            return settings;
+        }
+
+        private boolean checkKind(@NonNull Kind kind, @NonNull Row record, OperationInput.@NonNull Values input) {
+            boolean turned = !kind.holds(record);
+            if (turned && !Boolean.TRUE.equals(input.get(CHANGE_KIND))) throw this.otherKind(record);
+            return turned;
         }
 
         private @NonNull String changed(@NonNull Kind kind, @NonNull Row record, OperationInput.@NonNull Values input,
                                         @Nullable Set<String> patched, @NonNull AccessContext caller) {
             Set<String> sent = new LinkedHashSet<>(patched != null ? patched : input.coerced().keySet());
             sent.remove(CHANGE_KIND);
-            boolean turned = !kind.holds(record);
-            if (turned && !Boolean.TRUE.equals(input.get(CHANGE_KIND))) throw this.otherKind(record);
+            boolean turned = checkKind(kind, record, input);
             String written = this.changer.change(kind, record, input, sent, turned, caller);
             return changedLine(RecordCodes.codeUnjudged(this.model, String.valueOf(record.get(this.idField
                 .getName()))), written);

@@ -137,6 +137,20 @@ class InstanceConsoleCrashRestartTest {
                 .as("step 5: the restart is the system's action, never the viewer's")
                 .isEqualTo(Map.of("actorKind", ZenitPrincipalKind.SYSTEM.id().toString(),
                     "origin", AccountabilityOrigin.SYSTEM.token()));
+
+            // 6. It dies again while its daemon cannot be asked about it: the exit policy cannot observe the death,
+            //    so it hands the restart to a reconciler turn, which asks again and brings it back. Never lost.
+            Poll.until("step 6: the restarted deployment's console is attached", WAIT,
+                () -> FakeNativeDaemons.CONSOLE_STREAMS.get(handle) != stream);
+            FakeNativeDaemons.ScriptedStream restarted = FakeNativeDaemons.CONSOLE_STREAMS.get(handle);
+            int deploysBeforeUnanswered = deploys(instanceId).size();
+            workload.unansweredStatusReads = 1;
+            workload.running = false;
+            restarted.endFromDaemon();
+            Poll.until("step 6: THE ASSERTION, the unobserved crash was restarted by the queued turn", WAIT,
+                () -> deploys(instanceId).size() > deploysBeforeUnanswered && workload.running);
+            assertThat(workload.unansweredStatusReads).as("step 6: the exit policy's read went unanswered")
+                .isNotPositive();
         });
     }
 

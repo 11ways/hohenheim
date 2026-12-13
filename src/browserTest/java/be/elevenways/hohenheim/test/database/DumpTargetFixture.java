@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.database.DumpForm;
 import be.elevenways.hohenheim.server.database.DumpSource;
 import be.elevenways.hohenheim.server.database.EngineOutOfMemory;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
+import be.elevenways.hohenheim.server.database.RestoreFailure;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.protoblast.diagnostic.FileTrees;
@@ -166,6 +167,7 @@ public final class DumpTargetFixture implements AutoCloseable {
         private final List<List<String>> loadStaging = new ArrayList<>();
         private final List<Staged> staged = new CopyOnWriteArrayList<>();
         private volatile @Nullable Park park;
+        @Nullable ScriptedDumpDocker restoreClient;
 
         private Scripted(@NonNull AtomicInteger counter) {
             this.counter = counter;
@@ -193,10 +195,17 @@ public final class DumpTargetFixture implements AutoCloseable {
         }
 
         @Override
-        public Path backupToFile(String name, Path directory, String baseName,
+        public Path backupToFile(Row database, Path directory, String baseName,
                                  InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
                 throws IOException {
-            requireLocked(name);
+            String name = requireLocked(database);
+            if (restoreClient != null) {
+                Path archive = directory.resolve(baseName + ".archive" + form.suffix());
+                new ManagedDatabase(restoreClient).backupToFile("db-" + name, ManagedDatabase.Engine.MONGO,
+                    database.get(DatabaseModel.DB_USER), "fixture", database.get(DatabaseModel.DB_NAME), archive,
+                    ManagedDatabase.DumpBound.ROOM, form);
+                return archive;
+            }
             Park parked = this.park;
             if (parked != null) {
                 parked.reached().countDown();
@@ -208,7 +217,7 @@ public final class DumpTargetFixture implements AutoCloseable {
                 }
             }
             if (name.startsWith("broken")) {
-                throw new IOException("pg_dump exited 1");
+                throw new IOException("pg_dump exited 1: fixture-secret");
             }
             if (name.startsWith("ended")) {
                 // The engine went away under the dump (recreated while it ran): its tool ended saying nothing.
@@ -239,10 +248,15 @@ public final class DumpTargetFixture implements AutoCloseable {
         }
 
         @Override
-        public @NonNull String restoreFromFile(String name, DumpSource source,
+        public @NonNull String restoreFromFile(Row database, DumpSource source,
                                                InstanceOperationLock.@NonNull Contention contention)
                 throws IOException {
-            requireLocked(name);
+            String name = requireLocked(database);
+            if (restoreClient != null) {
+                return new ManagedDatabase(restoreClient).restoreFromFile("db-" + name,
+                    Objects.requireNonNull(ManagedDatabase.Engine.forToken(database.get(DatabaseModel.ENGINE))),
+                    database.get(DatabaseModel.DB_USER), "fixture", database.get(DatabaseModel.DB_NAME), source, null);
+            }
             if (source instanceof DumpSource.Sealed sealed) {
                 Path staging = sealed.artifact().getParent();
                 try (Stream<Path> files = Files.list(staging)) {
@@ -250,8 +264,11 @@ public final class DumpTargetFixture implements AutoCloseable {
                         .toList());
                 }
             }
+            if (name.startsWith("halfwaypg")) {
+                throw RestoreFailure.clientExit(name, ManagedDatabase.Engine.POSTGRES, name.equals("halfwaypg") ? 3 : 2);
+            }
             if (name.startsWith("halfway") || name.startsWith("stuck")) {
-                throw new IOException("psql exited 3: ERROR: relation \"things\" already exists");
+                throw new IOException("psql exited 3: ERROR: fixture-secret");
             }
             if (name.startsWith("starved")) {
                 // What the daemon says of a container the kernel killed for memory: exit 137 and OOMKilled.
@@ -293,7 +310,7 @@ public final class DumpTargetFixture implements AutoCloseable {
         }
 
         /** What the scripted client of a database named "talking..." ends its load with. */
-        public static final String CLIENT_SAID = "3 document(s) restored successfully. 1 document(s) failed to restore.";
+        public static final String CLIENT_SAID = "NOTICE: fixture-secret";
 
         /** The memory limit the scripted engine of a database named "starved..." was killed at. */
         public static final long STARVED_CAP_BYTES = 512L << 20;
@@ -312,16 +329,17 @@ public final class DumpTargetFixture implements AutoCloseable {
         public void destroyById(int recordId, boolean removeData) throws IOException {
             Row database = Models.get(DatabaseModel.class).findById(recordId);
             if (database != null && String.valueOf((Object) database.get(DatabaseModel.NAME)).startsWith("stuck")) {
-                throw new IOException("the daemon did not answer");
+                throw new IOException("the daemon did not answer: fixture-secret");
             }
             HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(recordId));
         }
 
-        private static void requireLocked(String name) throws IOException {
-            Row database = Models.get(DatabaseModel.class).findByName(name);
-            if (database == null || !DatabaseContentLock.isHeldHere(database.get(DatabaseModel.ID))) {
+        private static String requireLocked(Row database) throws IOException {
+            String name = database.get(DatabaseModel.NAME);
+            if (!DatabaseContentLock.isHeldHere(database.get(DatabaseModel.ID))) {
                 throw new IOException("a dump or restore of " + name + " ran outside its content lock");
             }
+            return name;
         }
 
         /** A parked dump's two latches. */

@@ -50,6 +50,10 @@ public class PollVpnNames extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        VpnDeviceNames.poll();
+        if (ctx.stopAtCheckpoint()) return;
+        VpnDeviceNames.Poll round = VpnDeviceNames.pollRound();
+        if (round.failure() != null) {
+            ctx.reportBatch(round.published() ? 1 : 0, 1, round.failure());
+        }
     }
 }

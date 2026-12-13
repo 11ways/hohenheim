@@ -51,6 +51,7 @@ public class MirrorDnsPeers extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        DnsPeerMirrors.mirrorAll();
+        if (ctx.stopAtCheckpoint()) return;
+        DnsPeerMirrors.mirrorAll().reportTo(ctx);
     }
 }

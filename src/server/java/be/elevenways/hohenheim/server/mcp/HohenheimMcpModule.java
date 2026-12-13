@@ -230,16 +230,23 @@ public final class HohenheimMcpModule implements ZenitModule {
                 "request is your own id for a call, a UUID: the same id again answers the first result instead of"
                     + " acting twice.",
                 "A _set tool that takes code creates a record when code is left out and changes only what you send"
-                    + " when it is given. A _set tool without code sets a thing named by its own key (a variable):"
-                    + " the same key again changes it; each such tool says how its thing is taken away.",
+                    + " when it is given. For app variables use list kind=variable of=AP33 and variable_set owner=AP33"
+                    + " with set or secret (arrays of {key,value}), generate or unset (arrays of keys).",
                 "read names each setting a _set tool takes by that tool's argument, its label in brackets, so a"
                     + " value read can be sent back as it is.",
-                "Creating an app does not deploy it: call deploy and follow its run with "
+                "Creating an app does not deploy it: call deploy code=AP33; roll_back returns to a kept release."
+                    + " Follow a run with "
                     + OperationRunOperations.READ.assistantName() + "; describe with a code says what you can do to"
                     + " that record now, each as the exact tool call.",
-                "No tool links two Hohenheims: an administrator does it in the panel under Servers, on both of them"
-                    + " (the Hohenheim to be managed shows a join code). Once linked, every tool here works on the"
-                    + " other's things by their codes.")
+                "To create a signed path or replace its secret, use a local account that manages the address on"
+                    + " the installation holding it. Rotate with protected_path_set signed_link_secret=replace;"
+                    + " never share the secret. For an existing signed path, a manager can also sign through the"
+                    + " master with address_link_make protected_path=<code> path=/beta/file.",
+                "Deleted apps and addresses go to trash. Administrators can use app_restore (stopped, deploy again)"
+                    + " and address_restore. On a trashed record delete permanent=true is irreversible; app backups stay.",
+                "Administrators link Hohenheims in Servers on both sides. Only a master administrator can act"
+                    + " through a link, within the key's scopes. Use one installation's codes per ordinary call;"
+                    + " the linked server must support that tool.")
             .build());
     }
 
@@ -354,7 +361,7 @@ public final class HohenheimMcpModule implements ZenitModule {
             .search(InstanceVariableModel.KEY).scopedBy(TenantScopes.INSTANCE_VARIABLES));
         // The runs of an app's schedules, for whoever may view the app; its schedules are ManagePanel's own source.
         made.put(RecordScheduleRunModel.MODEL_ID, RecordSource.of(RecordScheduleRunModel.REF).project(
-            RecordScheduleRunModel.STATUS, RecordScheduleRunModel.TRIGGER, RecordScheduleRunModel.ERROR,
+            RecordScheduleRunModel.STATUS, RecordScheduleRunModel.TRIGGER,
             RecordScheduleRunModel.STARTED_AT, RecordScheduleRunModel.ENDED_AT, RecordScheduleRunModel.SCHEDULE_ID)
             .scopedBy(TenantScopes.INSTANCE_SCHEDULE_RUNS));
         Map<Identifier, RecordSource<?>> lists = new LinkedHashMap<>();

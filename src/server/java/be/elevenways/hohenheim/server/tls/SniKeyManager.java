@@ -1,12 +1,11 @@
 package be.elevenways.hohenheim.server.tls;
 
-import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.cache.Cache;
 import javax.net.ssl.*;
 import java.net.Socket;
 import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
 /**
@@ -39,9 +38,9 @@ public class SniKeyManager extends X509ExtendedKeyManager {
     private static final long NEGATIVE_CACHE_TTL_MS = 30 * 1000;
     private static final int CACHE_MAX_SIZE = 10_000;
 
-    private record CachedAlias(String alias, long cachedAt, boolean positive, long generation) {}
+    private record CachedAlias(String alias, long generation) {}
 
-    private final ConcurrentHashMap<String, CachedAlias> aliasCache = new ConcurrentHashMap<>();
+    private final Cache<String, CachedAlias> aliasCache = new Cache<>(CACHE_MAX_SIZE, POSITIVE_CACHE_TTL_MS);
 
     public SniKeyManager(CertificateStore store) {
         this(store, ip -> false);
@@ -69,34 +68,7 @@ public class SniKeyManager extends X509ExtendedKeyManager {
             if (serverNames != null && !serverNames.isEmpty()) {
                 for (SNIServerName name : serverNames) {
                     if (name instanceof SNIHostName hostName) {
-                        String hostname = hostName.getAsciiName();
-                        String cacheKey = hostname + "|" + keyType;
-
-                        // Check cache first
-                        CachedAlias cached = aliasCache.get(cacheKey);
-                        if (cached != null) {
-                            long ttl = cached.positive() ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
-                            if (cached.generation() == store.generation()
-                                    && Now.millis() - cached.cachedAt() < ttl) {
-                                return cached.alias();
-                            }
-                            aliasCache.remove(cacheKey);
-                        }
-
-                        // Resolve from store
-                        String alias = store.resolvePreferredAlias(hostname);
-                        if (alias == null) {
-                            alias = store.resolveAlias(hostname);
-                        }
-
-                        if (alias != null && isKeyTypeCompatible(alias, keyType)) {
-                            cacheResult(cacheKey, alias, true);
-                            return alias;
-                        }
-
-                        // Negative cache: no cert found for this hostname
-                        cacheResult(cacheKey, null, false);
-                        return null;
+                        return resolve(hostName.getAsciiName(), keyType);
                     }
                 }
                 return null;
@@ -111,16 +83,21 @@ public class SniKeyManager extends X509ExtendedKeyManager {
         return fallback(keyType, issuers);
     }
 
-    private void cacheResult(String key, String alias, boolean positive) {
-        if (aliasCache.size() >= CACHE_MAX_SIZE) {
-            // Evict expired entries
-            long now = Now.millis();
-            aliasCache.entrySet().removeIf(e -> {
-                long ttl = e.getValue().positive() ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
-                return now - e.getValue().cachedAt() > ttl;
-            });
+    String resolve(String hostname, String keyType) {
+        String key = hostname + "|" + keyType;
+        CachedAlias cached = aliasCache.get(key);
+        long generation = store.generation();
+        if (cached != null && cached.generation() == generation) {
+            return cached.alias();
         }
-        aliasCache.put(key, new CachedAlias(alias, Now.millis(), positive, store.generation()));
+
+        // A reload during either lookup must not bless the old answer with the new generation.
+        String alias = store.resolvePreferredAlias(hostname);
+        if (alias == null) alias = store.resolveAlias(hostname);
+        if (alias != null && !isKeyTypeCompatible(alias, keyType)) alias = null;
+        aliasCache.set(key, new CachedAlias(alias, generation),
+            alias == null ? NEGATIVE_CACHE_TTL_MS : POSITIVE_CACHE_TTL_MS);
+        return alias;
     }
 
     private boolean isKeyTypeCompatible(String alias, String keyType) {

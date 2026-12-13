@@ -50,6 +50,7 @@ public class KeepLocalNetworks extends ScheduledTask {
 
     @Override
     public void executor(TaskContext ctx) {
-        LocalNetworks.keep();
+        if (ctx.stopAtCheckpoint()) return;
+        LocalNetworks.keep().reportTo(ctx);
     }
 }

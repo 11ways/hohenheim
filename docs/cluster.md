@@ -1,8 +1,8 @@
 # Linked Hohenheim servers
 
-Several complete Hohenheims can be linked so one panel manages them all later. This page describes the link
-itself: how two servers join, what they say to each other, the states a link shows and how it ends, and what a
-master remembers of the servers it manages. Lists that mix servers and pages of another server's things come later.
+One master panel can manage several linked installations. This page describes how
+they join, how the master lists and opens their records, which calls it can carry
+and what happens when a link stops answering or ends.
 
 ## Words
 
@@ -414,11 +414,14 @@ managed server undoes such a join itself once it was not confirmed in time (see 
 
 ## Assistants
 
-An assistant connects to the master only. A tool call naming things by their codes (`read AP12`, `history S20`,
-`app_set_variable AP12`, `run_read RUN8`) runs where those things live: a code of the master runs there and sends
-nothing; codes of one linked server are carried to it (tool) and its answer comes back unchanged; codes of two
-servers, or of the master and a linked server, are refused with "The records this call names are kept on different
-servers". `list` and every call naming no code run on the master.
+Connect to the master to work across installations. An ordinary call naming records
+by code runs where they live: `read codes=["AP12"]`, `history code=S20`,
+`variable_set owner=AP12 set=[{key,value}]`, `list kind=variable of=AP12` and
+`run_read code=RUN8`. A local call sends nothing. A call naming records on one
+linked server is carried to it; mixing servers in the same ordinary call is refused.
+Cross-server moves have their own protocol. A list without an owner runs on the
+master and can include kept records from linked servers (for example apps,
+filterable by server). Linking does not make every tool available on every server.
 
 A carried call runs on the linked server on the master's word: the master is the one place of accounts and rights,
 and the linked server needs no account for the person and decides nothing of their rights. The master sends the

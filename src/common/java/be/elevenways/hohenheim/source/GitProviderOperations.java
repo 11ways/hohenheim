@@ -57,7 +57,7 @@ public final class GitProviderOperations {
      * One probe's outcome.
      *
      * @param repositories the repositories the provider listed, null when the probe failed
-     * @param failure      the client's own reason, null when the probe succeeded; never shown to a tenant
+     * @param failure      the client's own reason, redacted, null when the probe succeeded; never shown to a tenant
      */
     public record ConnectionTest(@Nullable Integer repositories, @Nullable String failure) {
     }

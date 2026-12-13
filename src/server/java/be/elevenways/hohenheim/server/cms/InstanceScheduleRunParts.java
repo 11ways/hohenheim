@@ -47,6 +47,7 @@ public final class InstanceScheduleRunParts {
 
     /** @return the operator's run history of every instance schedule */
     public static @NonNull PanelResource<Row> admin() {
+        // The operator's run history: an operator's MCP read walks this form too and reads the run's ERROR, its cause.
         FormSpec form = FormSpec.builder()
             .add(RecordScheduleRunModel.SCHEDULE_ID)
             .add(RecordScheduleRunModel.RECORD_ID)
@@ -79,7 +80,7 @@ public final class InstanceScheduleRunParts {
             .scope(RowScope.within(() -> RecordScheduleRunModel.MODEL.eq(InstanceModel.MODEL_ID.toString())))
             // Compact per-step verdicts, so "which step failed and why" reads from the list.
             .reads(ResourceReads.rows()
-                .mapCells((run, column) -> STEPS.equals(column.name()) ? describeSteps(run) : null)
+                .mapCells((run, column) -> STEPS.equals(column.name()) ? describeSteps(run, null) : null)
                 .title(InstanceScheduleRunParts::title))
             .form(ResourceForm.<Row>of(form).build())
             // The failure text is the only thing a run says in words.
@@ -91,7 +92,7 @@ public final class InstanceScheduleRunParts {
     }
 
     /** @return each step's verdict, source id, actual attempts and timing, shared by both run-history screens */
-    static @NonNull String describeSteps(@NonNull Row run) {
+    static @NonNull String describeSteps(@NonNull Row run, @Nullable WithheldFailure failures) {
         Conduit conduit = RouteScope.currentConduit();
         Reader reader = CmsSupport.currentReader();
         MessageResolver resolver = conduit == null ? Zenit.getMessageResolver() : conduit.getMessageResolver();
@@ -104,7 +105,8 @@ public final class InstanceScheduleRunParts {
                 .append(':').append(step.action())
                 .append('=').append(step.status() == null ? null : step.status().storageKey());
             if (step.error() != null) {
-                summary.append(" (").append(step.error()).append(')');
+                // Only the operator's standalone list has no rendering tab.
+                summary.append(" (").append(failures == null ? step.error() : failures.shown(step.error())).append(')');
             }
             Microcopy execution = HohenheimMicrocopy.INSTANCE_SCHEDULE.of("step_execution")
                 .withArg("id", step.stepId()).withArg("attempts", step.attempts())

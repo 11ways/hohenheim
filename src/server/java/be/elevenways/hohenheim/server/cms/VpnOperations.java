@@ -28,11 +28,14 @@ import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.operation.PlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.ListField;
 import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
@@ -46,6 +49,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * The VPN as operations: the one stored connection (its save, its test, its read) and, per subject of
@@ -67,6 +71,10 @@ public final class VpnOperations {
 
     /** The argument naming the network a resource or router lives in. */
     public static final String IN_NETWORK = "in_network";
+
+    static final StringField REVISION = StringField.builder("connection_revision")
+        .label(HohenheimMicrocopy.VPN.of("vpn_connection_revision"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_connection_revision_help")).build();
 
     /** The management server's address. */
     public static final StringField ADDRESS = StringField.builder("address")
@@ -125,11 +133,12 @@ public final class VpnOperations {
      * @param lanRanges        the ranges it routes, null to keep them (or, with a server given, its own network)
      * @param lanGroups        the VPN's groups that may reach them, null to keep them (or, with a server given, none)
      * @param sendSiteNames    the switch sending the sites' names given, null to keep it
+     * @param revision         the settings the panel drew beside those choices
      */
     public record ConnectionInput(@Nullable String address, @Nullable Secret token,
                                   @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
                                   @Nullable Boolean lanRoute, @Nullable String lanServer, @Nullable String lanRanges,
-                                  @Nullable String lanGroups, @Nullable Boolean sendSiteNames) {
+                                  @Nullable String lanGroups, @Nullable Boolean sendSiteNames, @Nullable String revision) {
 
         /** @return the routing server's choice, null when none of its four was given */
         public VpnLanRoute.@Nullable Choice lan() {
@@ -163,6 +172,7 @@ public final class VpnOperations {
             .noun(VpnConnectionModel.REF)
             .gate(HohenheimSources.OPERATOR)
             .input(OperationInput.of(FormSpec.builder().add(Plain.of(ADDRESS)).add(Plain.of(TOKEN))
+                    .add(Plain.of(REVISION))
                     .add(Plain.of(SEND_PRIVATE_NAMES)).add(Plain.of(OPEN_NETWORKS)).add(Plain.of(SEND_SITE_NAMES))
                     .add(Plain.of(LAN_ROUTE))
                     .add(Select.of(LAN_SERVER).options(OptionSource.supplied(VpnLanRoute::serverOptions))
@@ -180,7 +190,8 @@ public final class VpnOperations {
                             : null,
                         values.get(LAN_RANGES.getName()) instanceof String ranges ? ranges : null,
                         values.get(LAN_GROUPS.getName()) instanceof String groups ? groups : null,
-                        values.get(SEND_SITE_NAMES.getName()) instanceof Boolean sites ? sites : null))
+                        values.get(SEND_SITE_NAMES.getName()) instanceof Boolean sites ? sites : null,
+                        values.get(REVISION.getName()) instanceof String revision ? revision : null))
                 .component(ADDRESS.getName(), "address")
                 .component(TOKEN.getName(), "token")
                 .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames")
@@ -189,7 +200,8 @@ public final class VpnOperations {
                 .component(LAN_SERVER.getName(), "lanServer")
                 .component(LAN_RANGES.getName(), "lanRanges")
                 .component(LAN_GROUPS.getName(), "lanGroups")
-                .component(SEND_SITE_NAMES.getName(), "sendSiteNames"))
+                .component(SEND_SITE_NAMES.getName(), "sendSiteNames")
+                .component(REVISION.getName(), "revision"))
             .result(Microcopy.class)
             .facts(OperationFact.REACHES_OUTSIDE)
             .command(CmsCommands.EXTERNAL)
@@ -239,23 +251,38 @@ public final class VpnOperations {
             if (subject.deletes()) DELETES.put(subject, delete(subject));
         }
         OperationHandlers.attach(CONNECTION_SET)
-            .handle(call -> {
-                ConnectionInput input = call.input();
-                return input == null ? VpnConnections.save(null, null, null, null)
-                    : VpnConnections.save(input.address(), input.token(), input.sendPrivateNames(),
-                        input.openNetworks(), input.lan(), input.sendSiteNames());
-            });
-        OperationHandlers.attach(CONNECTION_TEST).handle(call -> VpnConnections.test());
+            .preflightInput(VpnOperations::connectionSave)
+            // Applying the save can remove several groups and routes. A later refusal cannot settle earlier writes.
+            .handle(call -> command(() -> connectionSave(call.surface(), call.input())).get());
+        OperationHandlers.attach(CONNECTION_TEST).handle(call -> command(VpnConnections::test));
         OperationHandlers.attach(CONNECTION_READ).handle(call -> connection());
         READS.forEach((subject, operation) -> OperationHandlers.attach(operation)
             .handle(call -> read(subject, values(call.input()))));
         SETS.forEach((subject, operation) -> OperationHandlers.attach(operation)
-            .handle(call -> set(subject, values(call.input()))));
+            .handle(call -> command(() -> set(subject, values(call.input())))));
         DELETES.forEach((subject, operation) -> OperationHandlers.attach(operation)
-            .handle(call -> delete(subject, values(call.input()))));
+            .handle(call -> command(() -> delete(subject, values(call.input())))));
     }
 
     private VpnOperations() {
+    }
+
+    /** Only a single NetBird write or its prerequisites can be settled by one confirmed refusal. */
+    private static <T> @NonNull T command(@NonNull Supplier<T> work) {
+        try {
+            return work.get();
+        } catch (Violations failure) {
+            if (!(failure.getCause() instanceof NetbirdApi.Refused refused)) throw failure;
+            var problem = failure.all().getFirst();
+            throw switch (refused.failure()) {
+                case WRITE_UNKNOWN -> DomainRefusal.caused(ZenitRefusalReason.OUTCOME_UNKNOWN,
+                    "Unconfirmed NetBird change", null, problem.message(), failure);
+                // NetbirdApi classifies lost or malformed write replies as WRITE_UNKNOWN, never as read failures.
+                case TOKEN_REFUSED, NOT_FOUND, REFUSED, NO_ANSWER, INCOMPLETE_POLICY, PRIVATE_NETWORK, NOT_NETBIRD ->
+                    DomainRefusal.caused(ZenitRefusalReason.INVALID, "VPN operation refused",
+                        problem.path().isEmpty() ? null : problem.path(), problem.message(), failure).asFinalReport();
+            };
+        }
     }
 
     /** Loads the class, declaring the operations and attaching their handlers; idempotent. */
@@ -466,23 +493,33 @@ public final class VpnOperations {
         return String.join(", ", names);
     }
 
+    /** A missing revision is no stale-tab check, never a refusal: only a revision given is compared. */
+    private static @NonNull Supplier<Microcopy> connectionSave(@NonNull PlacementSurface surface,
+                                                               @Nullable ConnectionInput input) {
+        if (input == null) {
+            return VpnConnections.prepare(null, null, null, null, null, null, null);
+        }
+        return VpnConnections.prepare(input.address(), input.token(), input.sendPrivateNames(),
+            input.openNetworks(), input.lan(), input.sendSiteNames(), input.revision());
+    }
+
     private static @NonNull VpnRead read(@NonNull NetbirdSubject subject, @NonNull Map<String, Object> values) {
         if (subject.single()) {
-            Object answered = VpnConnections.call(api -> api.get(subject.path(null, null)));
+            Map<?, ?> answered = VpnConnections.call(api -> api.getObject(subject.path(null, null)));
             return new VpnRead(HohenheimMicrocopy.VPN.of("vpn_read_single").withArg("subject", subject.noun()),
-                answered instanceof Map<?, ?> map ? subject.readLines(map) : List.of());
+                subject.readLines(answered));
         }
         String id = id(values, ID);
         String network = network(subject, values, id != null || !subject.listsAcrossNetworks());
         if (id == null) {
-            Object answered = VpnConnections.call(api -> api.get(subject.path(network, null)));
-            List<String> lines = subject.listLines(answered);
+            List<String> lines = VpnConnections.call(api -> subject.listLines(subject == NetbirdSubject.NETWORK_RESOURCE
+                ? api.getNetworkResources(network) : api.getList(subject.path(network, null))));
             return new VpnRead(HohenheimMicrocopy.VPN.of("vpn_listed").withArg("subject", subject.noun())
                 .withArg("count", lines.size()), lines);
         }
-        Object answered = VpnConnections.call(api -> api.get(subject.path(network, id)));
+        Map<?, ?> answered = VpnConnections.call(api -> api.getObject(subject.path(network, id)));
         return new VpnRead(HohenheimMicrocopy.VPN.of("vpn_read_one").withArg("subject", subject.noun())
-            .withArg("id", id), answered instanceof Map<?, ?> map ? subject.readLines(map) : List.of());
+            .withArg("id", id), subject.readLines(answered));
     }
 
     private static @NonNull Microcopy set(@NonNull NetbirdSubject subject, @NonNull Map<String, Object> values) {
@@ -508,9 +545,8 @@ public final class VpnOperations {
                 throw Violations.ofForm(HohenheimMicrocopy.VPN.of("vpn_create_needs").withArg("subject", subject.noun())
                     .withArg("names", missing.getMessage()));
             }
-            Map<?, ?> made = VpnConnections.call(api -> api.post(subject.path(network, null), body));
-            return HohenheimMicrocopy.VPN.of("vpn_made").withArg("subject", subject.noun())
-                .withArg("id", String.valueOf(made.get("id")));
+            String made = VpnConnections.call(api -> NetbirdApi.madeId(api.post(subject.path(network, null), body)));
+            return HohenheimMicrocopy.VPN.of("vpn_made").withArg("subject", subject.noun()).withArg("id", made);
         }
         if (given.isEmpty()) throw Violations.ofForm(HohenheimMicrocopy.VPN.of("vpn_nothing_given"));
         String path = subject.path(network, id);

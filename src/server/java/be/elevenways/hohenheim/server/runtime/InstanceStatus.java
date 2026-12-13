@@ -116,6 +116,14 @@ public record InstanceStatus(@NonNull ContainerState state,
         return this.state == ContainerState.RUNNING;
     }
 
+    /** A running guest with no known kill or daemon restart, not evidence that a deploy or readiness check passed. */
+    public boolean runningStill() {
+        return running() && switch (this.liveness) {
+            case SERVING, UNKNOWN -> true;
+            case WORKLOAD_DEAD, RESTARTING -> false;
+        };
+    }
+
     /**
      * The container runs but its workload was killed inside it -- the state an
      * OOM-killed engine leaves behind, which {@link #running()} alone reports as healthy.

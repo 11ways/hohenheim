@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -13,15 +15,19 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.server.panel.PartsWrites;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -33,6 +39,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -276,6 +283,34 @@ class IncusGuestOptionsLiveTest {
                     .doesNotContain("hohtpm");
                 assertThat(String.valueOf((Object) Models.get(InstanceModel.class).findById(vm)
                     .get(InstanceModel.STATUS))).as("step 6: running again").isEqualTo(InstanceModel.STATUS_RUNNING);
+                String beforeStart = pidOf(vmHandle);
+                assertThat(Long.parseLong(beforeStart)).as("step 6: the daemon identifies a VM process").isPositive();
+                Row runningVm = Models.get(InstanceModel.class).findById(vm);
+                assertThat(OperationPipeline.invoke(OperationRequest.of(InstanceOperations.START,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                    .subjects(List.of(runningVm))).value())
+                    .as("step 6: confirmed VM power is already on")
+                    .isEqualTo(new InstanceOperations.PowerResult(InstanceModel.STATUS_RUNNING, null, true));
+                assertThat(pidOf(vmHandle)).as("step 6: the same VM keeps running").isEqualTo(beforeStart);
+
+                // 6b. A VM still running beside a failed operation, as on nightstrom. The real Incus
+                //     definition must identify its owner and power without treating power as readiness.
+                InstanceModel.withStoppage(Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(vm))
+                        .assign(InstanceModel.STATUS, InstanceModel.STATUS_ERROR),
+                        HohenheimActivityAction.WORKLOAD_NEVER_READY, null).bypassBehaviours().updateAll();
+                assertThat(new InstanceStatusReconciler().reconcile(vm).verdict())
+                    .as("step 6b: observed only").isEqualTo(InstanceStatusReconciler.Verdict.OBSERVED);
+                Row observed = Models.get(InstanceModel.class).findById(vm);
+                assertThat(InstanceStatusReconciler.runningAfterError(observed)).as("step 6b: VM running").isTrue();
+                assertThat(InstanceModel.stoppageCauseOf(observed)).as("step 6b: readiness still failed")
+                    .isEqualTo(HohenheimActivityAction.WORKLOAD_NEVER_READY);
+                // A person's Start is never refused for Hohenheim's doubt: it runs and the record reads running.
+                assertThat(OperationPipeline.invoke(OperationRequest.of(InstanceOperations.START,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                    .subjects(List.of(observed))).value().status())
+                    .as("step 6b: the start ran").isEqualTo(InstanceModel.STATUS_RUNNING);
+                assertThat((String) Models.get(InstanceModel.class).findById(vm).get(InstanceModel.STATUS))
+                    .as("step 6b: the error record reads running").isEqualTo(InstanceModel.STATUS_RUNNING);
 
                 // 7. Destroy removes both.
                 service.destroy(box);

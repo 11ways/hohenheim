@@ -18,7 +18,9 @@ import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.data.DataBucket;
 import be.elevenways.zenit.common.data.DataBuckets;
+import be.elevenways.zenit.common.data.DataSeries;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -37,6 +39,7 @@ import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.common.TrafficMeasure;
 import be.elevenways.zenit.traffic.server.LevelTotals;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficEvidence;
 import be.elevenways.zenit.traffic.server.TrafficReader;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -150,12 +153,44 @@ public final class UsageReads {
                        @NonNull Map<UsageLevel, DataBuckets> steps, @NonNull TrafficTotals network,
                        @NonNull List<Disk> disks, @Nullable List<AppUse> apps, @Nullable List<AppUse> appsMemory,
                        @NonNull List<Instant> bounds, @NonNull DataBuckets moved,
-                       @NonNull Map<UsageLevel, DataBuckets> appSteps) {
+                       @NonNull Map<UsageLevel, DataBuckets> appSteps, int expectedApps,
+                       @Nullable Microcopy appsWarning) {
+
+        public @Nullable Microcopy warning() {
+            return this.appsWarning != null ? this.appsWarning : this.network.coverage().warning();
+        }
+
+        /** The highest known bucket is not the span's peak if any period is missing. */
+        public @Nullable Peak processorPeak() {
+            if (!this.network.coverage().periodsComplete()) return null;
+            DataSeries highest = seriesOf(this.steps.get(UsageLevel.PROCESSOR), TrafficReader.HIGHEST_SERIES);
+            if (highest == null) return null;
+            Peak peak = null;
+            for (int i = 0; i < highest.buckets().size(); i++) {
+                DataBucket step = highest.buckets().get(i);
+                Double value = step.value();
+                if (value != null && (peak == null || value > peak.value())) {
+                    peak = new Peak(i, step, value);
+                }
+            }
+            return peak;
+        }
 
         /** @return whether anything was kept in the span */
         public boolean counted() {
             return !this.levels.isEmpty();
         }
+    }
+
+    public record Peak(int index, @NonNull DataBucket step, double value) {
+    }
+
+    static @Nullable DataSeries seriesOf(@Nullable DataBuckets read, @NonNull String key) {
+        if (read == null) return null;
+        for (DataSeries each : read.series()) {
+            if (key.equals(each.key())) return each;
+        }
+        return null;
     }
 
     /** Reads what a server did over a span. */
@@ -226,8 +261,9 @@ public final class UsageReads {
         TrafficQuery query = TrafficReads.query(sources, input.period(), input.until());
         TrafficReader.Collected span = TrafficReads.opened(HohenheimTraffic.Counted.SERVERS).reader()
             .collected(query, false);
-        Map<String, TrafficTotals> bySource = span.totalsBySource();
-        Map<String, NavigableMap<Instant, TrafficTotals>> periods = span.periodsBySource();
+        TrafficEvidence evidence = new TrafficEvidence();
+        var bySource = evidence.sources(span.totalsBySourceReport());
+        var periods = evidence.sources(span.periodsBySourceReport());
         List<Disk> disks = new ArrayList<>();
         for (Map.Entry<String, String> disk : mounts.entrySet()) {
             TrafficTotals kept = bySource.get(disk.getKey());
@@ -244,14 +280,18 @@ public final class UsageReads {
         List<AppUse> apps = null;
         List<AppUse> appsMemory = null;
         Map<UsageLevel, DataBuckets> appSteps = new EnumMap<>(UsageLevel.class);
+        TrafficEvidence appEvidence = new TrafficEvidence();
+        Set<Integer> owners = Set.of();
         if (TOP_APPS.equals(input.top())) {
-            apps = apps(serverId, query, caller, appSteps);
+            owners = UsageApps.ownersOn(List.of(serverId)).getOrDefault(serverId, Set.of());
+            apps = apps(owners, query, caller, appSteps, appEvidence);
             appsMemory = new ArrayList<>(apps);
             appsMemory.sort(Comparator.comparing((AppUse app) -> average(app.memory())).reversed()
                 .thenComparing(AppUse::name));
         }
         return new Read(query, now == null ? 0 : now.cores(), levels(own, SERVER_LEVELS), steps(span, caller), own,
-            disks, apps, appsMemory, span.stepBounds(), moved(span, caller), appSteps);
+            disks, apps, appsMemory, span.stepBounds(), moved(span, caller), appSteps, owners.size(),
+            appEvidence.warning());
     }
 
     /**
@@ -275,7 +315,7 @@ public final class UsageReads {
             .collected(query, false);
         TrafficTotals totals = span.totals();
         return new Read(query, 0, levels(totals, APP_LEVELS), steps(span, caller), totals, List.of(), null, null,
-            span.stepBounds(), moved(span, caller), Map.of());
+            span.stepBounds(), moved(span, caller), Map.of(), 0, null);
     }
 
     /** @return the bytes received and sent per step, its labels in the caller's words */
@@ -288,9 +328,9 @@ public final class UsageReads {
      * @param steps receives each stepped level's average per step for each app, the app's name its series' label
      * @return the apps on the server, each its levels over the span, the most processor first; one read for all
      */
-    private static @NonNull List<AppUse> apps(int serverId, @NonNull TrafficQuery span, @Nullable AccessContext caller,
-                                              @NonNull Map<UsageLevel, DataBuckets> steps) {
-        Set<Integer> appIds = UsageApps.ownersOn(List.of(serverId)).getOrDefault(serverId, Set.of());
+    private static @NonNull List<AppUse> apps(@NonNull Set<Integer> appIds, @NonNull TrafficQuery span,
+                                              @Nullable AccessContext caller, @NonNull Map<UsageLevel, DataBuckets> steps,
+                                              @NonNull TrafficEvidence evidence) {
         if (appIds.isEmpty()) {
             return new ArrayList<>();
         }
@@ -302,7 +342,7 @@ public final class UsageReads {
         TrafficReader.Collected read = TrafficReads.opened(HohenheimTraffic.Counted.APPS).reader()
             .collected(new TrafficQuery(sourcesOf(appIds), span.from(), span.to(), span.granularity()), false)
             .naming(bySourceName::get);
-        Map<String, TrafficTotals> bySource = read.totalsBySource();
+        var bySource = evidence.sources(read.totalsBySourceReport());
         for (UsageLevel level : STEPPED) {
             steps.put(level, read.levelSeriesBySource(level.storageKey(), caller != null ? caller.locales() : null,
                 caller != null ? caller.messageResolver() : null));
@@ -331,8 +371,9 @@ public final class UsageReads {
     private static @NonNull Map<UsageLevel, LevelTotals> levels(@Nullable TrafficTotals totals,
                                                                 @NonNull List<UsageLevel> order) {
         Map<UsageLevel, LevelTotals> levels = new EnumMap<>(UsageLevel.class);
+        if (totals == null || !totals.coverage().periodsComplete()) return levels;
         for (UsageLevel level : order) {
-            LevelTotals kept = totals == null ? null : totals.level(level.storageKey());
+            LevelTotals kept = totals.level(level.storageKey());
             if (kept != null) {
                 levels.put(level, kept);
             }
@@ -370,13 +411,18 @@ public final class UsageReads {
      * @return by app id; an app not read in those minutes is absent
      */
     public static @NonNull Map<Integer, AppNow> lastMinute(@NonNull Collection<Integer> appIds) {
+        return lastMinute(appIds, new TrafficEvidence());
+    }
+
+    private static @NonNull Map<Integer, AppNow> lastMinute(@NonNull Collection<Integer> appIds,
+                                                           @NonNull TrafficEvidence evidence) {
         if (appIds.isEmpty()) {
             return Map.of();
         }
         Instant now = Now.instant();
-        Map<String, NavigableMap<Instant, TrafficTotals>> minutes = TrafficReads.opened(HohenheimTraffic.Counted.APPS)
+        var minutes = evidence.sources(TrafficReads.opened(HohenheimTraffic.Counted.APPS)
             .reader().collected(new TrafficQuery(sourcesOf(appIds), now.minus(LAST_READ), now,
-                TrafficGranularity.MINUTE), false).periodsBySource();
+                TrafficGranularity.MINUTE), false).periodsBySourceReport());
         Map<Integer, AppNow> found = new HashMap<>();
         for (Integer appId : appIds) {
             NavigableMap<Instant, TrafficTotals> kept = minutes.get(HohenheimTraffic.appSource(appId));
@@ -422,16 +468,19 @@ public final class UsageReads {
         Map<Integer, Set<Integer>> appsByServer = UsageApps.ownersOn(usages.keySet());
         Set<Integer> appIds = new LinkedHashSet<>();
         appsByServer.values().forEach(appIds::addAll);
-        Map<Integer, AppNow> lastMinutes = lastMinute(appIds);
+        TrafficEvidence evidence = new TrafficEvidence();
+        Map<Integer, AppNow> lastMinutes = lastMinute(appIds, evidence);
         Map<Integer, String> names = appIds.isEmpty() ? Map.of() : UsageApps.namesOf(appIds);
         for (Map.Entry<Integer, HostReadings.Usage> entry : usages.entrySet()) {
             HostReadings.Usage usage = entry.getValue();
             List<RecordReadLines.Line> said = new ArrayList<>();
             long appsMemory = 0;
+            boolean attributed = true;
             List<RecordReadLines.Line> appLines = new ArrayList<>();
             for (Integer appId : appsByServer.getOrDefault(entry.getKey(), Set.of())) {
                 AppNow last = lastMinutes.get(appId);
                 if (last == null || last.memoryBytes() == null) {
+                    attributed = false;
                     continue;
                 }
                 appsMemory += last.memoryBytes();
@@ -452,9 +501,15 @@ public final class UsageReads {
                 said.add(new RecordReadLines.Line("load", access.text(HohenheimMicrocopy.HOHENHEIM
                     .of("usage_read_load").withArg("load", UsageLevel.Unit.LOAD.shown(usage.load())))));
             }
-            said.add(new RecordReadLines.Line("memory", access.text(HohenheimMicrocopy.HOHENHEIM
-                .of("usage_read_memory").withArg("used", usage.usedBytes()).withArg("total", usage.totalBytes())
-                .withArg("apps", appsMemory).withArg("itself", Math.max(0, usage.usedBytes() - appsMemory))
+            if (!attributed && evidence.warning() != null) {
+                said.add(new RecordReadLines.Line("apps", access.text(evidence.warning())));
+            }
+            Microcopy memory = attributed && appsMemory <= usage.usedBytes()
+                ? HohenheimMicrocopy.HOHENHEIM.of("usage_read_memory")
+                    .withArg("apps", appsMemory).withArg("itself", usage.usedBytes() - appsMemory)
+                : HohenheimMicrocopy.HOHENHEIM.of("usage_read_memory_unattributed");
+            said.add(new RecordReadLines.Line("memory", access.text(memory
+                .withArg("used", usage.usedBytes()).withArg("total", usage.totalBytes())
                 .withArg("available", usage.availableBytes()).withArg("cache", usage.cacheBytes())
                 .withArg("swap", usage.swapUsedBytes()).withArg("swap_total", usage.swapTotalBytes()))));
             if (usage.receivedPerSecond() != null && usage.sentPerSecond() != null) {

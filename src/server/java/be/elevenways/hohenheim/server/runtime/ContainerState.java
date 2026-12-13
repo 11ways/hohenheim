@@ -10,4 +10,13 @@ package be.elevenways.hohenheim.server.runtime;
  * InstanceStatus -- a second per-tier spelling of these states is how one tier's
  * "absent" quietly becomes another's "unreachable".
  */
-public enum ContainerState { RUNNING, STOPPED, ABSENT, UNREACHABLE }
+public enum ContainerState {
+    RUNNING, STOPPED, ABSENT, UNREACHABLE;
+
+    public boolean confirmedDown() {
+        return switch (this) {
+            case STOPPED, ABSENT -> true;
+            case RUNNING, UNREACHABLE -> false;
+        };
+    }
+}

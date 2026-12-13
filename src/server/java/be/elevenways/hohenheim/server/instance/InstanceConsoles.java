@@ -32,6 +32,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
+import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationRun;
@@ -42,15 +43,15 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.time.Duration;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -85,11 +86,13 @@ public final class InstanceConsoles {
     /** How often an awaited readiness line's watch looks whether its console ended and must attach again. */
     private static final long READINESS_REATTACH_MS = 2_000;
 
-    /** Flap protection (the deleted process lane's shape): this many crashes ... */
+    /** Two automatic retries, then wait for an operator. */
     private static final int FLAP_THRESHOLD = 3;
 
-    /** ... within this window stop the auto-restarts until the next manual deploy. */
-    private static final long FLAP_WINDOW_MS = 60_000;
+    // AIDEV-NOTE: AP438 lived 70 seconds per start and was found down every two minutes. A one-minute
+    // window could never see even two deaths. A successful start alone says nothing about recovery.
+    private static final long FLAP_WINDOW_MS = Duration.ofMinutes(10).toMillis();
+    private static final long STABLE_NANOS = Duration.ofMinutes(6).toNanos();
 
     /**
      * How long a typed line's console is read after it for what the server printed in answer, at most; measured on
@@ -127,12 +130,29 @@ public final class InstanceConsoles {
     private static final Map<String, InstanceConsoleSession> SESSIONS = new ConcurrentHashMap<>();
 
     // AIDEV-NOTE: a session's late callbacks (the readiness timer and match, the exit policy) act only while its
-    // generation is current, checked under the record's claim: closeSession bumps it for every replacement or end,
+    // generation is current, checked under the record's claim: closeSession retires it for every replacement or end,
     // including a session the pump already dropped from SESSIONS, so a replaced console can never stamp, release
     // ports for or restart the deployment that replaced it.
-    private static final Map<String, Long> GENERATIONS = new ConcurrentHashMap<>();
+    // Equality finds the workload; identity fences its callbacks. Only sessions and outstanding watches keep a
+    // generation alive, even when a stream ends on its own and nobody ever calls closeSession again.
+    record Generation(String key) {}
 
-    private static final Map<String, Deque<Long>> CRASH_LOG = new ConcurrentHashMap<>();
+    private static final Map<Generation, WeakReference<Generation>> GENERATIONS = new WeakHashMap<>();
+
+    private static Generation generation(int instanceId) {
+        Generation fresh = new Generation(key(instanceId));
+        synchronized (GENERATIONS) {
+            WeakReference<Generation> reference = GENERATIONS.get(fresh);
+            Generation current = reference == null ? null : reference.get();
+            if (current != null) return current;
+            GENERATIONS.put(fresh, new WeakReference<>(fresh));
+            return fresh;
+        }
+    }
+
+    private record Crashes(int count, Now.@NonNull Stopwatch last, Now.@Nullable Stopwatch wellSince) {}
+
+    private static final Map<String, Crashes> CRASH_LOG = new ConcurrentHashMap<>();
 
     // Test seams: shrink the waits so a live test observes the negative halves.
     private static volatile long readinessTimeoutMs = READINESS_TIMEOUT_MS;
@@ -163,7 +183,7 @@ public final class InstanceConsoles {
                  @Nullable String stopCommand, @NonNull ConsoleStreamSupport support,
                  InstanceService.@NonNull Resolved resolved,
                  int serverId, @NonNull HostLeases leases, @Nullable Datasource datasource,
-                 @NonNull String instanceName, @Nullable BootPrompt bootPrompt) {
+                 @NonNull String instanceName, @Nullable BootPrompt bootPrompt, Generation generation) {
 
         /** The status deploy stamps: starting only when a readiness line will decide. */
         @NonNull String initialStatus() {
@@ -217,18 +237,19 @@ public final class InstanceConsoles {
             throw HohenheimViolations.instanceRefusal("console_unsupported", row, null);
         }
         closeSession(instanceId);
+        Generation generation = generation(instanceId);
         if (support.attachRequiresRunning()) {
             // Incus shape: the attach happens in arm(), AFTER start; the gap between
             // start and attach is closed by seeding the driver's console backlog.
             return new Watch(null, readiness, stopCommand, support, resolved,
-                resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt);
+                resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt, generation);
         }
         // A fresh deploy is a fresh episode only insofar as the flap window has aged
         // out; rapid deploy-crash cycles stay throttled by design.
         InstanceConsoleSession session = open(support, resolved, instanceId, stopCommand,
-            leases, Db.currentOrDefault());
+            leases, Db.currentOrDefault(), generation);
         return new Watch(session, readiness, stopCommand, support, resolved,
-            resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt);
+            resolved.serverId(), leases, Db.currentOrDefault(), row.get(InstanceModel.NAME), bootPrompt, generation);
     }
 
     /**
@@ -256,7 +277,7 @@ public final class InstanceConsoles {
                 }
                 // The deploy's own thread, under its claim: no later generation can exist yet.
                 stampIfStatus(watch.leases(), watch.serverId(), watch.instanceName(),
-                    instanceId, () -> true, watch.initialStatus(), InstanceModel.STATUS_ERROR,
+                    instanceId, () -> isCurrent(watch.generation()), watch.initialStatus(), InstanceModel.STATUS_ERROR,
                     "deferred console attach failed", HohenheimActivityAction.WORKLOAD_START_FAILED, null);
                 throw refused;
             }
@@ -389,7 +410,7 @@ public final class InstanceConsoles {
                 instanceId, "-", unreadable.getMessage());
         }
         InstanceConsoleSession session = open(watch.support(), watch.resolved(), instanceId,
-            watch.stopCommand(), watch.leases(), watch.datasource());
+            watch.stopCommand(), watch.leases(), watch.datasource(), watch.generation());
         session.seedBacklog(backlog);
         return session;
     }
@@ -470,7 +491,14 @@ public final class InstanceConsoles {
 
     /** Whether {@code session} still watches the instance's current deployment: no closeSession came after it. */
     private static boolean isCurrent(@NonNull InstanceConsoleSession session) {
-        return GENERATIONS.getOrDefault(session.scopeKey(), 0L) == session.generation();
+        return isCurrent(session.generation());
+    }
+
+    private static boolean isCurrent(Generation generation) {
+        synchronized (GENERATIONS) {
+            WeakReference<Generation> reference = GENERATIONS.get(generation);
+            return reference != null && reference.get() == generation;
+        }
     }
 
     /**
@@ -484,7 +512,8 @@ public final class InstanceConsoles {
      */
     public static @NonNull InstanceConsoleSession ensureSession(int instanceId) {
         int workloadId = ApplicationReleases.requireWorkloadIdOf(instanceId);
-        InstanceConsoleSession existing = SESSIONS.get(key(workloadId));
+        Generation generation = generation(workloadId);
+        InstanceConsoleSession existing = SESSIONS.get(generation.key());
         if (existing != null && !existing.isEnded()) {
             return existing;
         }
@@ -498,7 +527,7 @@ public final class InstanceConsoles {
         }
         String stopCommand = WorkloadStop.of(resolved.row()).command();
         return open(support, resolved, workloadId, stopCommand,
-            service.leases(), Db.currentOrDefault());
+            service.leases(), Db.currentOrDefault(), generation);
     }
 
     /** @return the asked count within one read's window ({@link #MOST_TAIL_LINES}), the default for none */
@@ -899,7 +928,8 @@ public final class InstanceConsoles {
             return null;
         }
         try {
-            return open(support, resolved, instanceId, stopCommand, leases, Db.currentOrDefault());
+            return open(support, resolved, instanceId, stopCommand, leases, Db.currentOrDefault(),
+                generation(instanceId));
         } catch (Violations refused) {
             Blast.log("CONSOLE: could not open the console of instance", instanceId, "for its stop command:",
                 refused.getMessage());
@@ -941,12 +971,12 @@ public final class InstanceConsoles {
 
     /** Close and forget an instance's session (destroy, redeploy replacement). */
     static void closeSession(int instanceId) {
-        closeKey(key(instanceId));
-    }
-
-    private static void closeKey(@NonNull String key) {
-        GENERATIONS.merge(key, 1L, Long::sum);
-        InstanceConsoleSession session = SESSIONS.remove(key);
+        String key = key(instanceId);
+        InstanceConsoleSession session;
+        synchronized (GENERATIONS) {
+            GENERATIONS.remove(new Generation(key));
+            session = SESSIONS.remove(key);
+        }
         if (session != null) {
             session.close();
         }
@@ -954,15 +984,18 @@ public final class InstanceConsoles {
 
     /**
      * Ends every session as the hub's own close: each pump writes its episode down and ends (no exit policy runs), and
-     * the bumped generations keep any late callback from stamping and end every readiness watch, a watch whose
+     * the retired generations keep any late callback from stamping and end every readiness watch, a watch whose
      * session already ended by itself included. The pool's stop runs it, and so must whatever ends a controller's
      * run without one.
      */
     public static void closeAll() {
-        // Every key a session was ever opened under: an ended session left SESSIONS, but its watch may still run.
-        for (String key : List.copyOf(GENERATIONS.keySet())) {
-            closeKey(key);
+        List<InstanceConsoleSession> closing;
+        synchronized (GENERATIONS) {
+            GENERATIONS.clear();
+            closing = List.copyOf(SESSIONS.values());
+            SESSIONS.clear();
         }
+        closing.forEach(InstanceConsoleSession::close);
     }
 
     /** @return the runtime member the pumps and readiness checks run on */
@@ -996,7 +1029,10 @@ public final class InstanceConsoles {
                                                         int instanceId,
                                                         @Nullable String stopCommand,
                                                         @NonNull HostLeases leases,
-                                                        @Nullable Datasource datasource) {
+                                                        @Nullable Datasource datasource, Generation generation) {
+        if (!isCurrent(generation)) {
+            throw HohenheimViolations.instanceRefusal("console_open_failed", resolved.row(), null);
+        }
         ConsoleStreamSupport.Console console;
         try {
             console = support.openConsole(resolved.spec().handle());
@@ -1009,17 +1045,27 @@ public final class InstanceConsoles {
         // the variable table itself. An unreadable table opens a MASKING redactor (every line
         // the placeholder, the failure logged), never a stream that could carry a secret raw.
         String handle = resolved.spec().handle();
-        String key = key(instanceId);
-        // Known from now on, so closeAll reaches this key's watches even once the session left SESSIONS.
-        GENERATIONS.putIfAbsent(key, 0L);
+        String key = generation.key();
         InstanceConsoleSession session = new InstanceConsoleSession(instanceId, key,
             handle, console, support.consoleExclusive(), (cols, rows) -> support.resizeConsole(handle, cols, rows),
             stopCommand, ConsoleRedaction.redactorFor(instanceId),
             InstanceConsoleLogs.sinkFor(instanceId, resolved.spec().handle(), datasource),
-            GENERATIONS.getOrDefault(key, 0L),
+            generation,
             (endedSession, termination, detail) -> handleStreamEnd(endedSession, instanceId,
                 serverId, name, support, leases, datasource, termination, detail));
-        SESSIONS.put(key, session);
+        // A slow attach (including a readiness retry) must never adopt the replacement's generation.
+        InstanceConsoleSession winner = null;
+        synchronized (GENERATIONS) {
+            if (isCurrent(generation)) {
+                winner = SESSIONS.compute(key, (ignored, existing) ->
+                    existing == null || existing.isEnded() ? session : existing);
+            }
+        }
+        if (winner != session) {
+            session.close();
+            if (winner != null) return winner;
+            throw HohenheimViolations.instanceRefusal("console_open_failed", resolved.row(), null);
+        }
         try {
             session.start(PUMPS.get());
         } catch (IllegalStateException stopped) {
@@ -1078,36 +1124,50 @@ public final class InstanceConsoles {
                     "ended while the container still runs; not treating it as an exit");
                 return;
             }
+            boolean[] observeLater = {false};
             try {
                 // The whole exit policy runs under the record's claim and only for the current generation: an exit
                 // observed by a console a redeploy already replaced must not stamp, release the replacement's
                 // observed port claims or restart it.
-                InstanceOperationLock.of(leases).exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
-                    () -> applyExitPolicy(session, instanceId, serverId, name, leases, stopObserved, exitCode));
+                InstanceOperationLock.of(leases).exclusive(instanceId, InstanceOperationLock.Contention.QUEUE, () -> {
+                    observeLater[0] = applyExitPolicy(session, instanceId, serverId, name, leases, stopObserved,
+                        exitCode);
+                });
             } catch (Violations refused) {
                 Blast.log("CONSOLE: exit policy of instance", instanceId, "refused:", refused.getMessage());
+            }
+            if (observeLater[0]) {
+                // Queued once the claim is released: the reconciler's turn observes again under its own claim and
+                // brings the workload back if its daemon then says it is down, so the restart is never lost.
+                HandlerSupport.inBackground(() -> new InstanceStatusReconciler(new InstanceService(leases, () -> {}))
+                    .takeTurn(instanceId, null));
             }
         });
     }
 
-    /** The exit policy proper, under the record's claim. */
-    private static void applyExitPolicy(@NonNull InstanceConsoleSession session, int instanceId, int serverId,
-                                        @NonNull String name, @NonNull HostLeases leases, boolean stopObserved,
-                                        int exitCode) {
+    /**
+     * The exit policy proper, under the record's claim.
+     *
+     * @return whether the daemon could not be asked about a crash to restart, so a reconciler turn must follow
+     */
+    private static boolean applyExitPolicy(@NonNull InstanceConsoleSession session, int instanceId, int serverId,
+                                           @NonNull String name, @NonNull HostLeases leases, boolean stopObserved,
+                                           int exitCode) {
         if (!isCurrent(session)) {
             Blast.log("CONSOLE: exit", exitCode, "of a replaced console of instance", instanceId,
                 "is not this deployment's; ignored");
-            return;
+            return false;
         }
         Row row = Models.get(InstanceModel.class).findById(instanceId);
-        if (row == null) {
-            return;
+        if (row == null || !(InstanceModel.STATUS_RUNNING.equals(row.get(InstanceModel.STATUS))
+                || InstanceModel.STATUS_STARTING.equals(row.get(InstanceModel.STATUS)))) {
+            return false;
         }
         if (stopObserved) {
             // A typed stop command settles like an operator stop, keeping the port claims for the next start.
             stampIfAnyRunning(leases, serverId, name, instanceId,
                 InstanceModel.STATUS_STOPPED, "observed stop, exit " + exitCode, null, null);
-            return;
+            return false;
         }
         boolean restart = InstanceModel.CRASH_RESTART.equals(row.get(InstanceModel.CRASH_POLICY))
             && InstanceModel.roleRestartsOnCrash(row.get(InstanceModel.RUNTIME_ROLE));
@@ -1115,25 +1175,43 @@ public final class InstanceConsoles {
             if (!stampIfAnyRunning(leases, serverId, name, instanceId,
                 exitCode == 0 ? InstanceModel.STATUS_STOPPED : InstanceModel.STATUS_ERROR,
                 "unexpected exit " + exitCode + ", crash policy none",
-                exitCode == 0 ? null : HohenheimActivityAction.WORKLOAD_EXITED, String.valueOf(exitCode))) return;
+                exitCode == 0 ? null : HohenheimActivityAction.WORKLOAD_EXITED, String.valueOf(exitCode))) return false;
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
-            return;
+            return false;
+        }
+        // The stream ended before we took the claim. A sweep may already have counted it, or the
+        // daemon may have started it again: a running guest is never replaced. A daemon that cannot be asked is no
+        // answer either way, so the restart is handed to a reconciler turn rather than lost.
+        InstanceService instances = new InstanceService(leases, () -> {});
+        ContainerState state;
+        try {
+            state = instances.observedStatus(instanceId, false).state();
+        } catch (RuntimeException couldNotObserve) {
+            Blast.log("CONSOLE: could not observe instance", instanceId, "after its exit:",
+                couldNotObserve.getMessage());
+            state = ContainerState.UNREACHABLE;
+        }
+        if (state == ContainerState.RUNNING) {
+            return false;
+        }
+        if (state == ContainerState.UNREACHABLE) {
+            return true;
         }
         // Clean-exit-as-crash: with the restart policy ANY unobserved exit is a
         // crash, exit code 0 included (game servers "finish" cleanly when they die).
         if (flapExceeded(instanceId)) {
             if (!stampIfAnyRunning(leases, serverId, name, instanceId,
                 InstanceModel.STATUS_ERROR,
-                "crash loop: " + FLAP_THRESHOLD + " crashes inside " + flapWindowMs + "ms",
-                HohenheimActivityAction.WORKLOAD_CRASH_LOOPED, null)) return;
+                "crash loop: " + FLAP_THRESHOLD + " consecutive crashes",
+                HohenheimActivityAction.WORKLOAD_CRASH_LOOPED, null)) return false;
             PortLedger.releaseOwnerObserved(InstanceModel.MODEL_ID, instanceId);
             alertCrashLoop(instanceId, name);
-            return;
+            return false;
         }
         Blast.log("CONSOLE: instance", instanceId, "crashed (exit " + exitCode
             + ", no observed stop); crash policy restart -> redeploying");
         try {
-            new InstanceService(leases, () -> {}).bringUp(instanceId);
+            instances.bringUp(instanceId);
         } catch (Violations refused) {
             Blast.log("CONSOLE: crash restart of instance", instanceId, "refused:",
                 refused.getMessage());
@@ -1141,6 +1219,7 @@ public final class InstanceConsoles {
             InstanceOperationGuard.stampRestartRefused(leases, instanceId, serverId, name,
                 Set.of(InstanceModel.STATUS_RUNNING, InstanceModel.STATUS_STARTING), refused);
         }
+        return false;
     }
 
     /** Stamp from starting OR running (whichever the exit interrupted). */
@@ -1155,19 +1234,44 @@ public final class InstanceConsoles {
             InstanceModel.STATUS_STARTING, status, why, cause, detail);
     }
 
+    static void forgetCrashes(String handle) {
+        CRASH_LOG.remove(handle);
+    }
+
     /** Shared crash-flap clock: the console watch AND the status reconciler both count
      * their observed crashes here, so a workload flapping across BOTH lanes still trips
      * one threshold instead of two half-full ones. */
     static boolean flapExceeded(int instanceId) {
-        long now = Now.millis();
-        Deque<Long> log = CRASH_LOG.computeIfAbsent(key(instanceId), handle -> new ArrayDeque<>());
-        synchronized (log) {
-            log.addLast(now);
-            while (!log.isEmpty() && now - log.getFirst() > flapWindowMs) {
-                log.removeFirst();
+        Crashes episode = CRASH_LOG.compute(key(instanceId), (handle, prior) -> {
+            int count = prior == null || prior.last().elapsedNanos() > Now.budgetNanos(Duration.ofMillis(flapWindowMs))
+                ? 1 : Math.min(FLAP_THRESHOLD, prior.count() + 1);
+            return new Crashes(count, Now.stopwatch(), null);
+        });
+        return episode.count() >= FLAP_THRESHOLD;
+    }
+
+    /** A start after suspension opens a new episode; the automatic attempts before suspension do not. */
+    static void started(int instanceId) {
+        CRASH_LOG.computeIfPresent(key(instanceId), (handle, prior) ->
+            prior.count() >= FLAP_THRESHOLD ? null : new Crashes(prior.count(), prior.last(), null));
+    }
+
+    /** End an episode early only on sustained running, never on a start or a single good sample. */
+    static void sampleRecovery(int instanceId, @Nullable InstanceStatus live) {
+        CRASH_LOG.computeIfPresent(key(instanceId), (handle, prior) -> {
+            boolean well = live != null && live.runningStill() && switch (live.health()) {
+                case HEALTHY, NONE -> true;
+                case STARTING, UNHEALTHY -> false;
+            };
+            if (!well) {
+                return new Crashes(prior.count(), prior.last(), null);
             }
-            return log.size() >= FLAP_THRESHOLD;
-        }
+            Now.Stopwatch since = prior.wellSince();
+            if (since == null) {
+                return new Crashes(prior.count(), prior.last(), Now.stopwatch());
+            }
+            return since.elapsedNanos() >= STABLE_NANOS ? null : prior;
+        });
     }
 
     static void alertCrashLoop(int instanceId, @NonNull String name) {

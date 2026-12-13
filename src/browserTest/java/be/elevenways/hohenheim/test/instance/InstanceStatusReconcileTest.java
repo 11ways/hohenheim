@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
+import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.cms.InstanceParts;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
 import be.elevenways.hohenheim.server.instance.ServerStarts;
@@ -48,6 +49,7 @@ import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduleKind;
 import be.elevenways.zenit.common.task.TaskStart;
 import be.elevenways.zenit.common.task.orm.SystemTaskModel;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.task.TaskRuntime;
 import be.elevenways.zenit.server.task.TaskSchedule;
 import be.elevenways.zenit.server.task.TaskService;
@@ -68,6 +70,7 @@ import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The status column against daemon truth: a workload that died stops reporting itself
@@ -403,39 +406,169 @@ class InstanceStatusReconcileTest {
                 .updateAll();
             new InstanceService().deploy(id);
 
-            // 1. First unobserved death: the correction lands AND the workload is
-            //    redeployed -- the record settles back to running on its own.
-            FakeNativeDaemons.daemonOf(hostId)
-                .get(FakeNativeDaemons.handleOf(id)).running = false;
-            assertThat(reconciler.reconcile(id).verdict())
-                .as("step 1: the death is corrected")
-                .isEqualTo(Verdict.CORRECTED);
-            awaitRedeployed(id, "step 1: and crash policy restart brings the workload back");
+            Duration before = Now.offset();
+            try {
+                exerciseCrashPolicy(reconciler, id, before);
+            } finally {
+                Now.setOffset(before);
+            }
+        });
+    }
 
-            // 2. Second death inside the flap window: still restarted.
-            FakeNativeDaemons.daemonOf(hostId)
-                .get(FakeNativeDaemons.handleOf(id)).running = false;
-            assertThat(reconciler.reconcile(id).verdict())
-                .as("step 2: corrected again")
-                .isEqualTo(Verdict.CORRECTED);
-            awaitRedeployed(id, "step 2: and restarted again");
+    private static void exerciseCrashPolicy(InstanceStatusReconciler reconciler, int id, Duration before) {
+        // 1-3. AP438 exited after about 70 seconds, first observable at each two-minute sweep.
+        String handle = FakeNativeDaemons.handleOf(id);
+        assertThat(startsOf(List.of(id))).as("initial deploy alone").containsExactly(handle);
+        for (int death = 1; death <= 3; death++) {
+            Now.setOffset(before.plusMinutes(2L * death));
+            FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+            assertThat(reconciler.reconcile(id).verdict()).as("step %s: due for a restart decision", death)
+                .isEqualTo(Verdict.DUE);
+            if (death < 3) {
+                awaitRedeployed(id, "step " + death + ": restart policy brings the workload back");
+                assertThat(startsOf(List.of(id))).as("step %s: exactly one start per crash", death)
+                    .hasSize(1 + death);
+            }
+        }
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15))).as("step 3: settled").isTrue();
+        assertThat(statusOf(id)).as("step 3: automatic restarts suspended").isEqualTo(InstanceModel.STATUS_ERROR);
+        Row looped = Models.get(InstanceModel.class).findById(id);
+        assertThat(InstanceModel.stoppageCauseOf(looped)).as("step 3: the crash loop is the stored cause")
+            .isEqualTo(HohenheimActivityAction.WORKLOAD_CRASH_LOOPED);
+        assertThat(InstanceModel.restartWithheldOf(looped)).as("step 3: the suspension is named")
+            .isEqualTo(HohenheimActivityAction.RestartWithheld.BY_CRASH_LOOP);
+        assertThat(startsOf(List.of(id))).as("step 3: initial deploy plus exactly two automatic starts")
+            .containsExactly(handle, handle, handle);
+        assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+            .get(InstanceModel.STATUS.getName())).as("step 3: why restarts stopped and how to resume")
+            .contains("Crash-loop protection", "deploy or restart");
 
-            // 3. Third death inside the window trips flap protection: the record settles
-            //    to ERROR, restarts are suspended, and the loop is stored as what stopped it.
-            FakeNativeDaemons.daemonOf(hostId)
-                .get(FakeNativeDaemons.handleOf(id)).running = false;
-            assertThat(reconciler.reconcile(id).verdict())
-                .as("step 3: the third crash is still a correction")
-                .isEqualTo(Verdict.CORRECTED);
-            RecordStatus.await("step 3: but flap protection suspends the restarts", InstanceModel.class,
-                InstanceModel.STATUS, id, InstanceModel.STATUS_ERROR, Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL);
-            Row looped = Models.get(InstanceModel.class).findById(id);
-            assertThat(InstanceModel.stoppageCauseOf(looped))
-                .as("step 3: the crash loop is the stored cause")
-                .isEqualTo(HohenheimActivityAction.WORKLOAD_CRASH_LOOPED);
-            assertThat(InstanceModel.restartWithheldOf(looped))
-                .as("step 3: and the suspension is named where the operator looks")
-                .isEqualTo(HohenheimActivityAction.RestartWithheld.BY_CRASH_LOOP);
+        // 4. A later sweep does not rearm the loop. A person's start does.
+        Now.setOffset(before.plusMinutes(8));
+        assertThat(reconciler.reconcile(id).observed()).as("step 4: still down").isEqualTo(ContainerState.STOPPED);
+        assertThat(statusOf(id)).isEqualTo(InstanceModel.STATUS_ERROR);
+        assertThat(startsOf(List.of(id))).as("step 4: still suspended before manual start").hasSize(3);
+        new InstanceService().start(id, DeployTrigger.MANUAL);
+        assertThat(startsOf(List.of(id))).as("step 4: the manual start alone").hasSize(4);
+
+        // 5. Two deaths, then six minutes of sustained operation. The next death is inside the
+        //    ten-minute guard but starts a fresh episode, not a third consecutive crash.
+        for (int minute : List.of(10, 12, 20)) {
+            Now.setOffset(before.plusMinutes(minute));
+            FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+            reconciler.reconcile(id);
+            awaitRedeployed(id, "step 5: recovered at minute " + minute);
+            if (minute == 12) {
+                for (int healthy = 12; healthy <= 18; healthy += 2) {
+                    Now.setOffset(before.plusMinutes(healthy));
+                    assertThat(reconciler.reconcile(id).verdict()).isEqualTo(Verdict.CONFIRMED);
+                }
+            }
+        }
+        assertThat(startsOf(List.of(id))).as("step 5: one restart per death").hasSize(7);
+
+        // 6. The app restored from the trash has both automatic attempts, even on the same record id.
+        InstanceService service = new InstanceService();
+        service.destroy(id);
+        InstanceModel.SOFT_DELETE.restore(StoredRows.byId(Models.get(InstanceModel.class), id));
+        service.start(id, DeployTrigger.MANUAL);
+        for (int death = 1; death <= 2; death++) {
+            FakeNativeDaemons.daemonOf(hostId).get(handle).running = false;
+            assertThat(reconciler.reconcile(id).verdict()).isEqualTo(Verdict.DUE);
+            awaitRedeployed(id, "step 6: death " + death + " after restore");
+        }
+        assertThat(startsOf(List.of(id))).hasSize(10);
+    }
+
+    /** A running guest and a failed operation are independent facts on the same record. */
+    @Test
+    void runningAfterFailureIsAnObservationOnlyOfTheOwnedGuest() {
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            InstanceStatusReconciler reconciler = new InstanceStatusReconciler(service);
+            int id = BackupLaneFixture.instanceRecord("reconcile-running-error", hostId);
+            service.deploy(id);
+            String handle = FakeNativeDaemons.handleOf(id);
+            FakeNativeDaemons.FakeWorkload guest = FakeNativeDaemons.daemonOf(hostId).get(handle);
+
+            // 1. The host still runs the guest after a failed operation. The periodic sweep sees both facts.
+            InstanceModel.withStoppage(Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                    .assign(InstanceModel.STATUS, InstanceModel.STATUS_ERROR),
+                    HohenheimActivityAction.WORKLOAD_START_FAILED, "guest did not answer")
+                .bypassBehaviours().updateAll();
+            Row failed = Models.get(InstanceModel.class).findById(id);
+            int probes = guest.probes;
+            assertThat(reconciler.sweep()).as("step 1: the error is observed, not corrected")
+                .contains(new InstanceStatusReconciler.Outcome(id, Verdict.OBSERVED,
+                    InstanceModel.STATUS_ERROR, ContainerState.RUNNING));
+            assertThat(guest.probes).as("step 1: the error sweep never execs inside the guest").isEqualTo(probes);
+            assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator())
+                .get(InstanceModel.STATUS.getName())).as("step 1: the read keeps the failure")
+                .contains("host reports it running", "could not be started", "guest did not answer")
+                .doesNotContain("never got to run");
+            List<AttentionItem> attention = new ArrayList<>();
+            InstanceAttention.crashedInstances(attention);
+            assertThat(attention).anySatisfy(item -> {
+                assertThat(item.target().toUrl()).contains("/instances/" + id + "/");
+                assertThat(item.detail().resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
+                    .contains("de app draait", "uitrol");
+            });
+
+            // 2. Reading it clears nothing: the failure stays on the record beside the observation.
+            Row after = Models.get(InstanceModel.class).findById(id);
+            assertThat(InstanceModel.stoppageCauseOf(after)).isEqualTo(HohenheimActivityAction.WORKLOAD_START_FAILED);
+            assertThat((Instant) after.get(InstanceModel.STOPPAGE_AT))
+                .isEqualTo((Instant) failed.get(InstanceModel.STOPPAGE_AT));
+
+            // 3. A lost answer withdraws the observation. A stranger running under the name cannot restore it.
+            FakeNativeDaemons.UNREACHABLE_HANDLES.add(handle);
+            try {
+                assertThat(reconciler.reconcile(id).verdict()).isEqualTo(Verdict.COULD_NOT_ASK);
+                assertThat(InstanceStatusReconciler.runningAfterError(after)).isFalse();
+            } finally {
+                FakeNativeDaemons.UNREACHABLE_HANDLES.remove(handle);
+            }
+            String owner = guest.ownerId;
+            try {
+                guest.ownerId = "someone-else";
+                assertThat(reconciler.reconcile(id).verdict()).isEqualTo(Verdict.COULD_NOT_ASK);
+                assertThat(InstanceStatusReconciler.runningAfterError(after)).isFalse();
+            } finally {
+                guest.ownerId = owner;
+            }
+
+            // 4. The owned guest now really is down. Its original failure survives, without any automatic start.
+            guest.running = false;
+            assertThat(reconciler.reconcile(id).observed()).isEqualTo(ContainerState.STOPPED);
+            assertThat(statusOf(id)).isEqualTo(InstanceModel.STATUS_ERROR);
+            assertThat((String) Models.get(InstanceModel.class).findById(id).get(InstanceModel.STOPPAGE_DETAIL))
+                .isEqualTo("guest did not answer");
+            assertThat(startsOf(List.of(id))).containsExactly(handle);
+
+            // 5. Even a failed installation can leave a guest running. Seeing it never admits a start.
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.INSTALL_STATE, InstanceModel.INSTALL_FAILED).bypassBehaviours().updateAll();
+            guest.running = true;
+            assertThat(reconciler.reconcile(id).verdict()).isEqualTo(Verdict.OBSERVED);
+            Row installation = Models.get(InstanceModel.class).findById(id);
+            assertThat(InstanceStatusReconciler.runningAfterError(installation)).isTrue();
+            assertThat((String) installation.get(InstanceModel.INSTALL_STATE)).isEqualTo(InstanceModel.INSTALL_FAILED);
+            guest.running = false;
+            assertThat(reconciler.reconcile(id).observed()).isEqualTo(ContainerState.STOPPED);
+            assertThat(InstanceStatusReconciler.runningAfterError(installation)).isFalse();
+            assertThat(catchThrowable(() -> service.start(id, DeployTrigger.MANUAL)))
+                .isInstanceOfSatisfying(Violations.class, violations -> assertThat(violations.all())
+                    .extracting(violation -> violation.message().key()).containsExactly("install_incomplete"));
+            assertThat(startsOf(List.of(id))).containsExactly(handle);
+
+            // 6. A person's Start on a running guest whose record says error is never refused for Hohenheim's doubt:
+            //    the start runs and the record reads running again (the owner's rule after the 2026-12-12 audit).
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(id))
+                .assign(InstanceModel.INSTALL_STATE, InstanceModel.INSTALL_INSTALLED).bypassBehaviours().updateAll();
+            guest.running = true;
+            assertThat(service.unlessAlready(id, InstanceModel.STATUS_RUNNING,
+                () -> service.start(id, DeployTrigger.MANUAL))).as("step 6: THE ASSERTION, the start ran").isTrue();
+            assertThat(statusOf(id)).as("step 6: the record reads running").isEqualTo(InstanceModel.STATUS_RUNNING);
         });
     }
 
@@ -480,8 +613,8 @@ class InstanceStatusReconcileTest {
             //    restart policy redeploys it.
             InstanceStatusReconciler.Outcome back = reconciler.reconcile(id);
             assertThat(back.verdict())
-                .as("step 2: the answering host's stopped workload is corrected")
-                .isEqualTo(Verdict.CORRECTED);
+                .as("step 2: the answering host's stopped workload is due")
+                .isEqualTo(Verdict.DUE);
             assertThat(back.observed())
                 .as("step 2: on the daemon's own answer")
                 .isEqualTo(ContainerState.STOPPED);
@@ -599,7 +732,8 @@ class InstanceStatusReconcileTest {
             int candidate = startRecord("order-candidate", null, null, InstanceModel.CRASH_NONE);
             int stopped = startRecord("order-stopped", 0, null, InstanceModel.CRASH_RESTART);
             int crashed = startRecord("order-crashed", null, null, InstanceModel.CRASH_NONE);
-            List<Integer> mine = List.of(first, second, left, loose, candidate, stopped, crashed);
+            int cancelled = startRecord("order-cancelled", null, null, InstanceModel.CRASH_RESTART);
+            List<Integer> mine = List.of(first, second, left, loose, candidate, stopped, crashed, cancelled);
             for (int id : mine) {
                 service.deploy(id);
             }
@@ -621,7 +755,7 @@ class InstanceStatusReconcileTest {
             //    is DUE and still claims its workload (nothing of it written), the app ordered 0 stays down as its
             //    operator left it, and the crash of an app with policy none is an error at once, as before.
             FakeNativeDaemons.STARTS.clear();
-            for (int id : List.of(first, second, left, loose, candidate, crashed)) {
+            for (int id : List.of(first, second, left, loose, candidate, crashed, cancelled)) {
                 FakeNativeDaemons.daemonOf(hostId).get(FakeNativeDaemons.handleOf(id)).running = false;
             }
             FakeNativeDaemons.STOPPED_BY_SERVER.add(FakeNativeDaemons.handleOf(left));
@@ -669,12 +803,15 @@ class InstanceStatusReconcileTest {
                 // 5. The next sweep (a restarted Hohenheim's first) goes on from where it was: the first runs and is
                 //    confirmed, never started again; the second starts and holds its 20 s; then the guest its server
                 //    stopped (policy none, order 3), then the unordered app and the candidate together.
-                new InstanceStatusReconciler().sweep();
+                assertThat(verdictsOf(new InstanceStatusReconciler().sweep(), List.of(cancelled)))
+                    .as("step 5: the unordered app is due too").containsExactly(Verdict.DUE);
                 Poll.until("the second app in order started", Duration.ofSeconds(15), Poll.DEFAULT_INTERVAL,
                     () -> startsOf(mine).contains(FakeNativeDaemons.handleOf(second)));
                 assertThat(startsOf(mine)).as("step 5: the second holds its wait")
                     .containsExactly(FakeNativeDaemons.handleOf(first), FakeNativeDaemons.handleOf(second));
                 awaitTheStartOrderWaiting();
+                // A stop while the start is queued must win even if the daemon was already down.
+                service.stop(cancelled);
                 Now.setOffset(Duration.ofSeconds(21));
                 assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(15)))
                     .as("step 5: the start order ran to its end").isTrue();
@@ -692,6 +829,8 @@ class InstanceStatusReconcileTest {
                 assertThat(statusOf(id)).as("step 5: app %s runs again", id).isEqualTo(InstanceModel.STATUS_RUNNING);
             }
             assertThat(statusOf(stopped)).as("step 5: the app its operator stopped stays stopped")
+                .isEqualTo(InstanceModel.STATUS_STOPPED);
+            assertThat(statusOf(cancelled)).as("step 5: the queued turn respected the later operator stop")
                 .isEqualTo(InstanceModel.STATUS_STOPPED);
             assertThat(statusOf(crashed)).as("step 5: the crashed app stays in error")
                 .isEqualTo(InstanceModel.STATUS_ERROR);

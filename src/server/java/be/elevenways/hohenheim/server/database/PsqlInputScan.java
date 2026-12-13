@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * A plain SQL dump read as psql splits it, as it streams by, for the first statement or meta-command that would break
@@ -48,6 +49,7 @@ public final class PsqlInputScan extends OutputStream {
     /** The statements whose first word ends or opens a transaction; PREPARE only as PREPARE TRANSACTION. */
     private static final Set<String> TRANSACTION_CONTROL = Set.of("BEGIN", "COMMIT", "END", "ROLLBACK", "ABORT",
         "START");
+    private static final String PREPARE_TRANSACTION = "PREPARE TRANSACTION";
 
     /** The setting under which this scan reads strings, upper case as a word is read. */
     private static final String STRINGS_SETTING = "STANDARD_CONFORMING_STRINGS";
@@ -63,6 +65,21 @@ public final class PsqlInputScan extends OutputStream {
 
     /** How much of a word is kept: every keyword this scan reads is shorter. */
     private static final int WORD_CHARS = 32;
+
+    /** A psql meta-command as this scan names it: its letters as read (at most one past a word), or one sign. */
+    private static final Pattern META_COMMAND = Pattern.compile("\\\\(?:[A-Za-z]{1," + (WORD_CHARS + 1)
+        + "}|[^A-Za-z\\s])");
+
+    /**
+     * AIDEV-NOTE: a stored restore receipt is untrusted, so a run's reader is quoted its statement only when it has a
+     * shape this scan itself names (RestoreRunWords); anything else could be any text a receipt kept.
+     *
+     * @return whether {@code statement} is one this scan refuses a dump for: a transaction's control or a meta-command
+     */
+    static boolean namesStatement(@NonNull String statement) {
+        return TRANSACTION_CONTROL.contains(statement) || PREPARE_TRANSACTION.equals(statement)
+            || META_COMMAND.matcher(statement).matches();
+    }
 
     private enum State {
         NORMAL, LINE_COMMENT, BLOCK_COMMENT, SINGLE, SINGLE_END, DOUBLE, DOUBLE_END, DOLLAR_OPEN, DOLLAR, META_NAME,
@@ -610,7 +627,7 @@ public final class PsqlInputScan extends OutputStream {
                 return;
             }
         } else if (this.identifierCount == 1 && "PREPARE".equals(this.firstWord) && "TRANSACTION".equals(upper)) {
-            this.find("PREPARE TRANSACTION", this.wordLine);
+            this.find(PREPARE_TRANSACTION, this.wordLine);
             return;
         }
         // psqlscan.l: inside CREATE [OR REPLACE] FUNCTION|PROCEDURE, BEGIN (and CASE within it) opens what END closes.

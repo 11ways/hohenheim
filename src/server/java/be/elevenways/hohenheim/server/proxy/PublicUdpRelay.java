@@ -16,6 +16,7 @@ import java.nio.channels.DatagramChannel;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -36,16 +37,25 @@ final class PublicUdpRelay implements AutoCloseable {
     }
 
     private static final int MAX_DATAGRAM = 65_535;
-    private static final int MAX_SESSIONS = 4_096;
+    private static final int PER_PORT = 4096;
+    // Two full listeners across the process: at most 512 MiB of session datagrams beyond the guaranteed shares.
+    private static final Semaphore SLOTS = new Semaphore(2 * PER_PORT);
+    // AIDEV-NOTE: each port's first sessions take no shared slot, so a flood on two ports can never refuse every other
+    // port; the aggregate bound is the shared pool plus this share per listening port.
+    private static final int GUARANTEED = 64;
     private static final Duration IDLE = Duration.ofMinutes(2);
     private static final Duration SWEEP = Duration.ofSeconds(10);
 
-    private record Session(DatagramChannel upstream, AtomicLong lastSeen) {
+    /** @param shared whether the session holds a slot of the process-wide pool, rather than of its port's share */
+    private record Session(DatagramChannel upstream, AtomicLong lastSeen, boolean shared) {
     }
 
     private final String bindAddress;
     private final int port;
     private final Router router;
+    private final Semaphore slots;
+    private final int perPort;
+    private final int guaranteed;
     private final Map<SocketAddress, Session> sessions = new ConcurrentHashMap<>();
     private volatile @Nullable DatagramChannel channel;
     private volatile boolean running;
@@ -54,6 +64,13 @@ final class PublicUdpRelay implements AutoCloseable {
     private final BlockingSocketCall receiveCall = new BlockingSocketCall();
 
     PublicUdpRelay(String bindAddress, int port, Router router) {
+        this(bindAddress, port, router, SLOTS, PER_PORT, GUARANTEED);
+    }
+
+    PublicUdpRelay(String bindAddress, int port, Router router, Semaphore slots, int perPort, int guaranteed) {
+        this.perPort = perPort;
+        this.guaranteed = guaranteed;
+        this.slots = slots;
         this.bindAddress = bindAddress;
         this.port = port;
         this.router = router;
@@ -80,7 +97,7 @@ final class PublicUdpRelay implements AutoCloseable {
 
     private void receiveLoop(DatagramChannel public_, JobRunner runner) {
         ByteBuffer buffer = ByteBuffer.allocate(MAX_DATAGRAM);
-        while (this.running) {
+        while (public_.isOpen()) {
             buffer.clear();
             SocketAddress from;
             try {
@@ -93,7 +110,11 @@ final class PublicUdpRelay implements AutoCloseable {
             }
             if (!(from instanceof InetSocketAddress client)) continue;
             buffer.flip();
-            Session session = this.sessions.get(client);
+            Session session;
+            synchronized (this) {
+                if (this.channel != public_) return;
+                session = this.sessions.get(client);
+            }
             try {
                 if (session == null) {
                     session = open(public_, client, runner);
@@ -101,7 +122,8 @@ final class PublicUdpRelay implements AutoCloseable {
                 }
                 session.lastSeen().set(Now.millis());
                 session.upstream().write(buffer);
-            } catch (IOException failure) {
+            } catch (IOException | RuntimeException failure) {
+                if (session != null) retire(client, session);
                 Blast.log("Stream UDP relay: datagram from", client, "on port", this.port, "not forwarded -",
                     failure.getMessage());
             }
@@ -111,32 +133,48 @@ final class PublicUdpRelay implements AutoCloseable {
     /** @return the new client's session, or null when it is refused or the relay is full */
     private @Nullable Session open(DatagramChannel public_, InetSocketAddress client, JobRunner runner)
             throws IOException {
-        if (this.sessions.size() >= MAX_SESSIONS) return null;
+        if (this.sessions.size() >= this.perPort
+            || (this.sessions.size() >= this.guaranteed && this.slots.availablePermits() == 0)) return null;
         InetSocketAddress upstream = this.router.upstreamFor(client);
         if (upstream == null) return null;
-        DatagramChannel towards = DatagramChannel.open();
-        try {
-            towards.connect(upstream);
-        } catch (IOException failure) {
-            Closeables.closeQuietly(towards);
-            throw failure;
+        // Publish under the same lock as close, but never wait for routing while holding it.
+        synchronized (this) {
+            if (this.channel != public_ || this.sessions.size() >= this.perPort) return null;
+            boolean shared = this.sessions.size() >= this.guaranteed;
+            if (shared && !this.slots.tryAcquire()) return null;
+            DatagramChannel towards = null;
+            Session session = null;
+            try {
+                towards = DatagramChannel.open();
+                towards.connect(upstream);
+                Session opened = new Session(towards, new AtomicLong(Now.millis()), shared);
+                this.sessions.put(client, opened);
+                session = opened;
+                runner.startThread(() -> answerLoop(public_, client, opened));
+                return opened;
+            } catch (IOException | RuntimeException | Error failure) {
+                if (session == null) {
+                    Closeables.closeQuietly(towards);
+                    if (shared) this.slots.release();
+                } else {
+                    retire(client, session);
+                }
+                throw failure;
+            }
         }
-        Session session = new Session(towards, new AtomicLong(Now.millis()));
-        this.sessions.put(client, session);
-        try {
-            runner.startThread(() -> answerLoop(public_, client, session));
-        } catch (IllegalStateException stopped) {
-            this.sessions.remove(client, session);
-            Closeables.closeQuietly(towards);
-            throw new IOException("the stream relay on port " + this.port + " is closing", stopped);
+    }
+
+    private synchronized void retire(SocketAddress client, Session session) {
+        if (this.sessions.remove(client, session)) {
+            Closeables.closeQuietly(session.upstream());
+            if (session.shared()) this.slots.release();
         }
-        return session;
     }
 
     /** Sends every answer of the upstream back to the client the session belongs to, until the session closes. */
     private void answerLoop(DatagramChannel public_, InetSocketAddress client, Session session) {
-        ByteBuffer buffer = ByteBuffer.allocate(MAX_DATAGRAM);
         try {
+            ByteBuffer buffer = ByteBuffer.allocate(MAX_DATAGRAM);
             while (this.running && session.upstream().isOpen()) {
                 buffer.clear();
                 session.upstream().read(buffer);
@@ -147,18 +185,16 @@ final class PublicUdpRelay implements AutoCloseable {
         } catch (IOException ended) {
             // Closed by the sweep or the relay, or the upstream refused (ICMP unreachable): the session ends.
         } finally {
-            this.sessions.remove(client, session);
-            Closeables.closeQuietly(session.upstream());
+            retire(client, session);
         }
     }
 
     /** Closes every session idle for longer than {@link #IDLE}; runs every {@link #SWEEP}. */
-    private void sweep() {
+    void sweep() {
         long oldest = Now.millis() - IDLE.toMillis();
         this.sessions.forEach((client, session) -> {
             if (session.lastSeen().get() < oldest) {
-                this.sessions.remove(client, session);
-                Closeables.closeQuietly(session.upstream());
+                retire(client, session);
             }
         });
     }
@@ -184,8 +220,7 @@ final class PublicUdpRelay implements AutoCloseable {
         this.running = false;
         Closeables.closeQuietly(this.channel);
         this.channel = null;
-        this.sessions.values().forEach(session -> Closeables.closeQuietly(session.upstream()));
-        this.sessions.clear();
+        this.sessions.forEach(this::retire);
         JobRunner runner = this.threads;
         this.threads = null;
         if (runner != null) {

@@ -6,15 +6,19 @@ import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.traffic.common.TrafficGranularity;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
 import com.microsoft.playwright.Page;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
@@ -55,6 +59,13 @@ public final class TrafficFixtures {
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH,
             Files.createTempDirectory("hh-traffic-" + name).toString());
         HohenheimTraffic.start();
+    }
+
+    /** Leaves the store's loss marker even if no record of that day survived. */
+    static void lost(HohenheimTraffic.Counted store, TrafficGranularity grain, Instant at) throws IOException {
+        Path root = Path.of(Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH));
+        Path directory = Files.createDirectories(store.directoryUnder(root).resolve(grain.storageKey()));
+        Files.createFile(directory.resolve(LocalDate.ofInstant(at, OfficeZone.office()) + ".traffic.corrupt"));
     }
 
     /** @return the source's totals since the test began, once they hold at least this many requests */

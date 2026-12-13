@@ -8,7 +8,6 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
-import be.elevenways.hohenheim.server.vpn.VpnWayIns;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -47,6 +46,7 @@ public final class VpnConnectionPage extends PanelPage {
     /** Save: the address and the token, asked of the VPN before anything is stored. */
     static final PanelAction<Object> SAVE = PanelAction.<Object, Microcopy>places(VpnOperations.CONNECTION_SET,
             ActionPlacement.PAGE, (request, said) -> CmsActionResult.refreshWithToast(said))
+        .transport(VpnOperations.REVISION.getName())
         .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.VPN.of("vpn_page_title"))
             .confirmLabel(HohenheimMicrocopy.VPN.of("vpn_save")).build())
         .build();
@@ -87,9 +87,16 @@ public final class VpnConnectionPage extends PanelPage {
         if (refusal != null) vars.put("refusalText", VpnOperations.refusalText());
         Map<String, Object> presets = new HashMap<>();
         if (address != null) presets.put(VpnOperations.ADDRESS.getName(), address);
-        presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(), VpnConnections.sendsPrivateNames());
-        presets.put(VpnOperations.OPEN_NETWORKS.getName(), VpnWayIns.opensNetworks());
-        presets.put(VpnOperations.SEND_SITE_NAMES.getName(), VpnConnections.sendsSiteNames());
+        // A refused form keeps its original revision, never fresh consent beside the posted switches.
+        Map<String, Object> posted = PageActions.refusedValues(request, SAVE.id());
+        String revision = VpnOperations.REVISION.getName();
+        presets.put(revision, posted == null ? VpnConnections.revision(row) : posted.getOrDefault(revision, ""));
+        presets.put(VpnOperations.SEND_PRIVATE_NAMES.getName(),
+            row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_PRIVATE_NAMES)));
+        presets.put(VpnOperations.OPEN_NETWORKS.getName(),
+            row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.OPEN_NETWORKS)));
+        presets.put(VpnOperations.SEND_SITE_NAMES.getName(),
+            row != null && Boolean.TRUE.equals(row.get(VpnConnectionModel.SEND_SITE_NAMES)));
         presets.put(VpnOperations.LAN_ROUTE.getName(), row != null && row.get(VpnConnectionModel.LAN_SERVER) != null);
         if (row != null) {
             Integer routing = row.get(VpnConnectionModel.LAN_SERVER);

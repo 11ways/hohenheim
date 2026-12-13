@@ -11,9 +11,12 @@ import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.protoblast.common.util.BlastThread;
-import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.cache.Cache;
+import be.elevenways.protoblast.server.thread.KeyedLocks;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
+import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.Zenit;
@@ -26,7 +29,6 @@ import be.elevenways.zenit.server.io.FilesystemNodeKind;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.server.storage.StorageException;
-import be.elevenways.zenit.server.storage.StoredObject;
 import be.elevenways.zenit.server.storage.StorageReadings;
 import be.elevenways.zenit.server.storage.StorageRoom;
 import be.elevenways.zenit.server.storage.Storages;
@@ -37,7 +39,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.io.IOException;
-import java.time.Instant;
+import java.util.WeakHashMap;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -45,6 +47,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Where a static-files site that serves its own files keeps them: a folder of keys ({@code sites/<id>/}) in the
@@ -80,15 +84,179 @@ public final class SiteFiles {
      */
     public static final String EARLIER_STORAGES = "earlier_storages";
 
-    /** How long a counted usage is trusted before the stored objects are counted again. */
+    /** How long a usage count is trusted before the stored objects are counted again. */
     private static final Duration USAGE_TTL = Duration.ofMinutes(1);
 
-    private record Usage(long bytes, @NonNull Instant counted) {}
+    /** How long a move of the site's files waits for the writes admitted before it to end ({@link #moveStarts}). */
+    static final Duration MOVE_WAITS_FOR_WRITES = Duration.ofMinutes(2);
 
-    private static final Map<Integer, Usage> USAGE = BlastThread.createConcurrentHashMap();
+    private static final Map<Datasource, Counts> COUNTS = new WeakHashMap<>();
+
+    private static final class Counts {
+        final KeyedLocks<Integer> sites = new KeyedLocks<>();
+        final Cache<Integer, Usage> usage = new Cache<>(10_000, USAGE_TTL.toMillis());
+        /** The writes admitted and still in flight, per site: kept apart from the count, which may expire. */
+        final Map<Integer, Reserved> reserved = new ConcurrentHashMap<>();
+        /** The sites whose files are moving ({@link #moveStarts}): every new write to them is refused. */
+        final Set<Integer> moving = ConcurrentHashMap.newKeySet();
+    }
+
+    /** What a site with no write in flight holds reserved. */
+    private static final Reserved NO_WRITES = new Reserved(0, 0);
+
+    /**
+     * The writes of one site admitted and still in flight: the bytes they may add, and how many there are (a write
+     * of no bytes is in flight too).
+     */
+    private record Reserved(long bytes, int writes) {
+
+        Reserved plus(@NonNull Reserved other) {
+            return new Reserved(this.bytes + other.bytes, this.writes + other.writes);
+        }
+
+        /** @return what is left once one write of {@code bytes} ended, null for nothing */
+        @Nullable Reserved less(long bytes) {
+            return this.writes <= 1 ? null : new Reserved(Math.max(0, this.bytes - bytes), this.writes - 1);
+        }
+    }
+
+    /** How one admitted write ended, which decides what the count of the site's files learns. */
+    private enum Ending {
+        /** It landed whole: its bytes join the count. */
+        LANDED,
+        /** It may have changed the stored objects in another way (failed part way, an unpack): count them again. */
+        CHANGED,
+        /** It wrote nothing. */
+        NOTHING
+    }
+
+    private static Counts counts() {
+        return counts(Models.get(SiteModel.class).getResolvedDatasource());
+    }
+
+    private static Counts counts(Datasource database) {
+        synchronized (COUNTS) {
+            return COUNTS.computeIfAbsent(database, ignored -> new Counts());
+        }
+    }
+
+    /**
+     * The room one admitted write holds until it ends: {@link #landed} counts it in, {@link #changed} has the files
+     * counted again, closing it otherwise gives the room back.
+     *
+     * AIDEV-NOTE: the end is ordered and unconditional: the count learns the write first, then its reservation is
+     * given back, so an admit judged in between sees one or the other, never neither; and the reservation is given
+     * back even when the site's lock cannot be taken (a failure or interrupt there), where the count is dropped
+     * instead, so a site never reads full until a restart.
+     */
+    static final class Admitted implements AutoCloseable {
+
+        /** What an app's volumes admit: their host's own quota bounds them. */
+        static final Admitted NONE = new Admitted(null, 0, 0, 0, null);
+
+        private final @Nullable Counts counts;
+        private final int siteId;
+        private final long incoming;
+        private final long replaced;
+        private final @Nullable Usage counted;
+        private boolean done;
+
+        private Admitted(@Nullable Counts counts, int siteId, long incoming, long replaced, @Nullable Usage counted) {
+            this.counts = counts;
+            this.siteId = siteId;
+            this.incoming = incoming;
+            this.replaced = replaced;
+            this.counted = counted;
+        }
+
+        /** The write landed whole: its bytes move from the reservation into the count. */
+        void landed() {
+            this.end(Ending.LANDED);
+        }
+
+        /** The write may have changed the stored objects (it failed part way, or unpacked entries): count again. */
+        void changed() {
+            this.end(Ending.CHANGED);
+        }
+
+        @Override
+        public void close() {
+            this.end(Ending.NOTHING);
+        }
+
+        private void end(@NonNull Ending ending) {
+            Counts counts = this.counts;
+            if (counts == null || this.done) return;
+            this.done = true;
+            KeyedLocks.Held held = null;
+            boolean learned = ending == Ending.NOTHING;
+            try {
+                held = counts.sites.hold(this.siteId);
+                switch (ending) {
+                    case LANDED -> {
+                        if (this.counted != null && counts.usage.get(this.siteId) == this.counted) {
+                            this.counted.bytes = Math.max(0, this.counted.bytes - this.replaced) + this.incoming;
+                        } else {
+                            // The count was taken again while the write ran and may have missed it: count once more.
+                            counts.usage.remove(this.siteId);
+                        }
+                    }
+                    case CHANGED -> counts.usage.remove(this.siteId);
+                    case NOTHING -> { }
+                }
+                learned = true;
+            } finally {
+                try {
+                    if (!learned) {
+                        counts.usage.remove(this.siteId);
+                    }
+                    counts.reserved.computeIfPresent(this.siteId, (id, now) -> now.less(this.incoming));
+                } finally {
+                    if (held != null) held.close();
+                }
+            }
+        }
+    }
+
+    /** A move of one site's files under way: every new write to the site is refused until it closes. */
+    static final class Moving implements AutoCloseable {
+
+        private final @NonNull Counts counts;
+        private final int siteId;
+
+        private Moving(@NonNull Counts counts, int siteId) {
+            this.counts = counts;
+            this.siteId = siteId;
+        }
+
+        /** Idempotent. */
+        @Override
+        public void close() {
+            this.counts.moving.remove(this.siteId);
+        }
+    }
+
+    private static final class Usage {
+        final List<StorageAdapter> stores;
+        long bytes;
+
+        Usage(StoredFileTree tree) throws IOException {
+            this.stores = tree.stores();
+            this.bytes = tree.storedBytes();
+        }
+
+        boolean covers(StoredFileTree tree) {
+            List<StorageAdapter> current = tree.stores();
+            if (stores.size() != current.size()) return false;
+            for (int i = 0; i < stores.size(); i++) {
+                if (stores.get(i) != current.get(i)) return false;
+            }
+            return true;
+        }
+    }
 
     static {
-        SiteModel.SCHEMA.addBeforeValidateHook(SiteFiles::refuseLimitBelowUse);
+        SiteModel.SCHEMA.addBeforeValidateHook(SiteFiles::validateSettings);
         SiteModel.SCHEMA.addBeforeRemoveHook(context -> context.eachDoomedRow(SiteFiles::removeAllOf));
     }
 
@@ -186,16 +354,16 @@ public final class SiteFiles {
      * @throws Violations {@code site_files_storage_missing} when the site names a storage this host does not know
      */
     public static @NonNull StorageAdapter storageOf(@Nullable Map<String, Object> settings) {
-        StorageAdapter kept = storageNamed(storageNameOf(settings));
-        List<String> earlierNames = earlierStorageNamesOf(settings);
-        if (earlierNames.isEmpty()) {
-            return kept;
-        }
-        List<StorageAdapter> earlier = new ArrayList<>(earlierNames.size());
-        for (String name : earlierNames) {
-            earlier.add(storageNamed(name));
-        }
-        return ReadThroughStorage.over(kept, earlier);
+        return storageOver(storesOf(settings));
+    }
+
+    private static List<StorageAdapter> storesOf(@Nullable Map<String, Object> settings) {
+        return readStorageNamesOf(settings).stream().map(SiteFiles::storageNamed).toList();
+    }
+
+    private static StorageAdapter storageOver(List<StorageAdapter> stores) {
+        return stores.size() == 1 ? stores.getFirst()
+            : ReadThroughStorage.over(stores.getFirst(), stores.subList(1, stores.size()));
     }
 
     /**
@@ -216,7 +384,8 @@ public final class SiteFiles {
 
     /** @return the tree the proxy serves a site's own files from, under the settings it is dialled with */
     public static @NonNull StoredFileTree servedTree(int siteId, @Nullable Map<String, Object> settings) {
-        return new StoredFileTree(storageOf(settings), prefixOf(siteId));
+        List<StorageAdapter> stores = storesOf(settings);
+        return new StoredFileTree(storageOver(stores), stores, prefixOf(siteId));
     }
 
     /**
@@ -235,7 +404,7 @@ public final class SiteFiles {
     /** @return the tree of the site's own files, rooted at "/" */
     static @NonNull StoredFileTree treeOf(int siteId) {
         Row site = requireSite(siteId);
-        return new StoredFileTree(storageOf(RawValues.map(site.get(SiteModel.SETTINGS))), prefixOf(siteId));
+        return servedTree(siteId, RawValues.map(site.get(SiteModel.SETTINGS)));
     }
 
     /** At most this many files and folders are suggested for one typed path. */
@@ -349,12 +518,24 @@ public final class SiteFiles {
     public static final String FILES_LINE = "files";
 
     /**
-     * @return the room of the site's own files, counted as an upload counts it
+     * @return the room of the site's own files, counted as an upload counts it; a read never waits for an upload
      * @throws Violations {@code site_files_off} or {@code site_files_storage_missing}
      */
     public static @NonNull Room roomOf(int siteId) throws IOException {
         Map<String, Object> settings = RawValues.map(requireSite(siteId).get(SiteModel.SETTINGS));
-        long used = usedBytes(servedTree(siteId, settings), siteId);
+        StoredFileTree tree = servedTree(siteId, settings);
+        // Never waits for the site's lock: the count an upload keeps when there is one, else the stored objects,
+        // kept as the count only when no reservation is being judged at that moment.
+        Counts counts = counts();
+        Usage known = counts.usage.get(siteId);
+        long used;
+        if (known != null && known.covers(tree)) {
+            used = known.bytes;
+        } else {
+            try (var held = counts.sites.tryHold(siteId)) {
+                used = held != null ? usedBytes(counts, tree, siteId).bytes : tree.storedBytes();
+            }
+        }
         String storage = storageNameOf(settings);
         Long free = StorageReadings.room(storageNamed(storage)).map(StorageRoom::freeBytes).orElse(null);
         String place = STORAGE.equals(storage) ? Path.of(Objects.requireNonNull(Zenit.SETTINGS_VALUES.getValue(
@@ -366,43 +547,121 @@ public final class SiteFiles {
     /**
      * The bytes the site's files hold now, counted over its stored objects at most once a minute.
      *
-     * AIDEV-NOTE: every write through the file manager forgets the count ({@link #forget}), so a person's own uploads
-     * are judged against a fresh count; the minute only bounds what a write made outside it (another host serving
-     * the same S3 storage) can add unseen.
+     * AIDEV-NOTE: a landed put changes the count in place under the site's lock, never renewing its lifetime; a count
+     * taken again while a put ran is dropped when it lands, so the next check counts the committed objects.
      */
-    static long usedBytes(@NonNull StoredFileTree tree, int siteId) throws IOException {
-        Usage known = USAGE.get(siteId);
-        if (known != null && known.counted().plus(USAGE_TTL).isAfter(Now.instant())) {
-            return known.bytes();
+    private static Usage usedBytes(Counts counts, StoredFileTree tree, int siteId) throws IOException {
+        Usage known = counts.usage.get(siteId);
+        if (known == null || !known.covers(tree)) {
+            known = new Usage(tree);
+            counts.usage.set(siteId, known);
         }
-        long bytes = tree.storedBytes();
-        USAGE.put(siteId, new Usage(bytes, Now.instant()));
-        return bytes;
+        return known;
     }
 
     /**
-     * Refuses a write that would take the site's files past the site's limit, else counts it as held until
-     * {@link #forget}.
+     * Refuses a write that would take the site's files past the site's limit, else reserves its room until the
+     * returned admission ends.
      *
-     * AIDEV-NOTE: the admitted size is added to the count at once, under this class's lock, so two uploads at the same
-     * moment are judged together rather than each against the count without the other.
+     * AIDEV-NOTE: the site's lock covers this check and the reservation only, never the transfer, extract, pack or
+     * storage move that follows (the audit of 2026-12-12 held it for whole uploads). Two puts at once are judged
+     * together through the reservations, and a person's own uploads never recount the stored objects.
      *
-     * @param incoming the size of the file written
-     * @param replaced the stored object the write replaces, or null
-     * @throws Violations {@code site_files_full}, naming the limit, what the files would hold after it and who raises it
+     * @param replaced the size of the stored object the write replaces, 0 for none
+     * @throws Violations {@code site_files_full}, naming the limit, what the files would hold after it and who raises
+     *         it; {@code site_files_moving} while the site's files move to another storage
      */
-    static synchronized void requireRoom(@NonNull StoredFileTree tree, int siteId, long incoming,
-                                         @Nullable StoredObject replaced) throws IOException {
+    static @NonNull Admitted requireRoom(StoredFileTree tree, int siteId, long incoming, long replaced)
+            throws IOException {
         long limit = limitBytesOf(RawValues.map(requireSite(siteId).get(SiteModel.SETTINGS)));
-        long used = usedBytes(tree, siteId);
-        long after = used - (replaced == null ? 0 : replaced.size()) + incoming;
-        if (after > limit) {
-            // What the files would hold after it, never what they hold beside the upload: two sizes of nearly one
-            // magnitude read as one size spelled twice (R17 P8: "585.9 KB ... of which 586 KB is used").
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_full").withArg("bytes", limit)
-                .withArg("after", after).withArg("incoming", incoming));
+        Counts counts = counts();
+        try (var held = counts.sites.hold(siteId)) {
+            if (counts.moving.contains(siteId)) {
+                // Never a write the move would leave behind in the storage it switches away from.
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_moving"));
+            }
+            Usage used = usedBytes(counts, tree, siteId);
+            if (replaced > used.bytes) {
+                // An outside write made even the one object larger than the last count.
+                counts.usage.remove(siteId);
+                used = usedBytes(counts, tree, siteId);
+            }
+            long inFlight = counts.reserved.getOrDefault(siteId, NO_WRITES).bytes();
+            long remaining = Math.max(0, used.bytes + inFlight - replaced);
+            long after = incoming > Long.MAX_VALUE - remaining ? Long.MAX_VALUE : remaining + incoming;
+            if (after > limit) {
+                // What the files would hold after it, never what they hold beside the upload: two sizes of nearly one
+                // magnitude read as one size spelled twice (R17 P8: "585.9 KB ... of which 586 KB is used").
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_full").withArg("bytes", limit)
+                    .withArg("after", after).withArg("incoming", incoming));
+            }
+            counts.reserved.merge(siteId, new Reserved(incoming, 1), Reserved::plus);
+            return new Admitted(counts, siteId, incoming, replaced, used);
         }
-        USAGE.put(siteId, new Usage(after, USAGE.get(siteId).counted()));
+    }
+
+    /**
+     * Announces a move of the site's files: from now on every new write to the site is refused in words, and the
+     * writes admitted before it are waited for, so none lands in the storage the move switches away from after its
+     * last look there. Page reads never wait.
+     *
+     * @return the move's announcement, to close once the move ended (switched or not)
+     * @throws Violations {@code site_files_moving} when another move of the site runs, or {@code site_files_move_busy}
+     *         when the writes admitted before it did not end within {@link #MOVE_WAITS_FOR_WRITES}: nothing moved
+     */
+    static @NonNull Moving moveStarts(int siteId) {
+        Counts counts = counts();
+        try (var held = counts.sites.hold(siteId)) {
+            if (!counts.moving.add(siteId)) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_moving"));
+            }
+        }
+        Moving moving = new Moving(counts, siteId);
+        try {
+            Pace.sleep(MOVE_WAITS_FOR_WRITES, () -> !counts.reserved.containsKey(siteId));
+        } catch (InterruptedException interrupted) {
+            moving.close();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while the move of site " + siteId
+                + " waited for its writes; nothing moved", interrupted);
+        }
+        if (counts.reserved.containsKey(siteId)) {
+            moving.close();
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_move_busy"));
+        }
+        return moving;
+    }
+
+    /** Judge both settings against the same locked row, including a stale full save with no setter history. */
+    private static void validateSettings(SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null || context.isCreate()) return;
+        boolean settings = context.isWrittenOnly() ? row.isWritten(SiteModel.SETTINGS) : row.has(SiteModel.SETTINGS);
+        boolean kind = context.isWrittenOnly() ? row.isWritten(SiteModel.UPSTREAM_KIND) : row.has(SiteModel.UPSTREAM_KIND);
+        if (!settings && !kind) return;
+        Datasource database = context.resolvedDatasource();
+        Row stored = Db.supply(database, () -> StoredRows.lockedOf(Models.get(SiteModel.class), row));
+        if (stored == null) return;
+        Map<String, Object> before = RawValues.map(stored.get(SiteModel.SETTINGS));
+        Map<String, Object> after = settings ? RawValues.map(row.get(SiteModel.SETTINGS)) : before;
+        boolean wasOwn = servesOwnFiles(stored);
+        boolean nowOwn = StaticUpstreamKind.ID.toString().equals((kind ? row : stored).get(SiteModel.UPSTREAM_KIND))
+            && servesOwnFiles(after);
+        boolean changed = wasOwn != nowOwn || (wasOwn && (!storageNameOf(before).equals(storageNameOf(after))
+            || !Objects.equals(ownLimitMbOf(before), ownLimitMbOf(after))));
+        if (changed) {
+            // Waits for a reservation in progress (a moment, never an upload's transfer) and holds the site until the
+            // save ends, so no upload is judged against the settings this save replaces.
+            KeyedLocks.Held guard = counts(database).sites.hold(stored.get(SiteModel.ID));
+            try {
+                database.afterTransaction(guard::close);
+            } catch (RuntimeException | Error failure) {
+                guard.close();
+                throw failure;
+            }
+        }
+        if (settings) SiteFileMoves.keepEarlier(row, stored, after);
+        if (wasOwn && nowOwn) refuseLimitBelowUse(stored.get(SiteModel.ID), before, after);
     }
 
     /**
@@ -411,25 +670,14 @@ public final class SiteFiles {
      *
      * @throws Violations {@code site_files_limit_below_use}
      */
-    private static void refuseLimitBelowUse(@NonNull SaveToDatasource context) {
-        Row row = context.getRow();
-        if (row == null || context.isCreate() || !row.isWritten(SiteModel.SETTINGS)) {
-            return;
-        }
-        Row stored = StoredRows.of(Models.get(SiteModel.class), row);
-        if (stored == null || !servesOwnFiles(stored)) {
-            return;
-        }
-        Map<String, Object> before = RawValues.map(stored.get(SiteModel.SETTINGS));
-        Map<String, Object> after = RawValues.map(row.get(SiteModel.SETTINGS));
+    private static void refuseLimitBelowUse(int siteId, Map<String, Object> before, Map<String, Object> after) {
         long limit = limitBytesOf(after);
-        if (!servesOwnFiles(after) || limit >= limitBytesOf(before)) {
-            return;
-        }
-        int siteId = stored.get(SiteModel.ID);
+        if (limit >= limitBytesOf(before)) return;
         long used;
         try {
-            used = servedTree(siteId, before).storedBytes();
+            // An upload admitted but still in flight is not stored yet: its reservation counts as held.
+            used = servedTree(siteId, before).storedBytes()
+                + counts().reserved.getOrDefault(siteId, NO_WRITES).bytes();
         } catch (IOException unreadable) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_storage_missing")
                 .withArg("storage", storageNameOf(before)));
@@ -443,7 +691,7 @@ public final class SiteFiles {
 
     /** Forgets the counted usage of a site whose files changed. */
     static void forget(int siteId) {
-        USAGE.remove(siteId);
+        counts().usage.remove(siteId);
     }
 
     /**
@@ -462,7 +710,7 @@ public final class SiteFiles {
     private static void removeAllOf(@NonNull Row site) {
         int siteId = site.get(SiteModel.ID);
         String siteName = String.valueOf((Object) site.get(SiteModel.NAME));
-        Map<String, Doomed> doomed = new LinkedHashMap<>();
+        Map<String, StorageAdapter> doomed = new LinkedHashMap<>();
         for (String name : readStorageNamesOf(RawValues.map(site.get(SiteModel.SETTINGS)))) {
             StorageAdapter storage;
             try {
@@ -471,7 +719,8 @@ public final class SiteFiles {
                 continue;
             }
             try {
-                doomed.put(name, new Doomed(storage, List.copyOf(storage.list(keysOf(siteId)))));
+                storage.list(keysOf(siteId));
+                doomed.put(name, storage);
             } catch (StorageException failed) {
                 Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("site_files_remove_failed")
                     .withArg("storage", name));
@@ -479,11 +728,14 @@ public final class SiteFiles {
                 throw refused;
             }
         }
+        Counts counts = counts();
         Models.get(SiteModel.class).getResolvedDatasource().afterCommit(() -> {
-            doomed.forEach((name, files) -> {
-                try {
-                    for (String key : files.keys()) files.storage().deleteIfExists(key);
-                    files.storage().deleteFolder(prefixOf(siteId));
+            doomed.forEach((name, storage) -> {
+                // Never wait on a file writer inside the purge transaction. Re-list after commit for late puts.
+                try (var held = counts.sites.hold(siteId)) {
+                    counts.usage.remove(siteId);
+                    for (String key : storage.list(keysOf(siteId))) storage.deleteIfExists(key);
+                    storage.deleteFolder(prefixOf(siteId));
                 } catch (RuntimeException failed) {
                     Blast.log("SITE FILES: the files of purged site", siteId, "could not all be removed from",
                         name, prefixOf(siteId) + ":", failed.getMessage());
@@ -495,11 +747,6 @@ public final class SiteFiles {
                                 failed.getClass().getSimpleName())));
                 }
             });
-            forget(siteId);
         });
-    }
-
-    /** The files a purged site keeps in one storage, listed before its row went. */
-    private record Doomed(@NonNull StorageAdapter storage, @NonNull List<String> keys) {
     }
 }

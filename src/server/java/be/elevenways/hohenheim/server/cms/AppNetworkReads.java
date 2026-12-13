@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.hohenheim.server.traffic.AppDestinations;
 import be.elevenways.hohenheim.server.traffic.HohenheimTraffic;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.data.DataBuckets;
 import be.elevenways.zenit.common.data.DataTable;
 import be.elevenways.zenit.common.data.RecordFacet;
@@ -29,6 +30,7 @@ import be.elevenways.zenit.traffic.common.TrafficMeasure;
 import be.elevenways.zenit.traffic.common.TrafficTable;
 import be.elevenways.zenit.traffic.server.TopRead;
 import be.elevenways.zenit.traffic.server.TrafficQuery;
+import be.elevenways.zenit.traffic.server.TrafficEvidence;
 import be.elevenways.zenit.traffic.server.TrafficReader;
 import be.elevenways.zenit.traffic.server.TrafficStore;
 import be.elevenways.zenit.traffic.server.TrafficTotals;
@@ -84,7 +86,7 @@ public final class AppNetworkReads {
      *
      * @param connections the connections it opened
      */
-    public record Moved(long connections, long bytesSent, long bytesReceived) {
+    public record Moved(long connections, @Nullable Long bytesSent, @Nullable Long bytesReceived) {
     }
 
     /**
@@ -122,10 +124,11 @@ public final class AppNetworkReads {
      */
     public record Read(@NonNull TrafficQuery query, @NonNull TrafficTotals totals, @NonNull TrafficTotals before,
                        @NonNull DataBuckets steps, @NonNull List<SiteTraffic> sites,
-                       @Nullable Destinations destinations) {
+                       @Nullable Destinations destinations, @Nullable Microcopy sitesWarning) {
 
         /** @return what the app's sites answered visitors over the span */
-        public long toVisitors() {
+        public @Nullable Long toVisitors() {
+            if (this.sitesWarning != null) return null;
             long sent = 0;
             for (SiteTraffic site : this.sites) {
                 sent += site.bytesSent();
@@ -135,7 +138,9 @@ public final class AppNetworkReads {
 
         /** @return whether the app's counters grew at all over the span */
         public boolean counted() {
-            return this.totals.bytesSent() > 0 || this.totals.bytesReceived() > 0;
+            Long received = this.totals.exactBytesReceived();
+            return this.totals.coverage().periodsComplete()
+                && (this.totals.bytesSent() > 0 || received != null && received > 0);
         }
     }
 
@@ -187,22 +192,29 @@ public final class AppNetworkReads {
         TrafficReads.Top top = TrafficReads.Top.forToken(input.top(), TrafficReads.Reach.APP);
         TrafficReader.Collected span = apps.reader().collected(query, top != null);
         List<SiteTraffic> sites = new ArrayList<>();
+        TrafficEvidence evidence = new TrafficEvidence();
         for (Row site : Models.get(SiteModel.class).find().where(SiteModel.INSTANCE_ID.eq(appId))
                 .orderBy(SiteModel.ID, SortOrder.ASC).all()) {
             int siteId = site.get(SiteModel.ID);
             TrafficTotals served = web.reader().totals(new TrafficQuery(Set.of(HohenheimTraffic.sourceOf(siteId)),
                 query.from(), query.to(), query.granularity()));
+            if (!evidence.accepts(served.coverage())) {
+                sites.clear();
+                break;
+            }
             sites.add(new SiteTraffic(siteId, Objects.requireNonNullElse(site.get(SiteModel.NAME), ""),
                 served.requests(), served.bytesSent()));
         }
         sites.sort(Comparator.comparingLong(SiteTraffic::requests).reversed());
-        Destinations destinations = top == TrafficReads.Top.DESTINATIONS
-            ? destinations(span.top(new TopRead(TrafficTable.DESTINATIONS, TrafficReads.TOP_ROWS,
-                TopRead.Order.BYTES_SENT, 0, false), null, null), caller)
-            : null;
+        Destinations destinations = null;
+        if (top == TrafficReads.Top.DESTINATIONS) {
+            var report = span.topReport(new TopRead(TrafficTable.DESTINATIONS, TrafficReads.TOP_ROWS,
+                TopRead.Order.BYTES_SENT, 0, false), null, null);
+            if (report.coverage().periodsComplete()) destinations = destinations(report.data(), caller);
+        }
         return new Read(query, span.totals(), apps.reader().totals(query.before()),
             span.series(TrafficMeasure.BYTES, caller != null ? caller.locales() : null,
-                caller != null ? caller.messageResolver() : null), sites, destinations);
+                caller != null ? caller.messageResolver() : null), sites, destinations, evidence.warning());
     }
 
     /** @return the destinations table's lines, each named in the caller's view; one query per model named */
@@ -238,9 +250,9 @@ public final class AppNetworkReads {
         return new Moved(line.records(), amount(line, "bytes_sent"), amount(line, "bytes_received"));
     }
 
-    private static long amount(DataTable.@NonNull Line line, @NonNull String value) {
+    private static @Nullable Long amount(DataTable.@NonNull Line line, @NonNull String value) {
         DataTable.Value found = line.values().get(value);
         Double number = found == null ? null : found.number();
-        return number == null ? 0 : Math.round(number);
+        return number == null ? null : Math.round(number);
     }
 }

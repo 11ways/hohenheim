@@ -203,8 +203,7 @@ public final class GitProviderParts {
     /** The operator chose the URL and owns the network it probes, so a failure names the client's own reason. */
     static @NonNull CmsActionResult operatorWords(@NonNull ConnectionTest test) {
         if (test.failure() != null) {
-            return CmsActionResult.errorToast(HohenheimMicrocopy.GIT_PROVIDER.of("test_failed")
-                .withArg("reason", test.failure()));
+            return CmsActionResult.errorToast(failureWords(test.failure(), true));
         }
         return passed(test);
     }
@@ -218,9 +217,21 @@ public final class GitProviderParts {
      */
     static @NonNull CmsActionResult tenantWords(@NonNull ConnectionTest test) {
         if (test.failure() != null) {
-            return CmsActionResult.errorToast(HohenheimMicrocopy.GIT_PROVIDER.of("test_failed_generic"));
+            return CmsActionResult.errorToast(failureWords(test.failure(), false));
         }
         return passed(test);
+    }
+
+    /**
+     * THE words of a failed connection test on every surface: the operator reads the client's reason and what to
+     * check, a tenant the one generic sentence ({@link #tenantWords} says why).
+     *
+     * @param failure  the client's reason, redacted ({@link ConnectionTest#failure})
+     * @param operator whether the reader is the operator
+     */
+    public static @NonNull Microcopy failureWords(@NonNull String failure, boolean operator) {
+        return operator ? HohenheimMicrocopy.GIT_PROVIDER.of("test_failed").withArg("reason", failure)
+            : HohenheimMicrocopy.GIT_PROVIDER.of("test_failed_generic");
     }
 
     private static @NonNull CmsActionResult passed(@NonNull ConnectionTest test) {

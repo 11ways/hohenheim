@@ -563,13 +563,7 @@ public final class ClusterHandlers {
     }
 
     private static @NonNull ActionResult<Object> refused(@NonNull Conduit conduit, @NonNull JoinRefusal refusal) {
-        conduit.setResponseStatus(switch (refusal) {
-            case TOO_MANY_TRIES -> 429;
-            case HAS_MASTER, MANAGES_OTHERS, BUSY, MASTER_OLDER, MASTER_NEWER -> 409;
-            case NO_SUCH_CODE, EXPIRED, UNREADABLE -> 422;
-            case CODES -> 502;
-            case SLOW -> 503;
-        });
+        conduit.setResponseStatus(refusal.status());
         return new JsonResult<>(Map.of("refusal", refusal.token()));
     }
 

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.DnsZonePeerModel;
@@ -66,6 +67,8 @@ public final class DnsZoneWrites {
         .also(List.of(OperationForms.recordIds(SECONDARIES, HohenheimMicrocopy.HELP.of("zone_secondaries"),
             DnsPeerModel.MODEL_ID)), DnsZoneWrites::secondariesChanged)
         .alsoOnCreate(DnsZoneWrites::secondariesCreated)
+        .preflightCreate(HohenheimSources.OPERATOR, input -> DnsZoneParts.availableOrigin(
+            input.get(DnsZoneModel.ORIGIN), null, Models.get(DnsZoneModel.class)))
         // A Hohenheim peer listed as a secondary is asked over HTTP to keep its copy, outside any transaction.
         .createsOutsideTransaction()
         .changesAs(CmsCommands.EXTERNAL)

@@ -66,20 +66,52 @@ public final class VpnDeviceNames {
      * VPN's rule for the ending follows the servers answering it, and the rule for the sites follows the sites a
      * reached local network answers ({@link VpnSiteNames#tellVpn}). Nothing is asked while no connection is set.
      */
-    public static void poll() {
+    public static @Nullable Microcopy poll() {
+        return pollRound().failure();
+    }
+
+    public record Poll(boolean published, @Nullable Microcopy failure) {
+    }
+
+    public static @NonNull Poll pollRound() {
         VpnDnsListener.follow();
-        if (VpnConnections.stored() == null) {
-            return;
+        Row askedConnection = VpnConnections.stored();
+        if (askedConnection == null) {
+            return new Poll(false, null);
         }
-        List<?> peers = devices();
+        List<?> peers = devices(askedConnection);
         if (peers == null) {
-            return;
+            return new Poll(false, HohenheimMicrocopy.VPN.of("vpn_poll_failed"));
         }
         Named named = namesOf(peers);
-        publish(named.names());
-        unnamed = named.unnamed();
-        tellVpn();
-        VpnSiteNames.tellVpn();
+        synchronized (VpnNameserverGroup.WRITES) {
+            if (!VpnConnections.sameConnection(askedConnection, VpnConnections.stored())) {
+                return new Poll(false, null);
+            }
+            publish(named.names());
+            unnamed = named.unnamed();
+            tell();
+            VpnSiteNames.tellVpn();
+            List<Microcopy> failures = new ArrayList<>();
+            Microcopy bind = VpnDnsListener.startupFailure();
+            if (bind != null) {
+                failures.add(bind);
+            }
+            for (VpnNameserverGroup.Kept kept : VpnNameserverGroup.KEPT) {
+                Microcopy trouble = kept.troubleLine();
+                if (trouble != null) {
+                    failures.add(trouble);
+                }
+            }
+            return new Poll(true, failures.isEmpty() ? null : Microcopy.list(failures));
+        }
+    }
+
+    static void forget() {
+        GeneratedDnsRecords.removeAll(owned());
+        asked = List.of();
+        unnamed = List.of();
+        VpnNameserverGroup.PRIVATE_NAMES.off();
     }
 
     /**
@@ -125,9 +157,9 @@ public final class VpnDeviceNames {
     }
 
     /** @return the VPN's list of devices, null (said in the log) when it answered none */
-    private static @Nullable List<?> devices() {
+    private static @Nullable List<?> devices(@NonNull Row connection) {
         try {
-            return VpnConnections.call(api -> api.getList("/peers"));
+            return VpnConnections.call(connection, api -> api.getList("/peers"));
         } catch (Violations silent) {
             Blast.log("VPN: the devices could not be read; their last names stay:", silent.getMessage());
             return null;
@@ -193,15 +225,15 @@ public final class VpnDeviceNames {
 
     /** Writes the devices' names again under the ending now in force, from the names they have: a changed ending. */
     public static void carry() {
-        List<Row> rows = owned();
-        if (rows.isEmpty()) {
-            return;
+        synchronized (VpnNameserverGroup.WRITES) {
+            List<Row> rows = owned();
+            if (rows.isEmpty()) return;
+            Map<String, String> names = new LinkedHashMap<>();
+            for (Row row : rows) {
+                names.put(row.get(DnsRecordModel.NAME), row.get(DnsRecordModel.VALUE));
+            }
+            publish(names);
         }
-        Map<String, String> names = new LinkedHashMap<>();
-        for (Row row : rows) {
-            names.put(row.get(DnsRecordModel.NAME), row.get(DnsRecordModel.VALUE));
-        }
-        publish(names);
     }
 
     /** @return whether a device of the VPN is named by this label now */
@@ -219,10 +251,10 @@ public final class VpnDeviceNames {
     public static @NonNull List<Microcopy> lines() {
         List<Microcopy> lines = new ArrayList<>();
         String ending = PrivateNames.ending();
-        String own = VpnDnsListener.boundTo();
+        String own = VpnDnsListener.answersOn();
         lines.add(own == null ? HohenheimMicrocopy.VPN.of("vpn_device_names_nowhere").withArg("ending", ending)
             : HohenheimMicrocopy.VPN.of("vpn_device_names_here").withArg("ending", ending)
-                .withArg("address", own + ":" + VpnDnsListener.port()));
+                .withArg("address", own));
         String labelled = PrivateNames.labelledEnding();
         if (!VpnConnections.sendsPrivateNames()) {
             lines.add(HohenheimMicrocopy.VPN.of("vpn_names_not_sent"));

@@ -70,6 +70,7 @@ public final class IsolationFindings {
     private static final Map<String, String> LAST_UNCONFIRMED = new ConcurrentHashMap<>();
 
     private final @NonNull String sweep;
+    private int confirmed;
     private final List<String> escalations = new ArrayList<>();
     private final List<String> unconfirmed = new ArrayList<>();
     /** The same findings in words, one sentence each, for the run's shown failure. */
@@ -146,6 +147,12 @@ public final class IsolationFindings {
         return ServerZenitRuntime.getState() == ServerLifecycleState.DRAINING;
     }
 
+    static boolean draining(@NonNull TaskContext ctx) {
+        if (!serverStopping()) return false;
+        ctx.reportStopped();
+        return true;
+    }
+
     /**
      * Whether this server's own stop cut one sweep short: a kernel read or a repair that failed after the stop began
      * was most likely ended by it, so that one verdict is dropped and no further host is judged, while everything the
@@ -194,6 +201,7 @@ public final class IsolationFindings {
             this.unconfirmed(server, errors, why);
             return;
         }
+        this.confirmed += enforced.size() + repaired.size();
         if (!repaired.isEmpty() || !cut.isEmpty() || !errors.isEmpty()) {
             Blast.log(tag, server, "- enforced", enforced.size(), ", repaired", repaired, ", " + cutLabel, cut,
                 ", errors", errors);
@@ -208,6 +216,10 @@ public final class IsolationFindings {
         this.escalated(server, errors);
     }
 
+    void confirmedEngine() {
+        this.confirmed++;
+    }
+
     /** @return whether the sweep found nothing an operator needs to know about */
     public boolean isClean() {
         return this.escalations.isEmpty() && this.unconfirmed.isEmpty();
@@ -217,7 +229,7 @@ public final class IsolationFindings {
      * {@link #publish()} from a task executor: the raw findings first land in the run's own reports, the machine
      * reading beside the worded failure.
      *
-     * @throws IsolationUnresolved when anything was reported
+     * @throws IsolationUnresolved when an escalation was found, or problems remain and nothing was confirmed
      */
     public void publish(@NonNull TaskContext ctx) {
         for (String line : this.escalations) {
@@ -229,7 +241,13 @@ public final class IsolationFindings {
         for (String line : this.carried) {
             ctx.report(line);
         }
-        publish();
+        // A confirmed escalation fails the run; only unconfirmed findings beside confirmed work make it partial.
+        if (this.confirmed > 0 && this.escalations.isEmpty() && !this.unconfirmed.isEmpty()) {
+            announce();
+            ctx.reportBatch(this.confirmed, this.said.size(), Microcopy.list(this.said));
+        } else {
+            publish();
+        }
     }
 
     /**
@@ -239,6 +257,18 @@ public final class IsolationFindings {
      *         and must let it escape
      */
     public void publish() {
+        announce();
+        if (isClean()) return;
+        List<String> everything = new ArrayList<>(this.escalations);
+        everything.addAll(this.unconfirmed);
+        List<String> sentences = new ArrayList<>();
+        for (Microcopy sentence : this.said) {
+            sentences.add(HohenheimViolations.textOf(sentence));
+        }
+        throw new IsolationUnresolved(String.join(". ", sentences), everything);
+    }
+
+    private void announce() {
         if (isClean()) {
             // A clean sweep re-arms the transition alert, so a problem that comes back
             // announces itself again instead of being swallowed as "already reported".
@@ -264,14 +294,6 @@ public final class IsolationFindings {
         } else {
             LAST_UNCONFIRMED.put(this.sweep, signature);
         }
-
-        List<String> everything = new ArrayList<>(this.escalations);
-        everything.addAll(this.unconfirmed);
-        List<String> sentences = new ArrayList<>();
-        for (Microcopy sentence : this.said) {
-            sentences.add(HohenheimViolations.textOf(sentence));
-        }
-        throw new IsolationUnresolved(String.join(". ", sentences), everything);
     }
 
     /** An alerting failure must never swallow the isolation failure it was reporting. */

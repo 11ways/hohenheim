@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimVerbs;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -53,6 +52,8 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.orm.history.HistoryText;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.storage.StorageKindInfo;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
@@ -74,8 +75,10 @@ import be.elevenways.zenit.server.storage.DeclaredStorage;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.hohenheim.HohenheimCounts;
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.files.SiteFiles;
+import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.zenit.widget.common.builtin.ItemListWidget;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import be.elevenways.zenit.widget.common.data.WidgetItem;
@@ -201,9 +204,37 @@ public final class BackupTargetParts {
      * One health check's outcome.
      *
      * @param name    the storage's name
-     * @param failure the check's own reason, null when it passed
+     * @param failure the stored problem category, null when it passed
+     * @param detail  the check's own reason, redacted, for an operator only; null when it passed or was not kept
      */
-    public record TestOutcome(@Nullable String name, @Nullable String failure) {
+    public record TestOutcome(@Nullable String name, @Nullable String failure, @Nullable String detail) {
+        /** A receipt from before 2026-12-12 carried the check's own reason as its failure: it is the detail. */
+        private static @NonNull TestOutcome read(@Nullable String name, @Nullable String failure,
+                                                 @Nullable String detail) {
+            if (failure == null) return new TestOutcome(name, null, null);
+            Microcopy words = StoredRefusalWords.read(failure);
+            boolean legacy = detail == null && (words == null || words.isLiteral());
+            return failed(name, new TestOutcome(name, failure, null).problem(), legacy ? failure : detail);
+        }
+
+        public @NonNull Microcopy problem() {
+            return Objects.requireNonNullElseGet(BackupStorages.knownProblem(StoredRefusalWords.read(failure)),
+                BackupStorages::unavailable);
+        }
+
+        /** @return the problem as this reader may read it: with the check's own reason for an operator */
+        public @NonNull Microcopy shown(boolean operator) {
+            return operator && this.detail != null
+                ? Microcopy.concat(problem(), Microcopy.literal(" (" + this.detail + ")")) : problem();
+        }
+
+        private static @NonNull TestOutcome failed(@Nullable String name, @NonNull Microcopy problem,
+                                                   @Nullable String detail) {
+            Microcopy redacted = detail == null ? null
+                : ConsoleRedaction.redactWords(Microcopy.literal(detail), ConsoleRedaction.Secrets.NONE);
+            return new TestOutcome(name, ConsoleRedaction.storedLine(problem, ConsoleRedaction.Secrets.NONE,
+                BackupStorages.unavailable()), redacted == null ? null : redacted.key());
+        }
     }
 
     /**
@@ -230,10 +261,12 @@ public final class BackupTargetParts {
                 Map<String, Object> map = new LinkedHashMap<>();
                 map.put("name", outcome.name());
                 map.put("failure", outcome.failure());
+                map.put("detail", outcome.detail());
                 return map;
             });
             registry.registerReviver(TestOutcome.class,
-                (data, context) -> new TestOutcome(data.getString("name"), data.getString("failure")));
+                (data, context) -> TestOutcome.read(data.getString("name"), data.getString("failure"),
+                    data.getString("detail")));
         });
         OperationHandlers.attach(TEST).handle(call -> {
             Row target = call.subject();
@@ -244,12 +277,10 @@ public final class BackupTargetParts {
                 storage = BackupStorages.of(target);
                 check = StorageReadings.check(storage);
             } catch (RuntimeException unusable) {
-                // Violations too: an SSH-era destination host that is unconfirmed or quarantined is exactly what
-                // this test exists to surface, and an escaping refusal would render as a generic failure instead.
-                return new TestOutcome(name, HohenheimViolations.reasonOf(unusable));
+                return TestOutcome.failed(name, BackupStorages.unavailable(), HohenheimViolations.reasonOf(unusable));
             }
             if (!check.isUsable()) {
-                return new TestOutcome(name, check.diagnostic());
+                return TestOutcome.failed(name, Objects.requireNonNull(check.problem()).copy(), check.diagnostic());
             }
             try {
                 // The room the storage's page and the list show next; a store that passed its check but cannot
@@ -258,7 +289,7 @@ public final class BackupTargetParts {
             } catch (RuntimeException unread) {
                 Blast.log("STORAGE: the room of", name, "could not be read:", unread.getMessage());
             }
-            return new TestOutcome(name, null);
+            return new TestOutcome(name, null, null);
         });
         OperationHandlers.attach(DELETE)
             // Offered dead with what uses it: one grouped read for the whole page of storages.
@@ -481,10 +512,16 @@ public final class BackupTargetParts {
                 field == null ? null : FieldLabels.labelFor(field), question.asked().confirm()));
         }
         if (!trial.check().isUsable()) {
+            // The operator reads the check's own reason beside its category; a tenant the category alone.
+            Microcopy problem = Objects.requireNonNull(trial.check().problem()).copy();
+            String diagnostic = WithheldFailure.showsDetail(RouteScope.currentConduit()) ? trial.check().diagnostic()
+                : null;
+            Microcopy redacted = diagnostic == null ? null
+                : ConsoleRedaction.redactWords(Microcopy.literal(diagnostic), ConsoleRedaction.Secrets.NONE);
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_unusable")
                 .withArg("name", declaration.name())
-                .withArg("reason", Objects.requireNonNull(trial.check().problem()).copy())
-                .withArg("diagnostic", trial.check().diagnostic()));
+                .withArg("reason", redacted == null ? problem
+                    : Microcopy.concat(problem, Microcopy.literal(" (" + redacted.key() + ")"))));
         }
     }
 
@@ -795,7 +832,7 @@ public final class BackupTargetParts {
     private static @NonNull CmsActionResult testWords(@NonNull TestOutcome outcome) {
         if (outcome.failure() != null) {
             return CmsActionResult.errorToast(HohenheimMicrocopy.BACKUP_TARGET.of("test_failed")
-                .withArg("reason", outcome.failure()));
+                .withArg("reason", outcome.shown(WithheldFailure.showsDetail(RouteScope.currentConduit()))));
         }
         return CmsActionResult.toast(HohenheimMicrocopy.BACKUP_TARGET.of("test_ok")
             .withArg("name", outcome.name()));
