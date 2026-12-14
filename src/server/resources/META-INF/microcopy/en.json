@@ -16595,7 +16595,7 @@
   "running_after_error": [
     {"text": "Running with a recorded error", "scope": "app_health"},
     {"text": "{$name} is running with a recorded error", "scope": "attention_title"},
-    {"text": "The host reports it running. This does not confirm a successful deploy. Recorded error: {$cause}", "scope": "attention_detail"}
+    {"text": "The host reports it running. This does not confirm a successful deploy. Recorded error: {$reason}", "scope": "attention_detail"}
   ],
   "stopped_after_error": [
     {
@@ -26040,7 +26040,7 @@
   "move_address_host_folder": {"text": "{$name} serves the folder {$folder} of this server, which does not move: let it serve its own files first, or make it again on the other server.", "scope": "instance_migrate"},
   "move_address_panel": {"text": "{$name} serves this panel at {$host}, so it stays on this server.", "scope": "instance_migrate"},
   "move_address_room": {"text": "{$server} has {$free :bytes} free for this address and needs {$needed :bytes}.", "scope": "instance_migrate"},
-  "move_address_files_kept": {"text": "Some files of the address stay in {$storage} under {$folder} on {$server}: {$reason}. {$server} removes them again until they are gone; the address is out of service there.", "scope": "instance_migrate"},
+  "move_address_files_kept": {"text": "Some files of the address stay in {$storage} under {$folder} on {$server}, which removes them again until they are gone; the address is out of service there. Why they stay: {$reason}", "scope": "instance_migrate"},
   "move_address_checked": {"text": "The address can move: {$count :number} files, {$size :bytes}", "scope": "instance_migrate"},
   "move_address_held": {"text": "New uploads to {$name} wait for the move; it is served as before", "scope": "instance_migrate"},
   "move_address_uploads_held": {"text": "{$name} is moving to {$server}: upload to it there once it moved.", "scope": "instance_migrate"},

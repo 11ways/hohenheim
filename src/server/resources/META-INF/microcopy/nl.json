@@ -16595,7 +16595,7 @@
   "running_after_error": [
     {"text": "Draait met een geregistreerde fout", "scope": "app_health"},
     {"text": "{$name} draait met een geregistreerde fout", "scope": "attention_title"},
-    {"text": "De server meldt dat de app draait. Dat bevestigt niet dat de uitrol is gelukt. Geregistreerde fout: {$cause}", "scope": "attention_detail"}
+    {"text": "De server meldt dat de app draait. Dat bevestigt niet dat de uitrol is gelukt. Geregistreerde fout: {$reason}", "scope": "attention_detail"}
   ],
   "stopped_after_error": [
     {
@@ -26040,7 +26040,7 @@
   "move_address_host_folder": {"text": "{$name} bedient de map {$folder} van deze server, en die verhuist niet: laat het eerst zijn eigen bestanden bedienen, of maak het opnieuw op de andere server.", "scope": "instance_migrate"},
   "move_address_panel": {"text": "{$name} bedient dit paneel op {$host}, dus het blijft op deze server.", "scope": "instance_migrate"},
   "move_address_room": {"text": "{$server} heeft {$free :bytes} vrij voor dit adres en heeft {$needed :bytes} nodig.", "scope": "instance_migrate"},
-  "move_address_files_kept": {"text": "Enkele bestanden van het adres blijven in {$storage} onder {$folder} op {$server}: {$reason}. {$server} verwijdert ze opnieuw tot ze weg zijn; het adres is daar buiten dienst.", "scope": "instance_migrate"},
+  "move_address_files_kept": {"text": "Enkele bestanden van het adres blijven in {$storage} onder {$folder} op {$server}, die ze opnieuw verwijdert tot ze weg zijn; het adres is daar buiten dienst. Waarom ze blijven: {$reason}", "scope": "instance_migrate"},
   "move_address_checked": {"text": "Het adres kan verhuizen: {$count :number} bestanden, {$size :bytes}", "scope": "instance_migrate"},
   "move_address_held": {"text": "Nieuwe uploads naar {$name} wachten op de verhuizing; het wordt bediend zoals voorheen", "scope": "instance_migrate"},
   "move_address_uploads_held": {"text": "{$name} verhuist naar {$server}: upload er daar naartoe zodra het verhuisd is.", "scope": "instance_migrate"},

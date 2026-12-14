@@ -55,7 +55,7 @@ public final class WorkloadErrors {
             return recorded;
         }
         return new Reading(HohenheimMicrocopy.ATTENTION_DETAIL.of("running_after_error")
-            .withArg("cause", recorded.worded()), recorded.technical(), true);
+            .withArg("reason", recorded.worded()), recorded.technical(), true);
     }
 
     private static @NonNull Reading recordedFailure(@NonNull Row instance, boolean withDetail, boolean running) {
