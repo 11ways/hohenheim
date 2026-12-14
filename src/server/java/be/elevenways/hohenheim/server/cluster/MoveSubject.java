@@ -144,6 +144,16 @@ sealed interface MoveSubject {
             return MovedSites.carry(this.id);
         }
 
+        @Override
+        public @NonNull Map<String, Object> carryHeld(@Nullable Object carries) {
+            return MovedSites.carryHeld(this.id, carries);
+        }
+
+        @Override
+        public @NonNull Map<String, Object> carried() {
+            return MovedSites.carried(this.id);
+        }
+
         /**
          * Its Git connections' homes hear of the move before its destroy, whose trash write ends its leaving: asked
          * again, they hear it again. Only the give-up of its code follows that write: its code is what the settle asks
@@ -154,6 +164,8 @@ sealed interface MoveSubject {
                            @Nullable AccessContext caller, boolean forwarding, @NonNull Map<String, Object> carried,
                            @NonNull String target, @NonNull List<Microcopy> outcome) {
             said(MovedSites.retire(this.id, moved, caller, forwarding), forwarding, carried, target, outcome);
+            // The access lists its move stored as sent along go here, and its leftover holds no guard.
+            outcome.addAll(MovedSites.retireGuards(MovedSites.sitesOf(this.id), target));
             List<String> databasesKept = CarriedDatabases.leaveBehind(record);
             // The homes of its Git connections hear that the server it went to holds them now, and a copy of
             // another server's connection no app here builds from any more is not kept.
@@ -173,6 +185,7 @@ sealed interface MoveSubject {
         @Override
         public void hereAgain(@NonNull Row record, @Nullable String statusBefore) {
             InstanceService instances = new InstanceService();
+            MovedSites.unhold(this.id);
             if (statusBefore != null) {
                 instances.clearMovingAway(this.id, statusBefore);
                 return;
@@ -251,7 +264,7 @@ sealed interface MoveSubject {
 
         @Override
         public @Nullable Microcopy inMove(@NonNull Row row) {
-            return SiteMoveFacts.refusal(row);
+            return trashed(row) ? null : SiteMoveFacts.refusal(row);
         }
 
         @Override
@@ -289,10 +302,21 @@ sealed interface MoveSubject {
             return MovedSites.carrySite(this.id);
         }
 
+        @Override
+        public @NonNull Map<String, Object> carryHeld(@Nullable Object carries) {
+            return MovedSites.carryHeldSite(this.id, carries);
+        }
+
+        @Override
+        public @NonNull Map<String, Object> carried() {
+            return MovedSites.carriedSite(this.id);
+        }
+
         /**
          * By the rule: out of service first (no live record ever routes to an emptied site), then its files, then its
-         * certificates, and last one transaction giving up its codes and turning its MOVE_TO into MOVED_TO; each step
-         * reads what is left, so the settle and the boot, which find it leaving in the trash, finish what one left.
+         * certificates, and last one transaction giving up its codes, ending what guards its leftover with the access
+         * lists its move stored as sent along (MovedSites.retireGuards) and turning its MOVE_TO into MOVED_TO; each
+         * step reads what is left, so the settle and the boot, which find it leaving in the trash, finish what one left.
          *
          * @throws Unfinished when a storage kept some of its files: still leaving, its words saying they are removed
          *                    again, as the settle's backoff and each boot ask
@@ -323,6 +347,7 @@ sealed interface MoveSubject {
             MovedSites.Codes codes = MovedSites.codesOf(site);
             Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction -> {
                 codes.forget();
+                outcome.addAll(MovedSites.retireGuards(Set.of(this.id), target));
                 SiteMoveFacts.write(this.id, moveEnds);
             });
             outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_source_trashed").withArg("code", code)
@@ -334,6 +359,7 @@ sealed interface MoveSubject {
             Map<String, Object> facts = new HashMap<>();
             facts.put(SiteMoveFacts.MOVE_TO, null);
             facts.put(SiteMoveFacts.MOVE_TO_NAME, null);
+            facts.put(SiteMoveFacts.MOVE_ACCESS_LISTS, null);
             SiteMoveFacts.write(this.id, facts);
         }
 
@@ -502,8 +528,18 @@ sealed interface MoveSubject {
 
     @NonNull Instant createdAt(@NonNull Row row);
 
-    /** @return its sites as the move's archive carries them (MovedSites) */
+    /** @return its sites as a move's plan carries them, read before anything of it is held (MovedSites) */
     @NonNull Map<String, Object> carry();
+
+    /**
+     * @return its sites as the move that holds it now sends them: which access lists move along stored first, then the
+     *         carry made from that set (MovedSites.carryHeld)
+     * @param carries the other server's ticket answer of what it lands
+     */
+    @NonNull Map<String, Object> carryHeld(@Nullable Object carries);
+
+    /** @return what its move sent, read again from what that move stored, in the trash or not (MovedSites.carried) */
+    @NonNull Map<String, Object> carried();
 
     /** @return its code here, null when it holds none */
     default @Nullable String code() {

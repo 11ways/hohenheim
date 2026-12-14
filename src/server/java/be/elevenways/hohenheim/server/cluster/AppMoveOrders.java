@@ -292,9 +292,11 @@ final class AppMoveOrders {
 
     /**
      * What the master passes on of either plan only when the source gave it, so a plan without it is the shape it
-     * always was: the access lists the carried protected paths need, which the target answers it lacks or holds.
+     * always was: the access lists and sign-in providers the carried sites, paths and rules need by name, which the
+     * target answers it lacks or holds.
      */
-    static final List<String> FROM_SOURCE_WHEN_GIVEN = List.of(MovedSites.ACCESS_LISTS);
+    static final List<String> FROM_SOURCE_WHEN_GIVEN = List.of(MovedSites.ACCESS_LISTS,
+        MovedSites.ACCESS_LISTS_MOVING, MovedSites.AUTH_PROVIDERS);
 
     /**
      * Orders the order's target to check the app may land there and mint its ticket, as the order's caller: only for

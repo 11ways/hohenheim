@@ -3226,7 +3226,7 @@ class LinkedServersJourneyTest {
             .toList()));
         shapes.add("move archive formats " + BackupManifest.VERSION_WITHOUT_PROFILE + "-" + BackupManifest.FORMAT_VERSION);
         shapes.add("move ticket answer " + keys(AppMoveOrders.passedOn(AppMoveReceiver.ticketAnswer("ticket", "half",
-            "host", null, null, List.of(), null), null, "token", "name")));
+            "host", null, null, List.of(), null, null), null, "token", "name")));
         shapes.add("move settle body " + keys(AppMoves.settleBody("code", "server")));
         shapes.add("move target settle body " + keys(AppMoveOrders.settleAsked("code", "source")));
         shapes.add("move repoint body op " + keys(AppMoveOrders.repointAsked(List.of(), null, null, null, null, null,

@@ -232,6 +232,10 @@ final class UpstreamProxyClient implements ProxyClient {
         if (target.ignoreCertificates()) {
             return insecureSsl;
         }
+        // A target's own trust (a move's forward: the chain this server holds for the name) wins over the default.
+        if (target.trust() != null) {
+            return new UndertowXnioSsl(Xnio.getInstance(), OptionMap.EMPTY, target.trust());
+        }
         SSLContext override = trustedSslContextOverride;
         if (override != null) {
             return new UndertowXnioSsl(Xnio.getInstance(), OptionMap.EMPTY, override);

@@ -37,7 +37,6 @@ import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.protoblast.common.time.Retry;
-import be.elevenways.protoblast.common.typed.Tree;
 import be.elevenways.protoblast.common.typed.TypedFormatException;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
@@ -285,6 +284,16 @@ public final class AppMoves {
         }
     }
 
+    /**
+     * Boot, on every server: says when no record here is leaving or arriving (MoveWork.noneFound), so the gates of
+     * what a move holds still read nothing on a person's save until a move marks one again.
+     */
+    public static void judgeHolds() {
+        if (MoveSubject.leavingAll().isEmpty() && MoveSubject.arrivals().isEmpty()) {
+            MoveWork.noneFound();
+        }
+    }
+
     /** What the server an app moves to answered of the move, as its master relayed it. */
     private record Settled(@NonNull String state, @NonNull Map<String, Object> answer) {
 
@@ -417,7 +426,7 @@ public final class AppMoves {
         if (subject.trashed(record)) {
             // Out of service already, which its retire does only once it landed: the retire is finished, unasked.
             try {
-                Map<String, Object> carried = subject.carry();
+                Map<String, Object> carried = subject.carried();
                 subject.retire(record, code, new LinkedHashSet<>(MovedSites.hostnames(carried)), null,
                     MoveForwards.forwards(subject), carried, target, new ArrayList<>());
             } catch (RuntimeException failed) {
@@ -432,7 +441,7 @@ public final class AppMoves {
             if (settled.landed()) {
                 // The master repointed the addresses as it answered, from its own records (AppMoveOrders.settle).
                 Map<String, Set<AppMoveRepoints.AddressChange>> addresses = addressesOf(settled.answer());
-                Map<String, Object> carried = subject.carry();
+                Map<String, Object> carried = subject.carried();
                 List<String> moved = MovedSites.hostnames(carried);
                 // Forwarded before its sites go, as the move itself does it (Run.retire).
                 boolean forwarding = MoveForwards.start(subject, settled.answer(), moved, addresses, settled.answer(),
@@ -489,6 +498,10 @@ public final class AppMoves {
         private String code;
         private boolean stopped;
         private boolean leaving;
+        /** Whether the set of access lists that move along was stored on its record (MoveSubject.carryHeld). */
+        private boolean held;
+        /** The carry that was sent, made under the move's hold of its record; null until it is made. */
+        private @Nullable Map<String, Object> sent;
         private boolean landingPossible;
         private @Nullable String statusBefore;
         private @Nullable String transfer;
@@ -593,14 +606,26 @@ public final class AppMoves {
                 }
                 this.ownOrder = AppMoveOrders.of(own.id(), "");
             }
-            Map<String, Object> sites = this.site != null ? MovedSites.carrySite(this.site.get(SiteModel.ID))
-                : MovedSites.carry(this.appId);
+            Map<String, Object> sites = this.holder.carry();
+            // A guard this server no longer holds is refused before the other server is asked for a ticket.
+            Microcopy dangling = MovedSites.guardMissing(sites, this.server);
+            if (dangling != null) {
+                throw settledRefusal(dangling);
+            }
             MoveKeys.Half half = MoveKeys.half();
             Map<String, Object> plan = this.site != null ? this.addressPlan(half) : this.appPlan(half);
-            // The access lists its protected paths need there, by name: the other server answers which it lacks.
+            // The access lists and sign-in providers that guard it, by name: the other server answers which it lacks.
             List<String> lists = MovedSites.accessListsNeeded(sites);
             if (!lists.isEmpty()) {
                 plan.put(MovedSites.ACCESS_LISTS, lists);
+            }
+            List<String> moving = MovedSites.accessListsMoving(sites);
+            if (!moving.isEmpty()) {
+                plan.put(MovedSites.ACCESS_LISTS_MOVING, moving);
+            }
+            List<String> providers = MovedSites.authProvidersNeeded(sites);
+            if (!providers.isEmpty()) {
+                plan.put(MovedSites.AUTH_PROVIDERS, providers);
             }
 
             // -- the master orders the other server, which checks the app may land there, makes ready there what the
@@ -683,12 +708,9 @@ public final class AppMoves {
             if (unread != null) {
                 throw settledRefusal(unread);
             }
-            // Before anything stops: redirects or protected paths a server of an earlier build would drop.
-            Microcopy dropped = MovedSites.notCarried(sites, ticket.get(MovedSites.CARRIES),
-                ticket.get(MovedSites.ACCESS_LISTS_LACKING), target);
-            if (dropped != null) {
-                throw settledRefusal(dropped);
-            }
+            // Before anything stops: what the server would land unguarded or drop (one of an earlier build, or a
+            // guard with no namesake there). The carry goes on as that server lands it.
+            sites = judged(sites, ticket, target);
             // Before anything stops: addresses the master cannot point there without the target's IPv4 are said now.
             List<Microcopy> ordered = new ArrayList<>(List.of(HohenheimMicrocopy.INSTANCE_MIGRATE
                 .of("move_server_ordered").withArg("server", target).withArg("host", String.valueOf(ticket.get("host")))));
@@ -718,7 +740,7 @@ public final class AppMoves {
             }
             Map<String, Object> landed;
             try {
-                landed = carryOver(name, target, targetToken, sites, ticketText, keys, folder);
+                landed = carryOver(name, target, targetToken, ticket, ticketText, keys, folder);
             } finally {
                 if (folder != null) {
                     FileTrees.deleteQuietly(folder);
@@ -727,7 +749,33 @@ public final class AppMoves {
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of(this.site != null ? "move_address_landed"
                     : "move_server_landed")
                 .withArg("code", this.code).withArg("server", target));
-            retire(target, targetToken, landed, sites);
+            retire(target, targetToken, landed, Objects.requireNonNull(this.sent, "the carry that was sent"));
+        }
+
+        /**
+         * @return the carry as the server it goes to lands it ({@link MovedSites#landedBy})
+         * @throws DomainRefusal in words when that server would land a site or path unguarded or drop a part, as its
+         *                       ticket {@code answered} says
+         */
+        private @NonNull Map<String, Object> judged(@NonNull Map<String, Object> carried,
+                                                    @NonNull Map<String, Object> answered, @NonNull String target) {
+            Map<String, Object> landed = MovedSites.landedBy(carried, answered.get(MovedSites.CARRIES));
+            Microcopy dropped = MovedSites.notCarried(landed, answered.get(MovedSites.CARRIES),
+                answered.get(MovedSites.ACCESS_LISTS_LACKING), answered.get(MovedSites.AUTH_PROVIDERS_LACKING), target);
+            if (dropped != null) {
+                throw settledRefusal(dropped);
+            }
+            return landed;
+        }
+
+        /**
+         * @return the carry that is sent: made while the move holds its record, from the set of access lists that move
+         *         along, which it stores first (MoveSubject.carryHeld), and judged against the ticket again
+         */
+        private @NonNull Map<String, Object> sentCarry(@NonNull Map<String, Object> answered, @NonNull String target) {
+            this.held = true;
+            this.sent = judged(this.holder.carryHeld(answered.get(MovedSites.CARRIES)), answered, target);
+            return this.sent;
         }
 
         /**
@@ -764,16 +812,17 @@ public final class AppMoves {
         /**
          * Stops the app, captures and sends it, and lands it there; any failure before it landed takes it back.
          *
-         * @param folder the staging folder an app's archive is written in; null for an address, sent from its storages
+         * @param answered the other server's ticket answer, which the carry that is sent is judged against again
+         * @param folder   the staging folder of an app's archive; null for an address, sent from its storages
          */
         private @NonNull Map<String, Object> carryOver(@NonNull String name, @NonNull String target,
                                                        @NonNull String targetToken,
-                                                       @NonNull Map<String, Object> sites, @NonNull String ticket,
+                                                       @NonNull Map<String, Object> answered, @NonNull String ticket,
                                                        MoveKeys.@NonNull Derived keys, @Nullable Path folder) {
             try {
                 if (this.site != null) {
                     return this.sendAndLand(name, target, targetToken, ticket, keys,
-                        this.packAddress(name, target, targetToken, sites, ticket, keys));
+                        this.packAddress(name, target, targetToken, answered, ticket, keys));
                 }
                 Path staging = Objects.requireNonNull(folder, "an app's staging folder");
                 boolean wasRunning = InstanceModel.STATUS_RUNNING.equals(this.app.get(InstanceModel.STATUS));
@@ -786,27 +835,32 @@ public final class AppMoves {
                     this.call.reportStepSkipped();
                 }
                 Path archive = staging.resolve("archive.hib");
-                Map<String, Object> moved = new LinkedHashMap<>();
-                moved.put("code", this.code);
-                moved.put("sites", sites);
-                moved.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
-                moved.put(MovedConnections.CONNECTIONS, this.connections);
-                // Its source's reach travels as this server gives it (OperatorTrustedWrites.carriedMark).
-                moved.put(InstanceModel.TARGET_TRUSTED.getName(),
-                    OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
-                Map<String, Path> dumps = this.databases.dump(staging.resolve("databases"), moved,
-                    keys.archive(ticket));
-                new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
-                    Map<String, Path> carried = new LinkedHashMap<>(files);
-                    carried.putAll(dumps);
-                    BackupArchive.create(manifest.withMoved(moved), carried, archive, keys.archive(ticket));
-                });
-                OutgoingArchive outgoing = OutgoingArchive.staged(archive);
-                this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
-                    .withArg("size", outgoing.size()));
-                // From here the app may end up there: the record says where it goes before a byte leaves.
-                this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, wasRunning);
-                this.leaving = true;
+                OutgoingArchive outgoing;
+                // Held from here, until the stamp after its capture takes over: which access lists move along is
+                // stored, then the carry that is sent is made from that set, nothing of it changed by a person since.
+                try (var ignored = MoveWork.hold(this.appId, target)) {
+                    Map<String, Object> moved = new LinkedHashMap<>();
+                    moved.put("code", this.code);
+                    moved.put("sites", this.sentCarry(answered, target));
+                    moved.put(CarriedDatabases.DATABASE_SERVER, databaseServer());
+                    moved.put(MovedConnections.CONNECTIONS, this.connections);
+                    // Its source's reach travels as this server gives it (OperatorTrustedWrites.carriedMark).
+                    moved.put(InstanceModel.TARGET_TRUSTED.getName(),
+                        OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
+                    Map<String, Path> dumps = this.databases.dump(staging.resolve("databases"), moved,
+                        keys.archive(ticket));
+                    new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
+                        Map<String, Path> carried = new LinkedHashMap<>(files);
+                        carried.putAll(dumps);
+                        BackupArchive.create(manifest.withMoved(moved), carried, archive, keys.archive(ticket));
+                    });
+                    outgoing = OutgoingArchive.staged(archive);
+                    this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
+                        .withArg("size", outgoing.size()));
+                    // From here the app may end up there: the record says where it goes before a byte leaves.
+                    this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, wasRunning);
+                    this.leaving = true;
+                }
                 return this.sendAndLand(name, target, targetToken, ticket, keys, outgoing);
             } catch (IOException | RuntimeException failed) {
                 if (failed instanceof Unsettled unsettled) throw unsettled;
@@ -834,37 +888,40 @@ public final class AppMoves {
 
         /**
          * Measures the address's archive: its uploads held from its last look at its files on (SiteFiles.moveStarts,
-         * refused in the move's words), its files packed straight from their storages into the measure, nothing
-         * written here, its record then saying where it goes.
+         * refused in the move's words), its record saying where it goes and the carry that is sent made from what it
+         * stores (MoveSubject.carryHeld), its files packed straight from their storages into the measure, nothing
+         * written here.
          *
          * @return the archive, sent and landed as an app's is, packed again from the storages as it is sent
          */
         private @NonNull OutgoingArchive packAddress(@NonNull String name, @NonNull String target,
                                                      @NonNull String targetToken,
-                                                     @NonNull Map<String, Object> sites, @NonNull String ticket,
+                                                     @NonNull Map<String, Object> answered, @NonNull String ticket,
                                                      MoveKeys.@NonNull Derived keys) throws IOException {
             int siteId = Objects.requireNonNull(this.site).get(SiteModel.ID);
             this.uploadsHeld = SiteFiles.moveStarts(siteId, HohenheimMicrocopy.INSTANCE_MIGRATE
                 .of("move_address_uploads_held").withArg("name", name).withArg("server", target));
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_held").withArg("name", name));
+            // From here it may end up there: its record says where it goes before anything of it is read to be sent,
+            // then which access lists move along, from which the carry that is sent is made.
+            Map<String, Object> facts = new LinkedHashMap<>();
+            facts.put(SiteMoveFacts.MOVE_TO, targetToken);
+            facts.put(SiteMoveFacts.MOVE_TO_NAME, target);
+            SiteMoveFacts.write(siteId, facts);
+            this.leaving = true;
+            Map<String, Object> sent = this.sentCarry(answered, target);
             // Its last look at its files: read as stored now (a storage move before the hold switched where they are).
             Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
                 .where(SiteModel.ID.eq(siteId)).first(), "the moving address");
             List<MovedAddress.Listed> files = MovedAddress.files(site);
             Map<String, Object> moved = new LinkedHashMap<>();
             moved.put("code", this.code);
-            moved.put("sites", sites);
+            moved.put("sites", sent);
             OutgoingArchive outgoing = MovedAddress.outgoing(keys.archive(ticket), moved, files,
                 HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_sent_changed").withArg("name", name)
                     .withArg("server", target));
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_archived")
                 .withArg("size", outgoing.size()));
-            // From here it may end up there: its record says where it goes before a byte leaves.
-            Map<String, Object> facts = new LinkedHashMap<>();
-            facts.put(SiteMoveFacts.MOVE_TO, targetToken);
-            facts.put(SiteMoveFacts.MOVE_TO_NAME, target);
-            SiteMoveFacts.write(siteId, facts);
-            this.leaving = true;
             return outgoing;
         }
 
@@ -1222,6 +1279,14 @@ public final class AppMoves {
                     SETTLES.get().scheduleAt(() -> settleNow(this.holder, 1), SETTLE_BACKOFF.nextAt(1));
                     return TakenBack.UNKNOWN;
                 }
+            } else if (this.held && this.site == null) {
+                // Held but never stamped: the set it stored goes, so nothing reads it as a move's.
+                try {
+                    MovedSites.unhold(this.appId);
+                } catch (RuntimeException uncleared) {
+                    Blast.log("MOVE: could not take the stored access lists off", name, "-",
+                        HohenheimViolations.reasonOf(uncleared));
+                }
             }
             // A move that did not land gives the address back its uploads at once.
             if (this.uploadsHeld != null) {
@@ -1315,14 +1380,6 @@ public final class AppMoves {
                     .withArg("name", String.valueOf((Object) this.app.get(InstanceModel.NAME)))
                     .withArg("template", template).withArg("server", target));
             }
-            try {
-                for (String site : Tree.stringList(landed, "left_behind", "landed")) {
-                    outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_site_gate_dropped")
-                        .withArg("site", site));
-                }
-            } catch (TypedFormatException unreadable) {
-                Blast.log("MOVE: the sites", this.code, "left behind were not read -", unreadable.getMessage());
-            }
             List<String> pointTo = new ArrayList<>();
             for (String family : List.of("ipv4", "ipv6")) {
                 if (text(landed.get(family)) != null) {
@@ -1340,8 +1397,8 @@ public final class AppMoves {
             String from = text(repointing.get("from_host"));
             outcome.addAll(AppMoveRepoints.lines(said, target, to,
                 Objects.requireNonNullElse(from, LinkedServers.ownName()), false));
-            // A protected path is guarded there by that server's list of the same name: said, path by path.
-            outcome.addAll(MovedSites.guardedPaths(sites, target, LinkedServers.ownName()));
+            // What guards its sites and paths there: the lists that moved along, and the namesakes there, said.
+            outcome.addAll(MovedSites.guards(sites, target, LinkedServers.ownName()));
             long repointed = said.values().stream()
                 .filter(changes -> changes.stream().anyMatch(change -> change.repointed)).count();
             if (hostnames.isEmpty()) {

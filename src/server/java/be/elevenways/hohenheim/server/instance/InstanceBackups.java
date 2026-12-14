@@ -1476,6 +1476,7 @@ public final class InstanceBackups {
         } else {
             // The code it had there, adopted in the insert's own transaction: no reader here ever sees the record
             // under another code, and it never starts under one (RecordCodeBehaviour.Allocated.adopt).
+            MoveWork.marking();
             record.set(InstanceModel.MOVE_FROM, moved.source());
             record.set(InstanceModel.MOVED_FROM, moved.source());
             // The reach its source gave it there, carried (OperatorTrustedWrites.landing keeps it at the insert).

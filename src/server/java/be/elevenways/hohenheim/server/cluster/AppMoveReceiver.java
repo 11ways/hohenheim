@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cluster;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -63,6 +64,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
@@ -200,6 +202,12 @@ final class AppMoveReceiver {
      * before them), so the ticket answers none of them.
      */
     static volatile boolean relaysAccessLists = true;
+
+    /**
+     * Test seam: false answers a ticket's {@code carries} without access lists, as a build before they moved with a
+     * site did, so its source sends none and refuses a site guarded by its own.
+     */
+    static volatile boolean landsAccessLists = true;
 
     /** Test seam: told of an arriving address a take-back put in the trash, before it is deleted for good. */
     static volatile IntConsumer checkpointTakenBack = siteId -> {
@@ -494,6 +502,12 @@ final class AppMoveReceiver {
                 answer.putAll(landable.notYet());
                 return answer;
             }
+            // Before a ticket: a name a carried guard would land on here, held here more than once, is refused.
+            Microcopy ambiguous = relaysAccessLists ? MovedSites.namesakesAmbiguous(plan.get(MovedSites.ACCESS_LISTS),
+                plan.get(MovedSites.ACCESS_LISTS_MOVING), plan.get(MovedSites.AUTH_PROVIDERS)) : null;
+            if (ambiguous != null) {
+                throw Violations.ofForm(ambiguous);
+            }
             String ticket = SecureTokens.randomToken(32);
             MoveKeys.Half half = MoveKeys.half();
             Instant until = Now.instant().plus(LIFE);
@@ -505,7 +519,7 @@ final class AppMoveReceiver {
             Map<String, Object> host = hostOf(landable.serverId());
             answer.putAll(ticketAnswer(ticket, half.wire(), (String) host.get("host"), (String) host.get("ipv4"),
                 (String) host.get("ipv6"), landable.prepared(), relaysAccessLists ? plan.get(MovedSites.ACCESS_LISTS)
-                    : null));
+                    : null, relaysAccessLists ? plan.get(MovedSites.AUTH_PROVIDERS) : null));
             return answer;
         } catch (RuntimeException refused) {
             answer.put("refusal", wordsLine(refused));
@@ -721,7 +735,12 @@ final class AppMoveReceiver {
         }
         String sha = text(body.map().get("sha256"));
         try {
-            LANDINGS.get().fireAndForget(() -> landOrdered(transfer, sha));
+            // AIDEV-NOTE: declared over this link call, which no one signed in to: the landing job carries the
+            // attribution its scheduler had (Accountability's carrier), which would otherwise be this call's, an
+            // anonymous visitor's ("Someone not signed in changed ..." in Activity). Its saves are the mover's.
+            AccessContext person = transfer.ticket.person;
+            ExecutionIdentity.run(ExecutionIdentity.caller(person, CallerChannel.of(person)),
+                () -> LANDINGS.get().fireAndForget(() -> landOrdered(transfer, sha)));
         } catch (RuntimeException unstarted) {
             synchronized (transfer) {
                 transfer.landing = false;
@@ -927,6 +946,8 @@ final class AppMoveReceiver {
             Map<String, Object> sites = moved.get("sites") instanceof Map<?, ?> map ? (Map<String, Object>) map
                 : Map.of();
             Map<String, Object> answer = new LinkedHashMap<>();
+            // A site an earlier build sent without its own guard is refused before anything of it lands here.
+            MovedSites.refuseUnguarded(sites);
             // What a move away left of this very app here, read before the landing adopts its code again.
             MoveSubject left = leftoverOf(transfer.ticket.code);
             Row leftover = left == null ? null : left.row();
@@ -977,8 +998,9 @@ final class AppMoveReceiver {
                         checkpointPast.accept(transfer);
                         // Its sites and the end of its arrival in one transaction: from here on it has landed.
                         Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
-                            answer.put("left_behind", MovedSites.land(sites, appId,
-                                leftover == null ? null : leftover.get(InstanceModel.ID)));
+                            MovedSites.land(sites, appId, leftover == null ? null : leftover.get(InstanceModel.ID));
+                            // An earlier source reads the sites that landed unguarded: none, this build refuses them.
+                            answer.put("left_behind", List.of());
                             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
                                 .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
                             MovedConnections.landedHere(appId);
@@ -1058,6 +1080,8 @@ final class AppMoveReceiver {
             }
         }
         carried.put("sites", sites);
+        // A site an earlier build sent without its own guard is refused before anything of it lands here.
+        MovedSites.refuseUnguarded(carried);
         MoveSubject left = leftoverOf(code);
         Row leftover = left == null ? null : left.row();
         transfer.at(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_landing_files")
@@ -1071,7 +1095,8 @@ final class AppMoveReceiver {
             landing[0] = MovedSites.landAddress(carried, leftover, arriving));
         int siteId = landing[0].siteId();
         Map<String, Object> answer = new LinkedHashMap<>();
-        answer.put("left_behind", landing[0].leftBehind());
+        // An earlier source reads the sites that landed unguarded: none, this build refuses them.
+        answer.put("left_behind", List.of());
         // Its records are here, not served (disabled) and arriving: a write to its files is refused in the move's words.
         checkpointArriving.accept(siteId);
         try {
@@ -1086,6 +1111,7 @@ final class AppMoveReceiver {
             landed.put(SiteMoveFacts.MOVE_FROM, null);
             landed.put(SiteMoveFacts.MOVE_CODE, null);
             landed.put(SiteMoveFacts.MOVE_CERTIFICATES, null);
+            landed.put(SiteMoveFacts.MOVE_ACCESS_LISTS, null);
             landed.put(SiteMoveFacts.MOVED_FROM, source);
             // Its codes, its leftover's forward and the end of its arrival together: from here on it has landed.
             Models.get(SiteModel.class).getResolvedDatasource().withTransaction(transaction ->
@@ -1137,6 +1163,7 @@ final class AppMoveReceiver {
                 }
                 String arrivedAs = SiteMoveFacts.of(site, SiteMoveFacts.MOVE_CODE);
                 List<Integer> certificates = SiteMoveFacts.certificatesMade(site);
+                List<Integer> lists = SiteMoveFacts.accessListsOf(site);
                 if (!SiteModel.SOFT_DELETE.isTrashed(site)) {
                     SiteOperationHandlers.deleteSite(site);
                 }
@@ -1150,6 +1177,17 @@ final class AppMoveReceiver {
                     for (Row certificate : certificates.isEmpty() ? List.<Row>of() : Models.get(CertificateModel.class)
                             .find().noCache().where(CertificateModel.ID.in(certificates)).all()) {
                         Models.get(CertificateModel.class).delete(certificate);
+                    }
+                    // The access lists it landed with go with their rules (AccessRuleCascades), but one a live record
+                    // here was pointed at meanwhile (only a build without their gate lets that happen): it stays.
+                    Set<Integer> unheld = MovedSites.namedOnlyBy(lists, Set.of());
+                    for (Row list : unheld.isEmpty() ? List.<Row>of() : Models.get(AccessListModel.class).find()
+                            .noCache().where(AccessListModel.ID.in(List.copyOf(unheld))).all()) {
+                        Models.get(AccessListModel.class).delete(list);
+                    }
+                    if (unheld.size() < lists.size()) {
+                        Blast.log("MOVE: the take-back of an arriving address kept the access lists here that a"
+                            + " record here was pointed at meanwhile -", lists, "less", unheld);
                     }
                 });
                 return arrivedAs;
@@ -1317,13 +1355,14 @@ final class AppMoveReceiver {
 
     /**
      * @return a target's ticket: the ticket, this server's half of the keys, the newest archive format it reads, the
-     *         host the app lands on with its addresses, what was made ready for it, and which of the access lists the
-     *         plan named it lacks
+     *         host the app lands on with its addresses, what was made ready for it, and which of the access lists and
+     *         sign-in providers the plan named it lacks
      */
     static @NonNull Map<String, Object> ticketAnswer(@NonNull String ticket, @NonNull String half,
                                                      @Nullable String host, @Nullable String ipv4,
                                                      @Nullable String ipv6, @NonNull Object prepared,
-                                                     @Nullable Object accessListsNamed) {
+                                                     @Nullable Object accessListsNamed,
+                                                     @Nullable Object authProvidersNamed) {
         Map<String, Object> answer = new LinkedHashMap<>();
         answer.put("ticket", ticket);
         answer.put("half", half);
@@ -1332,8 +1371,10 @@ final class AppMoveReceiver {
         answer.put("ipv4", ipv4);
         answer.put("ipv6", ipv6);
         answer.put("prepared", prepared);
-        answer.put(MovedSites.CARRIES, MovedSites.CARRIED);
+        answer.put(MovedSites.CARRIES, landsAccessLists ? MovedSites.CARRIED : MovedSites.CARRIED.stream()
+            .filter(part -> !part.equals(MovedSites.LISTS)).toList());
         answer.put(MovedSites.ACCESS_LISTS_LACKING, MovedSites.accessListsLacking(accessListsNamed));
+        answer.put(MovedSites.AUTH_PROVIDERS_LACKING, MovedSites.authProvidersLacking(authProvidersNamed));
         return answer;
     }
 

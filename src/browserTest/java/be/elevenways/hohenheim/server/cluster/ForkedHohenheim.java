@@ -72,6 +72,7 @@ import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
+import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
@@ -1308,6 +1309,51 @@ public final class ForkedHohenheim implements AutoCloseable {
                     AppMoveReceiver.relaysAccessLists = !"unread".equals(words[1]);
                     yield "ok";
                 }
+                // "lands-lists off|on": from "off", a ticket here answers carries without access lists, as a build
+                // before they moved with a site did (AppMoveReceiver.landsAccessLists): "ok".
+                case "lands-lists" -> {
+                    AppMoveReceiver.landsAccessLists = !"off".equals(words[1]);
+                    yield "ok";
+                }
+                // "list-holder NAME": a disabled site here names the access list NAME too (MovingApps.holdList).
+                case "list-holder" -> MovingApps.holdList(words[1]);
+                // "drop-holder NAME": the disabled site naming the access list NAME too is gone for good: "ok".
+                case "drop-holder" -> MovingApps.dropHolder(words[1]);
+                // "guard-site SITE LIST": the live site SITE is guarded by the access list LIST here: "ok".
+                case "guard-site" -> {
+                    MovingApps.guardSite(words[1], words[2]);
+                    yield "ok";
+                }
+                // "list-rename LIST NEW": this server's operator renames the access list LIST to NEW
+                // (MovingApps.listRename).
+                case "list-rename" -> MovingApps.listRename(words[1], words[2]);
+                // "list-point SITE LIST": this server's operator points the live site SITE at the access list LIST
+                // (MovingApps.listPoint).
+                case "list-point" -> MovingApps.listPoint(words[1], words[2]);
+                // "list-point-behind SITE LIST": the site SITE, trashed or not, is pointed at the access list LIST by a
+                // write behind every gate, as a build without the hold of a moving list makes it: "ok".
+                case "list-point-behind" -> MovingApps.listPointBehind(words[1], words[2]);
+                // "site-guard SITE": "site-guard <the name of the access list the site SITE names>", "none" for no
+                // list, "missing" for a list this server does not hold.
+                case "site-guard" -> MovingApps.siteGuard(words[1]);
+                // "site-history NAME": "site-history" and each stored change of the live site NAME, oldest first, as
+                // "<op>:<actor kind>:<origin>", joined by semicolons (RecordedChanges).
+                case "site-history" -> MovingApps.siteHistory(words[1]);
+                // "retire-sites ID": the app's sites taken out of service and their codes given up, as its retire's
+                // first step does, then stopped before the names it moved are read: "ok".
+                case "retire-sites" -> MovingApps.retireSites(Integer.parseInt(words[1]));
+                // "cert-declares NICE NAMES|back": the certificate of that name declares the comma-joined NAMES, its
+                // chain as it was, saved as a person's edit would save it; "back" declares what it did before:
+                // "cert-declares <names>".
+                case "cert-declares" -> MovingApps.certDeclares(words[1], words[2]);
+                // "ordinary-site NAME SERVED HOST PORT|off": an operator's site NAME at SERVED proxies to
+                // https://HOST, which this server's dials reach at the loopback PORT; "off" removes it: "ok".
+                case "ordinary-site" -> MovingApps.ordinarySite(words[1], words.length > 2 ? words[2] : null,
+                    words.length > 3 ? words[3] : null, words.length > 4 ? Integer.parseInt(words[4]) : 0);
+                // "guard-codes NAME": the codes of what guards the live address NAME (MovingApps.guardCodes).
+                case "guard-codes" -> MovingApps.guardCodes(words[1]);
+                // "lists-named PREFIX": how many access lists here are named PREFIX or "PREFIX ..." (MovingApps).
+                case "lists-named" -> MovingApps.listsNamed(words[1]);
                 // "site-change NAME FROM TO|-": a person's rename of FROM to TO, or delete of FROM, in the files of
                 // the live address of that name (MovingApps.siteChange).
                 case "site-change" -> MovingApps.siteChange(words[1], words[2], words[3]);
@@ -1558,9 +1604,13 @@ public final class ForkedHohenheim implements AutoCloseable {
                     yield "ok";
                 }
                 // "trust NAME[,NAME...]": this proxy's TLS dials trust the certificates of those names as their
-                // authorities.
+                // authorities; "trust none": its dials trust the public authorities again.
                 case "trust" -> {
-                    MovingApps.trust(List.of(words[1].split(",")));
+                    if ("none".equals(words[1])) {
+                        SiteDispatcher.overrideTrustedUpstreamSslContextForTests(null);
+                    } else {
+                        MovingApps.trust(List.of(words[1].split(",")));
+                    }
                     yield "ok";
                 }
                 // "https-gate HOST off|on": this server's force-HTTPS gate for HOST taken away (the global setting

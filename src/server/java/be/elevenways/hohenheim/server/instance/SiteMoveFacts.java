@@ -2,6 +2,9 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -15,8 +18,10 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -70,9 +75,18 @@ public final class SiteMoveFacts {
      */
     public static final String MOVE_CERTIFICATES = "move_certificates";
 
+    /**
+     * The access lists this server's record of the move carries, by key here: on a leaving site those its carry SENT
+     * (decided once, its record held by the move, before that carry is made: MovedSites.carryHeld; the retire, the
+     * settle and the boot read exactly those, and it stays on the leftover, an empty set marking a site the move sent),
+     * on an arriving one those its landing made (a take-back deletes those). While its record is in that move here,
+     * each is held still ({@link #listRefusal}).
+     */
+    public static final String MOVE_ACCESS_LISTS = "move_access_lists";
+
     /** Every fact, which a carry strips. */
     public static final List<String> KEYS = List.of(MOVE_TO, MOVE_TO_NAME, MOVE_FROM, MOVED_FROM, FORWARD_UNTIL,
-        FORWARD_TO, MOVE_CODE, MOVE_CERTIFICATES, MOVED_TO);
+        FORWARD_TO, MOVE_CODE, MOVE_CERTIFICATES, MOVED_TO, MOVE_ACCESS_LISTS);
 
     /** Whether this thread runs the move's own writes of a site's facts and records ({@link #byMove}). */
     private static final ThreadLocal<Boolean> BY_MOVE = new ThreadLocal<>();
@@ -104,7 +118,21 @@ public final class SiteMoveFacts {
 
     /** @return the keys of the certificates the landing of the arriving site made here, none when it names none */
     public static @NonNull List<Integer> certificatesMade(@NonNull Row site) {
-        Object made = RawValues.map(site.get(SiteModel.SETTINGS)).get(MOVE_CERTIFICATES);
+        return made(site, MOVE_CERTIFICATES);
+    }
+
+    /** @return the keys of the access lists the move of the site carries here ({@link #MOVE_ACCESS_LISTS}) */
+    public static @NonNull List<Integer> accessListsOf(@NonNull Row site) {
+        return made(site, MOVE_ACCESS_LISTS);
+    }
+
+    /** @return whether the site holds a move's set of access lists, an empty one included: its move sent it */
+    public static boolean holdsAccessLists(@NonNull Row site) {
+        return RawValues.map(site.get(SiteModel.SETTINGS)).get(MOVE_ACCESS_LISTS) instanceof List<?>;
+    }
+
+    private static @NonNull List<Integer> made(@NonNull Row site, @NonNull String fact) {
+        Object made = RawValues.map(site.get(SiteModel.SETTINGS)).get(fact);
         List<Integer> keys = new ArrayList<>();
         if (made instanceof List<?> listed) {
             for (Object key : listed) {
@@ -177,6 +205,10 @@ public final class SiteMoveFacts {
      * @return whether the site was there
      */
     public static boolean write(int siteId, @NonNull Map<String, Object> facts) {
+        // Any fact a move sets marks, never only where it moves: a set stored without it would be held by no gate.
+        if (facts.values().stream().anyMatch(value -> value != null)) {
+            MoveWork.marking();
+        }
         return byMove(() -> MoveWork.supplySite(siteId, () -> {
             Row site = Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.ID.eq(siteId))
                 .first();
@@ -197,13 +229,64 @@ public final class SiteMoveFacts {
         }));
     }
 
-    /** @return why the site cannot be changed by a person now, in a move, outside that move's own steps; null else */
+    /**
+     * @return why the site cannot be changed by a person now, outside its move's own steps: it moves or arrives, or
+     *         it is what a move away left in the trash (a leftover is no record to write to, only to delete for good);
+     *         null else
+     */
     public static @Nullable Microcopy refusal(@Nullable Row site) {
-        if (site == null || site.get(SiteModel.DELETED_AT) != null || Boolean.TRUE.equals(BY_MOVE.get())
-                || MoveWork.ownSite(site.get(SiteModel.ID))) {
+        if (site == null || Boolean.TRUE.equals(BY_MOVE.get()) || MoveWork.ownSite(site.get(SiteModel.ID))) {
             return null;
         }
-        return inMove(site, "move_address_moving");
+        return site.get(SiteModel.DELETED_AT) != null ? movedAway(site) : inMove(site, "move_address_moving");
+    }
+
+    /**
+     * THE gate of an access list a move carries (Rule: a travelling list is part of the moving record): a person's
+     * write to it or its rules, and a new holder pointed at it, are refused in the move's words from the moment its
+     * move stored it ({@link #MOVE_ACCESS_LISTS}) until that move ended here; the move's own steps are not.
+     *
+     * @return the words, null when no move here carries the list or this thread runs that move's steps
+     */
+    public static @Nullable Microcopy listRefusal(@Nullable Object listId) {
+        if (!(listId instanceof Integer list) || Boolean.TRUE.equals(BY_MOVE.get())) {
+            return null;
+        }
+        Set<Integer> holders = new LinkedHashSet<>();
+        for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.ACCESS_LIST_ID.eq(list)).all()) {
+            holders.add(site.get(SiteModel.ID));
+        }
+        for (Row path : Models.get(ProtectedPathModel.class).find().noCache()
+                .where(ProtectedPathModel.ACCESS_LIST_ID.eq(list)).all()) {
+            holders.add(path.get(ProtectedPathModel.SITE_ID));
+        }
+        holders.remove(null);
+        if (holders.isEmpty()) {
+            return null;
+        }
+        for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.ID.in(List.copyOf(holders))).all()) {
+            Microcopy move = accessListsOf(site).contains(list) ? carrying(site) : null;
+            if (move != null) {
+                Row named = Models.get(AccessListModel.class).find().noCache().where(AccessListModel.ID.eq(list))
+                    .first();
+                return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_list_held").withArg("move", move)
+                    .withArg("list", named == null ? "#" + list : String.valueOf((Object) named.get(
+                        AccessListModel.NAME)));
+            }
+        }
+        return null;
+    }
+
+    /** @return the words of the move the site's record is in, in the trash or not, but for its own steps; null else */
+    private static @Nullable Microcopy carrying(@NonNull Row site) {
+        Integer appId = site.get(SiteModel.INSTANCE_ID);
+        if (appId != null) {
+            return MoveWork.refusal(Models.get(InstanceModel.class).find().noCache()
+                .where(InstanceModel.ID.eq(appId)).first());
+        }
+        return MoveWork.ownSite(site.get(SiteModel.ID)) ? null : inMove(site, "move_address_moving");
     }
 
     /**
@@ -219,7 +302,7 @@ public final class SiteMoveFacts {
      * @return the words an address stays in the trash in: it moved to another server of the cluster (its code and its
      *         files live there; the rule InstanceModel keeps for an app), or its retire is not finished yet; null else
      */
-    static @Nullable Microcopy movedAway(@NonNull Row site) {
+    public static @Nullable Microcopy movedAway(@NonNull Row site) {
         String key = of(site, MOVED_TO) != null ? "move_address_moved_away"
             : of(site, MOVE_TO) != null ? "move_address_moving" : null;
         return key == null ? null

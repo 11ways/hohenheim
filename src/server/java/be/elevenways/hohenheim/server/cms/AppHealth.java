@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.proxy.RoutingProblem;
 import be.elevenways.hohenheim.server.proxy.StreamBindFailure;
 import be.elevenways.hohenheim.server.sitetype.SiteHealth;
@@ -336,7 +337,10 @@ final class AppHealth {
                                                 @Nullable AccessContext viewer) {
         Integer siteId = site.get(SiteModel.ID);
         if (site.get(SiteModel.DELETED_AT) != null) {
-            return Verdict.notServing(RecordHealth.unknown(HohenheimMicrocopy.APP_HEALTH.of("in_trash")));
+            // What a move away left here says where it is served now, in the move's words, never "In the trash".
+            Microcopy moved = SiteMoveFacts.movedAway(site);
+            return Verdict.notServing(RecordHealth.unknown(moved != null ? moved
+                : HohenheimMicrocopy.APP_HEALTH.of("in_trash")));
         }
         if (!Boolean.TRUE.equals(site.get(SiteModel.ENABLED))) {
             return Verdict.notServing(RecordHealth.attention(Headline.SWITCHED_OFF.copy())

@@ -2352,6 +2352,7 @@ public final class InstanceService {
      */
     public @NonNull String markMovingAway(int instanceId, @NonNull String target, @NonNull String targetName,
                                           boolean restart) {
+        MoveWork.marking();
         this.operations.settle(instanceId);
         Row row = Objects.requireNonNull(liveRow(instanceId), "the app moving away");
         String before = row.get(InstanceModel.STATUS);

@@ -287,6 +287,18 @@ class AccessListEnforcementTest {
         } finally {
             ServerMain.adoptProxyServer(null);
         }
+
+        // Step 15: the list a site names is deleted (its delete dialog says the site is let through unchecked from
+        // then on): the site keeps naming it and is served as it was before it had a list, never denied to all.
+        reload();
+        assertThat(request("/")).as("step 15: its deny rule still answers before the delete").contains("403");
+        listModel.delete(listModel.findById(accessList.get(AccessListModel.ID)));
+        reload();
+        assertThat(request("/"))
+            .as("step 15: a site whose own list is gone serves unchecked")
+            .contains("200").contains("guarded-content");
+        assertThat((Object) siteModel.findById(site.get(SiteModel.ID)).get(SiteModel.ACCESS_LIST_ID))
+            .as("step 15: the site still names the list").isEqualTo(accessList.get(AccessListModel.ID));
     }
 
     private static void reload() {

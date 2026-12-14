@@ -10,6 +10,8 @@ import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.GitProviderModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
+import be.elevenways.hohenheim.server.auth.AccessRuleNodes;
+import be.elevenways.hohenheim.server.auth.types.BasicAuthProviderType;
 import be.elevenways.hohenheim.server.files.FileRoot;
 import be.elevenways.hohenheim.server.files.FileVerbs;
 import be.elevenways.hohenheim.server.files.SiteFiles;
@@ -22,12 +24,14 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
+import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
 import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
@@ -40,6 +44,9 @@ import be.elevenways.hohenheim.server.upstream.kinds.InstanceUpstreamKind;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.ProxyTestSupport;
+import be.elevenways.hohenheim.test.RecordedChanges;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
@@ -62,6 +69,7 @@ import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.common.orm.code.RecordCodeModel;
+import be.elevenways.zenit.common.orm.history.ActionModel;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
@@ -71,6 +79,7 @@ import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.test.support.CommittedWrites;
+import be.elevenways.zenit.test.support.OutboundFixture;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -80,6 +89,8 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
+import be.elevenways.hohenheim.server.proxy.SignedLink;
+import be.elevenways.hohenheim.server.proxy.SignedLinkKeys;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extension;
@@ -268,6 +279,318 @@ final class MovingApps {
         return list.get(AccessListModel.ID);
     }
 
+    /**
+     * Makes a disabled site of that name's list naming the access list {@code list}: another record here uses the list,
+     * so a move of a path guarded by it lands on the list of the same name there, never carrying it along.
+     */
+    static @NonNull String holdList(@NonNull String list) {
+        Row held = Objects.requireNonNull(Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.NAME.eq(list)).first(), "a list of that name");
+        Row site = ownFilesRecord(list + "-gate", 1, List.of());
+        site.set(SiteModel.ENABLED, false);
+        site.set(SiteModel.ACCESS_LIST_ID, held.get(AccessListModel.ID));
+        Models.get(SiteModel.class).save(site);
+        return "ok";
+    }
+
+    /** Deletes for good the disabled site {@link #holdList} made for the access list {@code list}: "ok". */
+    static @NonNull String dropHolder(@NonNull String list) {
+        HardDeletes.where(Models.get(SiteModel.class), SiteModel.NAME.eq(list + "-gate"));
+        return "ok";
+    }
+
+    /**
+     * @return "list-rename ok", or "list-rename refused" and the refusal's words in English, of this server's
+     *         operator renaming the access list {@code list} to {@code name}
+     */
+    static @NonNull String listRename(@NonNull String list, @NonNull String name) {
+        return asOperator("list-rename", () -> {
+            Row row = Objects.requireNonNull(Models.get(AccessListModel.class).find().noCache()
+                .where(AccessListModel.NAME.eq(list)).first(), "a list of that name");
+            row.set(AccessListModel.NAME, name);
+            Models.get(AccessListModel.class).save(row);
+        });
+    }
+
+    /**
+     * @return "list-point ok", or "list-point refused" and the refusal's words in English, of this server's operator
+     *         pointing the site of that name, trashed or not, at the access list {@code list}
+     */
+    static @NonNull String listPoint(@NonNull String site, @NonNull String list) {
+        return asOperator("list-point", () -> {
+            Row row = Objects.requireNonNull(Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.NAME.eq(site)).first(), "a site of that name");
+            row.set(SiteModel.ACCESS_LIST_ID, Models.get(AccessListModel.class).find().noCache()
+                .where(AccessListModel.NAME.eq(list)).first().get(AccessListModel.ID));
+            Models.get(SiteModel.class).save(row);
+        });
+    }
+
+    /** @return "{@code verb} ok", or "{@code verb} refused" and the words, of {@code write} as this server's operator */
+    private static @NonNull String asOperator(@NonNull String verb, @NonNull Runnable write) {
+        AccessContext operator = TenantConduits.operator();
+        try {
+            ExecutionIdentity.run(ExecutionIdentity.caller(operator, CallerChannel.of(operator)), write);
+            return verb + " ok";
+        } catch (Violations refused) {
+            return verb + " refused " + english(refused.all().getFirst().message());
+        }
+    }
+
+    /**
+     * Points the site of that name, trashed or not, at the access list of that name in a save no hold of a moving list
+     * gates, as a build without that hold saves it: "ok".
+     */
+    static @NonNull String listPointBehind(@NonNull String site, @NonNull String list) {
+        Integer listId = Objects.requireNonNull(Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.NAME.eq(list)).first(), "a list of that name").get(AccessListModel.ID);
+        ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE, () -> {
+            Row row = Objects.requireNonNull(Models.get(SiteModel.class).find().withTrashed().noCache()
+                .where(SiteModel.NAME.eq(site)).first(), "a site of that name");
+            row.set(SiteModel.ACCESS_LIST_ID, listId);
+            Models.get(SiteModel.class).save(row);
+        });
+        return "ok";
+    }
+
+    /** @return "site-guard" and the name of the access list the site of that name names: "none", or "missing" */
+    static @NonNull String siteGuard(@NonNull String site) {
+        Row row = Objects.requireNonNull(Models.get(SiteModel.class).find().withTrashed().noCache()
+            .where(SiteModel.NAME.eq(site)).first(), "a site of that name");
+        Integer listId = row.get(SiteModel.ACCESS_LIST_ID);
+        Row list = listId == null ? null : Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.ID.eq(listId)).first();
+        return "site-guard " + (listId == null ? "none" : list == null ? "missing" : list.get(AccessListModel.NAME));
+    }
+
+    /** @return "site-history" and each stored change of the live site of that name as "op:actor kind:origin" */
+    static @NonNull String siteHistory(@NonNull String name) {
+        Row site = Objects.requireNonNull(liveSite(name), "a live site of that name");
+        List<String> changes = new ArrayList<>();
+        for (RecordedChanges.Recorded change : RecordedChanges.of(Models.get(SiteModel.class),
+                site.get(SiteModel.ID))) {
+            changes.add(change.op() + ":" + change.action().get(ActionModel.ACTOR_KIND) + ":" + change.origin());
+        }
+        return "site-history " + String.join(";", changes);
+    }
+
+    /**
+     * Takes the app's sites out of service and gives up their codes as its retire's first step does, as the settle
+     * runs it, and stops there, before the names it moved are read: "ok".
+     */
+    static @NonNull String retireSites(int appId) {
+        ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.APP_MOVE_SETTLE,
+            () -> MoveWork.run(appId, () -> MovedSites.retire(appId, Set.of(), null, false)));
+        return "ok";
+    }
+
+    /** What each certificate "cert-declares" changed declared before, by its name. */
+    private static final Map<String, String> DECLARED = new ConcurrentHashMap<>();
+
+    /**
+     * @return "cert-declares" and the names the certificate of that name declares after it was saved declaring
+     *         {@code names}, its chain as it was; "back" declares what it declared before the first such save
+     */
+    static @NonNull String certDeclares(@NonNull String niceName, @NonNull String names) {
+        Row certificate = Objects.requireNonNull(Models.get(CertificateModel.class).find().noCache()
+            .where(CertificateModel.NICE_NAME.eq(niceName)).first(), "a certificate of that name");
+        boolean back = "back".equals(names);
+        if (!back) {
+            DECLARED.putIfAbsent(niceName, certificate.get(CertificateModel.DOMAIN_NAMES_TEXT));
+        }
+        certificate.set(CertificateModel.DOMAIN_NAMES_TEXT, back ? DECLARED.remove(niceName) : names);
+        Models.get(CertificateModel.class).save(certificate);
+        ProxyReloadHooks.reload();
+        return "cert-declares " + Models.get(CertificateModel.class).find().noCache()
+            .where(CertificateModel.NICE_NAME.eq(niceName)).first().get(CertificateModel.DOMAIN_NAMES_TEXT);
+    }
+
+    /** The routes "ordinary-site" opened, by its site's name. */
+    private static final Map<String, OutboundFixture> ORDINARY = new ConcurrentHashMap<>();
+
+    /**
+     * An operator's site of that name at {@code served}, proxied to https://{@code host}, which this server's dials
+     * reach at the loopback {@code port}; {@code served} "off" removes it and its route: "ok".
+     */
+    static @NonNull String ordinarySite(@NonNull String name, @Nullable String served, @Nullable String host,
+                                        int port) {
+        if ("off".equals(served)) {
+            OutboundFixture route = ORDINARY.remove(name);
+            if (route != null) {
+                route.close();
+            }
+            for (Row site : Models.get(SiteModel.class).find().withTrashed().noCache()
+                    .where(SiteModel.NAME.eq(name)).all()) {
+                Models.get(SiteDomainModel.class).find().where(SiteDomainModel.SITE_ID.eq(site.get(SiteModel.ID)))
+                    .delete();
+                HardDeletes.row(Models.get(SiteModel.class), site);
+            }
+            ProxyReloadHooks.reload();
+            return "ok";
+        }
+        ORDINARY.put(name, OutboundFixture.route(Objects.requireNonNull(host, "a host"), port));
+        Row site = ProxyTestSupport.setupSite("hohenheim:address", name, name, Map.of("forward_host", host,
+            "forward_port", 443, "forward_scheme", "https"));
+        ProxyTestSupport.addDomain(site, Objects.requireNonNull(served, "an address"), "exact", null, false);
+        ProxyReloadHooks.reload();
+        return "ok";
+    }
+
+    /** The person the own list of a guarded address lets in, and the password it knows them by. */
+    static final String DOOR_USER = "roel";
+    static final String DOOR_PASSWORD = "door-of-roel";
+
+    /**
+     * Makes an address of its own guarded only by lists of its own, as a download site is: its files served over
+     * plain http (no certificate), its own unshared list letting in {@link #DOOR_USER} by password, and a protected
+     * path /files on an unshared list made with it, whose group holds a signed-link rule with the secret in force and
+     * the one it replaced, still in its grace time.
+     *
+     * @return "guarded", its id and its code, space-separated
+     */
+    static @NonNull String guardedAddress(@NonNull String name, @NonNull String hostname) {
+        Row site = ownFilesRecord(name, 50, ADDRESS_FILES);
+        int id = site.get(SiteModel.ID);
+        domain(id, hostname, null);
+        SiteFiles.storageNamed(SiteFiles.STORAGE).put(SiteFiles.keysOf(id) + "files/build.txt",
+            new ByteArrayInputStream(("build of " + name).getBytes(StandardCharsets.UTF_8)), PutOptions.NONE);
+        int door = list(name + " door");
+        rule(door, null, AccessRuleModel.TYPE_BASIC_AUTH, AccessRuleNodes.withHashedPassword(new LinkedHashMap<>(
+            Map.of(AccessRuleModel.BASIC_AUTH_USERNAME.getName(), DOOR_USER,
+                AccessRuleModel.BASIC_AUTH_PASSWORD.getName(), DOOR_PASSWORD))));
+        site.set(SiteModel.ACCESS_LIST_ID, door);
+        Models.get(SiteModel.class).save(site);
+        int files = list(name + " /files");
+        int group = rule(files, null, AccessRuleModel.TYPE_GROUP, Map.of(AccessRuleModel.GROUP_SATISFY.getName(),
+            AccessListModel.SATISFY_ANY));
+        Instant now = Now.instant();
+        rule(files, group, AccessRuleModel.TYPE_SIGNED_LINK, new SignedLinkKeys(
+            new SignedLinkKeys.Made("secret-now-" + name, now, null, null),
+            new SignedLinkKeys.Made("secret-old-" + name, now.minus(Duration.ofDays(1)), null,
+                now.plus(Duration.ofDays(3)))).toData());
+        Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
+        path.set(ProtectedPathModel.SITE_ID, id);
+        path.set(ProtectedPathModel.PATH, "/files");
+        path.set(ProtectedPathModel.ACCESS_LIST_ID, files);
+        Models.get(ProtectedPathModel.class).save(path);
+        return "guarded " + id + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(id));
+    }
+
+    /** @return the key of a new unshared access list of that name whose rules any one of lets a visitor in */
+    static int list(@NonNull String name) {
+        Row list = Models.get(AccessListModel.class).createEmptyRow();
+        list.set(AccessListModel.NAME, name);
+        list.set(AccessListModel.SATISFY, AccessListModel.SATISFY_ANY);
+        list.set(AccessListModel.SHARED, false);
+        Models.get(AccessListModel.class).save(list);
+        return list.get(AccessListModel.ID);
+    }
+
+    /** @return the key of a new enabled rule of the list, under {@code parent} (null: at its top), with that data */
+    private static int rule(int list, @Nullable Integer parent, @NonNull String type,
+                            @NonNull Map<String, Object> data) {
+        Row rule = Models.get(AccessRuleModel.class).createEmptyRow();
+        rule.set(AccessRuleModel.ACCESS_LIST_ID, list);
+        rule.set(AccessRuleModel.PARENT_ID, parent);
+        rule.set(AccessRuleModel.TYPE, type);
+        rule.set(AccessRuleModel.ENABLED, true);
+        rule.set(AccessRuleModel.DATA, data);
+        Models.get(AccessRuleModel.class).save(rule);
+        return rule.get(AccessRuleModel.ID);
+    }
+
+    /** Has the live site of that name guarded by the list of that name here, a list another site may name too. */
+    static void guardSite(@NonNull String site, @NonNull String list) {
+        Row row = Objects.requireNonNull(liveSite(site), "a live site of that name");
+        row.set(SiteModel.ACCESS_LIST_ID, Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.NAME.eq(list)).first().get(AccessListModel.ID));
+        Models.get(SiteModel.class).save(row);
+    }
+
+    /** Protects the path of the live site of that name with the access list of that name here. */
+    static void protect(@NonNull String site, @NonNull String path, @NonNull String list) {
+        Row row = Objects.requireNonNull(liveSite(site), "a live site of that name");
+        Row protectedPath = Models.get(ProtectedPathModel.class).createEmptyRow();
+        protectedPath.set(ProtectedPathModel.SITE_ID, row.get(SiteModel.ID));
+        protectedPath.set(ProtectedPathModel.PATH, path);
+        protectedPath.set(ProtectedPathModel.ACCESS_LIST_ID, Models.get(AccessListModel.class).find().noCache()
+            .where(AccessListModel.NAME.eq(list)).first().get(AccessListModel.ID));
+        Models.get(ProtectedPathModel.class).save(protectedPath);
+    }
+
+    /** Has the live site of that name sign its visitors in with a new sign-in provider of that name here. */
+    static void signInWith(@NonNull String site, @NonNull String provider) {
+        Row created = Models.get(SiteAuthProviderModel.class).createEmptyRow();
+        created.set(SiteAuthProviderModel.NAME, provider);
+        created.set(SiteAuthProviderModel.PROVIDER_TYPE, "hohenheim:basic");
+        created.set(SiteAuthProviderModel.CONFIG, new BasicAuthProviderType()
+            .normalizeConfigForSave(Map.of("credentials", Map.of(DOOR_USER, DOOR_PASSWORD)), null));
+        Models.get(SiteAuthProviderModel.class).save(created);
+        Row row = Objects.requireNonNull(liveSite(site), "a live site of that name");
+        row.set(SiteModel.AUTH_PROVIDER_ID, created.get(SiteAuthProviderModel.ID));
+        Models.get(SiteModel.class).save(row);
+    }
+
+    /**
+     * @return "guard-codes", then the codes of what guards the live address of that name: its own list with its rules,
+     *         then each protected path with its list and rules; a rule as its code, its parent's code, its type and
+     *         its place; "guard-codes none" without one
+     */
+    static @NonNull String guardCodes(@NonNull String name) {
+        Row site = liveSite(name);
+        if (site == null) {
+            return "guard-codes none";
+        }
+        List<String> parts = new ArrayList<>(List.of("site " + listCodes(site.get(SiteModel.ACCESS_LIST_ID))));
+        for (Row path : Models.get(ProtectedPathModel.class).find().noCache()
+                .where(ProtectedPathModel.SITE_ID.eq(site.get(SiteModel.ID))).orderBy(ProtectedPathModel.PATH,
+                    SortOrder.ASC).all()) {
+            parts.add(RecordCodes.codeUnjudged(ProtectedPathModel.MODEL_ID, String.valueOf((Object) path.get(
+                ProtectedPathModel.ID))) + " " + listCodes(path.get(ProtectedPathModel.ACCESS_LIST_ID)));
+        }
+        return "guard-codes " + String.join(" | ", parts);
+    }
+
+    private static @NonNull String listCodes(@Nullable Integer listId) {
+        if (listId == null) {
+            return "open";
+        }
+        List<String> rules = new ArrayList<>();
+        for (Row rule : Models.get(AccessRuleModel.class).findForAccessList(listId)) {
+            Integer parent = rule.get(AccessRuleModel.PARENT_ID);
+            rules.add(RecordCodes.codeUnjudged(AccessRuleModel.MODEL_ID, String.valueOf((Object) rule.get(
+                AccessRuleModel.ID))) + "<" + (parent == null ? "top" : RecordCodes.codeUnjudged(
+                AccessRuleModel.MODEL_ID, String.valueOf(parent))) + " " + rule.get(AccessRuleModel.TYPE) + " "
+                + rule.get(AccessRuleModel.SORT));
+        }
+        return RecordCodes.codeUnjudged(AccessListModel.MODEL_ID, String.valueOf(listId)) + "[" + String.join(", ",
+            rules) + "]";
+    }
+
+    /** @return "lists-named" and how many access lists here are named {@code prefix} or start with it and a space */
+    static @NonNull String listsNamed(@NonNull String prefix) {
+        long count = Models.get(AccessListModel.class).find().noCache().all().stream()
+            .map(list -> String.valueOf((Object) list.get(AccessListModel.NAME)))
+            .filter(name -> name.equals(prefix) || name.startsWith(prefix + " ")).count();
+        return "lists-named " + count;
+    }
+
+    /**
+     * @return the raw path and query of a link to {@code rawPath} under the address's protected path, signed with the
+     *         secret in force or the one it replaced, valid until {@code expires} (epoch seconds)
+     */
+    static @NonNull String signedPath(@NonNull String name, @NonNull String rawPath, boolean old, long expires) {
+        Row site = Objects.requireNonNull(liveSite(name), "a live site of that name");
+        Row path = Models.get(ProtectedPathModel.class).find().noCache()
+            .where(ProtectedPathModel.SITE_ID.eq(site.get(SiteModel.ID))).first();
+        Row rule = Models.get(AccessRuleModel.class).find().noCache()
+            .where(AccessRuleModel.ACCESS_LIST_ID.eq(path.get(ProtectedPathModel.ACCESS_LIST_ID)))
+            .and(AccessRuleModel.TYPE.eq(AccessRuleModel.TYPE_SIGNED_LINK)).first();
+        SignedLinkKeys keys = SignedLinkKeys.of(AccessRuleModel.dataOf(rule));
+        String secret = Objects.requireNonNull(old ? keys.old() : keys.current(), "the secret asked").secret();
+        return SignedLink.link(null, rawPath, expires, secret);
+    }
+
     /** The files an address of its own is made with: a page, a nested text and a release of a few MB. */
     private static final List<String> ADDRESS_FILES = List.of("index.html", "docs/a/b.txt", "releases/v1/big.bin");
 
@@ -279,6 +602,20 @@ final class MovingApps {
      * @return "site", its id, its code and the sha256 of its certificate, space-separated
      */
     static @NonNull String ownFilesSite(@NonNull String name, @NonNull List<String> hostnames, int limitMb) {
+        Row site = ownFilesRecord(name, limitMb, ADDRESS_FILES);
+        int id = site.get(SiteModel.ID);
+        Issued issued = issue(hostnames);
+        Row certificate = certificate(name + "-cert", hostnames, issued);
+        for (String hostname : hostnames) {
+            domain(id, hostname, certificate.get(CertificateModel.ID));
+        }
+        guard(id);
+        return "site " + id + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(id)) + " "
+            + issued.sha();
+    }
+
+    /** @return a stored static-files site of that name serving its own files under its own limit, holding these */
+    private static @NonNull Row ownFilesRecord(@NonNull String name, int limitMb, @NonNull List<String> files) {
         Row site = Models.get(SiteModel.class).createEmptyRow();
         site.set(SiteModel.NAME, name);
         site.set(SiteModel.SLUG, name);
@@ -289,14 +626,9 @@ final class MovingApps {
         site.set(SiteModel.ENABLED, true);
         Models.get(SiteModel.class).save(site);
         int id = site.get(SiteModel.ID);
-        Issued issued = issue(hostnames);
-        Row certificate = certificate(name + "-cert", hostnames, issued);
-        for (String hostname : hostnames) {
-            domain(id, hostname, certificate.get(CertificateModel.ID));
-        }
         StorageAdapter storage = SiteFiles.storageNamed(SiteFiles.STORAGE);
         Random bytes = new Random(name.hashCode());
-        for (String path : ADDRESS_FILES) {
+        for (String path : files) {
             byte[] content = path.endsWith(".bin") ? new byte[3 * 1024 * 1024 + 17]
                 : (path + " of " + name).getBytes(StandardCharsets.UTF_8);
             if (path.endsWith(".bin")) {
@@ -304,9 +636,7 @@ final class MovingApps {
             }
             storage.put(SiteFiles.keysOf(id) + path, new ByteArrayInputStream(content), PutOptions.NONE);
         }
-        guard(id);
-        return "site " + id + " " + RecordCodes.codeUnjudged(SiteModel.MODEL_ID, String.valueOf(id)) + " "
-            + issued.sha();
+        return site;
     }
 
     /** Gives the site a redirect from /old and a protected path /releases guarded by the access list STAFF_LIST. */

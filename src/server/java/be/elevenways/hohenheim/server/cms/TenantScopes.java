@@ -131,8 +131,8 @@ public final class TenantScopes {
      * Certificates minus the ACME account row; tenants only the walk-reachable ones.
      *
      * AIDEV-NOTE: the base is THE admin {@link CertificateParts#ROWS} (itself
-     * {@link HohenheimSources#notTheAcmeAccountRow}), never a second spelling of the exclusion
-     * (ManageCertificateResource used to carry one).
+     * {@link HohenheimSources#notTheAcmeAccountRow} and no row kept only for a move's forward), never a second
+     * spelling of the exclusion (ManageCertificateResource used to carry one).
      */
     public static final RowScope CERTIFICATES = CertificateParts.ROWS.andPerPrincipal(
         ctx -> HohenheimAccess.grantScope(ctx, Models.get(CertificateModel.class),

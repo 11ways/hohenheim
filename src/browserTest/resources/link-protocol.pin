@@ -17,6 +17,8 @@
 decided ef79178602da7558 first the protocol of the builds linked on 2026-12-10, which compared builds and sent no number
 decided b0df018e0edf081e ignores a new call, sftp: a managed server asks its master whether an SFTP login no account there matched is one of its people; an older master answers it 404 unknown call, which the asking server reads as a no
 decided a8e382f2f4a9d4b4 ignores a new op receive_address of the move surface (an older target answers it 404 unknown call, which refuses that one move in words: update it), a new plan of an address of its own, a plan key access_lists sent only when protected paths move (an older target ignores it), and the ticket answer's carries and access_lists_lacking (an older source ignores them)
+decided 1b3330c21f3d71c7 ignores a plan key auth_providers sent only when a moving site or access rule signs visitors in with a provider (an older target ignores it; an older master does not pass it on, so the ticket answers no providers and the move is refused before anything stops), the ticket answer's auth_providers_lacking (an older source ignores it), and access_lists in the ticket answer's carries (an older source ignores a part it does not know; to a target that does not name it, a newer source sends no access list and refuses a site guarded by its own)
+decided b3c28ad9b01bb34a ignores a plan key access_lists_moving naming the access lists that move along, bound there by key (an older target ignores it; an older master does not pass it on, so a newer target judges every named list a namesake and may refuse, in words before anything stops, a moving list whose name it holds twice)
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -77,11 +79,11 @@ shape link header Hohenheim-Link-Protocol
 shape move address plan file_bytes file_count half
 shape move archive formats 1-5
 shape move plan backup_target database_bytes database_server databases declares_volumes folder_bytes half manifest runtime_image settings
-shape move plan when given access_lists
+shape move plan when given access_lists access_lists_moving auth_providers
 shape move repoint body op from_host from_v4 from_v6 names to_host to_v4 to_v6
 shape move settle body code op server
 shape move target settle body code source
-shape move ticket answer access_lists_lacking address carries half host ipv4 ipv6 prepared reads server ticket token
+shape move ticket answer access_lists_lacking address auth_providers_lacking carries half host ipv4 ipv6 prepared reads server ticket token
 shape op /api/cluster/challenge cleanup
 shape op /api/cluster/challenge holds
 shape op /api/cluster/challenge publish

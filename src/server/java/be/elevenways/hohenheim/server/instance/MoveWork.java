@@ -1,8 +1,11 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.AccessListModel;
+import be.elevenways.hohenheim.model.AccessRuleModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
@@ -24,7 +27,10 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -50,6 +56,27 @@ public final class MoveWork {
     private static final ThreadLocal<Set<Integer>> OWN_SITES = new ThreadLocal<>();
 
     private static volatile boolean installed;
+
+    /**
+     * Whether a record of this server may be in a move, leaving or arriving: false once the boot's look found none
+     * ({@link #noneFound}) and no move marked one since, so a person's save of an access list, a rule or a protected
+     * path reads nothing a move would refuse it for.
+     *
+     * AIDEV-NOTE: {@link #marking} sets it true BEFORE a move marks a record; only {@link #noneFound} sets it false,
+     * and only in a process that has seen no mark at all: a move that marked before the boot's look may not have
+     * written its record yet, so no look can overrule a mark. A move that ended leaves it true until the next boot,
+     * which costs reads, never a move unseen.
+     */
+    private static volatile boolean anyInMove = true;
+
+    /** How many marks {@link #marking} has seen; once one was seen, no look says none is in a move. */
+    private static final AtomicLong MARKS = new AtomicLong();
+
+    /**
+     * The apps this process holds for a move between the moment their travelling set is stored and the stamp of their
+     * record (InstanceService.markMovingAway), by key: the name of the server they go to.
+     */
+    private static final Map<Integer, String> HELD = new ConcurrentHashMap<>();
 
     private MoveWork() {
     }
@@ -118,12 +145,59 @@ public final class MoveWork {
             return null;
         }
         Set<Integer> own = OWN.get();
-        if (own != null && own.contains(app.get(InstanceModel.ID))) {
+        Integer appId = app.get(InstanceModel.ID);
+        if (own != null && own.contains(appId)) {
             return null;
         }
+        String held = appId == null ? null : HELD.get(appId);
         return inMove(String.valueOf((Object) app.get(InstanceModel.NAME)),
-            app.get(InstanceModel.MOVE_TO) != null ? InstanceModel.movedToName(app) : null, "move_server_moving",
+            app.get(InstanceModel.MOVE_TO) != null ? InstanceModel.movedToName(app) : held, "move_server_moving",
             app.get(InstanceModel.MOVE_FROM) != null);
+    }
+
+    /**
+     * Holds the app for its move to {@code server} before its record is stamped, until the hold is closed: a person's
+     * change of it, its sites and what guards them is refused in the move's words, as once it is stamped.
+     *
+     * AIDEV-NOTE: the hold of an app whose capture still has to run: InstanceOperationGuard.requireOperable refuses a
+     * migrating app, so its stamp can only follow its capture, and its carry must be made under a hold. The hold lives
+     * in this process alone, as the move does until its stamp: a stop before it leaves nothing to settle.
+     */
+    public static @NonNull Held hold(int appId, @NonNull String server) {
+        marking();
+        HELD.put(appId, server);
+        return new Held(appId);
+    }
+
+    /** The hold {@link #hold} took, let go on close. */
+    public record Held(int appId) implements AutoCloseable {
+
+        @Override
+        public void close() {
+            HELD.remove(this.appId);
+        }
+    }
+
+    /** Says, before a move marks a record of this server leaving or arriving, that one may be in a move. */
+    public static void marking() {
+        synchronized (MARKS) {
+            MARKS.incrementAndGet();
+            anyInMove = true;
+        }
+    }
+
+    /** Says the boot's look found no record in a move; it counts only while this process has seen no mark at all. */
+    public static void noneFound() {
+        synchronized (MARKS) {
+            if (MARKS.get() == 0) {
+                anyInMove = false;
+            }
+        }
+    }
+
+    /** @return whether a record of this server may be in a move ({@link #anyInMove}) */
+    static boolean anyInMove() {
+        return anyInMove;
     }
 
     /**
@@ -248,6 +322,10 @@ public final class MoveWork {
             judged.set(SiteModel.INSTANCE_ID, row.afterWrite(SiteModel.INSTANCE_ID, stored));
             requireAppFree(judged);
             requireSiteFree(row.get(SiteModel.ID) == null ? null : stored);
+            // No new holder of an access list a move carries: a site or stream pointed at it.
+            if (row.changes(SiteModel.ACCESS_LIST_ID, stored)) {
+                requireListFree(row.get(SiteModel.ACCESS_LIST_ID));
+            }
         });
         // An address of its own that moved away is never untrashed here: its code and files live there.
         SiteModel.SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context,
@@ -265,23 +343,96 @@ public final class MoveWork {
             requireAppFree(site);
             requireSiteFree(site);
         });
+        // A trashed site's delete for good is the trash's, a move away's leftover's too: never refused here.
         SiteModel.SCHEMA.addBeforeRemoveHook(context -> {
             if (byPerson()) {
                 context.eachDoomedRow(doomed -> {
                     requireAppFree(doomed);
-                    requireSiteFree(doomed);
+                    requireSiteFree(SiteModel.SOFT_DELETE.isTrashed(doomed) ? null : doomed);
                 });
             }
         });
         SiteDomainModel.SCHEMA.addBeforeRemoveHook(context -> {
             if (byPerson()) {
                 context.eachDoomedRow(doomed -> {
-                    Row site = Models.get(SiteModel.class).findById(doomed.get(SiteDomainModel.SITE_ID));
+                    Row site = Models.get(SiteModel.class).find().withTrashed().noCache()
+                        .where(SiteModel.ID.eq(doomed.get(SiteDomainModel.SITE_ID))).first();
                     requireAppFree(site);
-                    requireSiteFree(site);
+                    requireSiteFree(site == null || SiteModel.SOFT_DELETE.isTrashed(site) ? null : site);
                 });
             }
         });
+        // A protected path of a site in a move, or of a move away's leftover, is the move's, its delete too; and no new
+        // one is pointed at an access list a move carries. Like the list and rule hooks below, they read nothing while
+        // no record here is in a move ({@link #anyInMove}): a plain save costs what it did before moves held them.
+        ProtectedPathModel.SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row == null || !gated()) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(ProtectedPathModel.class), row);
+            Row site = siteOf(row.afterWrite(ProtectedPathModel.SITE_ID, stored));
+            requireAppFree(site);
+            requireSiteFree(site);
+            if (stored == null || row.changes(ProtectedPathModel.ACCESS_LIST_ID, stored)) {
+                requireListFree(row.afterWrite(ProtectedPathModel.ACCESS_LIST_ID, stored));
+            }
+        });
+        // As a site's delete for good from the trash, a path's delete with it is never refused here.
+        ProtectedPathModel.SCHEMA.addBeforeRemoveHook(context -> {
+            if (gated()) {
+                context.eachDoomedRow(doomed -> {
+                    Row site = siteOf(doomed.get(ProtectedPathModel.SITE_ID));
+                    requireAppFree(site);
+                    requireSiteFree(site == null || SiteModel.SOFT_DELETE.isTrashed(site) ? null : site);
+                });
+            }
+        });
+        // An access list a move carries, and its rules, are held still until that move ended here.
+        AccessListModel.SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row != null && gated()) {
+                requireListFree(row.get(AccessListModel.ID));
+            }
+        });
+        AccessListModel.SCHEMA.addBeforeRemoveHook(context -> {
+            if (gated()) {
+                context.eachDoomedRow(doomed -> requireListFree(doomed.get(AccessListModel.ID)));
+            }
+        });
+        AccessRuleModel.SCHEMA.addBeforeValidateHook(context -> {
+            Row row = context.getRow();
+            if (row == null || !gated()) {
+                return;
+            }
+            Row stored = StoredRows.of(Models.get(AccessRuleModel.class), row);
+            requireListFree(row.afterWrite(AccessRuleModel.ACCESS_LIST_ID, stored));
+            requireListFree(stored == null ? null : stored.get(AccessRuleModel.ACCESS_LIST_ID));
+        });
+        AccessRuleModel.SCHEMA.addBeforeRemoveHook(context -> {
+            if (gated()) {
+                context.eachDoomedRow(doomed -> requireListFree(doomed.get(AccessRuleModel.ACCESS_LIST_ID)));
+            }
+        });
+    }
+
+    /** @return the site {@code siteId}, trashed or not; null for none */
+    private static @Nullable Row siteOf(@Nullable Object siteId) {
+        return siteId instanceof Integer id
+            ? Models.get(SiteModel.class).find().withTrashed().noCache().where(SiteModel.ID.eq(id)).first() : null;
+    }
+
+    /** @return whether a person writes while a record here may be in a move: the gates of what it carries ask */
+    private static boolean gated() {
+        return anyInMove && byPerson();
+    }
+
+    /** @throws Violations when a move carries the access list (SiteMoveFacts.listRefusal) */
+    private static void requireListFree(@Nullable Object listId) {
+        Microcopy refused = anyInMove ? SiteMoveFacts.listRefusal(listId) : null;
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
     }
 
     /** @throws Violations when the site serves an app in a move */

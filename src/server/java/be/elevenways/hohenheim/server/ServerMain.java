@@ -155,6 +155,10 @@ public class ServerMain {
                 "managed-database adoption skipped, no databases run here", ServerMain::adoptDatabases),
             HostStep.on(HohenheimRoles.Role.INSTANCES, "instance recovery",
                 "interrupted-migration settle skipped, no instances run here", ServerMain::recoverInstances),
+            // Whether a record here is in a move, read once: while none is, a person's save of an access list, a rule
+            // or a protected path reads nothing a move would refuse it for (MoveWork.anyInMove). Every role: an
+            // address of its own moves from a server serving sites alone too.
+            HostStep.always("move holds", () -> recover(AppMoves::judgeHolds)),
             // A restart mid-build leaves its build row running, and a running row refuses every later deploy of its
             // instance (deploy_in_progress). Settled beside the release recovery but on no role: builds run wherever
             // the deploy funnel runs, and the instance's operation claim (not this process's roles) proves a row dead.

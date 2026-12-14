@@ -101,7 +101,8 @@ final class RouteTableBuilder {
                           Map<Integer, Row> accessLists, Map<Integer, List<Row>> rulesByList,
                           Map<Integer, Row> authProviders, Map<Integer, List<Row>> protectedPathsBySite,
                           Map<Integer, List<Row>> redirectsBySite, Set<String> certifiedNames,
-                          List<MoveForwards.Forward> forwards, Set<Integer> forwardedSites, Set<String> heldNames) {
+                          List<MoveForwards.Forward> forwards, Set<Integer> forwardedSites, Set<String> heldNames,
+                          List<CertificateCoverage.HeldChain> heldChains) {
 
         /**
          * @param certificates the proxy's store: the names it loaded are the working ones the global force waits for
@@ -161,9 +162,11 @@ final class RouteTableBuilder {
             }
             // Read only while a forward runs: a route build without one reads no more rows than it did.
             Set<String> heldNames = forwards.isEmpty() ? Set.of() : CertificateCoverage.heldNames(certificates);
+            List<CertificateCoverage.HeldChain> heldChains = forwards.isEmpty() ? List.of()
+                : CertificateCoverage.heldChains();
             return new Inputs(sites, domainsBySite, accessLists, rulesByList, authProviders,
                 protectedPathsBySite, redirectsBySite, CertificateCoverage.workingNames(certificates), forwards,
-                Set.copyOf(forwardedSites), heldNames);
+                Set.copyOf(forwardedSites), heldNames, heldChains);
         }
     }
 
@@ -263,6 +266,9 @@ final class RouteTableBuilder {
         }
 
         // Load access list if assigned
+        // AIDEV-NOTE: a site whose own list was deleted is served unchecked, as the list's delete dialog tells the
+        // operator; a protected path naming a missing list fails closed (pathGuards). A move never makes such a
+        // reference: its retire and take-back keep a list a live record names (MovedSites.retireGuards).
         Integer accessListId = site.get(SiteModel.ACCESS_LIST_ID);
         Row accessList = accessListId != null ? inputs.accessLists().get(accessListId) : null;
 
@@ -325,7 +331,7 @@ final class RouteTableBuilder {
      * of its sites, trashed ones included, except a name a site here holds now.
      */
     private void addForward(MoveForwards.Forward forward, Inputs inputs) {
-        MovedAppForward handler = new MovedAppForward(forward.address(), inputs.heldNames());
+        MovedAppForward handler = new MovedAppForward(forward.address(), inputs.heldNames(), inputs.heldChains());
         this.ownedHandlers.add(handler);
         boolean added = false;
         for (Row site : forward.sites()) {

@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.tls.RenewalFailure;
 import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.typed.CoreTypes;
@@ -60,6 +61,9 @@ import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.CompositeCriteria;
+import be.elevenways.zenit.common.orm.query.criteria.CompositeOperator;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
@@ -88,8 +92,19 @@ import static be.elevenways.hohenheim.RawValues.trimmed;
  */
 public final class CertificateParts {
 
-    /** Every certificate but the internal ACME account row; the /manage scope narrows this same base. */
-    public static final RowScope ROWS = RowScope.within(HohenheimSources::notTheAcmeAccountRow);
+    /**
+     * Every certificate but the internal ACME account row and the rows this server keeps only for a move's forward
+     * (their code given up, deleted at the forward's end: MoveForwards.keptCertificates); the /manage scope narrows
+     * this same base.
+     */
+    public static final RowScope ROWS = RowScope.within(CertificateParts::listed);
+
+    /** @return the criteria of {@link #ROWS}, read per query: a forward's kept rows change as forwards end */
+    private static @NonNull Criteria listed() {
+        Set<Integer> kept = MoveForwards.keptCertificates();
+        return kept.isEmpty() ? HohenheimSources.notTheAcmeAccountRow() : new CompositeCriteria(
+            CompositeOperator.AND, HohenheimSources.notTheAcmeAccountRow(), CertificateModel.ID.notIn(kept));
+    }
 
     /**
      * An uploaded certificate's create and a stored one's change through the certificate page's own form: its listed

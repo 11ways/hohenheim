@@ -68,7 +68,8 @@ class ShutdownStepTest {
         assertThat(ServerMain.bootSteps()).extracting(HostStep::name)
             .as("step 1: the steps after the boot stages")
             .containsExactly("shutdown registration", "docker probe", "stack recovery", "database adoption",
-                "instance recovery", "build recovery", "database dump recovery", "release recovery", "spamservice",
+                "instance recovery", "move holds", "build recovery", "database dump recovery", "release recovery",
+                "spamservice",
                 "proxy listeners", "dns", "inside names", "local network names", "sftp server", "first heartbeat");
 
         // 2. Stop: the ingress first, so no viewer subscribes to the stats streams after it; what it counted is written

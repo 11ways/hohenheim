@@ -2,12 +2,14 @@ package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.instance.SiteMoveFacts;
+import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -77,6 +79,16 @@ public final class MoveForwards {
 
     private static final AtomicInteger FAILED_SWEEPS = new AtomicInteger();
 
+    /**
+     * Whether a forward's end may lie ahead, as the timer last armed it: false once a sweep or start found none, so
+     * an install where nothing moved reads no forward ({@link #active()}); null (read them) until one has looked.
+     *
+     * AIDEV-NOTE: set true BEFORE a forward is written (its save rebuilds the routes, which must see it), set false
+     * only by {@link #schedule} from a read finding none ahead; a forward that ends early leaves it true, which costs
+     * reads, never a forward unseen.
+     */
+    private static volatile @Nullable Boolean anyAhead;
+
     private MoveForwards() {
     }
 
@@ -97,9 +109,15 @@ public final class MoveForwards {
     record Started(@Nullable Microcopy words, boolean forwarding) {
     }
 
-    /** @return every forward whose end lies ahead, with its sites, in three queries */
+    /**
+     * @return every forward whose end lies ahead, with its sites, in three queries; none and no query once the timer
+     *         knows none lies ahead ({@link #anyAhead})
+     */
     public static @NonNull List<Forward> active() {
         List<Forward> forwards = new ArrayList<>();
+        if (Boolean.FALSE.equals(anyAhead)) {
+            return forwards;
+        }
         List<Row> apps = Models.get(InstanceModel.class).find().withTrashed().noCache()
             .where(InstanceModel.FORWARD_UNTIL.gt(Now.instant())).all();
         if (!apps.isEmpty()) {
@@ -282,7 +300,7 @@ public final class MoveForwards {
      * them, so the daily orphan sweep keeps them (CleanOrphanCertificates) and the renewal look selects none of them,
      * whose HTTP-01 challenge the forward would carry to a server holding no token for it (AcmeService). Costs one
      * read of the forwards ({@link #active()}) and, only while one runs, a few reads of its sites and their addresses;
-     * read it only where a row is about to be touched.
+     * none at all once the timer knows no forward lies ahead. Read it only where a row is about to be touched.
      */
     public static @NonNull Set<String> passedOn() {
         List<Integer> sites = new ArrayList<>();
@@ -292,6 +310,25 @@ public final class MoveForwards {
             }
         }
         return Set.copyOf(moved(sites).names());
+    }
+
+    /**
+     * @return the certificate rows this server keeps only for the names its forwards pass on ({@link #passedOn()}):
+     *         their code given up, deleted at the forward's end, a record of no address here; no list names them
+     */
+    public static @NonNull Set<Integer> keptCertificates() {
+        Set<String> passed = passedOn();
+        Set<Integer> kept = new HashSet<>();
+        if (passed.isEmpty()) {
+            return kept;
+        }
+        for (Row certificate : CertificateCoverage.candidates()) {
+            List<String> names = CertificateCoverage.namesOf(certificate);
+            if (!names.isEmpty() && passed.containsAll(names)) {
+                kept.add(certificate.get(CertificateModel.ID));
+            }
+        }
+        return kept;
     }
 
     /**
@@ -392,6 +429,12 @@ public final class MoveForwards {
 
     /** Stores the forward on its record, a move's own write; its save rebuilds the proxy's routes. */
     private static void write(@NonNull MoveSubject holder, @Nullable Instant until, @Nullable String address) {
+        if (until != null) {
+            // Under the lock schedule() decides "none ahead" in, so its read never overrules this forward.
+            synchronized (MoveForwards.class) {
+                anyAhead = true;
+            }
+        }
         switch (holder) {
             case MoveSubject.App app -> MoveWork.run(app.id(), () -> {
                 Row row = Models.get(InstanceModel.class).find().withTrashed().noCache()
@@ -453,7 +496,7 @@ public final class MoveForwards {
      * Arms the timer for the nearest end of a forward still ahead, or {@code retryAt} when that comes first,
      * replacing the one armed before.
      */
-    private static void schedule(@Nullable Instant retryAt) {
+    private static synchronized void schedule(@Nullable Instant retryAt) {
         Row next = Models.get(InstanceModel.class).find().withTrashed().noCache()
             .where(InstanceModel.FORWARD_UNTIL.gt(Now.instant()))
             .orderBy(InstanceModel.FORWARD_UNTIL, SortOrder.ASC).first();
@@ -464,6 +507,8 @@ public final class MoveForwards {
                 due = until;
             }
         }
+        // What this read found: a start writes its forward before it schedules, so its own call reads it here.
+        anyAhead = due != null;
         if (retryAt != null && (due == null || retryAt.isBefore(due))) {
             due = retryAt;
         }

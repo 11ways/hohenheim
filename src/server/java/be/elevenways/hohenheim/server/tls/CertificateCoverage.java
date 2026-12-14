@@ -10,6 +10,8 @@ import be.elevenways.zenit.common.orm.query.criteria.CompositeOperator;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -186,6 +188,34 @@ public final class CertificateCoverage {
             names.addAll(namesOf(cert));
         }
         return names;
+    }
+
+    /**
+     * A certificate row's names and the chain it stores, which a move's forward trusts for those names.
+     *
+     * @param names the names the row declares
+     * @param chain its certificates, the one it is served with first
+     */
+    public record HeldChain(@NonNull List<String> names, @NonNull List<X509Certificate> chain) {
+    }
+
+    /**
+     * @return the chain of every certificate row whose key Hohenheim holds ({@link #candidates()}), loaded or not;
+     *         a row whose stored certificate does not read adds none
+     */
+    public static @NonNull List<HeldChain> heldChains() {
+        List<HeldChain> chains = new ArrayList<>();
+        for (Row cert : candidates()) {
+            try {
+                List<X509Certificate> chain = CertificatePem.chainOf(cert.get(CertificateModel.CERTIFICATE_PEM));
+                if (!chain.isEmpty()) {
+                    chains.add(new HeldChain(namesOf(cert), chain));
+                }
+            } catch (CertificateException unreadable) {
+                // An unreadable chain is trusted for nothing: the dial then trusts the public authorities alone.
+            }
+        }
+        return chains;
     }
 
     /** Every name a served certificate row declares, read once. */

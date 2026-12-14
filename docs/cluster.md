@@ -349,20 +349,62 @@ again first drops the let-go not yet heard. The words waiting to be told again l
 restart before the home heard one leaves its name in `held_by`, never in "Used on".
 
 A move between servers takes along the app's folders, settings, variables, files, sites, addresses, certificates,
-redirects, protected paths, databases and Git connections. What it does not take along refuses it in words before
-anything of the app stops, naming the thing and what to do (`MoveLosses`): an environment grouping, being made by
-another record here, schedules, build hooks, running previews and certificates handed to it. The backup target of
-the app and of each database it takes along travels by its name; the server it goes to refuses at its ticket, still
-before anything stops, when it holds no target of that name. A protected path travels the same way: it lands guarded
-by the access list of the same name there. The plan names the lists the moved paths need (`access_lists`), and the
-server it goes to answers which of those it lacks (`access_lists_lacking` in its ticket answer), never its other list
-names; a move to a server lacking one is refused before anything stops. The run's outcome names, path by path, the
-list of which server guards it now, since that list holds that server's people. A server of an earlier build does
-not say it lands redirects and protected paths (`carries` in its ticket answer), so a move of sites holding them is
-refused there in words. A
+redirects, protected paths, what guards them, databases and Git connections. What it does not take along refuses it
+in words before anything of the app stops, naming the thing and what to do (`MoveLosses`): an environment grouping,
+being made by another record here, schedules, build hooks, running previews and certificates handed to it. The backup
+target of the app and of each database it takes along travels by its name; the server it goes to refuses at its
+ticket, still before anything stops, when it holds no target of that name.
+
+What guards a site or a protected path moves with it, or the move does not start (`MovedSites`). An access list that
+only the moving sites and their paths name (no other site here, trashed ones included, and no other path) moves
+along: its record, its rules in their order and nesting, their data as stored (a signed link's secret and the one it
+replaced while that still works, a password's hash), its shared flag and their codes, the secrets inside the
+encrypted archive and encrypted again by the receiving server's keyring at its save, the certificate's private key's
+road. A link signed before the move opens on the new server with no one doing anything. A tenant's grant on it does
+not follow (grants are a server's own accounts): it is the operator's there. Which lists move along is decided once,
+while the move holds its record (an address marked leaving; an app held by the move in this process until its
+capture is done and it is stamped migrating), and stored on it (`move_access_lists`, beside its other move facts; an
+app's on each of its sites, an empty set marking a site that travels) before the carry that is sent is made from that
+set and judged against the ticket again. The retire, the settle of a lost answer, the boot and the take-back read that
+set and the sites holding it, trashed or not, never a carry made again. While the move goes on (on the server it goes
+to while it arrives too), such a list is held still: a person's change of it or its rules, its delete, a protected
+path's change or delete, and a site, path or stream newly pointed at it are refused in the move's words on every
+road. These gates read nothing while no record of that server is in a move (read once at its boot, then set by each
+move): a plain save costs what it did before. Once the other server confirmed the landing, the server it left deletes
+exactly those lists for good with their rules, in one transaction with letting go of the leftover's guards: a list
+holds secrets and has no trash, and the leftover is never restored; a move back lands it again under the same codes.
+A list a live record here names stays, and the outcome says so (only a build without the hold lets that happen), so a
+move never leaves a site naming a list that is gone. The leftover holds no guard: its protected paths go and its own
+list and provider are let go at the retire, so it never keeps a list that stays in use ("it protects /private") or
+blocks its delete. An app's lists land in the transaction that ends its arrival: before it, no person can see or
+write them, and a landing that fails leaves none. An access list other records
+here name too stays here: the moving site or path lands guarded by the access list of the same name there. A sign-in
+provider (a site's own, or one a moving rule names) holds an outside party's client secret and does the same: it
+lands on its namesake there. The plan names the lists and providers by name (`access_lists`, `auth_providers`, and
+the lists that move along by key in `access_lists_moving`), and the server it goes to answers which of those it lacks
+(`access_lists_lacking`, `auth_providers_lacking` in its ticket answer), never its other names; a move needing one it
+lacks is refused before anything stops, in words naming the site or path, the list or provider and the server, and
+so is one landing on a name that server holds more than once (it refuses the ticket, naming it). A reference to a
+record missing here travels as false, which no name equals: refused before the other server is asked for a ticket,
+never landed open.
+Nothing that guards a site is dropped with a line in the outcome; the
+outcome names each list that moved along, and site by site and path by path the namesake that guards it now, since
+that list holds that server's people. A server of an earlier build does not say it lands redirects and protected
+paths (`carries` in its ticket answer), so a move of sites holding them is refused there in words; one that does not
+say it lands access lists is sent none: a path lands on the namesake there as that build lands it (the list here
+stays, as that build left it), and a site guarded by a list or provider of its own is refused, never landed open
+(stricter than that build toward itself, which landed it open). A server of an earlier build moving a site guarded
+by a list or provider of its own here marks it `@left_behind`: the landing is refused in words naming the site, and
+the site is served on that server again as after any failed landing (stricter than that build, which landed it
+open); the landing's `left_behind` answer is always empty. A site whose own access list was deleted is served
+unchecked, as the list's delete dialog says, and a protected path naming a missing list is denied to everyone. A
 template link binds to one server's catalog, so it is dropped by design and the run's outcome says so ("... runs
 without one"). While the server a move left forwards the moved names, every certificate row there naming one stays as
-it was, names included: the forward answers TLS with it and dials https for it. The forward's end, in one transaction,
+it was, names included: the forward answers TLS with it and dials https for it, trusting besides the public
+authorities exactly the chain that row holds (the other server answers with that very certificate, which may be
+uploaded and signed by a private authority or by itself), the name still checked; no other upstream dials so. A row
+naming only moved names has given up its code and is listed nowhere (`list kind=certificate`, the panel) until its
+forward ends. The forward's end, in one transaction,
 deletes a row naming only moved names and takes them off a row naming others too; a move without a forward does so at
 once. Until then no other writer touches such a row: the daily sweep of unused certificates counts a name a forward
 passes on as in use, and the renewal look selects no row naming one, whose HTTP-01 challenge the forward would carry

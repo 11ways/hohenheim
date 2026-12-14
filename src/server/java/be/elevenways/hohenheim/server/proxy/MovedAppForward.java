@@ -6,17 +6,26 @@ import be.elevenways.hohenheim.server.sitetype.UpstreamForwarder;
 import be.elevenways.hohenheim.server.sitetype.UpstreamProtocol;
 import be.elevenways.hohenheim.server.sitetype.UpstreamTarget;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.hohenheim.server.tls.UpstreamTrust;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.net.PinnedUpstreamDial;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.Headers;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
+import javax.net.ssl.SSLContext;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Answers an address of an app that moved to another server of the cluster by passing the request on to that server,
@@ -33,6 +42,11 @@ import java.util.Set;
  * fail. Any row naming it, loaded or not, keeps the https dial (CertificateCoverage.heldNames): an unloaded one fails
  * closed. A server that does not take the dial is the site's "temporarily unavailable" answer.
  *
+ * AIDEV-NOTE: the other server answers a moved name with the very certificate this server keeps for it while it
+ * forwards (MovedSites.retire), which may be uploaded and signed by a private authority or by itself. So the dial
+ * trusts, besides the public authorities, exactly the chain this server holds for that name (CertificateCoverage
+ * .heldChains, read at the route build), its name still checked; nothing else, and no other upstream dials so.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -40,14 +54,21 @@ final class MovedAppForward implements SiteRequestHandler {
 
     private final InetAddress address;
     private final Set<String> heldNames;
+    private final List<CertificateCoverage.HeldChain> heldChains;
+
+    /** What a name's https dial trusts, by lowercased name: built once per name for this handler's life. */
+    private final Map<String, Optional<SSLContext>> trust = new ConcurrentHashMap<>();
 
     /**
-     * @param address   the public address of the server the app runs on now
-     * @param heldNames the names a certificate row here names, loaded or not (CertificateCoverage.heldNames)
+     * @param address    the public address of the server the app runs on now
+     * @param heldNames  the names a certificate row here names, loaded or not (CertificateCoverage.heldNames)
+     * @param heldChains the chains of those rows (CertificateCoverage.heldChains)
      */
-    MovedAppForward(@NonNull InetAddress address, @NonNull Set<String> heldNames) {
+    MovedAppForward(@NonNull InetAddress address, @NonNull Set<String> heldNames,
+                    @NonNull List<CertificateCoverage.HeldChain> heldChains) {
         this.address = address;
         this.heldNames = heldNames;
+        this.heldChains = heldChains;
     }
 
     @Override
@@ -64,8 +85,22 @@ final class MovedAppForward implements SiteRequestHandler {
             return;
         }
         exchange.putAttachment(UpstreamProxyClient.UNREACHED, ErrorPages::sendAppUnavailable);
-        forwarder.forwardTo(UpstreamTarget.pinned(upstream, PinnedUpstreamDial.allOf(upstream,
-            new OutboundUrlGuard.Allowed(host, List.of(this.address))), UpstreamProtocol.HTTP1, false));
+        UpstreamTarget target = UpstreamTarget.pinned(upstream, PinnedUpstreamDial.allOf(upstream,
+            new OutboundUrlGuard.Allowed(host, List.of(this.address))), UpstreamProtocol.HTTP1, false);
+        forwarder.forwardTo("https".equals(upstream.getScheme()) ? target.trusting(trustFor(host)) : target);
+    }
+
+    /** @return what the https dial for {@code host} trusts: the chains held here for it too; null for none held */
+    private @Nullable SSLContext trustFor(@NonNull String host) {
+        return this.trust.computeIfAbsent(host.toLowerCase(Locale.ROOT), name -> {
+            List<X509Certificate> anchors = new ArrayList<>();
+            for (CertificateCoverage.HeldChain held : this.heldChains) {
+                if (CertificateCoverage.covers(held.names(), name)) {
+                    anchors.addAll(held.chain());
+                }
+            }
+            return anchors.isEmpty() ? Optional.empty() : Optional.of(UpstreamTrust.contextTrustingAlso(anchors));
+        }).orElse(null);
     }
 
     /**

@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
+import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
@@ -40,6 +41,7 @@ import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -140,6 +142,7 @@ import java.nio.file.Path;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -149,11 +152,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -294,8 +299,10 @@ class AppMoveJourneyTest {
         for (Server server : List.of(ROBBEDOES, KUIFJE, HADDOCK)) {
             assertThat(place(server).ask("hosting " + server.host() + " " + server.ip() + " " + server.uid()))
                 .startsWith("hosting ");
-            // Every server holds the access list a moved protected path lands guarded by, by its name.
+            // Every server holds the access list a moved protected path lands guarded by, by its name, and another
+            // record there names it too, so a move never carries it along.
             assertThat(place(server).ask("guarded-list " + MovingApps.STAFF_LIST)).startsWith("guarded-list ");
+            assertThat(place(server).ask("list-holder " + MovingApps.STAFF_LIST)).isEqualTo("ok");
         }
         // Kuifje and Haddock reach each other at the address the master knows each by, as public addresses are.
         assertThat(kuifje.ask("route " + HADDOCK_HOST + " " + haddock.port())).isEqualTo("ok");
@@ -337,7 +344,7 @@ class AppMoveJourneyTest {
         Models.get(LinkedServerModel.class).find().delete();
         HardDeletes.where(Models.get(DnsRecordModel.class), DnsRecordModel.ZONE_ID.eq(zone));
         HardDeletes.where(Models.get(DnsZoneModel.class), DnsZoneModel.ID.eq(zone));
-        List<String> siteNames = new ArrayList<>(List.of("planted-check-site"));
+        List<String> siteNames = new ArrayList<>(List.of("planted-check-site", MovingApps.STAFF_LIST + "-gate"));
         siteNames.addAll(ADDRESSES);
         List<String> certificates = new ArrayList<>();
         for (String name : MADE) {
@@ -357,12 +364,19 @@ class AppMoveJourneyTest {
             HardDeletes.where(Models.get(SiteDomainModel.class), SiteDomainModel.SITE_ID.in(sites));
             HardDeletes.where(Models.get(SiteModel.class), SiteModel.ID.in(sites));
         }
-        List<Integer> lists = Models.get(AccessListModel.class).find().noCache()
-            .where(AccessListModel.NAME.eq(MovingApps.STAFF_LIST)).all().stream()
+        List<Integer> lists = Models.get(AccessListModel.class).find().noCache().all().stream()
+            .filter(list -> {
+                String listName = String.valueOf((Object) list.get(AccessListModel.NAME));
+                return listName.equals(MovingApps.STAFF_LIST) || ADDRESSES.stream().anyMatch(listName::startsWith);
+            })
             .map(list -> (Integer) list.get(AccessListModel.ID)).toList();
         if (!lists.isEmpty()) {
             HardDeletes.where(Models.get(AccessRuleModel.class), AccessRuleModel.ACCESS_LIST_ID.in(lists));
             HardDeletes.where(Models.get(AccessListModel.class), AccessListModel.ID.in(lists));
+        }
+        List<String> providers = ADDRESSES.stream().map(address -> address + "-provider").toList();
+        if (!providers.isEmpty()) {
+            HardDeletes.where(Models.get(SiteAuthProviderModel.class), SiteAuthProviderModel.NAME.in(providers));
         }
         HardDeletes.where(Models.get(CertificateModel.class), CertificateModel.NICE_NAME.in(certificates));
         for (Row landed : Models.get(InstanceModel.class).find().noCache()
@@ -609,7 +623,9 @@ class AppMoveJourneyTest {
         // The record's old answer is kept five minutes, so each forward lasts that long.
         Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ID.eq(record))
             .assign(DnsRecordModel.TTL, 300).updateAll();
-        // Both servers run their proxy, reach each other's public address and trust the app's certificate there.
+        // Both servers run their proxy and reach each other's public address. Their forwards trust the self-signed
+        // certificate the app is served with as the certificate they hold for its names, and nothing else: no other
+        // trust is set on either proxy's dials (a2c and a2d dial through it).
         int kuifjeHttps = closedPort();
         int haddockHttps = closedPort();
         int kuifjeHttp = Integer.parseInt(after("proxy ", kuifje.ask("proxy " + kuifjeHttps)));
@@ -623,7 +639,8 @@ class AppMoveJourneyTest {
         int sharedRecord = DnsFixtures.record(zone, "shared-" + name, "A", KUIFJE_IP);
         Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ID.eq(sharedRecord))
             .assign(DnsRecordModel.TTL, 300).updateAll();
-        assertThat(kuifje.ask("trust " + name + "-cert," + name + "-shared-cert")).isEqualTo("ok");
+        assertThat(kuifje.ask("trust none")).isEqualTo("ok");
+        assertThat(haddock.ask("trust none")).isEqualTo("ok");
         // Another name of its site that no certificate covers, with a redirect the server serving it answers; its
         // record in the master's zone keeps its old answer five minutes too, so the forward lasts as long.
         assertThat(kuifje.ask("plain-name " + name + "-site plain-" + hostname)).isEqualTo("ok");
@@ -983,6 +1000,118 @@ class AppMoveJourneyTest {
         }
     }
 
+    /**
+     * What guards an address of its own moves with it: the master's download site, behind a password on a list only
+     * it uses and with a protected path /files on a list made with it whose group holds a signed-link rule (the secret
+     * in force and the one it replaced, still in its grace time), moves to Kuifje by the tool. Kuifje guards it from
+     * the first request it serves there: the password is asked, and a link signed on the master before the move opens
+     * /files with either secret and nothing opens it without a signature. Both lists, their rules in their nesting
+     * and the path keep their codes, and the master keeps no copy of either list. It moves back, and the master holds
+     * the same lists under the same codes and secrets: it signs the link signed before the first move again.
+     */
+    @Test
+    void whatGuardsAnAddressMovesWithItThereAndBack() throws Exception {
+        String name = "guarded-trip";
+        ADDRESSES.add(name);
+        String hostname = name + "." + ZONE;
+        // 1. The master holds the address and its guards; two links to /files/build.txt are signed there, one with
+        //    the secret in force, one with the secret it replaced.
+        String code = after("guarded ", MovingApps.guardedAddress(name, hostname)).split(" ")[1];
+        String guards = MovingApps.guardCodes(name);
+        assertThat(guards).as("step 1: its guards").startsWith("guard-codes site AL").contains(" | PP")
+            .contains(" basic_auth ").contains(" group ").contains(" signed_link ");
+        long expires = Now.instant().plus(Duration.ofHours(1)).getEpochSecond();
+        String signed = MovingApps.signedPath(name, "/files/build.txt", false, expires);
+        String signedOld = MovingApps.signedPath(name, "/files/build.txt", true, expires);
+        settleLinked();
+
+        // 2. The master's tool moves it to Kuifje; the outcome names each list that moved along, and no namesake.
+        //    While its files are packed, its record is held already and its lists with it: the master's operator
+        //    renaming the list that guards it is refused in the move's words, so what was sent is what is held.
+        McpHttpSession assistant = assistant();
+        AtomicReference<String> renamed = new AtomicReference<>();
+        MovedAddress.packing = stream -> {
+            if (renamed.get() == null) {
+                renamed.set(CompletableFuture.supplyAsync(() -> MovingApps.listRename(name + " door",
+                    name + " renamed")).join());
+            }
+            return stream;
+        };
+        String run;
+        try {
+            run = moved(assistant, code, KUIFJE, "step 2");
+        } finally {
+            MovedAddress.packing = UnaryOperator.identity();
+        }
+        assertThat(renamed.get()).as("step 2: a rename of its list while it is packed").isEqualTo("list-rename refused "
+            + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_list_held")
+                .withArg("list", name + " door").withArg("move", HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_address_moving").withArg("name", name).withArg("server", "Kuifje"))));
+        assertThat(run).as("step 2: the run, what the servers said:\n%s", moveLines()).contains("status: succeeded")
+            .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_list_moved")
+                .withArg("list", name + " door").withArg("server", "Kuifje")))
+            .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_list_moved")
+                .withArg("list", name + " /files").withArg("server", "Kuifje")))
+            .doesNotContain("is guarded on Kuifje by the access list");
+
+        // 3. Kuifje guards it from the first request it serves there: the password, then the signed links.
+        int kuifjeHttp = kuifjeProxy();
+        assertThat(statusAt(kuifjeHttp, hostname, "/index.html", false)).as("step 3: without the password")
+            .isEqualTo(401);
+        assertThat(statusAt(kuifjeHttp, hostname, "/index.html", true)).as("step 3: with it").isEqualTo(200);
+        assertThat(statusAt(kuifjeHttp, hostname, "/files/build.txt", true)).as("step 3: /files without a signature")
+            .isBetween(400, 499);
+        assertThat(statusAt(kuifjeHttp, hostname, signed, true))
+            .as("step 3: a link signed on the master before the move").isEqualTo(200);
+        assertThat(statusAt(kuifjeHttp, hostname, signedOld, true))
+            .as("step 3: a link signed with the secret it replaced, in its grace time").isEqualTo(200);
+
+        // 4. Its lists, their rules and its path kept their codes there; the master keeps no copy of either list.
+        //    Kuifje files what its landing saved as the master's operator it spoke for, never as a visitor no one
+        //    signed in as: the landing is a link call with no signed-in person, its mover named by its ticket.
+        assertThat(kuifje.ask("guard-codes " + name)).as("step 4: the same codes on Kuifje").isEqualTo(guards);
+        assertThat(MovingApps.listsNamed(name)).as("step 4: no list of it left on the master")
+            .isEqualTo("lists-named 0");
+        assertThat(kuifje.ask("site-history " + name)).as("step 4: who Kuifje files its landing's saves as")
+            .startsWith("site-history CREATE:zenit:spoken_for:").doesNotContain(":null:");
+
+        // 5. It moves back by the tool: the master holds the same lists, codes and secrets, and Kuifje no copy.
+        settleLinked();
+        assertThat(moved(assistant, code, ROBBEDOES, "step 5")).as("step 5: the run back, what the servers said:\n%s",
+            moveLines()).contains("status: succeeded");
+        assertThat(MovingApps.guardCodes(name)).as("step 5: the same codes on the master").isEqualTo(guards);
+        assertThat(kuifje.ask("lists-named " + name)).as("step 5: no list of it left on Kuifje")
+            .isEqualTo("lists-named 0");
+        assertThat(MovingApps.signedPath(name, "/files/build.txt", false, expires))
+            .as("step 5: the secret in force signs the same link").isEqualTo(signed);
+        assertThat(MovingApps.signedPath(name, "/files/build.txt", true, expires))
+            .as("step 5: and the one it replaced").isEqualTo(signedOld);
+    }
+
+    /** @return the plain http port of Kuifje's proxy, started once for the class's journeys */
+    private static int kuifjeProxy() throws Exception {
+        String running = after("proxy ", kuifje.ask("proxy-port"));
+        return Integer.parseInt("none".equals(running) ? after("proxy ", kuifje.ask("proxy " + closedPort()))
+            : running);
+    }
+
+    /**
+     * @return the status a plain http GET of {@code target} on {@code host} answers at the loopback port, asked as
+     *         {@link MovingApps#DOOR_USER} by password when {@code signedIn}
+     */
+    private static int statusAt(int port, String host, String target, boolean signedIn) throws Exception {
+        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            socket.setSoTimeout(10_000);
+            String password = signedIn ? "Authorization: Basic " + Base64.getEncoder().encodeToString(
+                (MovingApps.DOOR_USER + ":" + MovingApps.DOOR_PASSWORD).getBytes(StandardCharsets.UTF_8)) + "\r\n" : "";
+            socket.getOutputStream().write(("GET " + target + " HTTP/1.1\r\nHost: " + host + "\r\n" + password
+                + "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            String answer = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            return Integer.parseInt(answer.substring("HTTP/1.1 ".length(), "HTTP/1.1 ".length() + 3));
+        }
+    }
+
     /** An address move that cannot go, or whose landing answer is lost, each a row of the address rows table. */
     enum AddressRow {
         /** Kuifje's site that serves an app, asked alone: it moves with its app. */
@@ -1051,7 +1180,55 @@ class AppMoveJourneyTest {
          * size: each time the move ends in the same words, its landing never ordered, and Kuifje serves the address
          * as it was.
          */
-        FILES_CHANGE_WHILE_SENT
+        FILES_CHANGE_WHILE_SENT,
+        /**
+         * The master's address is guarded by a list another site of the master names too, which Kuifje holds none of
+         * by that name: refused before anything starts in words naming the site, the list and Kuifje.
+         */
+        SHARED_SITE_LIST_LACKING,
+        /** The master's address signs its visitors in with a provider Kuifje holds none of by that name: refused. */
+        PROVIDER_LACKING,
+        /**
+         * Kuifje runs a build before access lists moved with a site: the master's address guarded by a list only it
+         * uses is refused before anything starts, never landed open there.
+         */
+        OLDER_TARGET_SITE_GUARD,
+        /**
+         * Kuifje runs a build before access lists moved with a site: the master's address whose path is guarded by a
+         * list only it uses moves as that build moves it, the path landing on Kuifje's list of the same name, the
+         * master keeping its own list as that build did.
+         */
+        OLDER_TARGET_OWN_PATH_LIST,
+        /**
+         * The master's address is guarded by a list another site of the master names too, which Kuifje holds twice by
+         * that name: Kuifje refuses its ticket before anything starts, in words naming the name and the count.
+         */
+        NAMESAKE_AMBIGUOUS,
+        /**
+         * The master sends as a build before what guards a site moved did: its address guarded by a list only it uses
+         * arrives on Kuifje marked as left behind, and Kuifje refuses the landing in words naming the site; the master
+         * serves it again as after any failed landing, never landed open there. The run says Kuifje's words alone.
+         */
+        OLDER_SOURCE_SITE_GUARD,
+        /**
+         * Kuifje's address is guarded by a list a disabled site of Kuifje names too: it stays on Kuifje and the address
+         * lands on the master's namesake. The landing's answer is lost, the staying holder is gone before Kuifje's boot
+         * settles the move: the list still stays, never judged sent along by a carry made again.
+         */
+        SETTLED_LANDING_KEEPS_SHARED_LIST,
+        /**
+         * Kuifje's address is guarded by a list only it uses, which moves along; Kuifje's retire breaks right after it
+         * took the address out of service: while it is still leaving, Kuifje's operator can neither rename that list
+         * nor point another site at it, refused in the move's words; the boot finishes the retire, and the list is
+         * gone from Kuifje and on the master under the same codes.
+         */
+        RETIRE_BREAKS_LIST_HELD,
+        /**
+         * As RETIRE_BREAKS_LIST_HELD, and a build without that hold (Kuifje rolled back while the address leaves)
+         * points another site of Kuifje at the list behind every gate: the boot finishes the retire and keeps the
+         * list, which that site names, so no move ever leaves a site naming a list that is gone.
+         */
+        RETIRE_KEEPS_A_LIST_NAMED_MEANWHILE
     }
 
     /**
@@ -1238,6 +1415,187 @@ class AppMoveJourneyTest {
                 assertThat(kuifje.ask("untrash-site " + name)).as("step 3: its trash refuses to restore it")
                     .isEqualTo("untrash-site " + MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
                         .of("move_address_moved_away").withArg("name", name).withArg("server", ROBBEDOES.name())));
+            }
+            case SHARED_SITE_LIST_LACKING, PROVIDER_LACKING, OLDER_TARGET_SITE_GUARD, NAMESAKE_AMBIGUOUS,
+                 OLDER_SOURCE_SITE_GUARD -> {
+                // 1. The master's address is guarded by what Kuifje cannot guard it with: a shared list Kuifje has no
+                //    namesake of, or two; a provider Kuifje has none of; or (Kuifje older) a list of its own; or the
+                //    master sends as an older build, its address on a list of its own left behind. Refused in words
+                //    naming it, and nothing changed on either server.
+                String code = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ")[1];
+                String files = place(ROBBEDOES).ask("site-files " + name);
+                boolean shared = row == AddressRow.SHARED_SITE_LIST_LACKING || row == AddressRow.NAMESAKE_AMBIGUOUS;
+                String guardName = shared ? name + "-shared"
+                    : row == AddressRow.PROVIDER_LACKING ? name + "-provider" : name + " own";
+                Microcopy words = HohenheimMicrocopy.INSTANCE_MIGRATE.of(switch (row) {
+                    case SHARED_SITE_LIST_LACKING -> "move_server_target_lacks_site_access_list";
+                    case PROVIDER_LACKING -> "move_server_target_lacks_auth_provider";
+                    case NAMESAKE_AMBIGUOUS -> "move_server_namesake_list_ambiguous";
+                    case OLDER_SOURCE_SITE_GUARD -> "move_server_source_sends_unguarded";
+                    default -> "move_server_target_keeps_site_guard";
+                }).withArg("server", "Kuifje").withArg("site", name).withArg("here", "Kuifje");
+                if (row == AddressRow.PROVIDER_LACKING) {
+                    MovingApps.signInWith(name, guardName);
+                    words = words.withArg("provider", guardName);
+                } else {
+                    MovingApps.list(guardName);
+                    MovingApps.guardSite(name, guardName);
+                    if (shared) {
+                        ADDRESSES.add(guardName + "-gate");
+                        assertThat(MovingApps.holdList(guardName)).isEqualTo("ok");
+                        words = words.withArg("list", guardName).withArg("name", guardName).withArg("count", 2);
+                    }
+                }
+                if (row == AddressRow.NAMESAKE_AMBIGUOUS) {
+                    assertThat(kuifje.ask("guarded-list " + guardName)).startsWith("guarded-list ");
+                    assertThat(kuifje.ask("guarded-list " + guardName)).startsWith("guarded-list ");
+                }
+                boolean older = row == AddressRow.OLDER_TARGET_SITE_GUARD;
+                boolean olderSource = row == AddressRow.OLDER_SOURCE_SITE_GUARD;
+                if (older) {
+                    assertThat(kuifje.ask("lands-lists off")).isEqualTo("ok");
+                }
+                if (olderSource) {
+                    settleLinked();
+                    MovedSites.sendsGuards = false;
+                }
+                String refused;
+                try {
+                    refused = refusedIn(() -> addressMoveAsked(after("site-holds ", place(ROBBEDOES).ask(
+                        "site-holds " + name)).split(" ")[0], "Kuifje"));
+                } finally {
+                    kuifje.ask("lands-lists on");
+                    MovedSites.sendsGuards = true;
+                }
+                // Rule 3's older source: Kuifje refuses the landing of a site sent without its guard, and the master's
+                // run is refused in Kuifje's words, exactly as any refused landing's.
+                assertThat(refused).as("step 1: refused in words").isEqualTo(MovingApps.english(words));
+                assertThat(place(ROBBEDOES).ask("site-holds " + name)).as("step 1: served on the master as it was")
+                    .endsWith(" " + code + " none");
+                assertThat(place(ROBBEDOES).ask("site-facts " + name)).as("step 1: no move stored")
+                    .isEqualTo("site-facts none");
+                assertThat(place(ROBBEDOES).ask("site-files " + name)).as("step 1: its files").isEqualTo(files);
+                assertThat(MovingApps.listsNamed(name)).as("step 1: its lists here as they were")
+                    .isEqualTo(older || olderSource ? "lists-named 1" : "lists-named 0");
+                assertThat(kuifje.ask("site-holds " + name)).as("step 1: nothing on Kuifje")
+                    .isEqualTo("site-holds none");
+            }
+            case SETTLED_LANDING_KEEPS_SHARED_LIST -> {
+                // 1. Kuifje's address is guarded by a list a disabled site of Kuifje names too, so it stays there; the
+                //    master holds a list of that name.
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String shared = name + "-shared";
+                assertThat(kuifje.ask("guarded-list " + shared)).startsWith("guarded-list ");
+                assertThat(kuifje.ask("guard-site " + name + " " + shared)).isEqualTo("ok");
+                assertThat(kuifje.ask("list-holder " + shared)).isEqualTo("ok");
+                MovingApps.guardedList(shared);
+                settleLinked();
+
+                // 2. Kuifje stops right after it ordered the landing: its run ends unknown, and the master lands it.
+                assertThat(kuifje.ask("lose-land stopped")).isEqualTo("ok");
+                assertThat(refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes")))
+                    .as("step 2: its landing unknown").isEqualTo(OperationRunStatus.ABANDONED.name());
+                assertThat(Poll.value("the landing on the master", Duration.ofSeconds(30), Duration.ofMillis(50),
+                    () -> MovingApps.siteHolds(name).endsWith(" " + made[1] + " none") ? "landed" : null))
+                    .as("step 2: landed on the master").isEqualTo("landed");
+
+                // 3. The staying holder on Kuifje goes; then Kuifje's boot settles the move as landed and retires it.
+                assertThat(kuifje.ask("drop-holder " + shared)).isEqualTo("ok");
+                assertThat(kuifje.ask("address-recover " + name)).as(() -> "step 3: Kuifje said:\n" + kuifje.tail())
+                    .isEqualTo("address-recovered trashed");
+
+                // 4. The list stayed on Kuifje, as it was when the move was sent: it never moved along.
+                assertThat(kuifje.ask("lists-named " + shared)).as("step 4: the list on Kuifje")
+                    .isEqualTo("lists-named 1");
+            }
+            case RETIRE_BREAKS_LIST_HELD, RETIRE_KEEPS_A_LIST_NAMED_MEANWHILE -> {
+                boolean namedMeanwhile = row == AddressRow.RETIRE_KEEPS_A_LIST_NAMED_MEANWHILE;
+                // 1. Kuifje's address is guarded by a list only it uses; it lands on the master, and Kuifje's retire
+                //    breaks right after it took the address out of service.
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String own = name + "-own";
+                assertThat(kuifje.ask("guarded-list " + own)).startsWith("guarded-list ");
+                assertThat(kuifje.ask("guard-site " + name + " " + own)).isEqualTo("ok");
+                String guards = kuifje.ask("guard-codes " + name).split(" \\| ")[0];
+                settleLinked();
+                assertThat(kuifje.ask("retire-break OUT_OF_SERVICE")).isEqualTo("ok");
+                OperationRun ended;
+                try {
+                    ended = ended(addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                } finally {
+                    kuifje.ask("retire-break off");
+                }
+                assertThat(ended.status()).as("step 1: it landed").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(MovingApps.guardCodes(name).split(" \\| ")[0]).as("step 1: its list on the master")
+                    .isEqualTo(guards);
+
+                // 2. Still leaving on Kuifje: its operator can neither rename the list nor point another site at it.
+                String held = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_list_held")
+                    .withArg("list", own).withArg("move", HohenheimMicrocopy.INSTANCE_MIGRATE
+                        .of("move_address_moving").withArg("name", name).withArg("server", ROBBEDOES.name())));
+                assertThat(kuifje.ask("list-rename " + own + " " + own + "-renamed")).as("step 2: a rename")
+                    .isEqualTo("list-rename refused " + held);
+                String gate = MovingApps.STAFF_LIST + "-gate";
+                assertThat(kuifje.ask("list-point " + gate + " " + own))
+                    .as("step 2: a new holder").isEqualTo("list-point refused " + held);
+                try {
+                    if (namedMeanwhile) {
+                        // 2b. A build without the hold points that site at the list behind every gate.
+                        assertThat(kuifje.ask("list-point-behind " + gate + " " + own)).isEqualTo("ok");
+                    }
+
+                    // 3. Kuifje's boot finishes the retire; the list is on the master as it was. Named meanwhile, it
+                    //    stays on Kuifje and guards the site pointed at it; else it is gone from Kuifje.
+                    assertThat(kuifje.ask("address-recover " + name)).as(() -> "step 3: Kuifje said:\n"
+                        + kuifje.tail()).isEqualTo("address-recovered trashed");
+                    assertThat(kuifje.ask("lists-named " + own)).as("step 3: on Kuifje")
+                        .isEqualTo(namedMeanwhile ? "lists-named 1" : "lists-named 0");
+                    if (namedMeanwhile) {
+                        assertThat(kuifje.ask("site-guard " + gate)).as("step 3: the site pointed at it")
+                            .isEqualTo("site-guard " + own);
+                    }
+                    assertThat(MovingApps.guardCodes(name).split(" \\| ")[0]).as("step 3: on the master")
+                        .isEqualTo(guards);
+                } finally {
+                    if (namedMeanwhile) {
+                        kuifje.ask("list-point-behind " + gate + " " + MovingApps.STAFF_LIST);
+                    }
+                }
+            }
+            case OLDER_TARGET_OWN_PATH_LIST -> {
+                // 1. The master's address has a second path /own guarded by a list only it uses; Kuifje, of a build
+                //    before access lists moved, holds a list of that name.
+                String code = after("site ", place(ROBBEDOES).ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ")[1];
+                String own = name + "-own";
+                MovingApps.guardedList(own);
+                MovingApps.protect(name, "/own", own);
+                assertThat(kuifje.ask("guarded-list " + own)).startsWith("guarded-list ");
+                String kuifjeLists = kuifje.ask("lists-named " + own);
+                assertThat(kuifje.ask("lands-lists off")).isEqualTo("ok");
+                String run;
+                try {
+                    settleLinked();
+                    run = moved(assistant(), code, KUIFJE, "step 1");
+                } finally {
+                    kuifje.ask("lands-lists on");
+                }
+                // 2. It moved as that build moves it: its path on Kuifje's own list of that name, said in the outcome,
+                //    Kuifje holding no second list of that name, and the master keeping its own.
+                assertThat(run).as("step 2: the run, what the servers said:\n%s", moveLines())
+                    .contains("status: succeeded")
+                    .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_path_guarded")
+                        .withArg("path", "/own").withArg("site", name).withArg("list", own)
+                        .withArg("server", "Kuifje").withArg("from", "Robbedoes")))
+                    .doesNotContain("with its rules, their secrets and its code");
+                assertThat(kuifje.ask("lists-named " + own)).as("step 2: no second list on Kuifje")
+                    .isEqualTo(kuifjeLists);
+                assertThat(MovingApps.listsNamed(own)).as("step 2: the master keeps its own")
+                    .isEqualTo("lists-named 1");
+                assertThat(kuifje.ask("site-holds " + name)).as("step 2: on Kuifje").endsWith(" " + code + " none");
             }
             case ACCESS_LISTS_UNREAD -> {
                 // 1. Kuifje reads no access list the plan names: the master's address, its path guarded by a list, is
@@ -1928,7 +2286,9 @@ class AppMoveJourneyTest {
                 case ACCESS_LIST -> {
                     Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
                         .where(SiteModel.INSTANCE_ID.eq(appId)).first(), "the app's site");
+                    // Another site here names the list too, so it stays here and the path needs Kuifje's namesake.
                     int list = MovingApps.guardedList(name + "-list");
+                    assertThat(MovingApps.holdList(name + "-list")).isEqualTo("ok");
                     Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
                     path.set(ProtectedPathModel.SITE_ID, site.get(SiteModel.ID));
                     path.set(ProtectedPathModel.PATH, "/private");
@@ -1937,6 +2297,7 @@ class AppMoveJourneyTest {
                     undo.add(() -> {
                         HardDeletes.where(Models.get(ProtectedPathModel.class),
                             ProtectedPathModel.ID.eq(path.get(ProtectedPathModel.ID)));
+                        HardDeletes.where(Models.get(SiteModel.class), SiteModel.NAME.eq(name + "-list-gate"));
                         HardDeletes.where(Models.get(AccessRuleModel.class), AccessRuleModel.ACCESS_LIST_ID.eq(list));
                         HardDeletes.where(Models.get(AccessListModel.class), AccessListModel.ID.eq(list));
                     });
@@ -2058,13 +2419,16 @@ class AppMoveJourneyTest {
                         // a2d. Fail closed, and every certificate row naming a moved name stays as it was while the
                         //      forward runs: the row of the address's certificate, and the row naming the moved
                         //      shared- name and an address Kuifje keeps, each with its material not loaded, still name
-                        //      their moved names, and the forward still dials each https.
+                        //      their moved names, and the forward still dials each https. A row without its material
+                        //      holds no chain the dial could trust, so this step alone has Kuifje's dials trust both
+                        //      certificates as their authorities (read before their material goes).
                         String shared = "shared-" + hostname;
                         assertThat(kuifje.ask("cert-names " + name + "-shared-cert"))
                             .as(step + ": the shared certificate names both while Kuifje forwards")
                             .isEqualTo("cert-names " + shared + ",stays-" + hostname);
                         try {
                             assertThat(kuifje.ask("https-gate " + shared + " off")).isEqualTo("https-gate off 1");
+                            assertThat(kuifje.ask("trust " + name + "-cert," + name + "-shared-cert")).isEqualTo("ok");
                             assertThat(kuifje.ask("cert-material " + name + "-cert off"))
                                 .isEqualTo("cert-material unloaded");
                             assertThat(kuifje.ask("cert-material " + name + "-shared-cert off"))
@@ -2082,6 +2446,39 @@ class AppMoveJourneyTest {
                                     .isEqualTo("cert-material loaded");
                                 assertThat(kuifje.ask("cert-material " + name + "-cert on"))
                                     .isEqualTo("cert-material loaded");
+                                assertThat(kuifje.ask("trust none")).isEqualTo("ok");
+                            }
+                            // a2e. Trusted for the names a row here declares, never for another: shared- is dialled
+                            //      with the trust Kuifje's own rows give it (no override). Then Kuifje's shared row
+                            //      declares stays- alone, its chain unchanged and still served, so shared- is still
+                            //      dialled https: Haddock answers it with the very chain Kuifje holds for stays-,
+                            //      which is not trusted for shared-.
+                            String own = ProxyTestSupport.rawRequest(kuifjeHttp, shared, "/plain");
+                            assertThat(statusOf(own)).as(step + ": %s, the chain of its own row:\n%s", shared, own)
+                                .startsWith("HTTP/1.1 30");
+                            try {
+                                assertThat(kuifje.ask("cert-declares " + name + "-shared-cert stays-" + hostname))
+                                    .isEqualTo("cert-declares stays-" + hostname);
+                                String other = ProxyTestSupport.rawRequest(kuifjeHttp, shared, "/plain");
+                                assertThat(statusOf(other)).as(step + ": %s, a chain held for another name:\n%s",
+                                    shared, other).startsWith("HTTP/1.1 503");
+                            } finally {
+                                assertThat(kuifje.ask("cert-declares " + name + "-shared-cert back"))
+                                    .isEqualTo("cert-declares " + shared + ",stays-" + hostname);
+                            }
+                            // a2f. An operator's ordinary site proxied to https:// the moved name, which Haddock
+                            //      answers with the chain Kuifje holds for that name while it forwards it: an
+                            //      ordinary dial trusts the public authorities alone, as it did before forwards
+                            //      trusted a held chain, and is refused.
+                            String ordinary = "ordinary-" + hostname;
+                            assertThat(kuifje.ask("ordinary-site " + name + "-ordinary " + ordinary + " " + hostname
+                                + " " + haddockHttps)).isEqualTo("ok");
+                            try {
+                                String dialled = ProxyTestSupport.rawRequest(kuifjeHttp, ordinary, "/plain");
+                                assertThat(statusOf(dialled)).as(step + ": an ordinary site's dial:\n%s", dialled)
+                                    .startsWith("HTTP/1.1 5");
+                            } finally {
+                                assertThat(kuifje.ask("ordinary-site " + name + "-ordinary off")).isEqualTo("ok");
                             }
                         } finally {
                             assertThat(kuifje.ask("https-gate " + shared + " on")).isEqualTo("https-gate on 1");
@@ -2133,7 +2530,6 @@ class AppMoveJourneyTest {
                 } finally {
                     assertThat(kuifje.ask("offset 0")).isEqualTo("ok");
                 }
-                assertThat(haddock.ask("trust " + name + "-cert")).isEqualTo("ok");
             }
             case 2 -> {
                 // a. Back on Kuifje, Kuifje answers the address itself, never with Haddock's answer.
@@ -2762,7 +3158,13 @@ class AppMoveJourneyTest {
          * As SOURCE_STOPS_AFTER_LANDING, and the master restarted too, forgetting every order: the addresses are
          * repointed from its own records all the same.
          */
-        ORDERS_LOST("stopped", true, "move_server_land_unknown");
+        ORDERS_LOST("stopped", true, "move_server_land_unknown"),
+        /**
+         * As SOURCE_STOPS_AFTER_LANDING, and Kuifje stopped once more inside its retire, right after it took the app's
+         * sites out of service: its boot settle reads the names that moved from what the move stored, its sites in the
+         * trash, never from a carry of its live sites (none), and retires the certificate of those names.
+         */
+        SOURCE_STOPS_IN_ITS_RETIRE("stopped", true, "move_server_land_unknown");
 
         final String lose;
         final boolean onMaster;
@@ -2816,13 +3218,22 @@ class AppMoveJourneyTest {
                     .withArg("name", name).withArg("server", "Robbedoes"));
                 assertThat(steps[steps.length - 1]).as("step 1: in its words").isEqualTo(outcomeWords(status, words));
             }
-            if (lost == Lost.SOURCE_STOPS_AFTER_LANDING || lost == Lost.ORDERS_LOST) {
+            if (lost == Lost.SOURCE_STOPS_AFTER_LANDING || lost == Lost.ORDERS_LOST
+                    || lost == Lost.SOURCE_STOPS_IN_ITS_RETIRE) {
                 if (lost == Lost.ORDERS_LOST) {
                     AppMoveOrders.forgetAll();
+                }
+                if (lost == Lost.SOURCE_STOPS_IN_ITS_RETIRE) {
+                    assertThat(kuifje.ask("retire-sites " + appKey)).isEqualTo("ok");
                 }
                 assertThat(kuifje.ask("recover " + appKey))
                     .as(() -> "step 1: its boot settles the move; Kuifje said:\n" + kuifje.tail())
                     .isEqualTo("recovered trashed");
+            }
+            if (lost == Lost.SOURCE_STOPS_IN_ITS_RETIRE) {
+                // 1b. The certificate of the moved name renews no more on Kuifje, or is gone: its name was read.
+                assertThat(kuifje.ask("cert-codes")).as("step 1b: Kuifje's certificates")
+                    .doesNotContain(":" + name + "-cert:" + hostname + ":true");
             }
         }
 
@@ -2843,10 +3254,14 @@ class AppMoveJourneyTest {
                 .isEqualTo("nothing");
         }
 
-        // 3. The address in the master's zone points where the app runs.
-        assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
-            .first().get(DnsRecordModel.VALUE)).as("step 3: the address").isEqualTo(lost.onMaster ? MASTER_IP
-                : KUIFJE_IP);
+        // 3. The address in the master's zone points where the app runs. Not for SOURCE_STOPS_IN_ITS_RETIRE: a real
+        //    retire asks the master, which repoints, before its sites go (Run.retire); this row takes them out before
+        //    any ask, so the master holds no record of Kuifje's address left to repoint from.
+        if (lost != Lost.SOURCE_STOPS_IN_ITS_RETIRE) {
+            assertThat((String) Models.get(DnsRecordModel.class).find().noCache()
+                .where(DnsRecordModel.ID.eq(record)).first().get(DnsRecordModel.VALUE)).as("step 3: the address")
+                .isEqualTo(lost.onMaster ? MASTER_IP : KUIFJE_IP);
+        }
     }
 
     /** How a landing that outlasts any one request ends, each a row of the long landings table. */
@@ -2905,6 +3320,12 @@ class AppMoveJourneyTest {
         String appKey = made[0];
         String code = made[1];
         int record = DnsFixtures.record(zone, name, "A", KUIFJE_IP);
+        String own = name + "-own";
+        if (ending == Ending.FAILS) {
+            // Its site is guarded by a list only it uses, which moves along with it.
+            assertThat(kuifje.ask("guarded-list " + own)).startsWith("guarded-list ");
+            assertThat(kuifje.ask("guard-site " + name + "-site " + own)).isEqualTo("ok");
+        }
         settle(kuifje);
         CountDownLatch reached = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -2991,6 +3412,10 @@ class AppMoveJourneyTest {
                             });
                         assertThat(shown).as("step 2: the master's run shows the master's own step and since when")
                             .startsWith(since).doesNotContain("longer than expected");
+                        // 2a. Its sites and lists land in the transaction that ends its arrival: until then the master
+                        //     holds no list of it that a person could see or write.
+                        assertThat(MovingApps.listsNamed(own)).as("step 2a: no list of it on the master while it lands")
+                            .isEqualTo("lists-named 0");
                     }
                     case HANGS, LANDS_AS_PATIENCE_ENDS -> {
                         // 2. The master's clock passes the patience Kuifje told: at Kuifje's next ask the master
@@ -3059,6 +3484,10 @@ class AppMoveJourneyTest {
                         .startsWith("started " + InstanceModel.STATUS_RUNNING + " ");
                     assertThat(place(ROBBEDOES).ask("left-of " + name + " " + hostname + " " + code))
                         .as("step 3: nothing on the master").isEqualTo("nothing");
+                    assertThat(MovingApps.listsNamed(own)).as("step 3: no list of it on the master")
+                        .isEqualTo("lists-named 0");
+                    assertThat(kuifje.ask("lists-named " + own)).as("step 3: its list on Kuifje as it was")
+                        .isEqualTo("lists-named 1");
                 }
                 case HANGS -> {
                     assertThat(ended(runId).status()).as("step 3: refused").isEqualTo(OperationRunStatus.REFUSED);
@@ -3477,7 +3906,7 @@ class AppMoveJourneyTest {
     /** What an operation is asked of an app in a move, each a verb of the busy table. */
     enum Verb {
         START, STOP, DEPLOY, BACKUP, DESTROY, DELETE_FOR_GOOD, MOVE, SITE_CHANGE, ADDRESS_ADD, ADDRESS_REMOVE,
-        ADDRESS_CERTIFICATE
+        ADDRESS_CERTIFICATE, PATH_REMOVE
     }
 
     /** Which side of a move the app is on, as its record stores it. */
@@ -3501,6 +3930,7 @@ class AppMoveJourneyTest {
         ADDRESS_ADD_LEAVING(Verb.ADDRESS_ADD, Side.LEAVING),
         ADDRESS_REMOVE_LEAVING(Verb.ADDRESS_REMOVE, Side.LEAVING),
         ADDRESS_CERTIFICATE_LEAVING(Verb.ADDRESS_CERTIFICATE, Side.LEAVING),
+        PATH_REMOVE_LEAVING(Verb.PATH_REMOVE, Side.LEAVING),
         START_ARRIVING(Verb.START, Side.ARRIVING),
         STOP_ARRIVING(Verb.STOP, Side.ARRIVING),
         DEPLOY_ARRIVING(Verb.DEPLOY, Side.ARRIVING),
@@ -3511,7 +3941,8 @@ class AppMoveJourneyTest {
         SITE_CHANGE_ARRIVING(Verb.SITE_CHANGE, Side.ARRIVING),
         ADDRESS_ADD_ARRIVING(Verb.ADDRESS_ADD, Side.ARRIVING),
         ADDRESS_REMOVE_ARRIVING(Verb.ADDRESS_REMOVE, Side.ARRIVING),
-        ADDRESS_CERTIFICATE_ARRIVING(Verb.ADDRESS_CERTIFICATE, Side.ARRIVING);
+        ADDRESS_CERTIFICATE_ARRIVING(Verb.ADDRESS_CERTIFICATE, Side.ARRIVING),
+        PATH_REMOVE_ARRIVING(Verb.PATH_REMOVE, Side.ARRIVING);
 
         final Verb verb;
         final Side side;
@@ -3551,6 +3982,16 @@ class AppMoveJourneyTest {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
             .assign(busy.side == Side.LEAVING ? InstanceModel.MOVE_TO : InstanceModel.MOVE_FROM, tokenOf(KUIFJE))
             .assign(InstanceModel.MOVE_TO_NAME, busy.side == Side.LEAVING ? "Kuifje" : (Object) null).updateAll();
+        // Written behind the model, so said as a move's own mark says it: a record here is in a move.
+        MoveWork.marking();
+        if (busy.verb == Verb.PATH_REMOVE) {
+            // A protected path of its site, made as the system makes it, which no person's gate meets.
+            Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
+            path.set(ProtectedPathModel.SITE_ID, siteId);
+            path.set(ProtectedPathModel.PATH, "/held");
+            path.set(ProtectedPathModel.ACCESS_LIST_ID, MovingApps.guardedList(name + "-path"));
+            Models.get(ProtectedPathModel.class).save(path);
+        }
         Microcopy expected = busy.side == Side.LEAVING
             ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_moving").withArg("name", name)
                 .withArg("server", "Kuifje")
@@ -3566,10 +4007,14 @@ class AppMoveJourneyTest {
             assertThat(Models.get(SiteDomainModel.class).find().noCache().where(SiteDomainModel.SITE_ID.eq(siteId))
                 .all().stream().map(domain -> (String) domain.get(SiteDomainModel.HOSTNAME)).toList())
                 .as("step 3: its address alone").containsExactly(hostname);
+            assertThat(Models.get(ProtectedPathModel.class).find().noCache()
+                .where(ProtectedPathModel.SITE_ID.eq(siteId)).all())
+                .as("step 3: its protected paths").hasSize(busy.verb == Verb.PATH_REMOVE ? 1 : 0);
         } finally {
             Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(appId))
                 .assign(InstanceModel.MOVE_TO, (Object) null).assign(InstanceModel.MOVE_TO_NAME, (Object) null)
                 .assign(InstanceModel.MOVE_FROM, (Object) null).updateAll();
+            Models.get(ProtectedPathModel.class).find().where(ProtectedPathModel.SITE_ID.eq(siteId)).delete();
         }
     }
 
@@ -4062,6 +4507,8 @@ class AppMoveJourneyTest {
                 domain.set(SiteDomainModel.CERTIFICATE_ID, null);
                 Models.get(SiteDomainModel.class).save(domain);
             });
+            case PATH_REMOVE -> refusedAsPerson(() -> Models.get(ProtectedPathModel.class).find()
+                .where(ProtectedPathModel.SITE_ID.eq(siteId)).delete());
         };
     }
 
