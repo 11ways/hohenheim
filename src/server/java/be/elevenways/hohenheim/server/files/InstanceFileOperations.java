@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.instance.MoveWork;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
@@ -23,6 +24,7 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -43,9 +45,10 @@ import java.util.function.Predicate;
  * and the automation API use.
  *
  * AIDEV-NOTE: one set of five verbs over two subject kinds: the same inputs, the same handlers ({@link #attach}), only
- * the subject and its gate differ. No writer of their own: each handler is one call of {@link InstanceFiles} or
- * {@link FileVerbs}, which ask the root's capability again and keep the containment and managed-file rules. They
- * record no sentence of their own beyond happened: FileVerbs records the FILES_* activity, as for every lane.
+ * the subject, its gate and the words of its move differ. No writer of their own: each handler is one call of
+ * {@link InstanceFiles} or {@link FileVerbs}, which ask the root's capability again and keep the containment and
+ * managed-file rules. They record no sentence of their own beyond happened: FileVerbs records the FILES_* activity, as
+ * for every lane.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -326,14 +329,17 @@ public final class InstanceFileOperations {
     }
 
     static {
+        // A change of an app or of an address in a move is refused in the move's words before it waits for the record
+        // the move holds, as every verb of the record is; a read never waits, so it is never refused.
+        Availability<Row> siteNotMoving = (site, access) -> SiteFiles.refusalWhileMoving(site);
         attach(READ, WRITE, MAKE_FOLDER, DELETE, MOVE, app -> FileRoot.app(
-            Objects.requireNonNull(app.get(InstanceModel.ID))), app -> true);
+            Objects.requireNonNull(app.get(InstanceModel.ID))), app -> true, MoveWork.NOT_MOVING);
         attach(READ_SITE, WRITE_SITE, MAKE_SITE_FOLDER, DELETE_SITE, MOVE_SITE, site -> FileRoot.site(
-            Objects.requireNonNull(site.get(SiteModel.ID))), SiteFiles::servesOwnFiles);
+            Objects.requireNonNull(site.get(SiteModel.ID))), SiteFiles::servesOwnFiles, siteNotMoving);
         attachArchives(EXTRACT, PACK, app -> FileRoot.app(Objects.requireNonNull(app.get(InstanceModel.ID))),
-            app -> true);
+            app -> true, MoveWork.NOT_MOVING);
         attachArchives(EXTRACT_SITE, PACK_SITE, site -> FileRoot.site(Objects.requireNonNull(site.get(SiteModel.ID))),
-            SiteFiles::servesOwnFiles);
+            SiteFiles::servesOwnFiles, siteNotMoving);
     }
 
     private InstanceFileOperations() {
@@ -349,29 +355,30 @@ public final class InstanceFileOperations {
                                @NonNull Operation<Row, PathInput, String> makeFolder,
                                @NonNull Operation<Row, PathInput, String> delete,
                                @NonNull Operation<Row, MoveInput, String> move,
-                               @NonNull Function<Row, FileRoot> rootOf, @NonNull Predicate<Row> offered) {
+                               @NonNull Function<Row, FileRoot> rootOf, @NonNull Predicate<Row> offered,
+                               @NonNull Availability<Row> notMoving) {
         OperationHandlers.attach(read).applies(offered::test)
             .handle(call -> read(rootOf.apply(call.subject()), Objects.requireNonNull(call.input()).path()));
         // A write that found the file already holding exactly its content answers no path: nothing was done, and the
         // write said so itself (OwnedFileParts.landing), so no "done" stands beside "Already the same" (R4).
-        OperationHandlers.attach(write).applies(offered::test).handle(call -> {
+        OperationHandlers.attach(write).applies(offered::test).availability(notMoving).handle(call -> {
             WriteInput input = Objects.requireNonNull(call.input());
             String path = Objects.requireNonNull(input.path());
             boolean written = new FileVerbs().write(rootOf.apply(call.subject()), path,
                 Objects.requireNonNullElse(input.content(), "").getBytes(StandardCharsets.UTF_8));
             return written ? path : null;
         });
-        OperationHandlers.attach(makeFolder).applies(offered::test).handle(call -> {
+        OperationHandlers.attach(makeFolder).applies(offered::test).availability(notMoving).handle(call -> {
             String path = Objects.requireNonNull(Objects.requireNonNull(call.input()).path());
             new FileVerbs().makeDirectory(rootOf.apply(call.subject()), path);
             return path;
         });
-        OperationHandlers.attach(delete).applies(offered::test).handle(call -> {
+        OperationHandlers.attach(delete).applies(offered::test).availability(notMoving).handle(call -> {
             String path = Objects.requireNonNull(Objects.requireNonNull(call.input()).path());
             new FileVerbs().delete(rootOf.apply(call.subject()), path);
             return path;
         });
-        OperationHandlers.attach(move).applies(offered::test).handle(call -> {
+        OperationHandlers.attach(move).applies(offered::test).availability(notMoving).handle(call -> {
             MoveInput input = Objects.requireNonNull(call.input());
             String from = Objects.requireNonNull(input.path());
             String to = Objects.requireNonNull(input.to());
@@ -386,8 +393,9 @@ public final class InstanceFileOperations {
      */
     private static void attachArchives(@NonNull Operation<Row, MoveInput, String> extract,
                                        @NonNull Operation<Row, MoveInput, String> pack,
-                                       @NonNull Function<Row, FileRoot> rootOf, @NonNull Predicate<Row> offered) {
-        OperationHandlers.attach(extract).applies(offered::test).handle(call -> {
+                                       @NonNull Function<Row, FileRoot> rootOf, @NonNull Predicate<Row> offered,
+                                       @NonNull Availability<Row> notMoving) {
+        OperationHandlers.attach(extract).applies(offered::test).availability(notMoving).handle(call -> {
             MoveInput input = Objects.requireNonNull(call.input());
             String folder = Objects.requireNonNull(input.to());
             InstanceFiles.Archived unpacked = new FileVerbs().extract(rootOf.apply(call.subject()),
@@ -400,7 +408,7 @@ public final class InstanceFileOperations {
                 .withArg("managed", String.join(", ", unpacked.managed())));
             return folder;
         });
-        OperationHandlers.attach(pack).applies(offered::test).handle(call -> {
+        OperationHandlers.attach(pack).applies(offered::test).availability(notMoving).handle(call -> {
             MoveInput input = Objects.requireNonNull(call.input());
             String archive = Objects.requireNonNull(input.to());
             InstanceFiles.Archived packed = new FileVerbs().pack(rootOf.apply(call.subject()),

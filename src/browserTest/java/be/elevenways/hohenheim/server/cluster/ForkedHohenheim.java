@@ -69,6 +69,7 @@ import be.elevenways.hohenheim.server.instance.InstanceStatusReconciler;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.network.PrivateNames;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
@@ -153,6 +154,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.io.InputStreamReader;
@@ -180,8 +182,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 
 /**
  * A second, real Hohenheim in a child JVM on this JVM's classpath, for the journeys of two linked servers: its own
@@ -1307,6 +1311,35 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // "site-change NAME FROM TO|-": a person's rename of FROM to TO, or delete of FROM, in the files of
                 // the live address of that name (MovingApps.siteChange).
                 case "site-change" -> MovingApps.siteChange(words[1], words[2], words[3]);
+                // "site-tool NAME PATH TEXT": the file tool's write of TEXT as PATH into the live address of that
+                // name, as its operator asks it (MovingApps.siteToolWrite).
+                case "site-tool" -> MovingApps.siteToolWrite(words[1], words[2], words[3]);
+                // "staged CODE": what the files under this server's staging folder hold, but a transfer of CODE it
+                // receives (MovingApps.staged).
+                case "staged" -> MovingApps.staged(words[1]);
+                // "plain-name SITENAME HOSTNAME": the live site of that name serves HOSTNAME too, no certificate
+                // covering it, and redirects /plain (MovingApps.plainName): "ok".
+                case "plain-name" -> {
+                    MovingApps.plainName(words[1], words[2]);
+                    yield "ok";
+                }
+                // "shared-name SITENAME CERTNAME HOSTNAME STAYS": the live site of that name serves HOSTNAME too, with
+                // the certificate CERTNAME of its own naming STAYS too (MovingApps.sharedName): "ok".
+                case "shared-name" -> {
+                    MovingApps.sharedName(words[1], words[2], words[3], words[4]);
+                    yield "ok";
+                }
+                // "pack-change on|grow|off": from "on", the first file an address's move reads a fourth time (the
+                // first file of its second pack, for an address of three files) changes its first byte; from "grow",
+                // that file reads one byte longer than listed: "ok".
+                case "pack-change" -> {
+                    AtomicInteger reads = new AtomicInteger();
+                    UnaryOperator<InputStream> change = "on".equals(words[1]) ? MovingApps::changingFirstByte
+                        : MovingApps::growingByOne;
+                    MovedAddress.packing = "off".equals(words[1]) ? UnaryOperator.identity()
+                        : in -> reads.incrementAndGet() != 4 ? in : change.apply(in);
+                    yield "ok";
+                }
                 // "address-recover NAME": the boot settle of every move this server's records were leaving, then the
                 // address of that name as it ended: "address-recovered live", or "address-recovered trashed".
                 case "address-recover" -> {
@@ -1524,11 +1557,20 @@ public final class ForkedHohenheim implements AutoCloseable {
                     OutboundFixture.route(words[1], Integer.parseInt(words[2]));
                     yield "ok";
                 }
-                // "trust NAME": this proxy's TLS dials trust the certificate of that name as their authority.
+                // "trust NAME[,NAME...]": this proxy's TLS dials trust the certificates of those names as their
+                // authorities.
                 case "trust" -> {
-                    MovingApps.trust(words[1]);
+                    MovingApps.trust(List.of(words[1].split(",")));
                     yield "ok";
                 }
+                // "https-gate HOST off|on": this server's force-HTTPS gate for HOST taken away (the global setting
+                // and the force_ssl of each address row of HOST, its latch disarmed) or put back as it was
+                // (MovingApps.httpsGate): "https-gate off|on N", N the rows of HOST.
+                case "https-gate" -> MovingApps.httpsGate(words[1], "on".equals(words[2]));
+                // "cert-material NAME off|on": the certificate of that name keeps its row, its names and its status,
+                // with its material set aside ("off") or put back ("on"); then whether this proxy's store holds it
+                // (MovingApps.certMaterial).
+                case "cert-material" -> MovingApps.certMaterial(words[1], "on".equals(words[2]));
                 // "offer-challenge TOKEN HOST": this proxy answers TOKEN's HTTP-01 challenge for HOST with
                 // "answer-TOKEN".
                 case "offer-challenge" -> {
@@ -1544,8 +1586,20 @@ public final class ForkedHohenheim implements AutoCloseable {
                 // "address-holders HOSTNAME": "address-holders" and each site holding the address here, as
                 // "<name>:<live|trashed>", comma-separated; "none" for none.
                 case "address-holders" -> MovingApps.addressHolders(words[1]);
-                // "cert-due NAME": "cert-due <true|false>", whether the certificate of that name is due for its order.
-                case "cert-due" -> "cert-due " + MovingApps.certDue(words[1]);
+                // "cert-due NAME [DAYS]": "cert-due <true|false>", whether the certificate of that name is due for its
+                // order, looked at DAYS days from now (none: now) with the forwards this server runs now.
+                case "cert-due" -> "cert-due " + MovingApps.certDue(words[1],
+                    Duration.ofDays(words.length > 2 ? Integer.parseInt(words[2]) : 0));
+                // "clean-certificates": the daily sweep of unused certificates (CleanOrphanCertificates) runs: "ok".
+                case "clean-certificates" -> {
+                    CleanOrphanCertificates.clean();
+                    yield "ok";
+                }
+                // "passes-on HOSTNAME": "passes-on <true|false>", whether a forward here passes that name on now.
+                case "passes-on" -> "passes-on " + MoveForwards.passedOn().contains(words[1].toLowerCase(Locale.ROOT));
+                // "cert-rows HOSTNAME": "cert-rows <ids>", the comma-joined ids of every certificate row naming it,
+                // "cert-rows none" for none.
+                case "cert-rows" -> MovingApps.certRows(words[1]);
                 // "cert-codes": every certificate here and every code row of the certificate kind
                 // (MovingApps.certificateCodes).
                 case "cert-codes" -> MovingApps.certificateCodes();

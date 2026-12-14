@@ -122,7 +122,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
@@ -141,6 +140,7 @@ import java.nio.file.Path;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -343,6 +343,7 @@ class AppMoveJourneyTest {
         for (String name : MADE) {
             siteNames.add(name + "-site");
             certificates.add(name + "-cert");
+            certificates.add(name + "-shared-cert");
         }
         for (String name : ADDRESSES) {
             certificates.add(name + "-cert");
@@ -394,7 +395,8 @@ class AppMoveJourneyTest {
      * tool answers the move's run, the run names each step, and the server it went to then holds the app under its
      * code, with its folder's file given to its own workload, its secret under its own keyring, its config file, and
      * its addresses served with the same certificate; the server it left serves them no site and keeps the app in its
-     * trash, refusing to take it out again; each server's certificate renews only the names it still serves; the
+     * trash, refusing to take it out again; the target's copy of the certificate renews only the moved names, the
+     * source's original keeps them while it forwards them; the
      * address in the master's zone points at the new server, the one hosted elsewhere is named with where it must
      * point; the master's record says which server holds the code; the run stays readable with its app in the trash.
      */
@@ -488,8 +490,9 @@ class AppMoveJourneyTest {
             .contains("step 7: Take it out of service here (done): Taken out of service on " + from.name())
             .contains("step 8: Point its addresses there (done): 1 of 2 addresses repointed")
             .contains("outcome: " + code + " runs on " + to.name() + " now, on " + to.host() + ", with the same code. "
-                + "The certificate " + name + "-cert stays here for its other addresses; the moved ones were taken off"
-                + " it. " + to.name() + " serves " + hosted + ", " + other + " at once with a copy of the certificate "
+                + "The certificate " + name + "-cert stays here for its other addresses; the moved ones stay on it"
+                + " while they are passed on, and are taken off it when that stops. " + to.name() + " serves " + hosted
+                + ", " + other + " at once with a copy of the certificate "
                 + name + "-cert, valid until ")
             .contains(", and orders its own certificate for them, which replaces the copy; if that order fails, an"
                 + " alert names the addresses still on the copy. " + code + " is in the trash of " + from.name()
@@ -515,8 +518,9 @@ class AppMoveJourneyTest {
 
         // 6. The target serves both addresses with the same certificate, a copy whose renewal there orders only them
         //    and is due now: the target's own order, which replaces the copy; the source serves them no site, and the
-        //    certificate it keeps for the address it kept, which still serves the moved names to its forward, renews
-        //    that one alone; it keeps the app in its trash, which refuses to restore it in words saying where it runs.
+        //    certificate it keeps for the address it kept still names the moved ones while its forward passes them
+        //    on (they come off at the forward's end); it keeps the app in its trash, which refuses to restore it in
+        //    words saying where it runs.
         for (String hostname : List.of(hosted, other)) {
             assertThat(target.ask("serves " + hostname)).as("step 6: %s serves %s", to.name(), hostname)
                 .isEqualTo("serves " + name + "-site " + certificate);
@@ -529,8 +533,8 @@ class AppMoveJourneyTest {
             .isEqualTo("cert-due true");
         assertThat(source.ask("cert-due " + name + "-cert")).as("step 6: %s's original is not ordered", from.name())
             .isEqualTo("cert-due false");
-        assertThat(source.ask("cert-names " + name + "-cert")).as("step 6: %s renews the name it kept", from.name())
-            .isEqualTo("cert-names " + kept);
+        assertThat(source.ask("cert-names " + name + "-cert")).as("step 6: %s's original names all three while it"
+            + " forwards", from.name()).isEqualTo("cert-names " + hosted + "," + other + "," + kept);
         assertThat(source.ask("serves " + kept)).as("step 6: %s serves the name it kept with its original unchanged",
             from.name()).isEqualTo("serves none " + certificate);
         assertThat(source.ask("trashed " + appKey)).as("step 6: in the source's trash").isEqualTo("trashed true");
@@ -586,8 +590,10 @@ class AppMoveJourneyTest {
      * gives every code back, the app runs on Haddock again; freed, the next try takes the leftover's codes over. The
      * last goes to a Haddock whose public IPv4 is not set: the run says before anything stops that its addresses need
      * pointing by hand, and the record stays. The server an app left passes a visitor of its address on to the
-     * server it went to, by https to that server's public address, until the record's TTL ran out, when it ends by
-     * itself with the certificate it kept for it and answers it as a name it does not know; a move back ends that
+     * server it went to, by https to that server's public address (over plain http for a name no certificate covers
+     * there, asked over plain http), until the record's TTL ran out, when it ends by itself with the certificate it
+     * kept for it, takes the moved name off a certificate that names one it keeps too (which named both until then,
+     * and dialled the moved one https), and answers it as a name it does not know; a move back ends that
      * forward before the app lands, a failed landing leaves no other site holding the address, and the server an app
      * lands on never refuses or fails a TLS handshake for the address once it answered one.
      */
@@ -610,7 +616,20 @@ class AppMoveJourneyTest {
         int haddockHttp = Integer.parseInt(after("proxy ", haddock.ask("proxy " + haddockHttps)));
         assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
         assertThat(haddock.ask("route-address " + KUIFJE_IP + " " + kuifjeHttps)).isEqualTo("ok");
-        assertThat(kuifje.ask("trust " + name + "-cert")).isEqualTo("ok");
+        // Another name of its site, with a certificate of its own that also names an address Kuifje keeps; its
+        // record keeps its old answer five minutes too.
+        assertThat(kuifje.ask("shared-name " + name + "-site " + name + "-shared-cert shared-" + hostname + " stays-"
+            + hostname)).isEqualTo("ok");
+        int sharedRecord = DnsFixtures.record(zone, "shared-" + name, "A", KUIFJE_IP);
+        Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ID.eq(sharedRecord))
+            .assign(DnsRecordModel.TTL, 300).updateAll();
+        assertThat(kuifje.ask("trust " + name + "-cert," + name + "-shared-cert")).isEqualTo("ok");
+        // Another name of its site that no certificate covers, with a redirect the server serving it answers; its
+        // record in the master's zone keeps its old answer five minutes too, so the forward lasts as long.
+        assertThat(kuifje.ask("plain-name " + name + "-site plain-" + hostname)).isEqualTo("ok");
+        int plainRecord = DnsFixtures.record(zone, "plain-" + name, "A", KUIFJE_IP);
+        Models.get(DnsRecordModel.class).find().where(DnsRecordModel.ID.eq(plainRecord))
+            .assign(DnsRecordModel.TTL, 300).updateAll();
         settleLinked();
         McpHttpSession assistant = assistant();
         List<Server> legs = List.of(KUIFJE, HADDOCK, KUIFJE, HADDOCK);
@@ -717,7 +736,8 @@ class AppMoveJourneyTest {
      * address with files of its own (nested, one of a few MB, under its own limit), a hostname with a certificate, a
      * redirect and a protected path lands on the master with every file byte for byte, every code kept and the path
      * guarded by the master's access list of the same name, which the outcome says; an upload during the move is
-     * refused in the move's words on Kuifje and the same upload succeeds on the master after; Kuifje forwards the name,
+     * refused in the move's words on Kuifje (a file tool's write at once) and the same upload succeeds on the master
+     * after, Kuifje staging nothing of its files as it sends them; Kuifje forwards the name,
      * holds no file of it and refuses to restore its record; the master's zone points at the master and the code lives
      * there. A save of its settings by the tool or a stale write neither drops nor sets its move facts, and no read
      * shows them. Then it moves back by the master's Move tab and Kuifje replaces what its move away left.
@@ -750,16 +770,29 @@ class AppMoveJourneyTest {
                 .english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_served_here").withArg("name", name)));
 
             // 2. The master's tool moves it to the master; while the master is told to land it, an upload to it on
-            //    Kuifje, a rename of one of its files and a delete of another are refused in the move's words. Once
-            //    its records landed on the master and before its files did, the route table the master's proxy builds
-            //    serves no site of it (a build that knows no move facts reads it disabled), a write, a rename and a
-            //    delete there are refused in the move's words, and a move of it onward is refused as still arriving.
-            String[] during = new String[8];
+            //    Kuifje, a rename of one of its files, a delete of another and a write by the file tool are refused
+            //    in the move's words, the tool's at once, before it waits for the record the move holds. While
+            //    Kuifje sends it, its staging folder holds nothing of the files. Once its records landed on the
+            //    master and before its files did, the route table the master's proxy builds serves no site of it (a
+            //    build that knows no move facts reads it disabled), a write, a rename and a delete there are refused
+            //    in the move's words, and a move of it onward is refused as still arriving.
+            String stagedBefore = kuifje.ask("staged " + code);
+            String[] during = new String[10];
+            AppMoveReceiver.checkpointPart = transfer -> {
+                try {
+                    if (during[9] == null) {
+                        during[9] = kuifje.ask("staged " + code);
+                    }
+                } catch (Exception unasked) {
+                    during[9] = "unasked " + unasked;
+                }
+            };
             AppMoveReceiver.checkpointLandOrder = transfer -> {
                 try {
                     during[0] = kuifje.ask("site-upload " + name + " /late.txt late");
                     during[3] = kuifje.ask("site-change " + name + " /index.html /renamed.html");
                     during[4] = kuifje.ask("site-change " + name + " /docs/a/b.txt -");
+                    during[8] = kuifje.ask("site-tool " + name + " /tool.txt tool");
                 } catch (Exception unasked) {
                     during[0] = "unasked " + unasked;
                 }
@@ -784,6 +817,8 @@ class AppMoveJourneyTest {
                 };
                 AppMoveReceiver.checkpointArriving = siteId -> {
                 };
+                AppMoveReceiver.checkpointPart = transfer -> {
+                };
             }
             assertThat(run).as("step 2: the run, what the servers said:\n%s", moveLines())
                 .contains("status: succeeded")
@@ -800,6 +835,9 @@ class AppMoveJourneyTest {
             assertThat(during[0]).as("step 2: an upload during the move").isEqualTo("site-upload refused " + held);
             assertThat(during[3]).as("step 2: a rename during the move").isEqualTo("site-change refused " + held);
             assertThat(during[4]).as("step 2: a delete during the move").isEqualTo("site-change refused " + held);
+            assertThat(during[8]).as("step 2: a write by the file tool during the move, before it waits")
+                .isEqualTo("site-tool unavailable " + held);
+            assertThat(during[9]).as("step 2: Kuifje's staging folder while it sends").isEqualTo(stagedBefore);
             assertThat(during[1]).as("step 2: the arriving record on the master").isEqualTo("not routed");
             String arriving = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving")
                 .withArg("name", name));
@@ -865,6 +903,12 @@ class AppMoveJourneyTest {
             //    Kuifje's row draws, posted as the browser posts it, runs the move. Kuifje lands it with every file,
             //    the late one too, and its codes, and replaces what its move away left there; the master keeps exactly
             //    that leftover now, and the outcome says which list guards its path on Kuifje.
+            // Kuifje still passes the name on from the move away, its forward lasting the record's TTL, and holds
+            // the certificate row it kept for that forward.
+            assertThat(kuifje.ask("passes-on " + hostname)).as("step 8: Kuifje's forward still runs")
+                .isEqualTo("passes-on true");
+            String keptRow = kuifje.ask("cert-rows " + hostname);
+            assertThat(keptRow).as("step 8: the row Kuifje kept for its forward").matches("cert-rows \\d+");
             String filesThen = place(ROBBEDOES).ask("site-files " + name);
             assertThat(filesThen).as("step 8: four files now").startsWith("site-files 4 ");
             List<MoveServerView> back = addressMoveRows(after("site-holds ", place(ROBBEDOES).ask("site-holds "
@@ -884,7 +928,10 @@ class AppMoveJourneyTest {
                 .isEqualTo(OperationRunStatus.SUCCEEDED);
             assertThat(MovingApps.english(ended.outcome())).as("step 8: its outcome")
                 .contains(code + " is served on Kuifje now, with the same code.")
-                .contains(guardedWords(name, KUIFJE, ROBBEDOES));
+                .contains(guardedWords(name, KUIFJE, ROBBEDOES))
+                .contains(MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_leftover_replaced")
+                    .withArg("server", "Kuifje")))
+                .doesNotContain("backups");
             assertThat(kuifje.ask("site-holds " + name)).as("step 8: on Kuifje").endsWith(" " + code + " none");
             assertThat(kuifje.ask("site-files " + name)).as("step 8: its files").isEqualTo(filesThen);
             assertThat(kuifje.ask("site-codes " + name)).as("step 8: its codes").isEqualTo(codes);
@@ -896,6 +943,14 @@ class AppMoveJourneyTest {
                 .isEqualTo("site-stored 0");
             assertThat((String) Models.get(DnsRecordModel.class).find().noCache().where(DnsRecordModel.ID.eq(record))
                 .first().get(DnsRecordModel.VALUE)).as("step 8: repointed back").isEqualTo(KUIFJE_IP);
+            // 8b. Its landing ended the forward Kuifje still ran: the one certificate row naming it on Kuifje is the
+            //     one its landing made, which Kuifje's TLS answers it with, and the row the move away kept went.
+            assertThat(kuifje.ask("passes-on " + hostname)).as("step 8b: the forward ended")
+                .isEqualTo("passes-on false");
+            assertThat(kuifje.ask("cert-rows " + hostname)).as("step 8b: one row names it, not the kept one")
+                .matches("cert-rows \\d+").isNotEqualTo(keptRow);
+            assertThat(kuifje.ask("serves " + hostname)).as("step 8b: answered over https with that certificate")
+                .isEqualTo("serves " + name + " " + certificate);
 
             // 9. It moves to the master a second time, by the tool: the master replaces what its move away left there,
             //    every file and code lands again, and each server keeps the address's own slug, no suffix grown.
@@ -985,7 +1040,18 @@ class AppMoveJourneyTest {
          * Moving back to Kuifje, Kuifje restarts once the records landed: its boot takes them back and gives what the
          * move away left there its slug back; the master serves it again.
          */
-        TARGET_RESTARTS_WHILE_LANDING
+        TARGET_RESTARTS_WHILE_LANDING,
+        /**
+         * Kuifje counts no byte free on any disk: its address moves to the master all the same, every file served
+         * there and none kept on Kuifje.
+         */
+        SOURCE_WITHOUT_ROOM,
+        /**
+         * A file of Kuifje's address reads otherwise as it is sent than as it was measured, in content and then in
+         * size: each time the move ends in the same words, its landing never ordered, and Kuifje serves the address
+         * as it was.
+         */
+        FILES_CHANGE_WHILE_SENT
     }
 
     /**
@@ -1217,19 +1283,7 @@ class AppMoveJourneyTest {
                         throw new IllegalStateException("the take-back broke");
                     };
                 }
-                MovedAddress.landing = in -> new FilterInputStream(in) {
-                    private boolean changed;
-
-                    @Override
-                    public int read(byte[] buffer, int offset, int length) throws IOException {
-                        int read = super.read(buffer, offset, length);
-                        if (read > 0 && !this.changed) {
-                            buffer[offset] ^= 1;
-                            this.changed = true;
-                        }
-                        return read;
-                    }
-                };
+                MovedAddress.landing = MovingApps::changingFirstByte;
                 String ended;
                 try {
                     ended = refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
@@ -1301,6 +1355,72 @@ class AppMoveJourneyTest {
                 assertThat(MovingApps.siteFiles(name)).as("step 4: its files").isEqualTo(files);
                 assertThat(MovingApps.siteFacts(name)).as("step 4: no move stored").isEqualTo("site-facts moved_from");
                 assertThat(MovingApps.siteUpload(name, "/after.txt", "after")).as("step 4: an upload")
+                    .isEqualTo("site-upload uploaded");
+            }
+            case SOURCE_WITHOUT_ROOM -> {
+                // 1. Kuifje counts no byte free: the move to the master asks it no room and succeeds.
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String files = kuifje.ask("site-files " + name);
+                settleLinked();
+                assertThat(kuifje.ask("address-room 0")).isEqualTo("ok");
+                OperationRun ended;
+                try {
+                    ended = ended(addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                } finally {
+                    kuifje.ask("address-room off");
+                }
+                assertThat(ended.status()).as("step 1: it moved: %s", ended.outcome() == null ? ""
+                    : MovingApps.english(ended.outcome())).isEqualTo(OperationRunStatus.SUCCEEDED);
+
+                // 2. The master serves it with every file; Kuifje keeps none of them.
+                assertThat(MovingApps.siteHolds(name)).as("step 2: on the master").endsWith(" " + made[1] + " none");
+                assertThat(MovingApps.siteFiles(name)).as("step 2: with its files").isEqualTo(files);
+                assertThat(kuifje.ask("site-stored " + name)).as("step 2: none on Kuifje").isEqualTo("site-stored 0");
+            }
+            case FILES_CHANGE_WHILE_SENT -> {
+                // 1. The first file of the pack Kuifje sends reads one byte otherwise than the pack it measured: the
+                //    move is refused in its words, the master's land checkpoint never reached.
+                String[] made = after("site ", kuifje.ask("own-files-site " + name + " " + hostname + " 50"))
+                    .split(" ");
+                String files = kuifje.ask("site-files " + name);
+                settleLinked();
+                String changedWords = MovingApps.english(HohenheimMicrocopy.INSTANCE_MIGRATE
+                    .of("move_address_sent_changed").withArg("name", name).withArg("server", "Robbedoes"));
+                boolean[] ordered = new boolean[1];
+                AppMoveReceiver.checkpointLandOrder = transfer -> ordered[0] = true;
+                try {
+                    assertThat(kuifje.ask("pack-change on")).isEqualTo("ok");
+                    String ended;
+                    try {
+                        ended = refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                    } finally {
+                        kuifje.ask("pack-change off");
+                    }
+                    assertThat(ended).as("step 1: in the move's words").isEqualTo(changedWords);
+                    assertThat(ordered[0]).as("step 1: the land order never sent").isFalse();
+
+                    // 2. The same file reads one byte longer than listed as it is sent: the same event, refused in
+                    //    the same words, the land checkpoint never reached.
+                    assertThat(kuifje.ask("pack-change grow")).isEqualTo("ok");
+                    try {
+                        ended = refusedIn(() -> addressMoveAsked(peer + "-" + made[0], "Robbedoes"));
+                    } finally {
+                        kuifje.ask("pack-change off");
+                    }
+                    assertThat(ended).as("step 2: in the move's words").isEqualTo(changedWords);
+                    assertThat(ordered[0]).as("step 2: the land order never sent").isFalse();
+                } finally {
+                    AppMoveReceiver.checkpointLandOrder = transfer -> {
+                    };
+                }
+
+                // 3. Nothing of it is on the master; Kuifje serves it as it was, its move undone, and takes uploads.
+                assertThat(MovingApps.siteHolds(name)).as("step 3: nothing on the master").isEqualTo("site-holds none");
+                assertThat(kuifje.ask("site-holds " + name)).as("step 3: on Kuifje").endsWith(" " + made[1] + " none");
+                assertThat(kuifje.ask("site-files " + name)).as("step 3: its files").isEqualTo(files);
+                assertThat(kuifje.ask("site-facts " + name)).as("step 3: no move stored").isEqualTo("site-facts none");
+                assertThat(kuifje.ask("site-upload " + name + " /after.txt after")).as("step 3: an upload")
                     .isEqualTo("site-upload uploaded");
             }
             default -> throw new IllegalStateException("no row " + row);
@@ -1892,6 +2012,18 @@ class AppMoveJourneyTest {
                 assertThat(haddock.ask("offer-challenge leg1 " + hostname)).isEqualTo("ok");
                 assertThat(https(kuifjeHttps, hostname, challenge + "leg1"))
                     .as(step + ": Kuifje answers with Haddock's answer").contains("answer-leg1");
+                // a1. Kuifje's daily sweep of unused certificates runs while it forwards: the certificate it keeps
+                //     for the moved address names only the address of a trashed leftover, yet it stays, Kuifje's TLS
+                //     still answers the address with it, and a2c below still dials the address https because of it.
+                assertThat(kuifje.ask("clean-certificates")).isEqualTo("ok");
+                assertThat(kuifje.ask("cert-names " + name + "-cert")).as(step + ": kept through the sweep")
+                    .isEqualTo("cert-names " + hostname);
+                assertThat(presentedNames(kuifjeHttps, hostname)).as(step + ": Kuifje's TLS answers it with it")
+                    .contains(hostname);
+                // a1b. The renewal look selects no row naming a name Kuifje passes on: the shared certificate, due
+                //      by its expiry 45 days from now, is not ordered while the forward runs (c: it is after).
+                assertThat(kuifje.ask("cert-due " + name + "-shared-cert 45"))
+                    .as(step + ": the shared certificate is not renewed while forwarded").isEqualTo("cert-due false");
                 // a2. Asked over plain http, as a certificate authority asks it, Kuifje passes it on over plain http
                 //     to Haddock's port 80 (Haddock's plain port here), never sending it to https first.
                 assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttp)).isEqualTo("ok");
@@ -1900,6 +2032,63 @@ class AppMoveJourneyTest {
                     assertThat(statusOf(plain)).as(step + ": answered over plain http, not redirected:\n%s", plain)
                         .startsWith("HTTP/1.1 200");
                     assertThat(plain).as(step + ": with Haddock's answer").contains("answer-leg1");
+                    // a2b. A name of it no certificate covers on Kuifje goes on over plain http too: Haddock's own
+                    //      redirect answers it, which Haddock's plain port gives only to a plain dial (an https dial
+                    //      there fails). A name a working certificate covers is sent to https first by Kuifje's
+                    //      force-HTTPS gate (its address's force_ssl, latched on by that certificate), before the
+                    //      forward: never on over plain http.
+                    String uncovered = ProxyTestSupport.rawRequest(kuifjeHttp, "plain-" + hostname, "/plain");
+                    assertThat(statusOf(uncovered)).as(step + ": a name no certificate covers:\n%s", uncovered)
+                        .startsWith("HTTP/1.1 30");
+                    assertThat(uncovered).as(step + ": Haddock's redirect").contains("/plain-landed");
+                    String covered = ProxyTestSupport.rawRequest(kuifjeHttp, hostname, "/plain");
+                    assertThat(covered).as(step + ": a name a certificate covers, the gate's answer")
+                        .startsWith("HTTP/1.1 301").contains("Location: https://" + hostname)
+                        .doesNotContain("/plain-landed");
+                    // a2c. The gate out of the way, the forward itself decides, at Haddock's https port: a name a
+                    //      certificate covers is dialled https there and answered with Haddock's redirect.
+                    assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
+                    try {
+                        assertThat(kuifje.ask("https-gate " + hostname + " off")).isEqualTo("https-gate off 1");
+                        String dialledHttps = ProxyTestSupport.rawRequest(kuifjeHttp, hostname, "/plain");
+                        assertThat(statusOf(dialledHttps)).as(step + ": a covered name, the gate off:\n%s",
+                            dialledHttps).startsWith("HTTP/1.1 30");
+                        assertThat(dialledHttps).as(step + ": Haddock's redirect, over https")
+                            .contains("/plain-landed");
+                        // a2d. Fail closed, and every certificate row naming a moved name stays as it was while the
+                        //      forward runs: the row of the address's certificate, and the row naming the moved
+                        //      shared- name and an address Kuifje keeps, each with its material not loaded, still name
+                        //      their moved names, and the forward still dials each https.
+                        String shared = "shared-" + hostname;
+                        assertThat(kuifje.ask("cert-names " + name + "-shared-cert"))
+                            .as(step + ": the shared certificate names both while Kuifje forwards")
+                            .isEqualTo("cert-names " + shared + ",stays-" + hostname);
+                        try {
+                            assertThat(kuifje.ask("https-gate " + shared + " off")).isEqualTo("https-gate off 1");
+                            assertThat(kuifje.ask("cert-material " + name + "-cert off"))
+                                .isEqualTo("cert-material unloaded");
+                            assertThat(kuifje.ask("cert-material " + name + "-shared-cert off"))
+                                .isEqualTo("cert-material unloaded");
+                            try {
+                                for (String moved : List.of(hostname, shared)) {
+                                    String unloaded = ProxyTestSupport.rawRequest(kuifjeHttp, moved, "/plain");
+                                    assertThat(statusOf(unloaded)).as(step + ": %s, its certificate not loaded:\n%s",
+                                        moved, unloaded).startsWith("HTTP/1.1 30");
+                                    assertThat(unloaded).as(step + ": %s, Haddock's redirect, over https", moved)
+                                        .contains("/plain-landed");
+                                }
+                            } finally {
+                                assertThat(kuifje.ask("cert-material " + name + "-shared-cert on"))
+                                    .isEqualTo("cert-material loaded");
+                                assertThat(kuifje.ask("cert-material " + name + "-cert on"))
+                                    .isEqualTo("cert-material loaded");
+                            }
+                        } finally {
+                            assertThat(kuifje.ask("https-gate " + shared + " on")).isEqualTo("https-gate on 1");
+                        }
+                    } finally {
+                        assertThat(kuifje.ask("https-gate " + hostname + " on")).isEqualTo("https-gate on 1");
+                    }
                 } finally {
                     assertThat(kuifje.ask("route-address " + HADDOCK_IP + " " + haddockHttps)).isEqualTo("ok");
                 }
@@ -1924,8 +2113,9 @@ class AppMoveJourneyTest {
                 assertThat(Long.parseLong(forwards[2])).as(step + ": for the record's TTL").isBetween(200L, 300L);
                 assertThat(run).as(step + ": said").containsPattern("Kuifje passes visitors of the moved addresses"
                     + " on to Haddock until .+, as long as an old DNS answer can still send them here");
-                // c. Its end ends it by itself: past it, Kuifje's timer clears the forward and drops the certificate
-                //    it kept only for the moved address, and Kuifje answers the address as a name it does not know.
+                // c. Its end ends it by itself: past it, Kuifje's timer clears the forward, drops the certificate it
+                //    kept only for the moved address, takes the moved name off the certificate naming an address it
+                //    keeps too, and answers the address as a name it does not know.
                 String unknown = statusOf(ProxyTestSupport.rawRequest(kuifjeHttp, "unknown-" + hostname, "/"));
                 assertThat(kuifje.ask("offset 6")).isEqualTo("ok");
                 try {
@@ -1933,6 +2123,11 @@ class AppMoveJourneyTest {
                         .isEqualTo("forward-ended true");
                     assertThat(kuifje.ask("cert-names " + name + "-cert")).as(step + ": its certificate went")
                         .isEqualTo("cert-names none");
+                    assertThat(kuifje.ask("cert-names " + name + "-shared-cert"))
+                        .as(step + ": the shared certificate names only the address Kuifje keeps")
+                        .isEqualTo("cert-names stays-" + hostname);
+                    assertThat(kuifje.ask("cert-due " + name + "-shared-cert 45"))
+                        .as(step + ": the renewal look selects it again").isEqualTo("cert-due true");
                     assertThat(statusOf(ProxyTestSupport.rawRequest(kuifjeHttp, hostname, challenge + "leg1")))
                         .as(step + ": past its end").isEqualTo(unknown);
                 } finally {
@@ -1981,16 +2176,39 @@ class AppMoveJourneyTest {
      *         SNI and Host, any certificate accepted: a visitor whose DNS points there
      */
     private static String https(int port, String host, String path) throws Exception {
-        try (SSLSocket socket = (SSLSocket) trustingAll().getSocketFactory().createSocket()) {
+        try (SSLSocket socket = tlsTo(port, host)) {
+            socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** @return the DNS names of the certificate the loopback {@code port} answers the TLS name {@code host} with */
+    private static List<String> presentedNames(int port, String host) throws Exception {
+        try (SSLSocket socket = tlsTo(port, host)) {
+            socket.startHandshake();
+            X509Certificate leaf = (X509Certificate) socket.getSession().getPeerCertificates()[0];
+            Collection<List<?>> alternatives = leaf.getSubjectAlternativeNames();
+            return alternatives == null ? List.of() : alternatives.stream()
+                .filter(alternative -> Integer.valueOf(2).equals(alternative.get(0)))
+                .map(alternative -> String.valueOf(alternative.get(1))).toList();
+        }
+    }
+
+    /** @return a socket connected to the loopback {@code port}, naming {@code host} as SNI, any certificate accepted */
+    private static SSLSocket tlsTo(int port, String host) throws Exception {
+        SSLSocket socket = (SSLSocket) trustingAll().getSocketFactory().createSocket();
+        try {
             socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
             socket.setSoTimeout(10_000);
             SSLParameters parameters = socket.getSSLParameters();
             parameters.setServerNames(List.of(new SNIHostName(host)));
             socket.setSSLParameters(parameters);
-            socket.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host
-                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-            socket.getOutputStream().flush();
-            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            return socket;
+        } catch (Exception | Error failed) {
+            socket.close();
+            throw failed;
         }
     }
 

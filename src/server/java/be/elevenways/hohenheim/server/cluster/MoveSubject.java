@@ -153,7 +153,7 @@ sealed interface MoveSubject {
         public void retire(@NonNull Row record, @NonNull String code, @NonNull Set<String> moved,
                            @Nullable AccessContext caller, boolean forwarding, @NonNull Map<String, Object> carried,
                            @NonNull String target, @NonNull List<Microcopy> outcome) {
-            said(MovedSites.retire(this.id, moved, caller, forwarding), carried, target, outcome);
+            said(MovedSites.retire(this.id, moved, caller, forwarding), forwarding, carried, target, outcome);
             List<String> databasesKept = CarriedDatabases.leaveBehind(record);
             // The homes of its Git connections hear that the server it went to holds them now, and a copy of
             // another server's connection no app here builds from any more is not kept.
@@ -198,6 +198,11 @@ sealed interface MoveSubject {
             }
             OperationPipeline.invoke(OperationRequest.of(InstancePurges.PURGE, CmsPlacementSurface.ADMIN_ACTION)
                 .caller(person).subjects(List.of(leftover))).value();
+        }
+
+        @Override
+        public @NonNull Microcopy leftoverReplaced(@NonNull String server) {
+            return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_leftover_replaced").withArg("server", server);
         }
     }
 
@@ -311,7 +316,7 @@ sealed interface MoveSubject {
                 throw new Unfinished(filesKept);
             }
             MovedAddress.retiring.accept(MovedAddress.Retired.FILES_REMOVED);
-            said(MovedSites.certificates(moved, forwarding), carried, target, outcome);
+            said(MovedSites.certificates(moved, forwarding), forwarding, carried, target, outcome);
             Map<String, Object> moveEnds = new HashMap<>();
             moveEnds.put(SiteMoveFacts.MOVE_TO, null);
             moveEnds.put(SiteMoveFacts.MOVED_TO, fact(site, Fact.MOVE_TO));
@@ -341,6 +346,11 @@ sealed interface MoveSubject {
         public void purge(@NonNull Row leftover, @NonNull AccessContext person) {
             OperationPipeline.invoke(OperationRequest.of(SiteWrites.PURGE, CmsPlacementSurface.ADMIN_ACTION)
                 .caller(person).subjects(List.of(leftover))).value();
+        }
+
+        @Override
+        public @NonNull Microcopy leftoverReplaced(@NonNull String server) {
+            return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_leftover_replaced").withArg("server", server);
         }
     }
 
@@ -554,12 +564,19 @@ sealed interface MoveSubject {
     /** Deletes for good its leftover {@code leftover}, as the trash's own delete for good, as {@code person}. */
     void purge(@NonNull Row leftover, @NonNull AccessContext person);
 
-    /** Adds what a retire of sites said: each certificate kept here, and each copy carried there. */
-    private static void said(@NonNull List<String> certificatesKept, @NonNull Map<String, Object> carried,
-                             @NonNull String target, @NonNull List<Microcopy> outcome) {
+    /** @return what the outcome says of its leftover {@code server} deleted for good as it landed there again */
+    @NonNull Microcopy leftoverReplaced(@NonNull String server);
+
+    /**
+     * Adds what a retire of sites said: each certificate kept here, its moved names taken off now or, while they are
+     * forwarded, at the forward's end; and each copy carried there.
+     */
+    private static void said(@NonNull List<String> certificatesKept, boolean forwarding,
+                             @NonNull Map<String, Object> carried, @NonNull String target,
+                             @NonNull List<Microcopy> outcome) {
         for (String kept : certificatesKept) {
-            outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_certificate_kept")
-                .withArg("certificate", kept));
+            outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of(forwarding ? "move_server_certificate_kept_forwarded"
+                : "move_server_certificate_kept").withArg("certificate", kept));
         }
         outcome.addAll(MovedSites.carriedCopies(carried, target));
     }

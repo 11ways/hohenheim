@@ -573,10 +573,14 @@ final class MovedSites {
      * without an account ANONYMOUS), so the scoped read of the delete would refuse it; the settle runs the delete's
      * own body instead.
      *
-     * AIDEV-NOTE: while the addresses are forwarded (MoveForwards), a certificate naming only moved addresses stays,
-     * renewing nothing: the forward answers TLS with it. Deleting it at once refused visitors whose DNS still sent
-     * them here (a handshake without a certificate for the name, and no HTTPS at all where it was the last one). The
-     * forward's end deletes it ({@link #retireCertificates}).
+     * AIDEV-NOTE: while the addresses are forwarded (MoveForwards), every certificate row naming a moved address stays
+     * as it is, names included: the forward answers TLS with it (the store indexes a certificate by its own SANs, so a
+     * narrowed row whose material loads still answered, but a renewal would issue without the moved name), and its
+     * https dial is decided by the names the rows here declare (CertificateCoverage.heldNames, fail-closed for a row
+     * whose material is not loaded). A certificate naming only moved addresses stops renewing and gives up its code;
+     * one naming others too keeps renewing all its names for the forward's short life. Deleting or narrowing at once
+     * refused visitors whose DNS still sent them here, or dialled a certified name plain. The forward's end deletes
+     * the one and narrows the other in its one transaction ({@link #retireCertificates}).
      *
      * @param moved the addresses that moved, lowercased
      * @param caller the person whose move this is; null for the settle the system runs
@@ -640,27 +644,37 @@ final class MovedSites {
         return new Codes(String.valueOf((Object) site.get(SiteModel.ID)), domains, redirects, paths);
     }
 
-    /** Deletes each certificate naming only moved addresses and takes the moved names off the others, at once. */
-    static void retireCertificates(@NonNull Set<String> moved) {
-        certificates(moved, false);
+    /**
+     * Deletes each certificate naming only moved addresses and takes the moved names off the others, at once.
+     *
+     * @param spared certificate rows left as they are: those a landing still arriving here made for its own names
+     */
+    static void retireCertificates(@NonNull Set<String> moved, @NonNull Set<Integer> spared) {
+        certificates(moved, false, spared);
     }
 
     /**
-     * @param keep whether a certificate naming only moved addresses stays, renewing nothing, its code given up
+     * @param forwarding whether the moved addresses are forwarded: a certificate naming only them stays, renewing
+     *                   nothing, its code given up, and one naming others too stays as it is, names included
      * @return the certificates naming other addresses too, by name
      */
-    static @NonNull List<String> certificates(@NonNull Set<String> moved, boolean keep) {
+    static @NonNull List<String> certificates(@NonNull Set<String> moved, boolean forwarding) {
+        return certificates(moved, forwarding, Set.of());
+    }
+
+    private static @NonNull List<String> certificates(@NonNull Set<String> moved, boolean forwarding,
+                                                      @NonNull Set<Integer> spared) {
         List<String> kept = new ArrayList<>();
         if (moved.isEmpty()) {
             return kept;
         }
         for (Row certificate : CertificateCoverage.candidates()) {
             List<String> names = CertificateCoverage.namesOf(certificate);
-            if (names.stream().noneMatch(moved::contains)) {
+            if (names.stream().noneMatch(moved::contains) || spared.contains(certificate.get(CertificateModel.ID))) {
                 continue;
             }
             if (moved.containsAll(names)) {
-                if (keep) {
+                if (forwarding) {
                     certificate.set(CertificateModel.AUTO_RENEW, false);
                     Models.get(CertificateModel.class).save(certificate);
                 } else {
@@ -669,7 +683,9 @@ final class MovedSites {
                 forget(CertificateModel.CODE, Models.get(CertificateModel.class),
                     List.of(String.valueOf((Object) certificate.get(CertificateModel.ID))));
             } else {
-                narrow(certificate, names.stream().filter(name -> !moved.contains(name)).toList());
+                if (!forwarding) {
+                    narrow(certificate, names.stream().filter(name -> !moved.contains(name)).toList());
+                }
                 kept.add(String.valueOf((Object) certificate.get(CertificateModel.NICE_NAME)));
             }
         }

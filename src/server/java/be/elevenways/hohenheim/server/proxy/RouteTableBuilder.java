@@ -101,7 +101,7 @@ final class RouteTableBuilder {
                           Map<Integer, Row> accessLists, Map<Integer, List<Row>> rulesByList,
                           Map<Integer, Row> authProviders, Map<Integer, List<Row>> protectedPathsBySite,
                           Map<Integer, List<Row>> redirectsBySite, Set<String> certifiedNames,
-                          List<MoveForwards.Forward> forwards, Set<Integer> forwardedSites) {
+                          List<MoveForwards.Forward> forwards, Set<Integer> forwardedSites, Set<String> heldNames) {
 
         /**
          * @param certificates the proxy's store: the names it loaded are the working ones the global force waits for
@@ -159,9 +159,11 @@ final class RouteTableBuilder {
                     forwardedSites.add(site.get(SiteModel.ID));
                 }
             }
+            // Read only while a forward runs: a route build without one reads no more rows than it did.
+            Set<String> heldNames = forwards.isEmpty() ? Set.of() : CertificateCoverage.heldNames(certificates);
             return new Inputs(sites, domainsBySite, accessLists, rulesByList, authProviders,
                 protectedPathsBySite, redirectsBySite, CertificateCoverage.workingNames(certificates), forwards,
-                Set.copyOf(forwardedSites));
+                Set.copyOf(forwardedSites), heldNames);
         }
     }
 
@@ -323,7 +325,7 @@ final class RouteTableBuilder {
      * of its sites, trashed ones included, except a name a site here holds now.
      */
     private void addForward(MoveForwards.Forward forward, Inputs inputs) {
-        MovedAppForward handler = new MovedAppForward(forward.address());
+        MovedAppForward handler = new MovedAppForward(forward.address(), inputs.heldNames());
         this.ownedHandlers.add(handler);
         boolean added = false;
         for (Row site : forward.sites()) {

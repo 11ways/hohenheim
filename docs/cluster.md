@@ -361,7 +361,12 @@ list of which server guards it now, since that list holds that server's people. 
 not say it lands redirects and protected paths (`carries` in its ticket answer), so a move of sites holding them is
 refused there in words. A
 template link binds to one server's catalog, so it is dropped by design and the run's outcome says so ("... runs
-without one").
+without one"). While the server a move left forwards the moved names, every certificate row there naming one stays as
+it was, names included: the forward answers TLS with it and dials https for it. The forward's end, in one transaction,
+deletes a row naming only moved names and takes them off a row naming others too; a move without a forward does so at
+once. Until then no other writer touches such a row: the daily sweep of unused certificates counts a name a forward
+passes on as in use, and the renewal look selects no row naming one, whose HTTP-01 challenge the forward would carry
+to the other server; it is due again at the first look after the end.
 
 A move that has not established where its app or address is (the landing's answer lost, a take-back the other server
 did not confirm, an app that would not start here again) ends its run abandoned, in its words followed by "The outcome
@@ -374,9 +379,17 @@ settle of a lost answer, forward, repoint and retire (`AppMoves.Run` with the ad
 operators only, its "to another server" card alone; on the master the tab opens for a managed server's address too).
 the op `receive_address` of the move surface; a target of an earlier build answers it as an unknown call and the move
 is refused before anything changes. It carries its record and settings, names, certificates, redirects and protected
-paths, and every file it serves from every storage it reads (`MovedAddress`): packed once on the source's staging disk
-(its room checked first, refused in words with the numbers), streamed from the storages, every file's sha256 inside
-the encrypted archive. Nothing stops: it is served on the source until it is served on the target, and from the
+paths, and every file it serves from every storage it reads (`MovedAddress`), every file's sha256 inside the encrypted
+archive. The source writes nothing of the files and asks no room for them (the reason to move an address is usually
+that its server is full): it packs the archive twice straight from the storages, once into a measure for its exact size
+and sha256, which the transfer's open and landing order name, and once into the transfer as it sends it, a part at a
+time (`OutgoingArchive`); both packs write the same bytes (one IV, one moment on every entry), only the second leaves
+(`BackupCipher.Repeatable` refuses a second), and bytes other than the measured ones (a file changed in content or
+size in between) end the move in its words before the landing is ordered, taken back. A move
+of N bytes of files reads them twice on the source and stages the archive (about N, less what compresses) once on the
+target beside the N bytes it lands; the wire is the app's. An app's archive is still staged on the source first and
+read as before: sent once, then hashed once for the landing order.
+Nothing stops: it is served on the source until it is served on the target, and from the
 move's last look at its files on, a new upload is refused in words naming the move and the server (`SiteFiles`, then
 its record's facts `SiteMoveFacts`, which every write but the move's keeps as stored). The target checks its room at
 the ticket and again before it lands the files, lands the records arriving (disabled, so no build routes them, and
@@ -396,8 +409,10 @@ that refuses a delete keeps it leaving, the outcome says the files are still the
 again, and the settle's backoff and each boot do so. Its record stays in the trash, which refuses to restore it while
 it leaves and once it moved away. Every change of its files (a write, rename, delete, folder, unpack, pack into it, a
 move of them to another storage; the panel, SFTP and the tools alike) passes one gate (`SiteFiles`) that refuses it
-in the move's words while it moves away or still arrives; reads never wait. Refused before anything starts, naming
-what to do: an address that is still arriving or already moving, a site that serves an app (it moves with its app), a
+in the move's words while it moves away or still arrives; a file tool asks that gate as its availability, so it is
+refused at once rather than waiting for the record the move holds; reads never wait. Refused before anything starts,
+naming what to do: an address that is still arriving or already moving, a site that serves an app (it moves with its
+app), a
 static root that is a folder of the host, the panel's own address, and a move asked on a managed server's own panel
 (it is moved from the master).
 

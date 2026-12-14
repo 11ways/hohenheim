@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.net.Hostnames;
 import be.elevenways.hohenheim.model.SiteDomainModel;
+import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -1315,6 +1316,12 @@ public class AcmeService {
      * (a crash, a deploy) left it pending forever: nothing retried it and the requester saw "Issuing" for good. A
      * manual DNS-01 order is pending by design while its operator publishes records; it never auto-renews, so the
      * auto_renew clause keeps it out.
+     *
+     * AIDEV-NOTE: a row naming a name a forward of this server passes on (MoveForwards.passedOn) is not selected
+     * while the forward runs: its HTTP-01 challenge would go on to the server the name moved to, which holds no
+     * token for this order, so the whole order would fail, its staying names unrenewed and an alert sent. It is due
+     * again by itself at the first look after the forward's end, which takes the moved names off it. The forwards are
+     * read only when some row is due, so a look with nothing due reads what it read before.
      */
     public static List<Row> findRenewalCandidates(CertificateModel certModel, Instant now) {
         List<Row> due = new ArrayList<>();
@@ -1363,6 +1370,13 @@ public class AcmeService {
             .where(CertificateModel.CREATED_AT.lte(now.minus(STALE_PENDING)))
             .all());
 
+        if (due.isEmpty()) {
+            return due;
+        }
+        Set<String> passedOn = MoveForwards.passedOn();
+        if (!passedOn.isEmpty()) {
+            due.removeIf(cert -> CertificateCoverage.namesOf(cert).stream().anyMatch(passedOn::contains));
+        }
         return due;
     }
 

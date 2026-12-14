@@ -625,16 +625,28 @@ public final class SiteFiles {
      * @throws Violations {@code move_address_uploads_held}, {@code move_server_arriving}, or the running move's words
      */
     private static void refuseWhileMoving(@NonNull Counts counts, @Nullable Row site, int siteId) {
+        Microcopy refused = whileMoving(counts, site, siteId);
+        if (refused != null) {
+            throw Violations.ofForm(refused);
+        }
+    }
+
+    /**
+     * THE gate's words for a change of the site's files now ({@link #refuseWhileMoving}), read without a hold: an
+     * operation's availability, so a file tool on a moving address is refused in the move's words before it waits for
+     * the record the move holds. The gate itself still judges the change under the site's lock.
+     *
+     * @return the words, null while the gate admits a change
+     */
+    public static @Nullable Microcopy refusalWhileMoving(@NonNull Row site) {
+        return whileMoving(counts(), site, site.get(SiteModel.ID));
+    }
+
+    private static @Nullable Microcopy whileMoving(@NonNull Counts counts, @Nullable Row site, int siteId) {
         // An address moving away takes no change the archive lacks; a landing taken back takes its files with it.
         Microcopy inMove = site == null ? null : SiteMoveFacts.inMove(site, "move_address_uploads_held");
-        if (inMove != null) {
-            throw Violations.ofForm(inMove);
-        }
-        Microcopy moving = counts.moving.get(siteId);
-        if (moving != null) {
-            // Never a write the move would leave behind in the storage it switches away from.
-            throw Violations.ofForm(moving);
-        }
+        // Never a write the move would leave behind in the storage it switches away from.
+        return inMove != null ? inMove : counts.moving.get(siteId);
     }
 
     /**

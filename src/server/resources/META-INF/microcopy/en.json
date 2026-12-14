@@ -26058,5 +26058,9 @@
   "move_address_confirm": {"text": "Move {$name} to {$to}. It is served on {$from} now. Its names, certificates, redirects, protected paths and files move with it; it is served on {$from} until it is served on {$to}.", "scope": "instance_migrate"},
   "move_address_served_here": {"text": "{$name} is served here", "scope": "instance_migrate"},
   "move_server_path_guarded": {"text": "The protected path {$path} of {$site} is guarded on {$server} by the access list {$list} of {$server}, not by the list of that name on {$from}.", "scope": "instance_migrate"},
-  "move_server_stopped_here": {"text": "{$name} is here, stopped: its restart failed. Start it here by hand.", "scope": "instance_migrate"}
+  "move_server_stopped_here": {"text": "{$name} is here, stopped: its restart failed. Start it here by hand.", "scope": "instance_migrate"},
+  "move_address_archived": {"text": "Measured {$size :bytes}, encrypted for this move; packed again from where its files are stored as it is sent, nothing written here", "scope": "instance_migrate"},
+  "move_address_sent_changed": {"text": "The files of {$name} changed while they were sent to {$server}, so {$server} was not told to land them. Move it again.", "scope": "instance_migrate"},
+  "move_address_leftover_replaced": {"text": "The copy {$server} kept in its trash from an earlier move away was deleted for good.", "scope": "instance_migrate"},
+  "move_server_certificate_kept_forwarded": {"text": "The certificate {$certificate} stays here for its other addresses; the moved ones stay on it while they are passed on, and are taken off it when that stops.", "scope": "instance_migrate"}
 }

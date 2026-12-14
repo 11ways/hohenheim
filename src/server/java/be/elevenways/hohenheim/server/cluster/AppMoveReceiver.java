@@ -520,7 +520,7 @@ final class AppMoveReceiver {
             return Landable.ends("refusal", StoredRefusalWords.line(HohenheimMicrocopy.INSTANCE_MIGRATE.of(
                 "move_server_other_build")));
         }
-        MovedAddress.requireRoom(bytes.longValue(), true);
+        MovedAddress.requireRoom(bytes.longValue());
         return new Landable(null, HostModel.localHostId(), List.of(), count.longValue(), bytes.longValue());
     }
 

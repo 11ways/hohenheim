@@ -26058,5 +26058,9 @@
   "move_address_confirm": {"text": "{$name} naar {$to} verplaatsen. Het wordt nu bediend op {$from}. Zijn namen, certificaten, doorverwijzingen, beschermde paden en bestanden verhuizen mee; het wordt op {$from} bediend tot het op {$to} bediend wordt.", "scope": "instance_migrate"},
   "move_address_served_here": {"text": "{$name} wordt hier bediend", "scope": "instance_migrate"},
   "move_server_path_guarded": {"text": "Het beschermde pad {$path} van {$site} wordt op {$server} bewaakt door de toegangslijst {$list} van {$server}, niet door de lijst met die naam op {$from}.", "scope": "instance_migrate"},
-  "move_server_stopped_here": {"text": "{$name} staat hier stil: de herstart mislukte. Start het hier zelf.", "scope": "instance_migrate"}
+  "move_server_stopped_here": {"text": "{$name} staat hier stil: de herstart mislukte. Start het hier zelf.", "scope": "instance_migrate"},
+  "move_address_archived": {"text": "{$size :bytes} gemeten, versleuteld voor deze verhuis; opnieuw ingepakt uit de opslag van de bestanden terwijl het verstuurd wordt, hier niets weggeschreven", "scope": "instance_migrate"},
+  "move_address_sent_changed": {"text": "De bestanden van {$name} veranderden terwijl ze naar {$server} verstuurd werden, dus {$server} kreeg geen opdracht om ze te plaatsen. Verhuis het opnieuw.", "scope": "instance_migrate"},
+  "move_address_leftover_replaced": {"text": "De kopie die {$server} van een eerdere verhuis in zijn prullenbak hield, is definitief verwijderd.", "scope": "instance_migrate"},
+  "move_server_certificate_kept_forwarded": {"text": "Het certificaat {$certificate} blijft hier voor zijn andere adressen; de verhuisde adressen blijven erop zolang ze doorgestuurd worden, en worden eraf gehaald wanneer dat stopt.", "scope": "instance_migrate"}
 }

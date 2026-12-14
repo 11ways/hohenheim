@@ -11,6 +11,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.hohenheim.server.HohenheimRoles;
+import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.zenit.common.task.ScheduleDeclaration;
 import be.elevenways.zenit.common.task.ScheduledTask;
 import be.elevenways.zenit.common.task.TaskContext;
@@ -93,10 +94,21 @@ public class CleanOrphanCertificates extends ScheduledTask {
         return naming.isEmpty() ? 0 : retireUnused(naming);
     }
 
-    /** @return how many of the certificates were deleted because no live site's domain names any of their hostnames */
+    /**
+     * Deletes each of the certificates no live site's domain names any hostname of and no forward of this server
+     * passes one on.
+     *
+     * AIDEV-NOTE: a row a move keeps for its forward names only addresses of a trashed leftover, so it reads unused
+     * here; deleting it would leave the forward answering TLS without it and dialling the name plain. A name the
+     * forward passes on is in use until the forward's end, which deletes or narrows the row itself
+     * (MoveForwards.passedOn, read only when a row is about to go).
+     *
+     * @return how many were deleted
+     */
     private static int retireUnused(@NonNull List<Row> certs) {
         var certModel = Models.get(CertificateModel.class);
         Set<String> linkedHostnames = liveSiteHostnames();
+        Set<String> passedOn = null;
         int deleted = 0;
         for (Row cert : certs) {
             Set<String> hostnames = hostnamesOf(cert);
@@ -111,13 +123,20 @@ public class CleanOrphanCertificates extends ScheduledTask {
                     break;
                 }
             }
-
-            if (!anyLinked) {
-                certModel.find().where(CertificateModel.ID.eq(cert.get(CertificateModel.ID))).delete();
-                deleted++;
-                Blast.log("TASK: CleanOrphanCertificates removed",
-                    cert.get(CertificateModel.NICE_NAME), "(" + cert.get(CertificateModel.DOMAIN_NAMES_TEXT) + ")");
+            if (anyLinked) {
+                continue;
             }
+            if (passedOn == null) {
+                passedOn = MoveForwards.passedOn();
+            }
+            if (hostnames.stream().anyMatch(passedOn::contains)) {
+                continue;
+            }
+
+            certModel.find().where(CertificateModel.ID.eq(cert.get(CertificateModel.ID))).delete();
+            deleted++;
+            Blast.log("TASK: CleanOrphanCertificates removed",
+                cert.get(CertificateModel.NICE_NAME), "(" + cert.get(CertificateModel.DOMAIN_NAMES_TEXT) + ")");
         }
         return deleted;
     }

@@ -166,6 +166,28 @@ public final class CertificateCoverage {
         return store == null || id != null && store.holds(id);
     }
 
+    /**
+     * The names an https dial to another server of the cluster may expect a certificate for there, read to fail
+     * closed: every name a certificate row whose key Hohenheim holds declares ({@link #candidates()}: loaded or not,
+     * expired, pending or failed alike), and every name the store loaded (a certificate's own SANs, which may list
+     * more than its row).
+     *
+     * AIDEV-NOTE: THE rule of the forward a move leaves (MovedAppForward): a move carries the certificate rows its
+     * names have, and this server keeps every row naming a moved name as it was, names included, while it forwards
+     * (MovedSites.retire; only the forward's end takes the moved names off), so only a name NO such row names goes on
+     * over plain http. Never {@link #workingNames}: a row whose material failed to load, or a store whose snapshot
+     * failed, would make a certified name look uncovered and dial it plain. A row whose key the requester holds is
+     * left out: no server can serve it, and a move leaves it on the source untouched (MovedSites.certificates reads
+     * candidates).
+     */
+    public static @NonNull Set<String> heldNames(@NonNull CertificateStore store) {
+        Set<String> names = new HashSet<>(store.servedNames());
+        for (Row cert : candidates()) {
+            names.addAll(namesOf(cert));
+        }
+        return names;
+    }
+
     /** Every name a served certificate row declares, read once. */
     private static @NonNull Set<String> servedNames() {
         Set<String> names = new HashSet<>();

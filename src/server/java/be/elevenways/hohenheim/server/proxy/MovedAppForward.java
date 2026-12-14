@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.sitetype.SiteRequestHandler;
 import be.elevenways.hohenheim.server.sitetype.UpstreamForwarder;
 import be.elevenways.hohenheim.server.sitetype.UpstreamProtocol;
 import be.elevenways.hohenheim.server.sitetype.UpstreamTarget;
+import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.net.PinnedUpstreamDial;
 import io.undertow.server.HttpServerExchange;
@@ -15,6 +16,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Answers an address of an app that moved to another server of the cluster by passing the request on to that server,
@@ -25,7 +27,11 @@ import java.util.List;
  * to here, which may still be this server; nothing goes through the master. An acme-challenge path this server holds
  * no token for reaches the forward like any other path, so the other server's own HTTP-01 order passes through it;
  * asked over plain http it goes on over plain http to that server's port 80, never redirected to https first
- * ({@link #passesPlain}). A server that does not take the dial is the site's "temporarily unavailable" answer.
+ * ({@link #passesPlain}). A name no certificate row here names asked over plain http goes on over plain http too: its
+ * move carried no certificate for it (a move carries the certificate rows its names have, and this server keeps
+ * those while it forwards), so the other server serves it over plain http alone, and an https dial there could only
+ * fail. Any row naming it, loaded or not, keeps the https dial (CertificateCoverage.heldNames): an unloaded one fails
+ * closed. A server that does not take the dial is the site's "temporarily unavailable" answer.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -33,10 +39,15 @@ import java.util.List;
 final class MovedAppForward implements SiteRequestHandler {
 
     private final InetAddress address;
+    private final Set<String> heldNames;
 
-    /** @param address the public address of the server the app runs on now */
-    MovedAppForward(@NonNull InetAddress address) {
+    /**
+     * @param address   the public address of the server the app runs on now
+     * @param heldNames the names a certificate row here names, loaded or not (CertificateCoverage.heldNames)
+     */
+    MovedAppForward(@NonNull InetAddress address, @NonNull Set<String> heldNames) {
         this.address = address;
+        this.heldNames = heldNames;
     }
 
     @Override
@@ -44,7 +55,7 @@ final class MovedAppForward implements SiteRequestHandler {
         String host = Hostnames.fromHostHeader(exchange.getRequestHeaders().getFirst(Headers.HOST));
         URI upstream;
         try {
-            upstream = host == null ? null : new URI(passesPlain(exchange) ? "http" : "https", host, "/", null);
+            upstream = host == null ? null : new URI(dialsPlain(exchange, host) ? "http" : "https", host, "/", null);
         } catch (URISyntaxException unnamed) {
             upstream = null;
         }
@@ -55,6 +66,16 @@ final class MovedAppForward implements SiteRequestHandler {
         exchange.putAttachment(UpstreamProxyClient.UNREACHED, ErrorPages::sendAppUnavailable);
         forwarder.forwardTo(UpstreamTarget.pinned(upstream, PinnedUpstreamDial.allOf(upstream,
             new OutboundUrlGuard.Allowed(host, List.of(this.address))), UpstreamProtocol.HTTP1, false));
+    }
+
+    /**
+     * @return whether the request goes on over plain http: an HTTP-01 challenge, or asked over plain http for a name
+     *         no certificate row here names; an empty name (a Host header not read) names nothing and is dialled
+     *         https, as before this rule
+     */
+    private boolean dialsPlain(@NonNull HttpServerExchange exchange, @NonNull String host) {
+        return passesPlain(exchange) || !host.isEmpty() && !ProxyScheme.isEffectivelyHttps(exchange)
+            && !CertificateCoverage.covers(this.heldNames, host);
     }
 
     /**

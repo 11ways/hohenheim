@@ -221,9 +221,6 @@ public final class InstanceOperationHandlers {
                 ReleaseEngine.dropKept(instanceId(call));
                 return null;
             });
-        // A move already in progress blocks admission before a command or run can start. The service rechecks
-        // under its claim in case a move began meanwhile.
-        Availability<Row> notMoving = (app, access) -> MoveWork.refusal(app);
         // AIDEV-NOTE: the panel's deploy, a background run (START answers the API and a schedule in the call). What
         // refuses it at once is asked here, before a run starts, for every asked instance in one go: an attached
         // database that is not ready, or a deploy of it already under way. The funnel asks the admission again in
@@ -232,7 +229,9 @@ public final class InstanceOperationHandlers {
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.keyed((Row instance) -> instance.get(InstanceModel.ID),
                 InstanceOperationHandlers::deployRefusals))
-            .availability(notMoving)
+            // A move already in progress blocks admission before a command or run can start. The service rechecks
+            // under its claim in case a move began meanwhile.
+            .availability(MoveWork.NOT_MOVING)
             .handle(call -> {
                 InstanceService.Deployed[] deployed = new InstanceService.Deployed[1];
                 DeployFailure.inRun(call, call.subject(),
@@ -305,7 +304,7 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.DESTROY_WITH_DATA).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.batch((instances, access) -> DeleteImpact.applicationsFollowed(instances)))
-            .availability(notMoving)
+            .availability(MoveWork.NOT_MOVING)
             .handle(call -> {
                 List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroyWithData(instanceId(call));
@@ -322,7 +321,7 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.DELETE).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .availability(Availability.<Row>batch(InstanceOperationHandlers::deleteRefusals))
-            .availability(notMoving)
+            .availability(MoveWork.NOT_MOVING)
             .handle(call -> {
                 List<String> backups = backupKeys(instanceId(call));
                 new InstanceService().destroy(instanceId(call), UnfinishedDestroys.Policy.REQUESTED);

@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.code.RecordCodeKinds;
@@ -54,12 +55,15 @@ import java.util.zip.ZipOutputStream;
  * what refuses it before it starts, the files it serves read from every storage it reads them from, packed into the
  * move's archive, and landed in the receiving server's own site-files place, every file counted and checked.
  *
- * AIDEV-NOTE: the archive is written on the source's staging disk once (its room checked first, {@link #requireRoom}),
- * straight from the storages as it streams, never a plain copy beside it; the move's transfer sends that file as it
- * sends an app's. {@link #pack} writes to any stream, so a sender without a staged copy can later stream it as it
- * packs. The receiving server reads it twice and keeps no plain copy: once to the end, so the cipher's tag, every
- * file's size and checksum and the count and bytes the source named are verified before anything is made, and once
- * to put each file in place ({@link #land}); BackupCipher.decrypting's own rule.
+ * AIDEV-NOTE: the server it leaves writes nothing of its files and asks no room for them: the reason to move an
+ * address is usually that its server is full. Its archive is packed twice straight from the storages
+ * ({@link #outgoing}), once into a measure (its exact size and sha256, which the transfer's open and landing order
+ * name) and once into the transfer as it is sent; both packs write the same bytes (one IV, one moment on every entry,
+ * each file fed to the zip in whole buffers), and bytes other than the measured ones are refused before the landing
+ * is ordered (OutgoingArchive.sendTo). It costs every file read twice there. The receiving server stages the archive
+ * once and keeps no plain copy: it reads it once to the end, so the cipher's tag, every file's size and checksum and
+ * the count and bytes the source named are verified before anything is made, and once to put each file in place
+ * ({@link #land}); BackupCipher.decrypting's own rule.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -86,9 +90,12 @@ final class MovedAddress {
 
     /**
      * What this server counts free of what its disk says: the disk's own number; a test shrinks it to prove the
-     * refusals' words without filling a disk.
+     * refusals' words without filling a disk, and that the server an address leaves asks no room.
      */
     static volatile LongUnaryOperator freeSeen = LongUnaryOperator.identity();
+
+    /** Test seam: what each file's bytes pass through as they are packed, in the measure and in the send alike. */
+    static volatile UnaryOperator<InputStream> packing = UnaryOperator.identity();
 
     /** Test seam: what each file's bytes pass through on their way into this server's place as an address lands. */
     static volatile UnaryOperator<InputStream> landing = UnaryOperator.identity();
@@ -191,24 +198,19 @@ final class MovedAddress {
     }
 
     /**
-     * Refuses a move this server cannot stage or hold the files of, with the numbers: the staging disk takes the
-     * archive once beside the backups' reserve, and on the server it lands on, the site-files place takes the files
-     * too (both from one disk when they share it).
+     * Refuses a landing this server cannot stage or hold the files of, with the numbers: the staging disk takes the
+     * archive once beside the backups' reserve, and the site-files place takes the files too (both from one disk when
+     * they share it). The server the address leaves needs no room for them: it sends them from where they are stored.
      *
-     * @param landing whether this server lands the files (the target) or only sends the archive (the source)
      * @throws Violations {@code move_address_room}
      */
-    static void requireRoom(long bytes, boolean landing) {
+    static void requireRoom(long bytes) {
         Path staging = InstanceBackups.stagingRoot();
         long archive = Math.addExact(bytes, DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
         try {
             Files.createDirectories(staging);
             FileStore stagingStore = Files.getFileStore(staging);
             long stagingFree = free(stagingStore);
-            if (!landing) {
-                refuseRoom(stagingFree, archive);
-                return;
-            }
             FileStore placeStore = placeStore();
             if (placeStore.equals(stagingStore)) {
                 refuseRoom(stagingFree, Math.addExact(archive, bytes));
@@ -258,23 +260,39 @@ final class MovedAddress {
     }
 
     /**
-     * Writes the address's archive to {@code archive}, encrypted under the move's keys ({@link #pack}).
-     *
+     * @param changed what a file changed between the move's last look and its send is said in
+     * @return the address's archive, encrypted under the move's keys and measured, never written here: packed again
+     *         from its storages as it is sent ({@link #pack}), byte for byte the measured one or refused in
+     *         {@code changed}
      * @param moved what lands beside the files: the code and the sites' carry
      */
-    static void write(@NonNull Path archive, @NonNull BackupKeys keys, @NonNull Map<String, Object> moved,
-                      @NonNull List<Listed> files) throws IOException {
-        BackupCipher.encryptWriting(MAGIC, archive, keys, plain -> pack(plain, moved, files));
+    static @NonNull OutgoingArchive outgoing(@NonNull BackupKeys keys, @NonNull Map<String, Object> moved,
+                                             @NonNull List<Listed> files, @NonNull Microcopy changed)
+            throws IOException {
+        BackupCipher.Repeatable cipher = BackupCipher.repeatable(MAGIC, keys);
+        String source = "the archive of " + moved.get("code");
+        // One moment on every entry of both packs: an entry otherwise carries the moment it was packed at.
+        long packedAt = Now.instant().toEpochMilli();
+        BackupCipher.Plaintext plaintext = plain -> pack(plain, moved, files, packedAt);
+        return OutgoingArchive.measured((out, leaving) -> {
+            if (leaving) {
+                cipher.leave(out, source, plaintext);
+            } else {
+                cipher.measure(out, source, plaintext);
+            }
+        }, changed);
     }
 
     /**
      * Packs the address into {@code plain}: its carry and file list first, each file as it streams from its storage,
-     * then each file's sha256; nothing is held beside a file's own read buffer.
+     * then each file's sha256; nothing is held beside one buffer of a file. The same files give the same bytes.
      *
-     * @throws IOException when a file cannot be read, or changed size while it was packed
+     * @param packedAt the moment every entry carries
+     * @throws OutgoingArchive.Changed when a file's size is not the one listed
+     * @throws IOException             when a file cannot be read
      */
     static void pack(@NonNull OutputStream plain, @NonNull Map<String, Object> moved,
-                     @NonNull List<Listed> files) throws IOException {
+                     @NonNull List<Listed> files, long packedAt) throws IOException {
         Map<String, Object> facts = new LinkedHashMap<>(moved);
         List<Map<String, Object>> listed = new ArrayList<>();
         for (Listed file : files) {
@@ -283,29 +301,99 @@ final class MovedAddress {
         facts.put("files", listed);
         facts.put(FILE_COUNT, files.size());
         facts.put(FILE_BYTES, bytesOf(files));
-        ZipOutputStream zip = new ZipOutputStream(plain);
-        zip.setLevel(Deflater.BEST_SPEED);
-        zip.putNextEntry(new ZipEntry(FACTS_ENTRY));
-        zip.write(Zenit.DRY.toJson(facts).getBytes(StandardCharsets.UTF_8));
-        zip.closeEntry();
-        Map<String, Object> sums = new LinkedHashMap<>();
-        for (Listed file : files) {
-            zip.putNextEntry(new ZipEntry(FILES_PREFIX + file.path()));
-            MessageDigest digest = sha256();
-            long size;
-            try (InputStream in = new DigestInputStream(file.storage().get(file.key()), digest)) {
-                size = in.transferTo(zip);
-            }
-            if (size != file.size()) {
-                throw new IOException("The file " + file.path() + " changed while it was packed");
-            }
+        Unclosed sink = new Unclosed(plain);
+        ZipOutputStream zip = new ZipOutputStream(sink);
+        boolean packed = false;
+        try {
+            zip.setLevel(Deflater.BEST_SPEED);
+            zip.putNextEntry(entry(FACTS_ENTRY, packedAt));
+            zip.write(Zenit.DRY.toJson(facts).getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
-            sums.put(file.path(), HexFormat.of().formatHex(digest.digest()));
+            Map<String, Object> sums = new LinkedHashMap<>();
+            byte[] buffer = new byte[PACK_BUFFER_BYTES];
+            for (Listed file : files) {
+                zip.putNextEntry(entry(FILES_PREFIX + file.path(), packedAt));
+                MessageDigest digest = sha256();
+                long size = 0;
+                try (InputStream stored = file.storage().get(file.key());
+                     InputStream in = new DigestInputStream(packing.apply(stored), digest)) {
+                    // Whole buffers, however the storage hands its bytes out: the compression sees the same writes
+                    // in both packs, so it writes the same bytes.
+                    for (int read = in.readNBytes(buffer, 0, buffer.length); read > 0;
+                         read = in.readNBytes(buffer, 0, buffer.length)) {
+                        zip.write(buffer, 0, read);
+                        size += read;
+                    }
+                }
+                if (size != file.size()) {
+                    throw new OutgoingArchive.Changed("The file " + file.path() + " changed size while it was packed");
+                }
+                zip.closeEntry();
+                sums.put(file.path(), HexFormat.of().formatHex(digest.digest()));
+            }
+            zip.putNextEntry(entry(SUMS_ENTRY, packedAt));
+            zip.write(Zenit.DRY.toJson(sums).getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.finish();
+            packed = true;
+        } finally {
+            // The zip's own deflater ends only as it closes; a failed pack writes nothing more into plain as it does.
+            if (!packed) {
+                sink.cut();
+            }
+            zip.close();
         }
-        zip.putNextEntry(new ZipEntry(SUMS_ENTRY));
-        zip.write(Zenit.DRY.toJson(sums).getBytes(StandardCharsets.UTF_8));
-        zip.closeEntry();
-        zip.finish();
+    }
+
+    /** The stream a pack writes into, never closed by the zip's close and, once cut, dropping what is written. */
+    private static final class Unclosed extends OutputStream {
+
+        private final @NonNull OutputStream out;
+        private boolean cut;
+
+        Unclosed(@NonNull OutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            if (!this.cut) {
+                this.out.write(value);
+            }
+        }
+
+        @Override
+        public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+            if (!this.cut) {
+                this.out.write(bytes, offset, length);
+            }
+        }
+
+        @Override
+        public void flush() throws IOException {
+            if (!this.cut) {
+                this.out.flush();
+            }
+        }
+
+        @Override
+        public void close() {
+            // The stream given stays open: its writer ends it.
+        }
+
+        void cut() {
+            this.cut = true;
+        }
+    }
+
+    /** How much of a file the pack reads and compresses at once. */
+    private static final int PACK_BUFFER_BYTES = 64 * 1024;
+
+    /** @return an entry of that name carrying {@code packedAt} */
+    private static @NonNull ZipEntry entry(@NonNull String name, long packedAt) {
+        ZipEntry entry = new ZipEntry(name);
+        entry.setTime(packedAt);
+        return entry;
     }
 
     /** What a whole read of an archive verified: the carry, the files by path with their size and sha256. */

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test.backup;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.backup.BackupArchive;
 import be.elevenways.hohenheim.server.backup.BackupCipher;
+import be.elevenways.hohenheim.server.backup.BackupKeys;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
@@ -463,10 +464,11 @@ class BackupArchiveTest {
             .isInstanceOf(IOException.class)
             .hasMessageContaining("refused whole");
     }
-
     /**
      * BackupCipher streams through BouncyCastle in both directions since the JDK encryptor refused every dump over
-     * 2 GiB; the bytes must stay those of the JDK AES/GCM that wrote every earlier artifact.
+     * 2 GiB; the bytes must stay those of the JDK AES/GCM that wrote every earlier artifact. A repeatable encryption
+     * (an address's move, measured before it is sent) writes that artifact under its one IV each time, and leaves
+     * once.
      */
     @Test
     void theCipherFormatIsTheJdkGcmFormatBothWaysAndAHeaderSwapOrBadTagFails() throws Exception {
@@ -519,6 +521,26 @@ class BackupArchiveTest {
             .isInstanceOf(IOException.class)
             .hasMessageContaining("refused whole");
         assertThat(badTagOut).as("step 4: no plaintext survives it").doesNotExist();
+
+        // 5. A repeatable encryption writes the JDK artifact under its one IV into every measure and as it leaves;
+        //    a second leave under that IV is refused before a byte is written.
+        BackupCipher.Repeatable repeatable = BackupCipher.repeatable(magic, BackupKeys.of(keyring));
+        ByteArrayOutputStream measured = new ByteArrayOutputStream();
+        repeatable.measure(measured, "payload", plain -> plain.write(payload));
+        ByteArrayOutputStream measuredAgain = new ByteArrayOutputStream();
+        repeatable.measure(measuredAgain, "payload", plain -> plain.write(payload));
+        ByteArrayOutputStream left = new ByteArrayOutputStream();
+        repeatable.leave(left, "payload", plain -> plain.write(payload));
+        byte[] repeated = measured.toByteArray();
+        assertThat(repeated).as("step 5: the JDK artifact under its IV")
+            .isEqualTo(jdkArtifact(magic, keyring, Arrays.copyOfRange(repeated, ivEnd - 12, ivEnd), payload));
+        assertThat(measuredAgain.toByteArray()).as("step 5: measured again, the same bytes").isEqualTo(repeated);
+        assertThat(left.toByteArray()).as("step 5: as it leaves, the same bytes").isEqualTo(repeated);
+        ByteArrayOutputStream again = new ByteArrayOutputStream();
+        assertThat(catchThrowable(() -> repeatable.leave(again, "payload", plain -> plain.write(payload))))
+            .as("step 5: a second leave").isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("already left once");
+        assertThat(again.size()).as("step 5: nothing written by it").isZero();
     }
 
     /** The previous implementation's artifact: the header, then the JDK AES/GCM ciphertext and tag. */

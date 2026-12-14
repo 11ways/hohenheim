@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.cluster;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.AccessListModel;
@@ -51,6 +52,7 @@ import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -70,6 +72,15 @@ import be.elevenways.zenit.server.storage.PutOptions;
 import be.elevenways.zenit.server.storage.StorageAdapter;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.TestAccessContexts;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.hohenheim.server.files.InstanceFileOperations;
+import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
+import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
@@ -83,9 +94,12 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.StringWriter;
 import java.io.UncheckedIOException;
+import java.io.SequenceInputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -111,6 +125,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -213,13 +228,7 @@ final class MovingApps {
         Issued issued = issue(named);
         Row certificate = certificate(name + "-cert", named, issued);
         for (String hostname : hostnames) {
-            Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
-            domain.set(SiteDomainModel.SITE_ID, site.get(SiteModel.ID));
-            domain.set(SiteDomainModel.HOSTNAME, hostname);
-            domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
-            domain.set(SiteDomainModel.FORCE_SSL, false);
-            domain.set(SiteDomainModel.CERTIFICATE_ID, certificate.get(CertificateModel.ID));
-            Models.get(SiteDomainModel.class).save(domain);
+            domain(site.get(SiteModel.ID), hostname, certificate.get(CertificateModel.ID));
         }
         return "app " + id + " " + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(id)) + " "
             + issued.sha();
@@ -283,13 +292,7 @@ final class MovingApps {
         Issued issued = issue(hostnames);
         Row certificate = certificate(name + "-cert", hostnames, issued);
         for (String hostname : hostnames) {
-            Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
-            domain.set(SiteDomainModel.SITE_ID, id);
-            domain.set(SiteDomainModel.HOSTNAME, hostname);
-            domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
-            domain.set(SiteDomainModel.FORCE_SSL, false);
-            domain.set(SiteDomainModel.CERTIFICATE_ID, certificate.get(CertificateModel.ID));
-            Models.get(SiteDomainModel.class).save(domain);
+            domain(id, hostname, certificate.get(CertificateModel.ID));
         }
         StorageAdapter storage = SiteFiles.storageNamed(SiteFiles.STORAGE);
         Random bytes = new Random(name.hashCode());
@@ -310,12 +313,7 @@ final class MovingApps {
     static void guard(int siteId) {
         Row list = Objects.requireNonNull(Models.get(AccessListModel.class).find().noCache()
             .where(AccessListModel.NAME.eq(STAFF_LIST)).first(), "the journeys' staff list");
-        Row redirect = Models.get(SiteRedirectModel.class).createEmptyRow();
-        redirect.set(SiteRedirectModel.SITE_ID, siteId);
-        redirect.set(SiteRedirectModel.FROM_PATH, "/old");
-        redirect.set(SiteRedirectModel.MATCH, SiteRedirectModel.MATCH_EXACT);
-        redirect.set(SiteRedirectModel.TARGET, "/index.html");
-        Models.get(SiteRedirectModel.class).save(redirect);
+        redirect(siteId, "/old", "/index.html");
         Row path = Models.get(ProtectedPathModel.class).createEmptyRow();
         path.set(ProtectedPathModel.SITE_ID, siteId);
         path.set(ProtectedPathModel.PATH, "/releases");
@@ -531,6 +529,179 @@ final class MovingApps {
     }
 
     /**
+     * @return "site-tool written", or "site-tool unavailable" and the words of a refusal made before the call took its
+     *         record, or "site-tool refused" and any other refusal's words: the file tool's write of {@code text} as
+     *         {@code path} into the live address of that name, asked by its operator
+     */
+    static @NonNull String siteToolWrite(@NonNull String name, @NonNull String path, @NonNull String text) {
+        Row site = Objects.requireNonNull(liveSite(name), "a live address of that name");
+        try {
+            OperationPipeline.invoke(OperationRequest.of(InstanceFileOperations.WRITE_SITE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+                .subjectKeys(List.of(String.valueOf((Object) site.get(SiteModel.ID))))
+                .form(Map.of(InstanceFileOperations.PATH.getName(), path, InstanceFileOperations.CONTENT.getName(),
+                    text)).invocation(Uuids.v7())).value();
+            return "site-tool written";
+        } catch (DomainRefusal refused) {
+            boolean unclaimed = refused.reason() == ZenitRefusalReason.OPERATION_UNAVAILABLE
+                && refused.externalReceiptKey() == null;
+            return "site-tool " + (unclaimed ? "unavailable " : "refused ")
+                + (refused.words() == null ? refused.getMessage() : english(refused.words()));
+        } catch (Violations refused) {
+            return "site-tool refused " + HohenheimViolations.reasonOf(refused);
+        }
+    }
+
+    /**
+     * @return "staged" and the bytes the files under this server's staging folder hold, but a transfer of the code
+     *         {@code code} this server receives
+     */
+    static @NonNull String staged(@NonNull String code) {
+        Path root = InstanceBackups.stagingRoot();
+        if (!Files.isDirectory(root)) {
+            return "staged 0";
+        }
+        try (Stream<Path> paths = Files.walk(root)) {
+            return "staged " + paths.filter(Files::isRegularFile)
+                .filter(path -> !root.relativize(path).getName(0).toString().startsWith(
+                    AppMoveReceiver.stagingPrefixOf(code)))
+                .mapToLong(path -> {
+                    try {
+                        return Files.size(path);
+                    } catch (IOException gone) {
+                        return 0;
+                    }
+                }).sum();
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+    }
+
+    /**
+     * The live site of that name serves {@code hostname} too, which no certificate covers, and redirects /plain to
+     * /plain-landed: an answer of the server serving it that no app gives.
+     */
+    static void plainName(@NonNull String siteName, @NonNull String hostname) {
+        int siteId = Objects.requireNonNull(liveSite(siteName), "a live site of that name").get(SiteModel.ID);
+        domain(siteId, hostname, null);
+        redirect(siteId, "/plain", "/plain-landed");
+    }
+
+    /** Stores an exact address of the site, plain http allowed, served with the certificate {@code certificateId}. */
+    private static void domain(int siteId, @NonNull String hostname, @Nullable Integer certificateId) {
+        Row domain = Models.get(SiteDomainModel.class).createEmptyRow();
+        domain.set(SiteDomainModel.SITE_ID, siteId);
+        domain.set(SiteDomainModel.HOSTNAME, hostname);
+        domain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
+        domain.set(SiteDomainModel.FORCE_SSL, false);
+        domain.set(SiteDomainModel.CERTIFICATE_ID, certificateId);
+        Models.get(SiteDomainModel.class).save(domain);
+    }
+
+    /** Stores an exact redirect of the site from {@code from} to {@code target}. */
+    private static void redirect(int siteId, @NonNull String from, @NonNull String target) {
+        Row redirect = Models.get(SiteRedirectModel.class).createEmptyRow();
+        redirect.set(SiteRedirectModel.SITE_ID, siteId);
+        redirect.set(SiteRedirectModel.FROM_PATH, from);
+        redirect.set(SiteRedirectModel.MATCH, SiteRedirectModel.MATCH_EXACT);
+        redirect.set(SiteRedirectModel.TARGET, target);
+        Models.get(SiteRedirectModel.class).save(redirect);
+    }
+
+    /** @return {@code in} with the first byte it hands out changed, as a file changed on its way */
+    static @NonNull InputStream changingFirstByte(@NonNull InputStream in) {
+        return new FilterInputStream(in) {
+            private boolean changed;
+
+            @Override
+            public int read(byte @NonNull [] buffer, int offset, int length) throws IOException {
+                int read = super.read(buffer, offset, length);
+                if (read > 0 && !this.changed) {
+                    buffer[offset] ^= 1;
+                    this.changed = true;
+                }
+                return read;
+            }
+        };
+    }
+
+    /** @return {@code in} reading one byte past its end, as a file that grew on its way */
+    static @NonNull InputStream growingByOne(@NonNull InputStream in) {
+        return new SequenceInputStream(in, new ByteArrayInputStream(new byte[] {'+'}));
+    }
+
+    /** The material "cert-material NAME off" set aside, by the certificate's name. */
+    private static final Map<String, String> SET_ASIDE = new ConcurrentHashMap<>();
+
+    /**
+     * Sets the material of the certificate of that name aside, or puts it back, its row, names and status kept, as a
+     * row whose material failed to load; the proxy reloads as after any certificate write.
+     *
+     * @return "cert-material loaded" or "cert-material unloaded": whether this proxy's store holds it now
+     */
+    static @NonNull String certMaterial(@NonNull String niceName, boolean on) {
+        Row certificate = Objects.requireNonNull(Models.get(CertificateModel.class).find().noCache()
+            .where(CertificateModel.NICE_NAME.eq(niceName)).first(), "a certificate of that name");
+        if (on) {
+            certificate.set(CertificateModel.CERTIFICATE_PEM, SET_ASIDE.remove(niceName));
+        } else {
+            SET_ASIDE.put(niceName, Objects.requireNonNull(certificate.get(CertificateModel.CERTIFICATE_PEM)));
+            certificate.set(CertificateModel.CERTIFICATE_PEM, null);
+        }
+        Models.get(CertificateModel.class).save(certificate);
+        // The write's own hook reloads after its commit; asked again here, so the answer reads the reloaded store.
+        ProxyReloadHooks.reload();
+        return "cert-material " + (CertificateCoverage.loaded(certificate) ? "loaded" : "unloaded");
+    }
+
+    /** What "https-gate HOST off" took away, by hostname: each address row's force_ssl and its latch, by row id. */
+    private static final Map<String, Map<Integer, List<Boolean>>> GATES = new ConcurrentHashMap<>();
+
+    /** What the global force-HTTPS setting was before "https-gate HOST off", by hostname. */
+    private static final Map<String, Boolean> FORCED = new ConcurrentHashMap<>();
+
+    /**
+     * Takes this server's force-HTTPS gate for the hostname away, or puts it back as it was: the global setting, and
+     * the force_ssl of every address row of it with its latch disarmed (a working certificate latched it on); the
+     * proxy then rebuilds its routes. Gates taken away in turn are put back in the reverse turn; taken away again
+     * before it is put back, the first saved state stays, and putting back a row none was taken from leaves it.
+     *
+     * @return "https-gate off N" or "https-gate on N", N the address rows of the hostname
+     */
+    static @NonNull String httpsGate(@NonNull String hostname, boolean on) {
+        if (on) {
+            Boolean was = FORCED.remove(hostname);
+            if (was != null) {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.FORCE_HTTPS, was);
+            }
+        } else {
+            FORCED.putIfAbsent(hostname, Boolean.TRUE.equals(Zenit.SETTINGS_VALUES.getValue(
+                HohenheimSettings.Proxy.FORCE_HTTPS)));
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Proxy.FORCE_HTTPS, false);
+        }
+        Map<Integer, List<Boolean>> taken = on ? Objects.requireNonNullElse(GATES.remove(hostname), Map.of())
+            : GATES.computeIfAbsent(hostname, ignored -> new ConcurrentHashMap<>());
+        List<Row> domains = Models.get(SiteDomainModel.class).find().noCache()
+            .where(SiteDomainModel.HOSTNAME.eq(hostname)).all();
+        for (Row domain : domains) {
+            int id = domain.get(SiteDomainModel.ID);
+            List<Boolean> was = taken.get(id);
+            if (on && was == null) {
+                continue;
+            }
+            if (!on) {
+                taken.putIfAbsent(id, List.of(Boolean.TRUE.equals(domain.get(SiteDomainModel.FORCE_SSL)),
+                    Boolean.TRUE.equals(domain.get(SiteDomainModel.FORCE_SSL_AUTO))));
+            }
+            Models.get(SiteDomainModel.class).find().where(SiteDomainModel.ID.eq(id))
+                .assign(SiteDomainModel.FORCE_SSL, on && was != null && was.get(0))
+                .assign(SiteDomainModel.FORCE_SSL_AUTO, on && was != null && was.get(1)).updateAll();
+        }
+        ProxyReloadHooks.reload();
+        return "https-gate " + (on ? "on " : "off ") + domains.size();
+    }
+
+    /**
      * @return "routed" when the route table this server's proxy builds now serves the site {@code siteId}, else
      *         "not routed": the table itself, built as a reload builds it
      */
@@ -685,27 +856,58 @@ final class MovingApps {
         return "address-holders " + (holders.isEmpty() ? "none" : String.join(",", holders));
     }
 
-    /** @return whether the certificate of that name is among those this server's renewal orders now */
-    static boolean certDue(@NonNull String niceName) {
+    /**
+     * @return whether the certificate of that name is among those this server's renewal orders, looked at {@code ahead}
+     *         from now with the forwards it runs now
+     */
+    static boolean certDue(@NonNull String niceName, @NonNull Duration ahead) {
         Row certificate = Models.get(CertificateModel.class).find().noCache()
             .where(CertificateModel.NICE_NAME.eq(niceName)).first();
         return certificate != null && AcmeService.findRenewalCandidates(Models.get(CertificateModel.class),
-            Now.instant()).stream().anyMatch(due -> Objects.equals(due.get(CertificateModel.ID),
+            Now.instant().plus(ahead)).stream().anyMatch(due -> Objects.equals(due.get(CertificateModel.ID),
                 certificate.get(CertificateModel.ID)));
     }
 
-    /** Makes this proxy's TLS dials trust the certificate of that name, as their one authority. */
-    static void trust(@NonNull String niceName) {
-        Row certificate = Objects.requireNonNull(Models.get(CertificateModel.class).find().noCache()
-            .where(CertificateModel.NICE_NAME.eq(niceName)).first(), "a certificate of that name");
+    /** @return "cert-rows" and the comma-joined ids of every certificate row here naming {@code hostname}, or "none" */
+    static @NonNull String certRows(@NonNull String hostname) {
+        String named = hostname.toLowerCase(Locale.ROOT);
+        List<String> ids = new ArrayList<>();
+        for (Row certificate : Models.get(CertificateModel.class).find().noCache()
+                .orderBy(CertificateModel.ID, SortOrder.ASC).all()) {
+            if (CertificateCoverage.namesOf(certificate).contains(named)) {
+                ids.add(String.valueOf((Object) certificate.get(CertificateModel.ID)));
+            }
+        }
+        return "cert-rows " + (ids.isEmpty() ? "none" : String.join(",", ids));
+    }
+
+    /** Makes this proxy's TLS dials trust the certificates of those names, as their only authorities. */
+    static void trust(@NonNull List<String> niceNames) {
+        List<X509Certificate> anchors = new ArrayList<>();
         try {
-            X509Certificate anchor = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
-                new ByteArrayInputStream(String.valueOf((Object) certificate.get(CertificateModel.CERTIFICATE_PEM))
-                    .getBytes(StandardCharsets.US_ASCII)));
-            SiteDispatcher.overrideTrustedUpstreamSslContextForTests(UpstreamTrust.contextTrusting(anchor));
+            for (String niceName : niceNames) {
+                Row certificate = Objects.requireNonNull(Models.get(CertificateModel.class).find().noCache()
+                    .where(CertificateModel.NICE_NAME.eq(niceName)).first(), "a certificate of that name");
+                anchors.add((X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(
+                    new ByteArrayInputStream(String.valueOf((Object) certificate.get(CertificateModel.CERTIFICATE_PEM))
+                        .getBytes(StandardCharsets.US_ASCII))));
+            }
         } catch (CertificateException unreadable) {
             throw new IllegalStateException("the certificate was not read", unreadable);
         }
+        SiteDispatcher.overrideTrustedUpstreamSslContextForTests(UpstreamTrust.contextTrusting(
+            anchors.toArray(new X509Certificate[0])));
+    }
+
+    /**
+     * The live site of that name serves {@code hostname} too, with the certificate {@code certificateName} of its own
+     * that also names {@code stays}, an address no site of the app serves.
+     */
+    static void sharedName(@NonNull String siteName, @NonNull String certificateName, @NonNull String hostname,
+                           @NonNull String stays) {
+        int siteId = Objects.requireNonNull(liveSite(siteName), "a live site of that name").get(SiteModel.ID);
+        List<String> named = List.of(hostname, stays);
+        domain(siteId, hostname, certificate(certificateName, named, issue(named)).get(CertificateModel.ID));
     }
 
     /**

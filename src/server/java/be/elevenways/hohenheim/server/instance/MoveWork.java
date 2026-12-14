@@ -18,6 +18,7 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.operation.Availability;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -104,6 +105,12 @@ public final class MoveWork {
             }
         }
     }
+
+    /**
+     * THE availability of a verb on an app that a move refuses ({@link #refusal}): asked before the verb waits for
+     * the record the move holds, so it is refused in the move's words at once.
+     */
+    public static final Availability<Row> NOT_MOVING = (app, access) -> refusal(app);
 
     /** @return why the app cannot be changed now, in a move, outside that move's own steps; null when it can */
     public static @Nullable Microcopy refusal(@Nullable Row app) {

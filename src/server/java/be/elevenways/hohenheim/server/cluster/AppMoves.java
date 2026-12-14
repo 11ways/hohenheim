@@ -55,17 +55,16 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.RecordCodes;
-import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -614,18 +613,15 @@ public final class AppMoves {
             continueTicketed(name, sites, half, plan, ticket);
         }
 
-        /** @return the plan of an address of its own: its files counted, the staging room here checked for them */
+        /** @return the plan of an address of its own: its files counted; the server it leaves needs no room for them */
         private @NonNull Map<String, Object> addressPlan(MoveKeys.@NonNull Half half) {
             Row site = Objects.requireNonNull(this.site);
             List<MovedAddress.Listed> files;
             try {
                 files = MovedAddress.files(site);
-                MovedAddress.requireRoom(MovedAddress.bytesOf(files), false);
             } catch (IOException unread) {
                 throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
                     .withArg("reason", HohenheimViolations.reasonOf(unread)));
-            } catch (Violations refusal) {
-                throw settledRefusal(refusal.all().get(0).message());
             }
             Map<String, Object> plan = new LinkedHashMap<>();
             plan.put("server", this.server);
@@ -711,9 +707,11 @@ public final class AppMoves {
             }
             this.call.reportStepDone(CmsMicrocopy.sentences(ordered));
 
+            // An app's archive is staged here; an address's is sent from its storages, nothing of it staged here.
             Path folder;
             try {
-                folder = DatabaseBackups.ownerOnlyDirectory(InstanceBackups.stagingRoot(), "move-out-");
+                folder = this.site != null ? null
+                    : DatabaseBackups.ownerOnlyDirectory(InstanceBackups.stagingRoot(), "move-out-");
             } catch (IOException unwritable) {
                 throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
                     .withArg("reason", HohenheimViolations.reasonOf(unwritable)));
@@ -722,7 +720,9 @@ public final class AppMoves {
             try {
                 landed = carryOver(name, target, targetToken, sites, ticketText, keys, folder);
             } finally {
-                FileTrees.deleteQuietly(folder);
+                if (folder != null) {
+                    FileTrees.deleteQuietly(folder);
+                }
             }
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of(this.site != null ? "move_address_landed"
                     : "move_server_landed")
@@ -761,16 +761,21 @@ public final class AppMoves {
             }
         }
 
-        /** Stops the app, captures and sends it, and lands it there; any failure before it landed takes it back. */
+        /**
+         * Stops the app, captures and sends it, and lands it there; any failure before it landed takes it back.
+         *
+         * @param folder the staging folder an app's archive is written in; null for an address, sent from its storages
+         */
         private @NonNull Map<String, Object> carryOver(@NonNull String name, @NonNull String target,
                                                        @NonNull String targetToken,
                                                        @NonNull Map<String, Object> sites, @NonNull String ticket,
-                                                       MoveKeys.@NonNull Derived keys, @NonNull Path folder) {
+                                                       MoveKeys.@NonNull Derived keys, @Nullable Path folder) {
             try {
                 if (this.site != null) {
                     return this.sendAndLand(name, target, targetToken, ticket, keys,
-                        this.packAddress(name, target, targetToken, sites, ticket, keys, folder));
+                        this.packAddress(name, target, targetToken, sites, ticket, keys));
                 }
+                Path staging = Objects.requireNonNull(folder, "an app's staging folder");
                 boolean wasRunning = InstanceModel.STATUS_RUNNING.equals(this.app.get(InstanceModel.STATUS));
                 if (wasRunning) {
                     this.instances.stop(this.appId);
@@ -780,7 +785,7 @@ public final class AppMoves {
                 } else {
                     this.call.reportStepSkipped();
                 }
-                Path archive = folder.resolve("archive.hib");
+                Path archive = staging.resolve("archive.hib");
                 Map<String, Object> moved = new LinkedHashMap<>();
                 moved.put("code", this.code);
                 moved.put("sites", sites);
@@ -789,20 +794,20 @@ public final class AppMoves {
                 // Its source's reach travels as this server gives it (OperatorTrustedWrites.carriedMark).
                 moved.put(InstanceModel.TARGET_TRUSTED.getName(),
                     OperatorTrustedWrites.carriedMark(InstanceModel.class, this.app));
-                Map<String, Path> dumps = this.databases.dump(folder.resolve("databases"), moved,
+                Map<String, Path> dumps = this.databases.dump(staging.resolve("databases"), moved,
                     keys.archive(ticket));
                 new InstanceBackups().captureForMove(this.appId, (manifest, files) -> {
                     Map<String, Path> carried = new LinkedHashMap<>(files);
                     carried.putAll(dumps);
                     BackupArchive.create(manifest.withMoved(moved), carried, archive, keys.archive(ticket));
                 });
-                long size = Files.size(archive);
+                OutgoingArchive outgoing = OutgoingArchive.staged(archive);
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
-                    .withArg("size", size));
+                    .withArg("size", outgoing.size()));
                 // From here the app may end up there: the record says where it goes before a byte leaves.
                 this.statusBefore = this.instances.markMovingAway(this.appId, targetToken, target, wasRunning);
                 this.leaving = true;
-                return this.sendAndLand(name, target, targetToken, ticket, keys, archive);
+                return this.sendAndLand(name, target, targetToken, ticket, keys, outgoing);
             } catch (IOException | RuntimeException failed) {
                 if (failed instanceof Unsettled unsettled) throw unsettled;
                 if (this.landingPossible) {
@@ -811,8 +816,7 @@ public final class AppMoves {
                     throw unknownLanding(name, target);
                 }
                 RuntimeException said = failed instanceof DomainRefusal || failed instanceof Violations
-                    ? (RuntimeException) failed : refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
-                        .withArg("reason", HohenheimViolations.reasonOf(failed)));
+                    ? (RuntimeException) failed : refused(failedWords(failed));
                 switch (takeBack(name)) {
                     case WHOLE -> throw said;
                     // Here and stopped is known: the move's words, then that it is here stopped, its start a person's.
@@ -829,54 +833,54 @@ public final class AppMoves {
         }
 
         /**
-         * Packs the address's archive: its uploads held from its last look at its files on (SiteFiles.moveStarts,
-         * refused in the move's words), its files streamed straight from their storages, its record then saying where
-         * it goes.
+         * Measures the address's archive: its uploads held from its last look at its files on (SiteFiles.moveStarts,
+         * refused in the move's words), its files packed straight from their storages into the measure, nothing
+         * written here, its record then saying where it goes.
          *
-         * @return the archive, sent and landed as an app's is
+         * @return the archive, sent and landed as an app's is, packed again from the storages as it is sent
          */
-        private @NonNull Path packAddress(@NonNull String name, @NonNull String target, @NonNull String targetToken,
-                                          @NonNull Map<String, Object> sites, @NonNull String ticket,
-                                          MoveKeys.@NonNull Derived keys, @NonNull Path folder) throws IOException {
+        private @NonNull OutgoingArchive packAddress(@NonNull String name, @NonNull String target,
+                                                     @NonNull String targetToken,
+                                                     @NonNull Map<String, Object> sites, @NonNull String ticket,
+                                                     MoveKeys.@NonNull Derived keys) throws IOException {
             int siteId = Objects.requireNonNull(this.site).get(SiteModel.ID);
             this.uploadsHeld = SiteFiles.moveStarts(siteId, HohenheimMicrocopy.INSTANCE_MIGRATE
                 .of("move_address_uploads_held").withArg("name", name).withArg("server", target));
             this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_held").withArg("name", name));
-            // Its last look at its files: read as stored now (a storage move before the hold switched where they are),
-            // the room here judged again for what grew since the ticket.
+            // Its last look at its files: read as stored now (a storage move before the hold switched where they are).
             Row site = Objects.requireNonNull(Models.get(SiteModel.class).find().noCache()
                 .where(SiteModel.ID.eq(siteId)).first(), "the moving address");
             List<MovedAddress.Listed> files = MovedAddress.files(site);
-            MovedAddress.requireRoom(MovedAddress.bytesOf(files), false);
-            Path archive = folder.resolve("archive.hia");
             Map<String, Object> moved = new LinkedHashMap<>();
             moved.put("code", this.code);
             moved.put("sites", sites);
-            MovedAddress.write(archive, keys.archive(ticket), moved, files);
-            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_archived")
-                .withArg("size", Files.size(archive)));
+            OutgoingArchive outgoing = MovedAddress.outgoing(keys.archive(ticket), moved, files,
+                HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_sent_changed").withArg("name", name)
+                    .withArg("server", target));
+            this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_address_archived")
+                .withArg("size", outgoing.size()));
             // From here it may end up there: its record says where it goes before a byte leaves.
             Map<String, Object> facts = new LinkedHashMap<>();
             facts.put(SiteMoveFacts.MOVE_TO, targetToken);
             facts.put(SiteMoveFacts.MOVE_TO_NAME, target);
             SiteMoveFacts.write(siteId, facts);
             this.leaving = true;
-            return archive;
+            return outgoing;
         }
 
         /** Sends the archive, orders its landing and follows it to its end; the one transfer of every subject. */
         private @NonNull Map<String, Object> sendAndLand(@NonNull String name, @NonNull String target,
                                                          @NonNull String targetToken, @NonNull String ticket,
-                                                         MoveKeys.@NonNull Derived keys, @NonNull Path archive)
-                throws IOException {
+                                                         MoveKeys.@NonNull Derived keys,
+                                                         @NonNull OutgoingArchive outgoing) throws IOException {
             {
-                long size = Files.size(archive);
-                send(ticket, keys, archive, size);
+                long size = outgoing.size();
+                send(ticket, keys, outgoing);
                 this.call.reportStepDone(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transferred")
                     .withArg("server", target).withArg("size", size));
                 String lose = LOSE_LAND_ANSWER.getAndSet(null);
                 Duration patience = patienceFor(Math.addExact(size, this.databaseBytes()));
-                String checksum = SecureTokens.sha256Hex(archive);
+                String checksum = outgoing.sha256();
                 // AIDEV-NOTE: even an exception sending the order can follow its acceptance.
                 this.landingPossible = true;
                 LinkCalls.Answer answer = "unsent".equals(lose) ? null : LinkCalls.transfer(
@@ -1086,16 +1090,22 @@ public final class AppMoves {
             throw unknownLanding(name, target);
         }
 
-        /** Opens the transfer with the ticket and sends the archive in parts. */
-        private void send(@NonNull String ticket, MoveKeys.@NonNull Derived keys, @NonNull Path archive, long size)
+        /**
+         * Opens the transfer with the ticket and sends the archive in parts as it is written, one part held at once.
+         *
+         * @throws DomainRefusal          when the other server did not take a part: no landing is ordered
+         * @throws OutgoingArchive.Changed when the bytes written were not the measured ones (a file changed between
+         *                                an address's two packs): no landing is ordered
+         */
+        private void send(@NonNull String ticket, MoveKeys.@NonNull Derived keys, @NonNull OutgoingArchive outgoing)
                 throws IOException {
             String address = Objects.requireNonNull(this.address);
             String source = ControllerIdentity.token();
             Map<String, Object> open = new LinkedHashMap<>();
             open.put("code", this.code);
             open.put("source", source);
-            open.put("size", size);
-            open.put("proof", keys.proof(AppMoveReceiver.openProof(ticket, this.code, source, size)));
+            open.put("size", outgoing.size());
+            open.put("proof", keys.proof(AppMoveReceiver.openProof(ticket, this.code, source, outgoing.size())));
             LinkCalls.Answer opened = LinkCalls.transfer(address, ClusterEndpoints.MOVE_OPEN, ticket, open);
             if (!(opened instanceof LinkCalls.Answered answered) || answered.status() != 200
                     || text(answered.body().get("transfer")) == null) {
@@ -1105,23 +1115,71 @@ public final class AppMoves {
                 throw refused(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transfer_refused"));
             }
             this.transfer = text(answered.body().get("transfer"));
-            long offset = 0;
-            try (InputStream in = Files.newInputStream(archive)) {
-                byte[] part;
-                while ((part = in.readNBytes(AppMoveReceiver.PART_BYTES)).length > 0) {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("offset", offset);
-                    body.put("data", Base64.getEncoder().encodeToString(part));
-                    LinkCalls.Answer sent = LinkCalls.transfer(address, ClusterEndpoints.MOVE_PART,
-                        Objects.requireNonNull(this.transfer), body);
-                    if (!(sent instanceof LinkCalls.Answered took) || took.status() != 200
-                            || !(took.body().get(AppMoveReceiver.RECEIVED) instanceof Number received)
-                            || received.longValue() != offset + part.length) {
-                        throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transfer_broke")
-                            .withArg("sent", offset));
+            Parts parts = new Parts(address, Objects.requireNonNull(this.transfer));
+            outgoing.sendTo(parts);
+            parts.end();
+        }
+
+        /** The transfer's side of the bytes written into it: each part is sent once it is full, the last at its end. */
+        private final class Parts extends OutputStream {
+
+            private final @NonNull String address;
+            private final @NonNull String transfer;
+            private final byte @NonNull [] part = new byte[AppMoveReceiver.PART_BYTES];
+            private int filled;
+            private long offset;
+
+            Parts(@NonNull String address, @NonNull String transfer) {
+                this.address = address;
+                this.transfer = transfer;
+            }
+
+            @Override
+            public void write(int value) {
+                this.write(new byte[] {(byte) value}, 0, 1);
+            }
+
+            @Override
+            public void write(byte @NonNull [] bytes, int offset, int length) {
+                while (length > 0) {
+                    int taken = Math.min(length, this.part.length - this.filled);
+                    System.arraycopy(bytes, offset, this.part, this.filled, taken);
+                    this.filled += taken;
+                    offset += taken;
+                    length -= taken;
+                    if (this.filled == this.part.length) {
+                        this.sendPart();
                     }
-                    offset += part.length;
                 }
+            }
+
+            @Override
+            public void close() {
+                // A writer that closes its own stream ends nothing here: end() sends the last part.
+            }
+
+            /** Sends what is held as the last part. */
+            void end() {
+                if (this.filled > 0) {
+                    this.sendPart();
+                }
+            }
+
+            private void sendPart() {
+                byte[] data = this.filled == this.part.length ? this.part : Arrays.copyOf(this.part, this.filled);
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("offset", this.offset);
+                body.put("data", Base64.getEncoder().encodeToString(data));
+                LinkCalls.Answer sent = LinkCalls.transfer(this.address, ClusterEndpoints.MOVE_PART, this.transfer,
+                    body);
+                if (!(sent instanceof LinkCalls.Answered took) || took.status() != 200
+                        || !(took.body().get(AppMoveReceiver.RECEIVED) instanceof Number received)
+                        || received.longValue() != this.offset + this.filled) {
+                    throw settledRefusal(HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_transfer_broke")
+                        .withArg("sent", this.offset));
+                }
+                this.offset += this.filled;
+                this.filled = 0;
             }
         }
 
@@ -1240,8 +1298,8 @@ public final class AppMoves {
                     .withArg("reason", HohenheimViolations.reasonOf(failed)));
             }
             if (landed.get("replaced") instanceof Boolean replaced) {
-                outcome.add(HohenheimMicrocopy.INSTANCE_MIGRATE.of(replaced ? "move_server_leftover_replaced"
-                    : "move_server_leftover_kept").withArg("server", target));
+                outcome.add(replaced ? this.holder.leftoverReplaced(target)
+                    : HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_leftover_kept").withArg("server", target));
             }
             // The pool it landed on, and what failed there after it landed (a finding, never a failed landing).
             for (String said : List.of("pool", "finding")) {
@@ -1419,6 +1477,22 @@ public final class AppMoves {
 
     private static @NonNull DomainRefusal refused(@NonNull Microcopy words) {
         return new DomainRefusal(HohenheimRefusalReason.APP_MOVE_REFUSED, "app move refused", words);
+    }
+
+    /**
+     * @return what a failure of the move before it landed is said in: an archive's change in its maker's words (an
+     *         address's files changed between its two packs), anything else as the move's failure with its reason
+     */
+    private static @NonNull Microcopy failedWords(@NonNull Exception failed) {
+        if (failed instanceof OutgoingArchive.Changed changed) {
+            Microcopy words = changed.words();
+            if (words != null) {
+                Blast.log("MOVE: the archive was not sent as measured -", changed.getMessage());
+                return words;
+            }
+        }
+        return HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_failed")
+            .withArg("reason", HohenheimViolations.reasonOf(failed));
     }
 
     private static @Nullable String text(@Nullable Object value) {

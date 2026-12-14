@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.Inflater;
@@ -92,6 +93,66 @@ public final class BackupCipher {
     }
 
     /**
+     * An artifact's encryption under one IV chosen once, so the same plaintext written twice gives the same bytes: a
+     * sender learns an artifact's exact size and sha256 by writing it into a measure ({@link #measure}), then writes
+     * it again as it sends ({@link #leave}), with no copy on a disk.
+     *
+     * AIDEV-NOTE: GCM under one key and IV is broken once two DIFFERENT ciphertexts of it are seen, so only ONE write of
+     * a repeatable encryption may ever leave this server: {@link #leave} refuses a second, and every other write goes
+     * into a measure and is dropped there. Its keys must be the artifact's alone (a move's are its ticket's), never
+     * another artifact's.
+     */
+    public static final class Repeatable {
+
+        private final byte @NonNull [] magic;
+        private final @NonNull BackupKeys keys;
+        private final byte @NonNull [] iv;
+        private final AtomicBoolean left = new AtomicBoolean();
+
+        private Repeatable(byte @NonNull [] magic, @NonNull BackupKeys keys) {
+            this.magic = magic.clone();
+            this.keys = keys;
+            this.iv = freshIv();
+        }
+
+        /**
+         * Writes the artifact of {@code plaintext} into a measure that keeps none of it, {@code out} left open: the
+         * same bytes for the same plaintext, every time.
+         *
+         * @param source what the plaintext is, named by a refusal
+         * @throws IOException what the writing threw, or naming {@link #MAX_PLAINTEXT_BYTES} once the plaintext
+         *                     passes it
+         */
+        public void measure(@NonNull OutputStream out, @NonNull String source, @NonNull Plaintext plaintext)
+                throws IOException {
+            writeEncrypted(this.magic, out, source, this.keys, this.iv, plaintext);
+        }
+
+        /**
+         * Writes the artifact of {@code plaintext} onto {@code out}, which leaves this server and stays open; the one
+         * write that may, even when it fails part way.
+         *
+         * @param source what the plaintext is, named by a refusal
+         * @throws IllegalStateException when this encryption already left once
+         * @throws IOException           what the writing threw, or naming {@link #MAX_PLAINTEXT_BYTES} once the
+         *                               plaintext passes it
+         */
+        public void leave(@NonNull OutputStream out, @NonNull String source, @NonNull Plaintext plaintext)
+                throws IOException {
+            if (!this.left.compareAndSet(false, true)) {
+                throw new IllegalStateException("The encryption of " + source + " already left once: a second"
+                    + " ciphertext under its key and IV would break GCM");
+            }
+            writeEncrypted(this.magic, out, source, this.keys, this.iv, plaintext);
+        }
+    }
+
+    /** @return an encryption under {@code keys} that writes the same artifact of the same plaintext each time */
+    public static @NonNull Repeatable repeatable(byte @NonNull [] magic, @NonNull BackupKeys keys) {
+        return new Repeatable(magic, keys);
+    }
+
+    /**
      * The compressed and encrypted artifact of a plaintext written straight into it, onto an open stream: the header,
      * the zlib stream of everything {@code plaintext} writes through the cipher, then the tag; {@code out} stays open.
      * {@link #MAX_PLAINTEXT_BYTES} holds on the compressed bytes.
@@ -105,7 +166,7 @@ public final class BackupCipher {
             throws IOException {
         Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
         try {
-            writeEncrypted(magic, out, source, keys, sink -> {
+            writeEncrypted(magic, out, source, keys, freshIv(), sink -> {
                 DeflaterOutputStream deflating = new DeflaterOutputStream(sink, deflater, CHUNK_BYTES);
                 plaintext.writeTo(new KeptOpen(deflating));
                 deflating.finish();
@@ -124,7 +185,7 @@ public final class BackupCipher {
         boolean written = false;
         try {
             try (out) {
-                writeEncrypted(magic, out, source, keyring, plaintext);
+                writeEncrypted(magic, out, source, keyring, freshIv(), plaintext);
             }
             written = true;
         } finally {
@@ -134,13 +195,19 @@ public final class BackupCipher {
         }
     }
 
-    /** The header, then everything the plaintext writes through the cipher, then the tag, onto an open stream. */
-    private static void writeEncrypted(byte @NonNull [] magic, @NonNull OutputStream out, @NonNull String source,
-                                       @NonNull BackupKeys keyring, @NonNull Plaintext plaintext) throws IOException {
-        String keyId = keyring.activeKeyId();
-        byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
+    /** @return a random IV, one per artifact */
+    private static byte @NonNull [] freshIv() {
         byte[] iv = new byte[IV_BYTES];
         RANDOM.nextBytes(iv);
+        return iv;
+    }
+
+    /** The header, then everything the plaintext writes through the cipher, then the tag, onto an open stream. */
+    private static void writeEncrypted(byte @NonNull [] magic, @NonNull OutputStream out, @NonNull String source,
+                                       @NonNull BackupKeys keyring, byte @NonNull [] iv, @NonNull Plaintext plaintext)
+            throws IOException {
+        String keyId = keyring.activeKeyId();
+        byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
         GCMModeCipher cipher = gcm(true, magic, keyring.activeKey().getEncoded(), iv, keyIdBytes);
         out.write(magic);
         out.write((keyIdBytes.length >> 8) & 0xFF);

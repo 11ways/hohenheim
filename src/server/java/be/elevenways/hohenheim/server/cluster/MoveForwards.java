@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -51,8 +52,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * AIDEV-NOTE: the forward is the record the move left (an app's InstanceModel.FORWARD_UNTIL, FORWARD_TO; an
  * address's SiteMoveFacts of the same names) with its sites' addresses, trashed ones included; the proxy routes them
  * while the end lies ahead (RouteTableBuilder), and its end ends it for good: a timer at the nearest end, and every
- * boot, clear the record and drop the certificates that named only moved addresses, which a move keeps here until
- * then for the forward's TLS (MovedSites.retire). A move back and the leftover's delete for good end it at once. How
+ * boot, clear the record, drop the certificates that named only moved addresses and take the moved names off those
+ * naming others too, all of which a move keeps here as they were until then for the forward's TLS and https dial
+ * (MovedSites.retire). A move back and the leftover's delete for good end it at once. How
  * long: the TTL of each repointed name's records as the master reported them, counted from the repoint; a name
  * nothing repointed gets {@link #UNPOINTED}. Every step below is one for both subjects; only where the two facts are
  * stored differs ({@link MoveSubject}).
@@ -247,8 +249,8 @@ public final class MoveForwards {
     }
 
     /**
-     * Ends the forward of the app {@code appId}, if it holds one: the proxy stops passing its addresses on, and the
-     * certificates kept here only for them go.
+     * Ends the forward of the app {@code appId}, if it holds one: the proxy stops passing its addresses on, the
+     * certificates kept here only for them go, and those naming other addresses too lose the moved ones.
      */
     public static void end(int appId) {
         Row app = Models.get(InstanceModel.class).find().withTrashed().noCache()
@@ -271,8 +273,38 @@ public final class MoveForwards {
         end(new MoveSubject.Address(siteId), List.of(siteId));
     }
 
-    /** Ends the forward stored on {@code holder}, whose moved names are the addresses of {@code sites}. */
-    private static void end(@NonNull MoveSubject holder, @NonNull List<Integer> sites) {
+    /**
+     * The names a forward of this server passes on now: every address of the sites of each forward whose end lies
+     * ahead, less a name a living site here took again, read as that forward's end reads its moved names.
+     *
+     * AIDEV-NOTE: THE fact every writer of certificate rows reads before it touches a row naming one of them: while a
+     * name is passed on, its rows stay as they are (MovedSites.retire) and only the forward's end deletes or narrows
+     * them, so the daily orphan sweep keeps them (CleanOrphanCertificates) and the renewal look selects none of them,
+     * whose HTTP-01 challenge the forward would carry to a server holding no token for it (AcmeService). Costs one
+     * read of the forwards ({@link #active()}) and, only while one runs, a few reads of its sites and their addresses;
+     * read it only where a row is about to be touched.
+     */
+    public static @NonNull Set<String> passedOn() {
+        List<Integer> sites = new ArrayList<>();
+        for (Forward forward : active()) {
+            for (Row site : forward.sites()) {
+                sites.add(site.get(SiteModel.ID));
+            }
+        }
+        return Set.copyOf(moved(sites).names());
+    }
+
+    /**
+     * What a forward of the addresses of {@code sites} moved, read for its end and for {@link #passedOn()}.
+     *
+     * @param names  the moved names, lowercased, less those a living site here took again
+     * @param spared the certificate rows a site still arriving here made for its own names
+     */
+    private record Moved(@NonNull Set<String> names, @NonNull Set<Integer> spared) {
+    }
+
+    /** @return the names the addresses of {@code sites} moved, as {@link Moved} reads them */
+    private static @NonNull Moved moved(@NonNull List<Integer> sites) {
         Set<String> moved = new LinkedHashSet<>();
         if (!sites.isEmpty()) {
             for (Row domain : Models.get(SiteDomainModel.class).find().noCache()
@@ -283,7 +315,10 @@ public final class MoveForwards {
                 }
             }
         }
-        // A name a living site here took again keeps every certificate that serves it.
+        // A name a living site here took again keeps every certificate that serves it. A site still arriving took
+        // nothing yet (an address moving back lands arriving, and the end runs in its landing's last transaction):
+        // the certificates its landing made are its own, and every other row's moved names go as they would.
+        Set<Integer> spared = new HashSet<>();
         if (!moved.isEmpty()) {
             List<Row> taken = Models.get(SiteDomainModel.class).find().noCache()
                 .where(SiteDomainModel.HOSTNAME.in(List.copyOf(moved))).all();
@@ -292,7 +327,11 @@ public final class MoveForwards {
             Set<Object> living = new LinkedHashSet<>();
             for (Row site : holders.isEmpty() ? List.<Row>of() : Models.get(SiteModel.class).find().noCache()
                     .where(SiteModel.ID.in(holders)).all()) {
-                living.add(site.get(SiteModel.ID));
+                if (SiteMoveFacts.of(site, SiteMoveFacts.MOVE_FROM) == null) {
+                    living.add(site.get(SiteModel.ID));
+                } else {
+                    spared.addAll(SiteMoveFacts.certificatesMade(site));
+                }
             }
             for (Row domain : taken) {
                 if (living.contains(domain.get(SiteDomainModel.SITE_ID))) {
@@ -301,11 +340,17 @@ public final class MoveForwards {
                 }
             }
         }
+        return new Moved(moved, spared);
+    }
+
+    /** Ends the forward stored on {@code holder}, whose moved names are the addresses of {@code sites}. */
+    private static void end(@NonNull MoveSubject holder, @NonNull List<Integer> sites) {
+        Moved moved = moved(sites);
         // One commit: the route the forward answered and the certificates it kept go together, so no reload between
         // them routes a forward without its certificate, and a record read cleared holds no kept certificate.
         Models.get(InstanceModel.class).getResolvedDatasource().withTransaction(transaction -> {
             write(holder, null, null);
-            MovedSites.retireCertificates(moved);
+            MovedSites.retireCertificates(moved.names(), moved.spared());
         });
         Blast.log("MOVE: the forward of", holder, "ended");
     }
