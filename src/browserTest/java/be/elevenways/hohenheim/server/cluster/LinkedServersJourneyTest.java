@@ -64,6 +64,7 @@ import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.SftpTestClient;
+import be.elevenways.hohenheim.test.ShownText;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
@@ -2128,13 +2129,14 @@ class LinkedServersJourneyTest {
                 .isEqualTo("Not known on this build of Kuifje");
             HttpResponse<String> olderTab = asAdministrator(tab);
             assertThat(olderTab.statusCode()).as("step 1: the tab answers").isEqualTo(200);
+            ShownText.assertNothingBroken("step 1: the older build's tab", ShownText.of(olderTab.body()));
             assertThat(olderTab.body()).as("step 1: saying why, nothing to press").contains("data-hh-speed-told")
                 .contains("Not known on this build of Kuifje").contains("runs a build that does not know this question")
                 .doesNotContain("Kuifje did not answer").doesNotContain("data-hh-speed-measure");
             //    The build after carried reads and before this read (5cfbf710c) answers the read with CarriedReads'
             //    refusal of a read it does not serve: the same words.
             assertThat(kuifje.ask("speed-older read")).isEqualTo("ok");
-            assertThat(asAdministrator(tab).body()).as("step 1: a build with carried reads, without this one")
+            assertThat(shown(tab)).as("step 1: a build with carried reads, without this one")
                 .contains("Not known on this build of Kuifje").doesNotContain("Kuifje did not answer")
                 .doesNotContain("data-hh-speed-measure");
 
@@ -2161,7 +2163,7 @@ class LinkedServersJourneyTest {
             assertThat(never.known().known()).as("step 2: live").isEqualTo(SpeedKnown.LIVE);
             assertThat(english(Objects.requireNonNull(SpeedParts.rowOf(never).measured())))
                 .as("step 2: never measured").isEqualTo("Never measured");
-            assertThat(asAdministrator(tab).body()).as("step 2: Kuifje's tab on the master")
+            assertThat(shown(tab)).as("step 2: Kuifje's tab on the master")
                 .contains("Never measured.").contains("data-hh-speed-measure")
                 .doesNotContain("data-hh-speed-told");
 
@@ -2182,8 +2184,16 @@ class LinkedServersJourneyTest {
             assertThat(told.numbers()).as("step 3: the disk part left out stays empty")
                 .doesNotContainKey(Family.DISK.key());
             assertThat(told.host()).as("step 3: the row opens Kuifje's tab").isEqualTo(listKey);
-            assertThat(asAdministrator(tab).body()).as("step 3: the run and its numbers on the master")
-                .containsPattern("data-hh-speed-run-number[^>]*>200<");
+            // The counts Kuifje told cross the link as small JSON numbers and are read as the counts they are: its
+            // row says its threads as its tab does, never "cores not known"; which Hohenheim holds it is its own
+            // piece after the name, never part of its hardware line.
+            assertThat(english(Objects.requireNonNull(told.cell().line()))).as("step 3: its hardware line")
+                .isEqualTo("Stand-in CPU 9000, 4 threads").doesNotContain("on ");
+            assertThat(english(Objects.requireNonNull(told.cell().where()))).as("step 3: where it is held")
+                .isEqualTo("on " + kuifjeMachine().server());
+            assertThat(shown(tab)).as("step 3: the run and its numbers on the master")
+                .containsPattern("data-hh-speed-run-number[^>]*>200<")
+                .as("step 3: its tab's processor line counts the same threads").contains("4 threads");
 
             // 4. A measurement started from the master is stopped from the master: the stop reaches Kuifje's run,
             //    which keeps nothing, and the master's run ends stopped.
@@ -2228,6 +2238,7 @@ class LinkedServersJourneyTest {
                 Now.Stopwatch took = Now.stopwatch();
                 HttpResponse<String> lied = asAdministrator(tab);
                 assertThat(lied.statusCode()).as("step 5b: %s, the tab answers", lie).isEqualTo(200);
+                ShownText.assertNothingBroken("step 5b: " + lie, ShownText.of(lied.body()));
                 assertThat(lied.body()).as("step 5b: %s, said in words", lie)
                     .contains("Kuifje answered something this Hohenheim cannot read")
                     .doesNotContain("data-hh-speed-measure");
@@ -2236,6 +2247,7 @@ class LinkedServersJourneyTest {
             }
             assertThat(kuifje.ask("speed-lie weekly")).isEqualTo("ok");
             HttpResponse<String> weekly = asAdministrator(tab);
+            ShownText.assertNothingBroken("step 5b: a told weekly time out of range", ShownText.of(weekly.body()));
             assertThat(weekly.statusCode()).as("step 5b: a weekday of 9 and an hour of 40").isEqualTo(200);
             assertThat(weekly.body()).as("step 5b: that weekly time is not known")
                 .contains("Whether it is measured every week is not known.");
@@ -2260,8 +2272,9 @@ class LinkedServersJourneyTest {
             int asked = relay.accepted();
             assertThat(asAdministrator("/admin/" + HohenheimSlugs.HOSTS).statusCode()).as("step 6: the Servers list")
                 .isEqualTo(200);
-            assertThat(asAdministrator("/admin/" + HohenheimSlugs.SPEED).body()).as("step 6: Kuifje's row in the view")
-                .contains("data-hh-speed-machine");
+            String view = shown("/admin/" + HohenheimSlugs.SPEED);
+            assertThat(view).as("step 6: Kuifje's row in the view, held by Kuifje's Hohenheim after its name")
+                .contains("data-hh-speed-machine").contains("data-hh-speed-machine-where");
             assertThat(relay.accepted()).as("step 6: Kuifje was asked nothing").isEqualTo(asked);
             relay.retarget(closedPort());
             LinkedServers.sweep();
@@ -2275,7 +2288,7 @@ class LinkedServersJourneyTest {
             assertThat(silentRow.measuredAt()).as("step 6: the date of its last told run").isNotNull();
             assertThat(english(Objects.requireNonNull(silentRow.numbers().get(Family.ONE_CORE.key()))))
                 .as("step 6: its last told number").isEqualTo("200");
-            assertThat(asAdministrator(tab).body()).as("step 6: the tab from what Kuifje told")
+            assertThat(shown(tab)).as("step 6: the tab from what Kuifje told")
                 .contains("data-hh-speed-told").contains("Does not answer since")
                 .containsPattern("data-hh-speed-run-number[^>]*>200<").doesNotContain("data-hh-speed-measure");
             relay.retarget(kuifje.port());
@@ -2298,6 +2311,14 @@ class LinkedServersJourneyTest {
             .filter(each -> each.origin() == SpeedMachines.Origin.MANAGED).toList();
         assertThat(told).as("one machine of Kuifje beside the master's").hasSize(1);
         return told.getFirst();
+    }
+
+    /** @return a page of the master as its administrator is served it, shown to say nothing no person would accept */
+    private static String shown(String path) {
+        HttpResponse<String> page = asAdministrator(path);
+        assertThat(page.statusCode()).as(path + " answers").isEqualTo(200);
+        ShownText.assertNothingBroken(path, ShownText.of(page.body()));
+        return page.body();
     }
 
     /**

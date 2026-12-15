@@ -542,8 +542,8 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         String label = reader.text(SpeedWords.family(family));
         SpeedResults.Shown shown = speed.shown(family);
         if (shown == null) {
-            return new SpeedCard.Figure(family.key(), label, "",
-                reader.text(HohenheimMicrocopy.SPEED.of("speed_never_measured")), List.of(), false);
+            return new SpeedCard.Figure(family.key(), label, "", reader.text(unmeasured(speed, family)), List.of(),
+                false);
         }
         SpeedResults.Run run = shown.run();
         SpeedSummary.FamilySummary result = Objects.requireNonNull(run.measured(family));
@@ -798,9 +798,13 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                     case DISTURBED -> BadgeVariant.WARNING;
                     case NOT_KNOWN -> BadgeVariant.OUTLINE;
                 };
-                for (String key : summary.reasons()) {
-                    Disturbance.Reason reason = SpeedWords.member(Disturbance.Reason.class, key, null);
-                    note.add(reason == null ? SpeedWords.notKnown() : SpeedWords.reason(reason));
+                // A clean run's verdict stands: the few passes that were disturbed are too few to set its numbers,
+                // and naming what disturbed them would contradict it (one wording for the list, the tab and the read).
+                if (verdict != Disturbance.Judgement.State.CLEAN) {
+                    for (String key : summary.reasons()) {
+                        Disturbance.Reason reason = SpeedWords.member(Disturbance.Reason.class, key, null);
+                        note.add(reason == null ? SpeedWords.notKnown() : SpeedWords.reason(reason));
+                    }
                 }
                 LeftOutReason diskOut = summary.leftOut(Family.DISK);
                 if (diskOut != null && diskOut != LeftOutReason.ASKED) {
@@ -856,13 +860,31 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         return args;
     }
 
-    /** @return sentences said one after the other, each in the reader's language */
-    private static @NonNull String sentences(@NonNull AccessContext reader, @NonNull List<Microcopy> said) {
+    /** @return sentences said one after the other, each in the reader's language; one that says nothing is left out */
+    static @NonNull String sentences(@NonNull AccessContext reader, @NonNull List<Microcopy> said) {
         List<String> words = new ArrayList<>();
         for (Microcopy sentence : said) {
-            words.add(reader.text(sentence));
+            String text = reader.text(sentence).strip();
+            if (!text.isEmpty()) {
+                words.add(text);
+            }
         }
         return String.join(" ", words);
+    }
+
+    /**
+     * @return a number no run of the six months measured: "Never measured." or "Not measured in the last six
+     *         months." (the machine's one word, as its lead and its row say it), with why the newest run left it out
+     *         when that run says so
+     */
+    private static @NonNull Microcopy unmeasured(SpeedResults.@NonNull Speed speed, @NonNull Family family) {
+        List<SpeedResults.Run> measured = speed.measured();
+        SpeedSummary summary = measured.isEmpty() ? null : measured.getFirst().summary();
+        LeftOutReason why = summary == null ? null : summary.leftOut(family);
+        return why == null
+            ? HohenheimMicrocopy.SPEED.of("speed_figure_unmeasured").withArg("unmeasured", speed.unmeasured())
+            : HohenheimMicrocopy.SPEED.of("speed_figure_unmeasured_why").withArg("unmeasured", speed.unmeasured())
+                .withArg("why", SpeedWords.leftOut(why));
     }
 
     /**
@@ -985,9 +1007,15 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                             .withArg("score", run.numbers().get(at).text()));
                     }
                 }
-                said.add(new RecordReadLines.Line(READ_LINE + " run " + listed, access.text(HohenheimMicrocopy.SPEED
-                    .of("speed_read_run").withArg("when", run.when()).withArg("state", run.state())
-                    .withArg("note", run.note()).withArg("numbers", numbers))));
+                // A run's line is built from the parts that exist: no stray space or dot for a part it has not.
+                List<Microcopy> sentences = new ArrayList<>();
+                sentences.add(HohenheimMicrocopy.SPEED.of("speed_read_run").withArg("when", run.when())
+                    .withArg("state", run.state()));
+                sentences.add(Microcopy.literal(run.note()));
+                if (!numbers.isEmpty()) {
+                    sentences.add(HohenheimMicrocopy.SPEED.of("speed_read_numbers").withArg("numbers", numbers));
+                }
+                said.add(new RecordReadLines.Line(READ_LINE + " run " + listed, sentences(access, sentences)));
             }
             lines.put(String.valueOf(id), said);
         }

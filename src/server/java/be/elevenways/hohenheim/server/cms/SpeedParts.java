@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.speed.SpeedResults;
 import be.elevenways.hohenheim.server.speed.SpeedSummary;
 import be.elevenways.hohenheim.server.speed.SpeedWords;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.bench.Comparison;
@@ -118,7 +119,7 @@ public final class SpeedParts {
                            @Nullable Instant measuredAt, @Nullable Microcopy measured,
                            @NonNull Map<String, Microcopy> numbers, @Nullable String host) {
 
-        /** @return its hardware line and marks in words, as a read says them */
+        /** @return its hardware line and marks in words, as a read says them; empty for none */
         public @NonNull Microcopy note() {
             List<Microcopy> note = new ArrayList<>();
             if (this.cell.line() != null) {
@@ -127,7 +128,7 @@ public final class SpeedParts {
             for (SpeedMachineCell.Mark mark : this.cell.marks()) {
                 note.add(mark.label());
             }
-            return Microcopy.list(note);
+            return Microcopy.list(note, ListStyle.UNITS);
         }
     }
 
@@ -261,9 +262,10 @@ public final class SpeedParts {
 
     /** @return the view, a member of the Servers cluster */
     public static @NonNull PanelResource<SpeedRow> admin() {
-        TableSpec.Builder<SpeedRow> table = TableSpec.<SpeedRow>builder()
+        // Board FO178 screen 2: an empty cell stands empty (never "None"), and the machine's words wrap between words.
+        TableSpec.Builder<SpeedRow> table = TableSpec.<SpeedRow>builder().blankWhenEmpty()
             .column(ColumnSpec.virtual(MACHINE, HohenheimMicrocopy.SPEED.of("speed_side_machine"))
-                .renderer(HohenheimTemplateIds.CELL_SPEED_MACHINE).fills().build())
+                .renderer(HohenheimTemplateIds.CELL_SPEED_MACHINE).fills().wraps().build())
             .column(ColumnSpec.virtual(MEASURED, HohenheimMicrocopy.SPEED.of("speed_side_measured")).dateTime()
                 .dateStyle(ColumnSpec.DateStyle.RECENT).subtext(KNOWN).build())
             .column(ColumnSpec.virtual(KNOWN, HohenheimMicrocopy.SPEED.of("speed_side_known")).hidden().build());
@@ -409,19 +411,18 @@ public final class SpeedParts {
             marks.add(new SpeedMachineCell.Mark(HohenheimMicrocopy.SPEED.of("speed_side_on_battery"),
                 BadgeVariant.OUTLINE));
         }
-        List<Microcopy> line = new ArrayList<>();
-        Microcopy hardware = hardware(machine.facts());
-        if (hardware != null) {
-            line.add(hardware);
-        }
+        // Which Hohenheim holds a machine is its own piece after the name, never part of its hardware line; a computer
+        // added by hand says so in its line, as the board has it.
+        List<Microcopy> line = new ArrayList<>(hardware(machine.facts()));
+        Microcopy where = null;
         switch (machine.origin()) {
             case OWN -> { }
-            case MANAGED -> line.add(HohenheimMicrocopy.SPEED.of("speed_side_on_server")
-                .withArg("server", Objects.requireNonNull(machine.server())));
+            case MANAGED -> where = HohenheimMicrocopy.SPEED.of("speed_side_on_server")
+                .withArg("server", Objects.requireNonNull(machine.server()));
             case ADDED -> line.add(HohenheimMicrocopy.SPEED.of("speed_side_added"));
         }
-        SpeedMachineCell cell = new SpeedMachineCell(machine.name(), line.isEmpty() ? null : Microcopy.list(line),
-            marks);
+        SpeedMachineCell cell = new SpeedMachineCell(machine.name(), where,
+            line.isEmpty() ? null : Microcopy.list(line, ListStyle.UNITS), marks);
         return new SpeedRow(machine.key(), machine.name(), cell, machine.known().known().showsNumbers()
             ? machine.measuredAt() : null, measuredOf(machine), numbers, machine.host());
     }
@@ -440,22 +441,25 @@ public final class SpeedParts {
     }
 
     /**
-     * @return "AMD Ryzen 9 5950X, 16 cores, a real machine" from what it said about itself, null when it said none; a
-     *         core count it did not say is left out, never "0 cores"
+     * @return "AMD Ryzen 9 5950X", "16 cores", "a real machine": the parts of its hardware line it said about itself,
+     *         each left out when not said (never "0 cores", never "not known" in the line); the cores worded as its
+     *         Speed tab words them (SpeedWords.cores)
      */
-    private static @Nullable Microcopy hardware(@NonNull Map<String, Object> facts) {
-        Object processor = facts.get(Fact.PROCESSOR_MODEL.key());
-        Object cores = facts.get(Fact.PROCESSOR_CORES.key()) != null ? facts.get(Fact.PROCESSOR_CORES.key())
-            : facts.get(Fact.PROCESSOR_THREADS.key());
-        Object kind = facts.get(Fact.MACHINE_KIND.key());
-        if (processor == null && cores == null && kind == null) {
-            return null;
+    private static @NonNull List<Microcopy> hardware(@NonNull Map<String, Object> facts) {
+        List<Microcopy> parts = new ArrayList<>();
+        for (Fact fact : List.of(Fact.PROCESSOR_MODEL, Fact.MACHINE_KIND)) {
+            Object value = facts.get(fact.key());
+            if (value != null && fact.holds(value)) {
+                parts.add(SpeedWords.factValue(fact, value));
+            }
+            if (fact == Fact.PROCESSOR_MODEL) {
+                Microcopy cores = SpeedWords.cores(facts);
+                if (cores != null) {
+                    parts.add(cores);
+                }
+            }
         }
-        Microcopy said = cores instanceof Number count
-            ? HohenheimMicrocopy.SPEED.of("speed_side_hardware").withArg("cores", count.longValue())
-            : HohenheimMicrocopy.SPEED.of("speed_side_hardware_cores_not_known");
-        return said.withArg("processor", SpeedWords.factValue(Fact.PROCESSOR_MODEL, processor))
-            .withArg("kind", SpeedWords.factValue(Fact.MACHINE_KIND, kind));
+        return parts;
     }
 
     private static @NonNull List<FieldOption<String>> computerOptions() {
@@ -578,7 +582,8 @@ public final class SpeedParts {
                         .withArg("family", SpeedWords.family(family)).withArg("score", reader.text(number)));
                 }
             }
-            // The same date and words the list's Measured cell shows, from the same row.
+            // The same date and words the list's Measured cell shows, from the same row; a line is built from the
+            // parts that exist, each its own sentence (never "Never measured. . ").
             List<Microcopy> when = new ArrayList<>();
             if (row.measuredAt() != null) {
                 when.add(HohenheimMicrocopy.SPEED.of("speed_side_at").withArg("at", row.measuredAt()));
@@ -586,8 +591,22 @@ public final class SpeedParts {
             if (row.measured() != null) {
                 when.add(row.measured());
             }
-            said.add(reader.text(HohenheimMicrocopy.SPEED.of("speed_side_read_line").withArg("machine", row.name())
-                .withArg("note", row.note()).withArg("measured", Microcopy.list(when)).withArg("numbers", numbers)));
+            List<Microcopy> sentences = new ArrayList<>();
+            if (!when.isEmpty()) {
+                sentences.add(HohenheimMicrocopy.SPEED.of("speed_side_read_sentence")
+                    .withArg("words", Microcopy.list(when)));
+            }
+            if (row.cell().line() != null || !row.cell().marks().isEmpty()) {
+                sentences.add(HohenheimMicrocopy.SPEED.of("speed_side_read_sentence").withArg("words", row.note()));
+            }
+            if (!numbers.isEmpty()) {
+                sentences.add(HohenheimMicrocopy.SPEED.of("speed_side_read_sentence").withArg("words", numbers));
+            }
+            Microcopy named = row.cell().where() == null ? Microcopy.literal(row.name())
+                : HohenheimMicrocopy.SPEED.of("speed_side_read_machine_where").withArg("machine", row.name())
+                    .withArg("where", row.cell().where());
+            said.add(reader.text(HohenheimMicrocopy.SPEED.of("speed_side_read_line").withArg("machine", named)
+                .withArg("sentences", SpeedTab.sentences(reader, sentences))));
         }
         if (said.isEmpty()) {
             said.add(reader.text(HohenheimMicrocopy.SPEED.of("speed_side_read_none")));

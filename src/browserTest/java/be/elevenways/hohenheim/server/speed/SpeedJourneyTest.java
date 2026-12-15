@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.ShownText;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -28,6 +29,7 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.bench.Disturbance;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.bench.ReferenceTable;
@@ -61,6 +63,7 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.URLEncoder;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -169,10 +172,13 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             clear(localId, machine);
 
             // 1. Never measured: the tab offers Measure now, says no number was measured and that the weekly run is
-            //    off, five figures saying the same, and the read says it too; nothing is stored.
-            String never = adminGet(page).body();
+            //    off, five figures saying "Never measured." (never "not in the last six months", which is for a
+            //    machine measured longer ago), and the read says it too; nothing is stored. Every page and read of
+            //    this journey also shows nothing no person would accept (ShownText).
+            String never = shown(page);
             assertThat(never).as("step 1: the tab answers").contains("data-hh-speed")
-                .contains("How fast " + name + " is").contains("Not measured in the last six months.")
+                .contains("How fast " + name + " is").contains("Never measured.")
+                .doesNotContain("Not measured in the last six months")
                 .contains("Measured only when asked: the weekly run is off.").contains("data-hh-speed-measure")
                 .contains("/invoke/hohenheim.measure_server_speed")
                 .as("step 1: Measure now is a button opening its dialog, never a form above the lead")
@@ -180,7 +186,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .doesNotContainPattern(RUN_ROW.pattern());
             assertThat(count(never, "data-hh-speed-figure=\"")).as("step 1: five figures always").isEqualTo(5);
             assertThat(read(localId)).as("step 1: the read says no number")
-                .containsEntry("speed one-core", "Not measured in the last six months.")
+                .containsEntry("speed one-core", "Never measured.")
                 .containsEntry("speed when", "Never measured. Measured only when asked: the"
                     + " weekly run is off.");
             assertThat(runs(machine)).as("step 1: nothing stored").isEmpty();
@@ -217,7 +223,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .contains("What a database feels when it saves.");
             assertThat(measured.get("speed run 1")).as("step 2: the run in the read").contains("Asked by ")
                 .contains("One core 200");
-            String afterFirst = adminGet(page).body();
+            String afterFirst = shown(page);
             assertThat(count(afterFirst, "data-hh-speed-figure=\"")).as("step 2: five figures").isEqualTo(5);
             assertThat(RUN_ROW.matcher(afterFirst).results().count()).as("step 2: one run listed").isEqualTo(1);
             assertThat(afterFirst).as("step 2: the scale is the stand-in's provisional one")
@@ -236,6 +242,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "40"));
             long slow = start(localId, false);
             Poll.until("step 3: the slow run's process is stored", WAIT, () -> pidOf(machine) != null);
+            assertThat(shown(page)).as("step 3: the tab while it runs").contains("data-hh-speed-running");
             assertThat(words(stop(localId))).as("step 3: the stop was delivered, in words")
                 .isEqualTo(name + "'s measurement was asked to stop; it removes its file.");
             OperationRun stopped = ended(slow);
@@ -259,7 +266,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             OperationRun roomy = measure(localId, false);
             assertThat(words(Objects.requireNonNull(roomy.outcome()))).as("step 4: the rest is measured")
                 .isEqualTo(name + ": Measured in part");
-            String room = adminGet(page).body();
+            String room = shown(page);
             assertThat(room).as("step 4: the disk part not measured, in the program's numbers")
                 .contains("data-hh-speed-left-out").contains("The disk part of " + name + " was not measured")
                 .contains("to stay free there").contains("The rest was measured")
@@ -274,6 +281,38 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .contains("Disk part not measured: Too little room");
             assertThat(kept.get("speed left-out")).as("step 4: the read says it too")
                 .contains("The disk part of " + name + " was not measured");
+
+            // 4b. A machine whose only run is clean, a few of its passes disturbed (too few to set a number), and
+            //     whose disk part was left out for room: the run reads "Clean" without naming what disturbed those
+            //     passes, and the disk, never measured on it, reads "Never measured" with why, never "not in the
+            //     last six months" (Daystrom's disk on Starfleet). The same words on its tab.
+            int cleanServer = server("speed-clean");
+            extra.add(cleanServer);
+            Row roomRun = newest(machine);
+            SpeedSummary roomSummary = Objects.requireNonNull(SpeedSummary.parse(roomRun.get(SpeedRunModel.SUMMARY)));
+            SpeedSummary cleanSummary = new SpeedSummary(roomSummary.workloadSet(), roomSummary.durationSeconds(),
+                Disturbance.Judgement.State.CLEAN.key(), List.of(Disturbance.Reason.CPU_CONTENDED.key()),
+                roomSummary.families(), null, Map.of(), List.of(), List.of());
+            SpeedRunModel cleanRuns = Models.get(SpeedRunModel.class);
+            Row cleanRun = cleanRuns.createEmptyRow();
+            cleanRun.set(SpeedRunModel.MACHINE, "speed-clean.invalid");
+            cleanRun.set(SpeedRunModel.TRIGGER, SpeedRuns.Trigger.PERSON.key());
+            cleanRun.set(SpeedRunModel.STARTED_AT, roomRun.get(SpeedRunModel.STARTED_AT));
+            cleanRun.set(SpeedRunModel.ENDED_AT, roomRun.get(SpeedRunModel.ENDED_AT));
+            cleanRun.set(SpeedRunModel.OUTCOME, roomRun.get(SpeedRunModel.OUTCOME));
+            cleanRun.set(SpeedRunModel.SUMMARY, cleanSummary.json());
+            cleanRun.set(SpeedRunModel.RESULT, roomRun.get(SpeedRunModel.RESULT));
+            cleanRuns.save(cleanRun);
+            Map<String, String> clean = read(cleanServer);
+            assertThat(clean.get("speed run 1")).as("step 4b: clean, no pass's disturbance named beside it")
+                .contains(": Clean.").doesNotContain("Other programs kept the processor busy.");
+            assertThat(clean.get("speed disk")).as("step 4b: never measured, and why")
+                .isEqualTo("Never measured. The last run left it out: Too little room");
+            String cleanTab = "/admin/" + HohenheimSlugs.HOSTS + "/" + cleanServer + "/page/"
+                + HohenheimSlugs.Tab.SPEED;
+            assertThat(shown(cleanTab)).as("step 4b: the tab says the same")
+                .contains("Never measured. The last run left it out: Too little room")
+                .doesNotContain("Other programs kept the processor busy.");
 
             // 5. Measured without the disk part on purpose: the run says so, and no alert claims a refusal.
             control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
@@ -291,7 +330,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             measure(localId, true);
             SpeedResults.Speed speed = SpeedResults.of(machine);
             assertThat(speed.runs().getFirst().disturbed(Family.ONE_CORE)).as("step 6: disturbed, kept").isTrue();
-            String disturbed = adminGet(page).body();
+            String disturbed = shown(page);
             assertThat(read(localId).get("speed run 1")).as("step 6: marked in the list").contains(": Disturbed. ")
                 .contains("It got too small a share of the processor.");
             assertThat(disturbed).as("step 6: its processor numbers quiet in the list")
@@ -309,7 +348,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "fact.system.kernel", "6.12.57",
                 "work", "7"));
             measure(localId, false);
-            String changed = adminGet(page).body();
+            String changed = shown(page);
             assertThat(changed).as("step 7: the drop, named").contains("data-hh-speed-changed")
                 .contains("One core dropped by 30%").contains(" between ")
                 .contains("Between those two runs these changed: Kernel from 6.12.48 to 6.12.57.")
@@ -317,7 +356,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .as("step 7: one chart, the dropped number picked").contains("data-hh-speed-chart=\"one-core\"");
             assertThat(count(changed, "data-hh-speed-chart=\"")).as("step 7: one chart").isEqualTo(1);
             assertThat(count(changed, "data-hh-speed-pick=\"")).as("step 7: a picker of five").isEqualTo(5);
-            assertThat(adminGet(page + "?number=memory").body()).as("step 7: the address picks")
+            assertThat(shown(page + "?number=memory")).as("step 7: the address picks")
                 .contains("data-hh-speed-chart=\"memory\"").doesNotContain("data-hh-speed-chart=\"one-core\"");
             assertThat(read(localId).get("speed one-core")).as("step 7: its earlier level until the run before")
                 .contains("Was 200 until ");
@@ -525,6 +564,29 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                     + row.get(SpeedRunModel.REASON)).as("step 17: stopped because Hohenheim stopped")
                 .contains(SpeedOutcome.STOPPED.key() + " " + SpeedRuns.OwnReason.RESTARTED.key());
             assertThat(leftovers()).as("step 17: nothing stays").isEmpty();
+
+            // 17b. Hohenheim stops and the service's SIGTERM reaches the program before Hohenheim's own stop does (its
+            //      own machine: systemd signals both at once): the run ends "Stopped" with "Stopped while Hohenheim was
+            //      stopping.", in the run list of the tab and in the read, never "Hohenheim was restarted", which
+            //      only a stop of its own that was delivered says.
+            long outside = start(localId, false);
+            Poll.until("step 17b: the process is stored", WAIT, () -> pidOf(machine) != null);
+            assertThat(SpeedRuns.seenStopping()).as("step 17b: the run is seen while Hohenheim stops").isEqualTo(1);
+            Row outsideRow = Objects.requireNonNull(Models.get(SpeedRunModel.class)
+                .findById(Objects.requireNonNull(SpeedRuns.running(machine)).get(SpeedRunModel.ID)));
+            assertThat(SpeedProgram.ask(HostShell.local(), (String) outsideRow.get(SpeedRunModel.RESULT_PATH), true,
+                    false))
+                .as("step 17b: the service's SIGTERM reaches the program").isEqualTo(SpeedProgram.Seen.STOPPED);
+            assertThat(words(Objects.requireNonNull(ended(outside).outcome()))).as("step 17b: stopped")
+                .isEqualTo(name + ": Stopped");
+            assertThat((String) Models.get(SpeedRunModel.class).findById(outsideRow.get(SpeedRunModel.ID))
+                .get(SpeedRunModel.REASON)).as("step 17b: stored as seen while stopping")
+                .isEqualTo(SpeedRuns.OwnReason.STOPPING.key());
+            assertThat(read(localId).values()).as("step 17b: the read says why")
+                .anyMatch(line -> line.contains(": Stopped. ") && line.contains("Stopped while Hohenheim was stopping."));
+            assertThat(shown(page)).as("step 17b: the tab's run list says why")
+                .contains("Stopped while Hohenheim was stopping.");
+            assertThat(leftovers()).as("step 17b: nothing stays").isEmpty();
 
             // 18. Two records of one machine share a weekly hour: the machine is measured once, and the other
             //     record's slot is recorded skipped with why, once.
@@ -777,14 +839,28 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .as("step 30: the disk number of the run before the one without the disk part, dated so too")
                 .matches("\\d+ \\(.+\\)");
             assertThat(words(localRow.note())).as("step 30: marked uneven, with its hardware line")
-                .contains("Uneven").contains("Stand-in CPU 9000").contains("4 cores");
+                .contains("Uneven").contains("Stand-in CPU 9000").contains("4 threads");
             SpeedParts.SpeedRow neverRow = SpeedParts.rowOf(machineOf(side, "this-speed-never.invalid"));
             assertThat(words(Objects.requireNonNull(neverRow.measured()))).as("step 30: never measured")
                 .isEqualTo("Never measured");
             assertThat(neverRow.measuredAt()).as("step 30: no date").isNull();
-            assertThat(adminGet("/admin/" + HohenheimSlugs.SPEED).body()).as("step 30: the view, its marks as badges")
+            String view = shown("/admin/" + HohenheimSlugs.SPEED);
+            assertThat(view).as("step 30: the view, its marks as badges")
                 .contains("data-hh-speed-mark")
-                .contains("Never measured").contains("Uneven").contains("data-hh-speed-pair");
+                .contains("Never measured").contains("Uneven").contains("data-hh-speed-pair")
+                .as("step 30: a measured machine's date in the list's short date words, never its state's text")
+                .contains("class=\"cms-cell-recent\"")
+                .as("step 30: the name, then its hardware line after a space")
+                .containsPattern("data-hh-speed-machine-name[^>]*>[^<]+</span> <span[^>]*data-hh-speed-machine-line")
+                .as("step 30: the two pickers side by side, the button on their line")
+                .containsPattern("(?s)<pl-field-row[\\s>].*name=\"first\".*name=\"second\".*<pl-form-actions[\\s>]");
+            String tool = Objects.requireNonNull(OperationPipeline.invoke(OperationRequest.of(SpeedParts.READ_ALL,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).invocation(Uuids.v7())
+                .form(Map.of())).value());
+            ShownText.assertNothingBroken("step 30: the assistant's side-by-side read", tool);
+            assertThat(tool).as("step 30: the assistant's read builds a line from the parts that exist")
+                .containsPattern("(?m)^" + Pattern.quote(machineOf(side, "this-speed-never.invalid").name())
+                    + ": Never measured\\.$");
 
             // 30b. A machine measured seven months ago is "Not measured in the last six months", never "Never
             //      measured": one read and one word, in its row and on its tab.
@@ -896,8 +972,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 32. Two machines beside each other by the program's own comparison: the processor differs, the rest is
             //     the same in one line.
-            String pair = adminGet("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("this-" + machine)
-                + "&second=" + encoded("added-Roel's MacBook")).body();
+            String pair = shown("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("this-" + machine)
+                + "&second=" + encoded("added-Roel's MacBook"));
             assertThat(pair).as("step 32: the pair panel").contains("data-hh-speed-pair-heading")
                 .contains("data-hh-speed-pair-line=\"differs\"").contains("Other CPU 1")
                 .contains("data-hh-speed-pair-line=\"same\"");
@@ -906,8 +982,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             //      side by side, and the panel says beside them that whether the drives were asked the same promise
             //      is not known (Jelle's ruling: said, not refused).
             measure(localId, false);
-            String promise = adminGet("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("this-" + machine)
-                + "&second=" + encoded("this-" + machine)).body();
+            String promise = shown("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("this-" + machine)
+                + "&second=" + encoded("this-" + machine));
             assertThat(promise).as("step 32b: the promise not known, said beside the disk numbers")
                 .contains("whether the two drives were asked the same promise is not known");
 
@@ -947,7 +1023,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, dataBefore);
             clear(localId, machine);
             Models.get(SpeedRunModel.class).find().where(SpeedRunModel.MACHINE.in(List.of("speed-a.invalid",
-                "speed-b.invalid", "speed-c.invalid", "speed-gone.invalid", "speed-old.invalid"))).delete();
+                "speed-b.invalid", "speed-c.invalid", "speed-gone.invalid", "speed-old.invalid",
+                "speed-clean.invalid"))).delete();
             Models.get(SpeedRunModel.class).find().where(SpeedRunModel.MACHINE.isNull()).delete();
             for (int id : extra) {
                 Row row = Models.get(HostModel.class).findById(id);
@@ -1199,7 +1276,16 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 TenantConduits.operator()).getOrDefault(String.valueOf(serverId), List.of())) {
             said.put(line.name(), line.value());
         }
+        ShownText.assertNothingBroken("the read of server " + serverId, String.join("\n", said.values()));
         return said;
+    }
+
+    /** @return a page as the operator is served it, once it is shown to say nothing no person would accept */
+    private String shown(String path) throws Exception {
+        HttpResponse<String> page = adminGet(path);
+        assertThat(page.statusCode()).as(path + " answers").isEqualTo(200);
+        ShownText.assertNothingBroken(path, ShownText.of(page.body()));
+        return page.body();
     }
 
     /** @return scratch files and run result files left in the data folder */

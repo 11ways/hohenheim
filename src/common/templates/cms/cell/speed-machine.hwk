@@ -1,10 +1,8 @@
-{#- A machine of the speed view (SpeedMachineCell, board FO178 screen 2): its name, its quiet hardware line on the
-    same line, then its marks as badges. -#}
+{#- A machine of the speed view (SpeedMachineCell, board FO178 screen 2): its name, then quiet after a space which
+    Hohenheim holds it when another one does and its hardware line, then its marks as badges. One line of markup: a
+    line break between two parts is no space the page keeps ("starfleetQEMU"). The column wraps between words
+    (ColumnSpec.wraps), never inside one. -#}
 {% declare value: SpeedMachineCell %}
 {% if value != null %}
-<span class="hh-speed-machine" data-hh-speed-machine>
-    <span>{{ value.name }}</span>
-    {% if value.line != null %}<span class="text-muted" data-hh-speed-machine-line>{{ value.line }}</span>{% /if %}
-    {% each value.marks as mark %}<pl-badge variant={% mark.variant %} data-hh-speed-mark>{{ mark.label }}</pl-badge>{% /each %}
-</span>
+<span class="hh-speed-machine" data-hh-speed-machine><span data-hh-speed-machine-name>{{ value.name }}</span>{% if value.where != null %} <span class="text-muted" data-hh-speed-machine-where>{{ value.where }}</span>{% /if %}{% if value.line != null %} <span class="text-muted" data-hh-speed-machine-line>{{ value.line }}</span>{% /if %}{% each value.marks as mark %} <pl-badge variant={% mark.variant %} data-hh-speed-mark>{{ mark.label }}</pl-badge>{% /each %}</span>
 {% /if %}

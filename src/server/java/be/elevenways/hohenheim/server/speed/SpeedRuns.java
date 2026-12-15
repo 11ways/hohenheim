@@ -922,6 +922,23 @@ public final class SpeedRuns {
     }
 
     /**
+     * Marks every run this process follows as seen while Hohenheim stops, its own stop not asked: the moment systemd's
+     * SIGTERM reaches a program on Hohenheim's own machine before the shutdown step's does.
+     *
+     * AIDEV-NOTE: a seam for SpeedJourneyTest, which cannot stop its own JVM; in production the follower reaches this
+     * state itself when the runtime stops being ready while it reads, and its own stop then finds the program gone.
+     *
+     * @return how many runs it marked
+     */
+    static int seenStopping() {
+        List<Followed> followed = List.copyOf(FOLLOWING.values());
+        for (Followed each : followed) {
+            each.restart = true;
+        }
+        return followed.size();
+    }
+
+    /**
      * The settle step, with this process's leases: every run left "running" whose follower is gone is judged by its
      * machine, never signalled. Runs at start and every minute (MeasureServersWeekly); asks the machines, so off the
      * boot thread.

@@ -259,17 +259,8 @@ public final class SpeedWords {
             Object value = facts.get(fact.key());
             if (value == null || !fact.holds(value)) {
                 unknown.add(fact(fact));
-            } else if (fact == Fact.FOLDER_FREE_BYTES && facts.get(Fact.FOLDER_TOTAL_BYTES.key())
-                    instanceof Number total && total.doubleValue() > 0 && value instanceof Number free) {
-                said.add(HohenheimMicrocopy.SPEED.of("speed_phrase_folder_full").withArg("full",
-                    Percent.of(Math.round(100 * (1 - free.doubleValue() / total.doubleValue())))));
-            } else if (fact.kind() == Fact.Kind.LIMIT && Fact.Kind.UNLIMITED.equals(value)) {
-                // "no processor limit", never "processor limit unlimited".
-                said.add(of("speed_phrase_none_", fact));
             } else {
-                // A count's phrase agrees with it ("1 core", "4 cores"): it reads the count beside the value.
-                said.add(of("speed_phrase_", fact).withArg("value", factValue(fact, value))
-                    .withArg("count", value instanceof Number count ? count.longValue() : 0L));
+                said.add(phrase(fact, value, facts));
             }
         }
         if (said.isEmpty()) {
@@ -278,6 +269,37 @@ public final class SpeedWords {
         Microcopy known = HohenheimMicrocopy.SPEED.of("speed_phrases").withArg("phrases", said);
         return unknown.isEmpty() ? known : HohenheimMicrocopy.SPEED.of("speed_phrases_not_known")
             .withArg("known", known).withArg("facts", unknown);
+    }
+
+    /**
+     * @return how many cores a machine said it has, as its "said about itself" line words it: its cores ("6 cores"),
+     *         else its threads ("4 threads"), null when it said neither; never "0 cores"
+     */
+    public static @Nullable Microcopy cores(@NonNull Map<String, Object> facts) {
+        for (Fact fact : List.of(Fact.PROCESSOR_CORES, Fact.PROCESSOR_THREADS)) {
+            Object value = facts.get(fact.key());
+            if (value != null && fact.holds(value)) {
+                return phrase(fact, value, facts);
+            }
+        }
+        return null;
+    }
+
+    /** @return one known fact in its phrase: "1 core", "78% full", "no processor limit" */
+    private static @NonNull Microcopy phrase(@NonNull Fact fact, @NonNull Object value,
+                                             @NonNull Map<String, Object> facts) {
+        if (fact == Fact.FOLDER_FREE_BYTES && facts.get(Fact.FOLDER_TOTAL_BYTES.key()) instanceof Number total
+                && total.doubleValue() > 0 && value instanceof Number free) {
+            return HohenheimMicrocopy.SPEED.of("speed_phrase_folder_full").withArg("full",
+                Percent.of(Math.round(100 * (1 - free.doubleValue() / total.doubleValue()))));
+        }
+        if (fact.kind() == Fact.Kind.LIMIT && Fact.Kind.UNLIMITED.equals(value)) {
+            // "no processor limit", never "processor limit unlimited".
+            return of("speed_phrase_none_", fact);
+        }
+        // A count's phrase agrees with it ("1 core", "4 cores"): it reads the count beside the value.
+        return of("speed_phrase_", fact).withArg("value", factValue(fact, value))
+            .withArg("count", value instanceof Number count ? count.longValue() : 0L);
     }
 
     private static @NonNull Microcopy bytes(@NonNull Object value) {

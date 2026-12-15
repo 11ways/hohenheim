@@ -445,10 +445,19 @@ public final class SpeedResults {
             return facts;
         }
         for (Fact fact : Fact.values()) {
-            Object value = told.get(fact.key());
+            Object value = whole(told.get(fact.key()));
             facts.put(fact.key(), fact.holds(value) && bounded(value) ? value : null);
         }
         return facts;
+    }
+
+    // AIDEV-NOTE: the link's JSON reader answers a small whole number as an Integer, while a fact's COUNT kind takes a
+    // Long only (as the program's own reader makes it): without this every count a managed server told read "not
+    // known" on its master ("cores not known" on Daystrom's row while its own tab said "3 cores").
+    /** @return a told whole number as the Long a count holds, any other value as told */
+    private static @Nullable Object whole(@Nullable Object value) {
+        return value instanceof Integer || value instanceof Short || value instanceof Byte
+            ? (Object) ((Number) value).longValue() : value;
     }
 
     /** @return whether a told fact's texts stay within {@link #WIRE_TEXT} each and {@link #WIRE_ITEMS} items */

@@ -1,33 +1,36 @@
 {#- The pair panel of the speed view (SpeedPair, board FO178 screen 2): "<A> beside <B>" with "What differs, besides
     the numbers" at the end of its line, the facts that differ as "<A's> against <B's>", what is not compared and why,
     and "The same" in one line last. A plain GET form picks the two by the address, so a reload or a link shows the
-    same two. -#}
+    same two: two small pickers side by side with the button on their line (plumage's pl-field-row), never stacked
+    full-width selects. -#}
 {% declare pair: SpeedPair %}
 {% if pair != null %}
 <pl-card data-hh-speed-pair>
     <pl-card-header>
         {% if pair.heading != null %}
-        <pl-section-header>
-            <h3 data-hh-speed-pair-heading>{{ pair.heading }}</h3>
-            <pl-section-header-actions><span class="text-muted" data-hh-speed-pair-lead>{{ pair.lead }}</span></pl-section-header-actions>
-        </pl-section-header>
+        <pl-card-title headingLevel="3" data-hh-speed-pair-heading>{{ pair.heading }}</pl-card-title>
+        <pl-card-header-actions><span class="text-muted" data-hh-speed-pair-lead>{{ pair.lead }}</span></pl-card-header-actions>
         {% else %}
-        <pl-card-title>{{ pair.title }}</pl-card-title>
+        <pl-card-title headingLevel="3">{{ pair.title }}</pl-card-title>
         {% /if %}
     </pl-card-header>
     <pl-card-content>
-        <form method="get" data-hh-speed-pair-pick>
-            <pl-field><pl-label>{{ pair.firstLabel }}</pl-label>
-                <pl-select name="first" value={% pair.first %}>
-                    {% each pair.options as option %}<pl-select-item value={% option.key %}>{{ option.label }}</pl-select-item>{% /each %}
-                </pl-select>
-            </pl-field>
-            <pl-field><pl-label>{{ pair.secondLabel }}</pl-label>
-                <pl-select name="second" value={% pair.second %}>
-                    {% each pair.options as option %}<pl-select-item value={% option.key %}>{{ option.label }}</pl-select-item>{% /each %}
-                </pl-select>
-            </pl-field>
-            <pl-button type="submit" variant="outline">{{ pair.compare }}</pl-button>
+        <form method="get" attr:class={% pair.heading != null ? "mb-lg" : null %} data-hh-speed-pair-pick>
+            <pl-field-row>
+                <pl-field size="sm"><pl-label>{{ pair.firstLabel }}</pl-label>
+                    <pl-select name="first" size="sm" value={% pair.first %}>
+                        {% each pair.options as option %}<pl-select-item value={% option.key %}>{{ option.label }}</pl-select-item>{% /each %}
+                    </pl-select>
+                </pl-field>
+                <pl-field size="sm"><pl-label>{{ pair.secondLabel }}</pl-label>
+                    <pl-select name="second" size="sm" value={% pair.second %}>
+                        {% each pair.options as option %}<pl-select-item value={% option.key %}>{{ option.label }}</pl-select-item>{% /each %}
+                    </pl-select>
+                </pl-field>
+                <pl-form-actions>
+                    <pl-button type="submit" variant="outline" size="sm">{{ pair.compare }}</pl-button>
+                </pl-form-actions>
+            </pl-field-row>
         </form>
         {% if pair.heading != null %}
         <pl-property-list variant="grid">
