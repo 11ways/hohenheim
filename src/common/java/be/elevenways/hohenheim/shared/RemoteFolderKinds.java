@@ -21,14 +21,14 @@ public final class RemoteFolderKinds {
 
     /** SMB 3, always encrypted, signed in with an account of the other machine (Jelle 2026-12-06, paljas). */
     public static final RemoteFolderKind SMB = register(new Kind("smb", List.of("3", "3.1.1", "3.02", "3.0"),
-        "mount.cifs", true, false, false, false));
+        "mount.cifs", true, false, false, false, 445));
 
     /**
      * NFS by address ({@code sec=sys}, FO153), or with Kerberos (sec=krb5, krb5i, krb5p; Kumulus's NAS, krb5p); its
      * machine by name at an address where the name is not to be looked up (Kumulus's /etc/hosts, 2026-12-06).
      */
     public static final RemoteFolderKind NFS = register(new Kind("nfs", List.of("4", "4.2", "4.1", "4.0", "3"),
-        "mount.nfs", false, true, true, true));
+        "mount.nfs", false, true, true, true, 2049));
 
     private RemoteFolderKinds() {
     }
@@ -60,7 +60,8 @@ public final class RemoteFolderKinds {
      * SMB 3.1.1 against Samba 4.22, NFS 4.2 against a Debian 13 server).
      */
     private record Kind(@NonNull String token, @NonNull List<String> versions, @NonNull String mountProgram,
-                        boolean signsIn, boolean storesWritersNumbers, boolean offersKerberos, boolean takesAddress)
+                        boolean signsIn, boolean storesWritersNumbers, boolean offersKerberos, boolean takesAddress,
+                        int servedPort)
         implements RemoteFolderKind {
 
         @Override

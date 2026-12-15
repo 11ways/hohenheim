@@ -26438,5 +26438,23 @@
       "scope": "hohenheim",
       "target": "happened"
     }
-  ]
+  ],
+  "serves_folders": [{"text": "Serve shared folders to computers", "scope": "hohenheim_field"}, {"text": "Your computers open its shared folders as network folders on its local network, never from the internet. Switching it on asks for Samba, the program that serves them, which Install what is missing brings. Refused while the firewall rules are off.", "scope": "help"}],
+  "use_served_folders": {"text": "serving its shared folders to computers", "scope": "host_program"},
+  "refused_served_folders": {"text": "Its shared folders cannot be served to computers", "scope": "host_program"},
+  "settle_served_folders": [{"text": "Serve the shared folders as set", "scope": "hohenheim", "target": "task_label"}, {"text": "Every server serving its shared folders to computers written where it is not as set, and read back", "scope": "hohenheim", "target": "task_description"}],
+  "served_folders_firewall_off": {"text": "Not while {$server}'s firewall rules are switched off. They are what keeps these folders to your own networks, so without them Hohenheim serves none. Switch them on in Settings first.", "scope": "violations"},
+  "served_folders_no_local_network": {"text": "{$server}'s local network is not known yet, so it is not known which computers may open its folders: give the server its local network interface, or wait until it is read", "scope": "violations"},
+  "served_folders_account_twice": {"text": "Two sources of accounts name {$account}, so nothing was written", "scope": "violations"},
+  "served_folders_refused": {"text": "Samba could not be set as the folders are served: {$reason}", "scope": "violations"},
+  "served_folders_failed": {"text": "Writing it or reading it back failed: {$reason}", "scope": "violations"},
+  "served_folders_not_closed": {"text": "{$share} was not closed, so someone it was taken away from may still have it open", "scope": "violations"},
+  "served_folders_not_in_force": {"text": "What Samba serves, read back, is not what was written", "scope": "violations"},
+  "served_folders_door_not_in_force": {"text": "The firewall's door of the served folders, read back, is not what was written", "scope": "violations"},
+  "served_folders_unsettled": [{"text": "{$host} does not serve its shared folders as set", "scope": "attention_title"}, {"text": "Since {$since :datetime}: {$why}. What changed since may not be in force: someone a folder was taken away from may still open it, and a folder shared or opened since may not answer yet. No file is touched. Hohenheim tries again every minute.", "scope": "attention_detail"}, {"text": "A server does not serve its shared folders as set", "scope": "notification_event"}],
+  "served_folders_settled": {"text": "A server serves its shared folders as set again", "scope": "notification_event"},
+  "served_folders_unsettled_subject": {"text": "{$server} does not serve its shared folders as set", "scope": "alert"},
+  "served_folders_unsettled_body": {"text": "{$why}. What changed since may not be in force: someone a folder was taken away from may still open it, and a folder shared or opened since may not answer yet. No file is touched. Hohenheim tries again every minute.", "scope": "alert"},
+  "served_folders_settled_subject": {"text": "{$server} serves its shared folders as set again", "scope": "alert"},
+  "served_folders_switch": {"text": "Say true or false: whether the server serves its shared folders to computers", "scope": "violations"}
 }

@@ -303,6 +303,7 @@ public final class AttentionCollector {
         HostAttention.storageInTrouble(items);
         HostAttention.helpersBehind(items);
         HostAttention.programsMissing(items);
+        HostAttention.servedFoldersUnsettled(items);
         return items;
     }
 

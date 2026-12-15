@@ -253,6 +253,11 @@ public final class ProgramUses {
     public static final ProgramUse REMOTE_FOLDERS = register(new Use("remote_folders", ProgramUses::remotePrograms,
         ProgramUses::remoteProgramsOn));
 
+    /** A server switched to serve its shared folders to computers (ServedFolders): Samba and its tools. */
+    public static final ProgramUse SERVED_FOLDERS = everywhere("served_folders", List.of(ServerPrograms.SMBD,
+        ServerPrograms.SMBCONTROL, ServerPrograms.PDBEDIT, ServerPrograms.TESTPARM),
+        server -> Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS)));
+
     /** @return the program every kind of a folder on another machine is mounted with, and a server's NFS Kerberos */
     private static @NonNull List<ServerProgram> remotePrograms() {
         Set<ServerProgram> programs = new LinkedHashSet<>();

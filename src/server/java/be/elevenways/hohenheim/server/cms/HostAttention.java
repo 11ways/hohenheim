@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
+import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostFact;
@@ -602,6 +603,26 @@ public final class HostAttention {
             HohenheimMicrocopy.ATTENTION_TITLE.of("ports_releasing").withArg("server", server),
             HohenheimMicrocopy.ATTENTION_DETAIL.of("ports_releasing").withArg("count", ports.size())
                 .withArg("hours", RELEASING_STUCK_AFTER.toHours()).withArg("ports", String.join(", ", ports)))));
+    }
+
+    /**
+     * Each server that does not serve its shared folders as set (ServedFolders): one item however many folders, since
+     * when and why, in the board's words (FO183 screen 8).
+     */
+    public static void servedFoldersUnsettled(@NonNull List<AttentionItem> items) {
+        ServedFolders.unsettled().forEach((serverId, unsettled) -> {
+            Row server = Models.get(HostModel.class).findById(serverId);
+            if (server == null) {
+                return;
+            }
+            items.add(item(AttentionSeverity.WARNING, "folder-tree",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("served_folders_unsettled")
+                    .withArg("host", String.valueOf((Object) server.get(HostModel.NAME))),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("served_folders_unsettled")
+                    .withArg("since", unsettled.since()).withArg("why", unsettled.why()),
+                CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, serverId), openServer(server))
+                .about(AttentionSubject.host(serverId), null));
+        });
     }
 
     // A releasing claim can outlive its servers row (host removal parks claims and

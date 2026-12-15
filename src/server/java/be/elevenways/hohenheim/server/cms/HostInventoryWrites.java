@@ -75,6 +75,7 @@ final class HostInventoryWrites {
                 apply(row, values, HostModel.PUBLIC_IPV4);
                 apply(row, values, HostModel.PUBLIC_IPV6);
                 apply(row, values, HostModel.LAN_PARENT);
+                serves(row, values);
                 if (values.get(HostModel.POSTURE.getName()) instanceof String posture) row.set(
                         HostModel.POSTURE, posture);
                 Models.get(HostModel.class).save(row);
@@ -96,6 +97,7 @@ final class HostInventoryWrites {
                 HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6, HostModel.LAN_PARENT)) apply(row, values, field);
         if (values.get(HostModel.RUNTIME.getName()) instanceof String runtime) row.set(HostModel.RUNTIME, runtime);
         if (values.get(HostModel.POSTURE.getName()) instanceof String posture) row.set(HostModel.POSTURE, posture);
+        serves(row, values);
         if (values.containsKey(HostModel.INCUS_URL.getName())) {
             row.set(HostModel.INCUS_URL, Texts.trimmedOrNull(values.get(HostModel.INCUS_URL.getName())));
         }
@@ -106,6 +108,21 @@ final class HostInventoryWrites {
     private static void apply(Row row, Map<String, Object> values, Field<String, ?> field) {
         if (values.containsKey(field.getName())) row.set(field, values.get(field.getName()) == null ? null
             : String.valueOf(values.get(field.getName())));
+    }
+
+    /** Switches the server's serving of its shared folders when the write carries it (ServedFolders judges it). */
+    private static void serves(Row row, Map<String, Object> values) {
+        Object on = values.get(HostModel.SERVES_FOLDERS.getName());
+        if (on instanceof Boolean flag) {
+            row.set(HostModel.SERVES_FOLDERS, flag);
+        } else if (on instanceof String text && !text.isBlank()) {
+            String said = text.trim();
+            if (!"true".equals(said) && !"false".equals(said)) {
+                throw Violations.ofField(HostModel.SERVES_FOLDERS.getName(), text,
+                    HohenheimMicrocopy.VIOLATIONS.of("served_folders_switch"));
+            }
+            row.set(HostModel.SERVES_FOLDERS, Boolean.parseBoolean(said));
+        }
     }
 
     /** @return the host's runtime; a blank one reads as the stored row's own answer, a docker host on a create */

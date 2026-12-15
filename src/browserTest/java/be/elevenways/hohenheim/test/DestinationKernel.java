@@ -27,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * AIDEV-NOTE: the listing is rendered in the shape nft 1.1 prints (measured: tabs, one element per line after the
  * first, "counter packets N bytes M expires T"); AppDestinationsTest also reads the older counter-after-expiry order.
  * A ruleset applies its add, flush and delete of sets, chains and rules, so a sweep that does not converge shows. A
- * chain listing answers absent, so a teardown's isolation chain removal is an observed no-op.
+ * chain listing answers absent, so a teardown's isolation chain removal is an observed no-op, unless the kernel was
+ * made {@link #listingChains}: then a chain is listed with the hook it was added with, as a read-back reads it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -46,6 +47,8 @@ public final class DestinationKernel implements NftRunner {
     private int listings;
     private String failure;
     private boolean table = true;
+    private boolean listsChains;
+    private final Map<String, String> hooks = new LinkedHashMap<>();
 
     /** @return the production applier over this fake kernel, enforcement on */
     public WorkloadNetworkPolicy policy() {
@@ -114,6 +117,17 @@ public final class DestinationKernel implements NftRunner {
         this.sets.clear();
         this.chains.clear();
         return this;
+    }
+
+    /** Makes a chain listing answer the chain as nft renders it, with the hook it was added with, or absent. */
+    public DestinationKernel listingChains() {
+        this.listsChains = true;
+        return this;
+    }
+
+    /** @return the rules of one chain as applied, null for a chain the kernel does not hold */
+    public List<String> chain(String name) {
+        return this.chains.get(name);
     }
 
     /**
@@ -201,6 +215,20 @@ public final class DestinationKernel implements NftRunner {
             }
             return this.table ? new Result(0, render(), "") : new Result(1, "", "Error: No such file or directory");
         }
+        if (this.listsChains && nftArgs.size() == 5 && nftArgs.get(0).equals("list") && nftArgs.get(1).equals("chain")) {
+            List<String> rules = this.chains.get(nftArgs.get(4));
+            if (rules == null) {
+                return new Result(1, "", "Error: No such file or directory");
+            }
+            StringBuilder out = new StringBuilder("table ").append(nftArgs.get(2)).append(' ').append(nftArgs.get(3))
+                .append(" {\n\tchain ").append(nftArgs.get(4)).append(" {\n\t\ttype filter hook ")
+                .append(this.hooks.getOrDefault(nftArgs.get(4), "forward"))
+                .append(" priority filter - 10; policy accept;\n");
+            for (String rule : rules) {
+                out.append("\t\t").append(rule).append('\n');
+            }
+            return new Result(0, out.append("\t}\n}\n").toString(), "");
+        }
         return new Result(1, "", "Error: No such file or directory");
     }
 
@@ -219,10 +247,18 @@ public final class DestinationKernel implements NftRunner {
         String name = words[4];
         switch (words[0] + " " + words[1]) {
             case "add set" -> this.sets.putIfAbsent(name, new LinkedHashMap<>());
-            case "add chain" -> this.chains.putIfAbsent(name, new ArrayList<>());
+            case "add chain" -> {
+                this.chains.putIfAbsent(name, new ArrayList<>());
+                if (words.length == 6 && words[5].contains("hook ")) {
+                    this.hooks.put(name, words[5].replaceFirst("^.*hook (\\S+).*$", "$1"));
+                }
+            }
             case "flush chain" -> this.chains.computeIfPresent(name, (chain, rules) -> new ArrayList<>());
             case "add rule" -> this.chains.computeIfAbsent(name, chain -> new ArrayList<>()).add(words[5]);
-            case "delete chain" -> this.chains.remove(name);
+            case "delete chain" -> {
+                this.chains.remove(name);
+                this.hooks.remove(name);
+            }
             case "delete set" -> this.sets.remove(name);
             default -> { }
         }

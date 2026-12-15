@@ -416,6 +416,10 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `setfattr` | `attr` | join | every server | joining a drive to a mounted pool of drives as they are |
 | `getfattr` | `attr` | join | every server | reading the drives and passthrough of a mounted pool of drives as they are |
 | `fusermount3` | `fuse3` | join | every server | the FUSE mounts of a pool of drives as they are |
+| `smbd` | `samba` | serve | every server | serving its shared folders to computers |
+| `smbcontrol` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
+| `pdbedit` | `samba` | serve | every server | serving its shared folders to computers |
+| `testparm` | `samba-common-bin` | serve | every server | serving its shared folders to computers |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
@@ -427,7 +431,10 @@ installer's run, only by Install what is missing once a shared folder on another
 by the helper before `server_kerberos_set` and a folder's mount on another machine run them (Debian's `nfs-common`
 brings `rpcbind`, which listens on port 111: keep it behind the firewall); join never by the installer's run, only by
 Install what is missing once a pool of drives as they are is asked for (mergerfs from its own release, the one file
-the helper pins by version and SHA-256, never Debian's older package); with its storage
+the helper pins by version and SHA-256, never Debian's older package); serve never by the installer's run, only by
+Install what is missing once a server is switched to serve its shared folders to computers (`server_set`
+`serves_folders`; its helper writes `/etc/samba/hohenheim.conf` and the one `include` line of `smb.conf` that reads
+it, and nothing else of Samba's settings); with its storage
 never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
 
 ### A shared folder on another machine over NFS with Kerberos

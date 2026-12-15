@@ -536,6 +536,49 @@ public final class WorkloadNetworkPolicy {
         return inputRules(network, Egress.OPEN, this.publicPorts.get(), reach.apply(network), bridge);
     }
 
+    // -- what reaches the server's own served folders --------------------------------------------------------------
+
+    /** The chain of the server door: the input hook, the ports of the server's served folders (ServedFolders). */
+    public static final String SERVER_DOOR = "server_door";
+
+    /**
+     * Apply (or re-apply) the server door, the first input firewall for a server's own services: the port its served
+     * folders answer on from the ranges let in, dropped from everywhere else; VERIFIED read back. It rules that port
+     * alone, no default-deny for the server: SSH, the panel and the proxy never pass it (RULINGS D2).
+     *
+     * @param input the door's rules ({@link #serverDoorRules})
+     * @throws IOException when enforcement is off, nft refuses, or the chain reads back without a rule
+     */
+    public void applyServerDoor(@NonNull List<String> input) throws IOException {
+        requireEnabled(SERVER_DOOR);
+        writeChains(this.chains, "REFUSED to open the server door",
+            List.of(new Chain(SERVER_DOOR, "input", "priority -10", input)));
+    }
+
+    /** @return whether the server door carries exactly {@code input}, read from the kernel */
+    public boolean isEnforcedServerDoor(@NonNull List<String> input) throws IOException {
+        requireEnabled(SERVER_DOOR);
+        return this.chains.carriesExactly(SERVER_DOOR, "input", input);
+    }
+
+    /** Remove the server door, and the table once empty; like {@link #remove}, never asking for enforcement. */
+    public void removeServerDoor() throws IOException {
+        removeChain(this.chains, SERVER_DOOR);
+    }
+
+    /**
+     * @return the server door's rules as the kernel lists them: {@code port} accepted from each range, IPv4 or IPv6
+     *         by its spelling, then dropped from every other source
+     */
+    public static @NonNull List<String> serverDoorRules(int port, @NonNull List<String> ranges) {
+        List<String> rules = new ArrayList<>();
+        for (String range : ranges) {
+            rules.add((range.indexOf(':') >= 0 ? "ip6" : "ip") + " saddr " + range + " tcp dport " + port + " accept");
+        }
+        rules.add("tcp dport " + port + " drop");
+        return List.copyOf(rules);
+    }
+
     /**
      * Remove an app's reach and listed chains, and each table once nothing is left in it; like {@link #remove}, a
      * removal never asks for enforcement, so an app stays deletable when it is off.

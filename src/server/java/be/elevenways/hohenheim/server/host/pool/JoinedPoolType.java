@@ -692,6 +692,10 @@ public final class JoinedPoolType implements DiskPoolType {
         if (opened && closedSince != null) {
             startWaiting(server, pool, closedSince);
         }
+        if (opened) {
+            // What let go of the place before it closed takes it back (its served folders' shares).
+            DiskPoolUnmountHook.runAfterMount(server, pool, pool.get(DiskPoolModel.MOUNT_POINT));
+        }
         return pool;
     }
 

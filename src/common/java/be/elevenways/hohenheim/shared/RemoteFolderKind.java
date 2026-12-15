@@ -37,6 +37,9 @@ public interface RemoteFolderKind {
 
     /** @return whether the other machine asks an account and its password, stored with the folder */
     boolean signsIn();
+    /** @return the port a server serving its own shared folders this way listens on: 445 for SMB */
+    int servedPort();
+
 
     /**
      * Whether what an app writes there is stored under the numbers the app wrote it as (NFS sec=sys), so an app whose

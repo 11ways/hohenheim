@@ -242,6 +242,18 @@ public final class ServerPrograms {
     /** FUSE's own mount and unmount, which mergerfs runs through. */
     public static final ServerProgram FUSERMOUNT3 = server("fusermount3", "fuse3", InstallerStep.JOIN);
 
+    /** The SMB server of a server serving its shared folders to computers (the helper's files-serve arm). */
+    public static final ServerProgram SMBD = server("smbd", "samba", InstallerStep.SERVE);
+
+    /** Samba's settings reloaded and a share closed while computers have it open (files-serve). */
+    public static final ServerProgram SMBCONTROL = server("smbcontrol", "samba-common-bin", InstallerStep.SERVE);
+
+    /** The NT hashes of the served folders' accounts, imported into Samba and removed (files-serve). */
+    public static final ServerProgram PDBEDIT = server("pdbedit", "samba", InstallerStep.SERVE);
+
+    /** Samba's settings as Samba reads them, files-serve's read of what is in force. */
+    public static final ServerProgram TESTPARM = server("testparm", "samba-common-bin", InstallerStep.SERVE);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
@@ -284,6 +296,10 @@ public final class ServerPrograms {
         // A shared folder's files as SFTP reaches them (the volume-files arm): a time set on the entry, never through
         // a link.
         server("touch", "coreutils", InstallerStep.DEBIAN);
+        // The accounts and the groups of a server's served shared folders, made and removed by files-serve.
+        server("userdel", "passwd", InstallerStep.DEBIAN);
+        server("groupadd", "passwd", InstallerStep.DEBIAN);
+        server("groupdel", "passwd", InstallerStep.DEBIAN);
     }
 
     private ServerPrograms() {

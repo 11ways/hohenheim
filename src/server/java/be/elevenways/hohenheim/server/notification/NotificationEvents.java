@@ -112,7 +112,11 @@ public enum NotificationEvents {
     /** RemoteFolders raises this ONCE when a shared folder on another machine is not mounted or does not answer. */
     SHARED_FOLDER_AWAY("shared_folder_away"),
     /** RemoteFolders raises this when a shared folder on another machine it alerted about is there again. */
-    SHARED_FOLDER_BACK("shared_folder_back");
+    SHARED_FOLDER_BACK("shared_folder_back"),
+    /** ServedFolders raises this ONCE when a server does not serve its shared folders as set. */
+    SERVED_FOLDERS_UNSETTLED("served_folders_unsettled"),
+    /** ServedFolders raises this when a server it alerted about serves its shared folders as set again. */
+    SERVED_FOLDERS_SETTLED("served_folders_settled");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

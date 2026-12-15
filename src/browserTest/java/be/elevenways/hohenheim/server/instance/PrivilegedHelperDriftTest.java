@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
+import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerScreens;
@@ -102,7 +103,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("35 9d5c7c7d0107805f6c0ddd6de48f15c8ed7a7981fa461f8b12254e455b8a3924");
+            .isEqualTo("36 451dcb289c015781f2ead4fd6ca307fc0fc63973a83d3dc5d0dceb47c085a954");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -491,5 +492,22 @@ class PrivilegedHelperDriftTest {
             .as("step 24: by the screen's account, never root")
             .contains("\"ExecStop=$SCREEN_SCRIPT stop\"")
             .doesNotContain("ExecStop=+");
+
+        // 25. (S3a, 2026-12-15) A server serving its shared folders to computers, helper 36: files-serve takes the
+        //     state on stdin only, judges every line and the whole state before anything changes, takes an account's
+        //     name by ServedState's own rule, never names an NT hash in an argument (pdbedit imports it from a file of
+        //     root's) and gives a served folder's group a name its accounts can be members of, which the shared
+        //     window's own check takes as the folder's; asked only of a server switched on, so no server is asked for 36.
+        assertThat(PrivilegedHelper.Verb.FILES_SERVE.since()).as("step 25: files-serve is since 36").isEqualTo(36);
+        assertThat(PrivilegedHelper.Verb.FILES_SERVE.optional()).as("step 25: and optional").isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 25: no server is asked for 36").isLessThan(36);
+        assertThat(body).as("step 25: the account rule is ServedState's")
+            .contains("\nSERVE_ACCOUNT_RULE='" + ServedState.ACCOUNT_RULE + "'\n")
+            .as("step 25: the state is parsed and judged whole before it is written")
+            .contains("                serve_parse\n                serve_judge\n                serve_write\n")
+            .as("step 25: the NT hashes reach Samba through an import file, never an argument")
+            .contains("pdbedit -i \"smbpasswd:$SERVE_IMPORT\"").doesNotContain("--set-nt-hash")
+            .as("step 25: a served folder's group may carry files-serve's name for it")
+            .contains("[ -z \"$named\" ] || [ \"$named\" = \"$SERVE_GROUP_PREFIX$1\" ] || refuse");
     }
 }

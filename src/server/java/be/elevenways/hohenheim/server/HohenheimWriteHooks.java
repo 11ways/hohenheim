@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.dns.DnsClaimReleases;
 import be.elevenways.hohenheim.server.dns.DnsPeerMirrors;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.files.SiteStorageGuards;
 import be.elevenways.hohenheim.server.game.GameDomains;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
@@ -132,6 +133,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A server with a lan_parent keeps its local network; its switch, its name servers and its added names answer
         // to one set of rules, and the names it answers follow every change.
         LocalNetworks.install();
+        // A server serving its shared folders to computers follows its switch, its folders and its local network.
+        ServedFolders.install();
         // A site's upstream kind and its instance link agree, and a TLS passthrough site
         // carries no HTTP gate -- AFTER TenantWrites so a tenant writing one of those frozen
         // operator columns is refused as frozen, not by the shape rule.

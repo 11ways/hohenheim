@@ -1,0 +1,106 @@
+package be.elevenways.hohenheim.server.host;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.files.ServedState;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.platform.PlatformSeam;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.validation.Violations;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * What one server serves its computers over SMB, through the privileged helper's files-serve arm
+ * ({@link PrivilegedHelper.Verb#FILES_SERVE}): the whole state written, and what is in force read back.
+ *
+ * AIDEV-NOTE: through the helper alone, a root controller too, as a remote folder's mount is: its arm is the one place
+ * that decides Samba's settings, the accounts' window and which shares a write closes.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public interface FolderServing {
+
+    /**
+     * Makes the server serve exactly {@code state}; its NT hashes travel on stdin alone.
+     *
+     * @return the shares the write closed, whose open sessions ended
+     * @throws Violations {@code served_folders_refused} in the helper's words
+     */
+    @NonNull List<String> write(@NonNull ServedState state);
+
+    /**
+     * @return what the server serves now, as its helper reads it
+     * @throws Violations {@code served_folders_refused} in the helper's words: a read that did not answer is no state
+     */
+    @NonNull ServedState read();
+
+    /** Who answers for one server's serving; a test installs a fake one. */
+    @FunctionalInterface
+    interface Hosts {
+
+        @NonNull FolderServing forHost(@NonNull Row server);
+    }
+
+    /** The seam behind {@link #forHost}: the server's helper over its shell. */
+    PlatformSeam<Hosts> HOSTS = PlatformSeam.withDefault(Hosts.class, server -> new Shell(HostShell.forHost(server)));
+
+    /** @return the serving of one server */
+    static @NonNull FolderServing forHost(@NonNull Row server) {
+        return HOSTS.require().forHost(server);
+    }
+
+    /** The serving of a server through its helper. */
+    final class Shell implements FolderServing {
+
+        /** How long a read is waited for: smbd's state, the accounts and testparm's reading of the settings. */
+        private static final long READ_SECONDS = 60;
+
+        /** How long a write is waited for: the accounts, the settings, smbd's restart and the shares' closes. */
+        private static final long WRITE_SECONDS = 180;
+
+        private final HostShell shell;
+
+        /** The serving of the server {@code shell} reaches. */
+        public Shell(@NonNull HostShell shell) {
+            this.shell = shell;
+        }
+
+        @Override
+        public @NonNull List<String> write(@NonNull ServedState state) {
+            HostShell.Result result = this.shell.runGiving(PrivilegedHelper.throughHelper(this.shell,
+                PrivilegedHelper.Verb.FILES_SERVE, "write"), state.text(), WRITE_SECONDS);
+            if (!result.ok()) {
+                throw refused(result.text());
+            }
+            List<String> closed = new ArrayList<>();
+            for (String line : result.text().split("\n")) {
+                String[] words = line.trim().split("\\s+");
+                if (words.length == 2 && words[0].equals("closed")) {
+                    closed.add(words[1]);
+                }
+            }
+            return closed;
+        }
+
+        @Override
+        public @NonNull ServedState read() {
+            HostShell.Result result = this.shell.run(PrivilegedHelper.throughHelper(this.shell,
+                PrivilegedHelper.Verb.FILES_SERVE, "read"), READ_SECONDS);
+            if (!result.ok()) {
+                throw refused(result.text());
+            }
+            return ServedState.read(result.text());
+        }
+
+        /** @return the helper's refusal in its last words, as the operator reads it */
+        private static @NonNull Violations refused(@NonNull String text) {
+            String said = PrivilegedHelper.saidBy(text);
+            return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_refused").withArg("reason",
+                said.isEmpty() ? HohenheimMicrocopy.VIOLATIONS.of("volume_command_ended_silently")
+                    : Microcopy.literal(said)));
+        }
+    }
+}

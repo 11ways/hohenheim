@@ -358,7 +358,8 @@ public final class HostParts {
             .add(HostModel.NAME).add(FieldFormEntryRegistry.INSTANCE.deriveEntry(HostModel.RUNTIME))
             .add(HostModel.SSH_TARGET).add(HostModel.INCUS_URL).add(INCUS_TRUST_TOKEN)
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(HostModel.POSTURE))
-            .add(HostModel.PUBLIC_IPV4).add(HostModel.PUBLIC_IPV6).add(HostModel.LAN_PARENT);
+            .add(HostModel.PUBLIC_IPV4).add(HostModel.PUBLIC_IPV6).add(HostModel.LAN_PARENT)
+            .add(HostModel.SERVES_FOLDERS);
         // What enrolling grants depends on the runtime chosen. One notice per runtime, each shown only under its own,
         // because a Computed is resolved once on the server and never again when the runtime changes in the browser.
         for (String runtime : HostModel.RUNTIME.getValues().keySet()) {

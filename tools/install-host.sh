@@ -123,6 +123,7 @@ vpn:netbird:netbird
 remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit remote:krb5-user:klist
 remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd remote:rpcbind:rpcinfo
 join:mergerfs:mergerfs join:rsync:rsync join:attr:setfattr join:attr:getfattr join:fuse3:fusermount3
+serve:samba:smbd serve:samba-common-bin:smbcontrol serve:samba:pdbedit serve:samba-common-bin:testparm
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -1997,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=35
+HELPER_VERSION=36
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2123,6 +2124,24 @@ RPCBIND_CLOSED=/etc/hohenheim/rpcbind-closed
 # Why a set left rpcbind open (rpcbind_kept), the first word of "rpcbind kept <why> [<detail>]": the one list the
 # controller says each of in words (PrivilegedHelperDriftTest binds them to its microcopy).
 RPCBIND_KEPT_WHY="not-installed masked-by-other unreadable not-ours nfs3-mount nfs3-listed autofs nis exports programs not-closed"
+# A server serving its shared folders to computers over SMB (files-serve): the one file of Samba's settings this helper
+# writes, which smb.conf includes by the one line SERVE_INCLUDE (nothing else of smb.conf is Hohenheim's); the window of
+# numbers its accounts are given, the mark in each account's comment by which it removes no account it did not make, the
+# prefix of the name it gives a shared folder's group so an account can be its member, the rule of an account's name
+# (ServedState.ACCOUNT_RULE: PrivilegedHelperDriftTest binds the two), its lock, and the folder, root's alone, an import
+# of NT hashes lies in for the moment pdbedit reads it.
+SERVE_CONF=/etc/samba/hohenheim.conf
+SERVE_SMB_CONF=/etc/samba/smb.conf
+SERVE_INCLUDE="include = $SERVE_CONF"
+SERVE_UID_FIRST=9001
+SERVE_UID_LAST=9999
+SERVE_MARK='hohenheim served account'
+SERVE_GROUP_PREFIX=hohenheim-
+SERVE_ACCOUNT_RULE='^[a-z][a-z0-9_-]{0,30}$'
+SERVE_LOCK=/run/hohenheim-serve.lock
+SERVE_IMPORTS=/run/hohenheim-serve
+# The import pdbedit reads, while it lies there, so the helper's end removes it whatever ended it.
+SERVE_IMPORT=""
 
 # Sets REMOTE_POINT to the mount point of the shared folder of another machine named $1: sf, then its record's number.
 remote_point() {
@@ -2879,6 +2898,7 @@ usage() {
     printf '       hohenheim-helper volume-files <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode>\n' >&2
     printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
+    printf '       hohenheim-helper files-serve write < served state | read\n' >&2
     exit 64
 }
 
@@ -3004,7 +3024,10 @@ shared_group() {
     if [ "$1" -lt "$SHARED_GROUP_FIRST" ] || [ "$1" -gt "$SHARED_GROUP_LAST" ]; then
         refuse "group $1 is outside $SHARED_GROUP_FIRST..$SHARED_GROUP_LAST"
     fi
-    ! getent group "$1" >/dev/null 2>&1 || refuse "group $1 is one of this machine's own groups"
+    # The name files-serve gives a served folder's group, so its accounts can be members, is no group of the machine's.
+    local named
+    named="$(getent group "$1" 2>/dev/null | cut -d: -f1)" || true
+    [ -z "$named" ] || [ "$named" = "$SERVE_GROUP_PREFIX$1" ] || refuse "group $1 is one of this machine's own groups"
 }
 
 # Replaces the file $1 whole with the text $2 and the mode $3, crash-safe: the text goes to a new file beside it,
@@ -4375,6 +4398,347 @@ screen_profile() {
         'user_pref("app.update.auto", false);' \
         'user_pref("media.volume_scale", "0.0");' \
         'user_pref("media.autoplay.default", 0);'
+}
+
+# --- a server serving its shared folders to computers (files-serve) -------------------------------------------------
+
+# Whether $1 is "-" or a comma list of account names, each of SERVE_ACCOUNT_RULE.
+serve_names() {
+    local name
+    [ "$1" != - ] || return 0
+    case "$1" in ''|,*|*,|*,,*) return 1 ;; esac
+    for name in ${1//,/ }; do
+        [[ "$name" =~ $SERVE_ACCOUNT_RULE ]] || return 1
+    done
+}
+
+# Whether $1 is "-" or a comma list of group numbers of the shared window.
+serve_groups() {
+    local group number='^[1-9][0-9]{0,4}$'
+    [ "$1" != - ] || return 0
+    case "$1" in ''|,*|*,|*,,*) return 1 ;; esac
+    for group in ${1//,/ }; do
+        [[ "$group" =~ $number ]] && [ "$group" -ge "$SHARED_GROUP_FIRST" ] && [ "$group" -le "$SHARED_GROUP_LAST" ] \
+            || return 1
+    done
+}
+
+# Reads the served state on stdin into SERVE_PORT, SERVE_ADDRESSES, SERVE_ACCOUNTS ("<name> <NT hash> <groups>") and
+# SERVE_SHARES ("<name> <folder> <group> <readers> <writers>"), every line judged before anything changes. A line of
+# another shape is refused naming its kind alone, never the line: an account's line holds its NT hash.
+serve_parse() {
+    local line kind hex='^[0-9a-f]{32}$' share='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' number='^[1-9][0-9]{0,4}$'
+    local address='^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]{2,39}$' place='^/[A-Za-z0-9_./-]{1,4000}$'
+    local -a fields
+    SERVE_PORT=""
+    SERVE_ADDRESSES=()
+    SERVE_ACCOUNTS=()
+    SERVE_SHARES=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        read -r -a fields <<< "$line"
+        [ ${#fields[@]} -gt 0 ] || continue
+        kind="${fields[0]}"
+        case "$kind" in
+            port)
+                [ ${#fields[@]} -eq 2 ] && [[ "${fields[1]}" =~ $number ]] && [ "${fields[1]}" -le 65535 ] \
+                    || refuse "a port line of the served state is not one port; nothing was changed"
+                SERVE_PORT="${fields[1]}"
+                ;;
+            address)
+                [ ${#fields[@]} -eq 2 ] && [[ "${fields[1]}" =~ $address ]] \
+                    || refuse "an address line of the served state is not one address; nothing was changed"
+                SERVE_ADDRESSES+=("${fields[1]}")
+                ;;
+            account)
+                [ ${#fields[@]} -eq 4 ] && [[ "${fields[1]}" =~ $SERVE_ACCOUNT_RULE ]] && [[ "${fields[2]}" =~ $hex ]] \
+                    && serve_groups "${fields[3]}" \
+                    || refuse "an account line of the served state is not <name> <NT hash> <groups>; nothing was changed"
+                SERVE_ACCOUNTS+=("${fields[1]} ${fields[2]} ${fields[3]}")
+                ;;
+            share)
+                [ ${#fields[@]} -eq 6 ] && [[ "${fields[1]}" =~ $share ]] && [[ "${fields[2]}" =~ $place ]] \
+                    && serve_groups "${fields[3]}" && [ "${fields[3]}" != - ] && serve_names "${fields[4]}" \
+                    && serve_names "${fields[5]}" \
+                    || refuse "a share line of the served state is not <name> <folder> <group> <readers> <writers>; nothing was changed"
+                SERVE_SHARES+=("${fields[1]} ${fields[2]} ${fields[3]} ${fields[4]} ${fields[5]}")
+                ;;
+            *) refuse "a line of the served state is of no kind it has; nothing was changed" ;;
+        esac
+    done
+}
+
+# Judges the parsed state whole before anything changes: names once each, every share's folder a shared folder of
+# this machine carrying the share's group and named as the share, every reader and writer an account of the state, an
+# account's groups those of the shares it writes, each group free or the one files-serve named, each account free or
+# one files-serve made; a state serving shares names its port and an address. Sets SERVE_KEPT (the accounts' names)
+# and SERVE_NEEDED (the groups an account is given), each space-separated between spaces.
+serve_judge() {
+    local entry name hash groups path group readers writers who listed named shares=" " writes=" " seen
+    SERVE_KEPT=" "
+    SERVE_NEEDED=" "
+    for entry in ${SERVE_SHARES[@]+"${SERVE_SHARES[@]}"}; do
+        read -r name path group readers writers <<< "$entry"
+        case "$shares" in *" $name "*) refuse "two shares are named $name; nothing was changed" ;; esac
+        shares="$shares$name "
+        [ "${path##*/}" = "$name" ] || refuse "the share $name is not the folder '$path'; nothing was changed"
+        pick_root "$path"
+        volume "$path"
+        [ "$BELOW" = "shared/$name" ] || refuse "'$path' is not a shared folder; nothing was changed"
+        enter "$VOLUME_ROOT" "$BELOW"
+        [ "$(stat -c %g .)" = "$group" ] || refuse "'$path' does not carry group $group; nothing was changed"
+        cd /
+        shared_group "$group"
+        for who in ${readers//,/ } ${writers//,/ }; do
+            [ "$who" != - ] || continue
+            case " ${readers//,/ } " in
+                *" $who "*) case " ${writers//,/ } " in *" $who "*) refuse "$who both reads and writes $name; nothing was changed" ;; esac ;;
+            esac
+        done
+        [ "$writers" = - ] || for who in ${writers//,/ }; do writes="$writes$who:$group "; done
+    done
+    for entry in ${SERVE_ACCOUNTS[@]+"${SERVE_ACCOUNTS[@]}"}; do
+        read -r name hash groups <<< "$entry"
+        case "$SERVE_KEPT" in *" $name "*) refuse "two accounts are named $name; nothing was changed" ;; esac
+        SERVE_KEPT="$SERVE_KEPT$name "
+        [ "$groups" = - ] || for group in ${groups//,/ }; do
+            case "$writes" in *" $name:$group "*) ;; *) refuse "$name is given group $group, which no share it writes carries; nothing was changed" ;; esac
+            case "$SERVE_NEEDED" in *" $group "*) ;; *) SERVE_NEEDED="$SERVE_NEEDED$group " ;; esac
+        done
+        listed="$(getent passwd "$name" || true)"
+        if [ -n "$listed" ]; then
+            IFS=: read -r _ _ seen _ named _ <<< "$listed"
+            [ "$named" = "$SERVE_MARK" ] && [ "$seen" -ge "$SERVE_UID_FIRST" ] && [ "$seen" -le "$SERVE_UID_LAST" ] \
+                || refuse "$name is an account of this machine Hohenheim did not make; nothing was changed"
+        fi
+    done
+    for entry in ${SERVE_SHARES[@]+"${SERVE_SHARES[@]}"}; do
+        read -r name path group readers writers <<< "$entry"
+        for who in ${readers//,/ } ${writers//,/ }; do
+            [ "$who" != - ] || continue
+            case "$SERVE_KEPT" in *" $who "*) ;; *) refuse "$who of the share $name is no account of the state; nothing was changed" ;; esac
+        done
+    done
+    if [ ${#SERVE_SHARES[@]} -gt 0 ]; then
+        [ -n "$SERVE_PORT" ] && [ ${#SERVE_ADDRESSES[@]} -gt 0 ] \
+            || refuse "a state serving shares names no port or no address; nothing was changed"
+    fi
+}
+
+# Prints Samba's settings of the parsed state, the file SERVE_CONF holds: nothing but its first line when it serves no
+# share. Every share as design D2 measured it (EXPERIMENTS-d2): a new file rw-rw-r-- and a new folder rwxrwsr-x in its
+# folder's group without inherit acls (E1) and without the archive bit's execute bit (map archive), Apple's streams as
+# extended attributes (E3), no oplocks or leases so a client reads what an app on the server wrote at once (E4); SMB 3
+# at least (E2), no NetBIOS, the port alone, bound to the served addresses alone. A share nobody may open is off.
+serve_conf() {
+    local entry name path group readers writers users
+    printf '%s\n' "# Written by hohenheim-helper files-serve from Hohenheim's served state; do not edit, it is rewritten whole."
+    [ ${#SERVE_SHARES[@]} -gt 0 ] || return 0
+    printf '%s\n' '[global]' $'\tserver min protocol = SMB3_00' $'\tdisable netbios = yes' \
+        $'\tsmb ports = '"$SERVE_PORT" $'\tinterfaces = '"${SERVE_ADDRESSES[*]}" $'\tbind interfaces only = yes' \
+        $'\tmap to guest = Never' $'\trestrict anonymous = 2' $'\tload printers = no' $'\tprinting = bsd' \
+        $'\tprintcap name = /dev/null' $'\tdisable spoolss = yes'
+    for entry in "${SERVE_SHARES[@]}"; do
+        read -r name path group readers writers <<< "$entry"
+        users="$( { [ "$readers" = - ] || printf '%s\n' ${readers//,/ }; [ "$writers" = - ] || printf '%s\n' ${writers//,/ }; } | sort | tr '\n' ' ')"
+        printf '%s\n' "[$name]" $'\tpath = '"$path"
+        if [ -z "${users// /}" ]; then
+            printf '%s\n' $'\tavailable = no'
+        else
+            printf '%s\n' $'\tvalid users = '"${users% }"
+        fi
+        printf '%s\n' $'\tread only = yes'
+        [ "$writers" = - ] || printf '%s\n' $'\twrite list = '"${writers//,/ }"
+        printf '%s\n' $'\tcreate mask = 0664' $'\tforce create mode = 0664' $'\tdirectory mask = 2775' \
+            $'\tforce directory mode = 2775' $'\tinherit acls = no' $'\tmap archive = no' \
+            $'\tvfs objects = catia fruit streams_xattr' $'\tfruit:metadata = stream' $'\tfruit:resource = stream' \
+            $'\toplocks = no' $'\tlevel2 oplocks = no'
+    done
+}
+
+# Makes this machine serve exactly the parsed, judged state: the shared folders' groups named, the accounts made (in
+# SERVE_UID_FIRST..SERVE_UID_LAST, nologin, no home) and given their groups, their NT hashes imported by pdbedit from a
+# file only root reads, removed at once; SERVE_CONF written and included by smb.conf's one line; smbd started or its
+# settings reloaded (restarted when its port or addresses changed), or stopped with no share left; then every share
+# whose accounts shrank, whose writers lost a writer or that went is closed, as a reload keeps a removed account's open
+# session (E6), and every
+# account and group files-serve made that the state no longer holds is removed. Prints "closed <share>" for each.
+serve_write() {
+    local entry name hash groups path group readers writers uid listed joined running=no line section="" who kept n
+    local old_bind="" new_bind="" old_port="" users kept_groups program
+    local -A before=()
+    local -A after=()
+    local -A wrote=()
+    local -A writes=()
+    if [ ${#SERVE_SHARES[@]} -eq 0 ] && [ ${#SERVE_ACCOUNTS[@]} -eq 0 ] && ! command -v smbd >/dev/null 2>&1; then
+        return 0
+    fi
+    for program in smbd smbcontrol pdbedit testparm; do
+        command -v "$program" >/dev/null 2>&1 \
+            || refuse "$program is missing (packages samba and samba-common-bin: Install what is missing); nothing was changed"
+    done
+    [ -f "$SERVE_SMB_CONF" ] || refuse "$SERVE_SMB_CONF is missing, which samba installs; nothing was changed"
+    exec 4>"$SERVE_LOCK" || refuse "the lock of serving shared folders cannot be opened; nothing was changed"
+    flock -w 60 4 || refuse "another change of the served shared folders works on this machine now; nothing was changed"
+    if [ -f "$SERVE_CONF" ]; then
+        while IFS= read -r line; do
+            case "$line" in
+                \[*\]) section="${line#\[}"; section="${section%\]}"; [ "$section" = global ] || before["$section"]=" " ;;
+                $'\tvalid users = '*) before["$section"]=" ${line#*= } " ;;
+                $'\twrite list = '*) wrote["$section"]=" ${line#*= } " ;;
+                $'\tinterfaces = '*) old_bind="${line#*= }" ;;
+                $'\tsmb ports = '*) old_port="${line#*= }" ;;
+            esac
+        done < "$SERVE_CONF"
+    fi
+    new_bind="${SERVE_ADDRESSES[*]}"
+    systemctl is-active --quiet smbd && running=yes
+    for group in $SERVE_NEEDED; do
+        getent group "$group" >/dev/null 2>&1 || groupadd -g "$group" "$SERVE_GROUP_PREFIX$group" \
+            || refuse "the group $group could not be named for its accounts"
+    done
+    mkdir -p -m 0700 -- "$SERVE_IMPORTS" && chmod 0700 -- "$SERVE_IMPORTS" \
+        || refuse "the folder of the accounts' import could not be made"
+    SERVE_IMPORT="$(mktemp -- "$SERVE_IMPORTS/import.XXXXXX")" || refuse "the accounts' import could not be made"
+    trap 'rm -f -- "$SERVE_IMPORT"' EXIT
+    listed="$(getent passwd | awk -F: -v a="$SERVE_UID_FIRST" -v b="$SERVE_UID_LAST" '$3 >= a && $3 <= b { print $3 }' | tr '\n' ' ')"
+    for entry in ${SERVE_ACCOUNTS[@]+"${SERVE_ACCOUNTS[@]}"}; do
+        read -r name hash groups <<< "$entry"
+        if ! getent passwd "$name" >/dev/null 2>&1; then
+            uid=""
+            for ((n = SERVE_UID_FIRST; n <= SERVE_UID_LAST; n++)); do
+                case " $listed " in *" $n "*) continue ;; esac
+                uid="$n"
+                break
+            done
+            [ -n "$uid" ] || refuse "every number of $SERVE_UID_FIRST..$SERVE_UID_LAST is held on this machine"
+            listed="$listed $uid"
+            useradd --no-create-home --no-user-group --gid users --home-dir /nonexistent --shell /usr/sbin/nologin \
+                --comment "$SERVE_MARK" --uid "$uid" "$name" >/dev/null 2>&1 || refuse "the account $name could not be made"
+        fi
+        joined=""
+        [ "$groups" = - ] || for group in ${groups//,/ }; do joined="${joined:+$joined,}$SERVE_GROUP_PREFIX$group"; done
+        usermod -G "$joined" "$name" >/dev/null 2>&1 || refuse "the groups of $name could not be given"
+        uid="$(getent passwd "$name" | cut -d: -f3)"
+        # The time of the password's last change is now: one of 0 makes Samba refuse the sign-in as a password that
+        # must be changed first (NT_STATUS_PASSWORD_MUST_CHANGE, measured on Daystrom 2026-12-15).
+        printf '%s:%s:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-%08X:\n' "$name" "$uid" "${hash^^}" \
+            "$(date +%s)" >> "$SERVE_IMPORT"
+    done
+    if [ -s "$SERVE_IMPORT" ]; then
+        pdbedit -i "smbpasswd:$SERVE_IMPORT" >/dev/null 2>&1 \
+            || { rm -f -- "$SERVE_IMPORT"; refuse "Samba did not take the accounts' passwords"; }
+    fi
+    rm -f -- "$SERVE_IMPORT"
+    replace_file "$SERVE_CONF" "$(serve_conf)"$'\n' 0644
+    if ! grep -qxF -- "$SERVE_INCLUDE" "$SERVE_SMB_CONF"; then
+        replace_file "$SERVE_SMB_CONF" "$(cat -- "$SERVE_SMB_CONF")"$'\n'"# Hohenheim's served shared folders (hohenheim-helper files-serve)"$'\n'"$SERVE_INCLUDE"$'\n' 0644
+    fi
+    for entry in ${SERVE_SHARES[@]+"${SERVE_SHARES[@]}"}; do
+        read -r name path group readers writers <<< "$entry"
+        after["$name"]=" ${readers//,/ } ${writers//,/ } "
+        writes["$name"]=" ${writers//,/ } "
+    done
+    if [ ${#SERVE_SHARES[@]} -gt 0 ]; then
+        systemctl disable --now --quiet nmbd >/dev/null 2>&1 || true
+        systemctl enable --quiet smbd >/dev/null 2>&1 || true
+        if [ "$running" = yes ] && [ "$old_bind" = "$new_bind" ] && [ "$old_port" = "$SERVE_PORT" ]; then
+            smbcontrol smbd reload-config >/dev/null 2>&1 || refuse "smbd did not take its new settings"
+        else
+            systemctl restart smbd >/dev/null 2>&1 || refuse "smbd did not start with its new settings"
+        fi
+    else
+        systemctl disable --now --quiet smbd nmbd >/dev/null 2>&1 || true
+    fi
+    for name in "${!before[@]}"; do
+        users="${after[$name]:-}"
+        if [ -n "$users" ]; then
+            kept=yes
+            # A writer that only reads now is taken something too: its open session keeps writing until it ends
+            # (measured on Daystrom 2026-12-15).
+            for who in ${before[$name]}; do
+                case "$users" in *" $who "*) ;; *) kept=no ;; esac
+            done
+            for who in ${wrote[$name]:-}; do
+                case "${writes[$name]:-}" in *" $who "*) ;; *) kept=no ;; esac
+            done
+            [ "$kept" = no ] || continue
+        fi
+        if [ "$running" = yes ] && systemctl is-active --quiet smbd; then
+            smbcontrol smbd close-share "$name" >/dev/null 2>&1 || refuse "the share $name was not closed"
+        fi
+        printf 'closed %s\n' "$name"
+    done
+    while IFS=: read -r name _ uid _ listed _; do
+        [ -n "$name" ] && [ "$listed" = "$SERVE_MARK" ] && [ "$uid" -ge "$SERVE_UID_FIRST" ] \
+            && [ "$uid" -le "$SERVE_UID_LAST" ] || continue
+        case "$SERVE_KEPT" in *" $name "*) continue ;; esac
+        pdbedit -x -u "$name" >/dev/null 2>&1 || true
+        userdel "$name" >/dev/null 2>&1 || refuse "the account $name could not be removed"
+    done <<< "$(getent passwd)"
+    kept_groups="$SERVE_NEEDED"
+    while IFS=: read -r name _ group _; do
+        case "$name" in "$SERVE_GROUP_PREFIX"*) ;; *) continue ;; esac
+        [ "$name" = "$SERVE_GROUP_PREFIX$group" ] || continue
+        case "$kept_groups" in *" $group "*) continue ;; esac
+        groupdel "$name" >/dev/null 2>&1 || refuse "the group $group could not be given back"
+    done <<< "$(getent group)"
+}
+
+# Prints what is in force: whether smbd runs, every account files-serve made that Samba knows ("account <name> <uid>
+# <groups>"), and while smbd runs the port, the addresses it is bound to and every share of SERVE_CONF as Samba's own
+# testparm reads its settings ("share <name> <folder> <group> <readers> <writers>", a share that is off with neither).
+# Never an NT hash.
+serve_read() {
+    local name uid listed groups line ours known
+    if ! command -v smbd >/dev/null 2>&1; then
+        printf 'smbd absent\n'
+        return 0
+    fi
+    if systemctl is-active --quiet smbd; then printf 'smbd running\n'; else printf 'smbd stopped\n'; fi
+    known=" $(pdbedit -L 2>/dev/null | cut -d: -f1 | tr '\n' ' ') "
+    while IFS=: read -r name _ uid _ listed _; do
+        [ -n "$name" ] && [ "$listed" = "$SERVE_MARK" ] && [ "$uid" -ge "$SERVE_UID_FIRST" ] \
+            && [ "$uid" -le "$SERVE_UID_LAST" ] || continue
+        case "$known" in *" $name "*) ;; *) continue ;; esac
+        groups="$(getent group | awk -F: -v p="$SERVE_GROUP_PREFIX" -v n="$name" \
+            'index($1, p) == 1 && $1 == p $3 && index("," $4 ",", "," n ",") { print $3 }' | sort -n | tr '\n' ',')"
+        groups="${groups%,}"
+        printf 'account %s %s %s\n' "$name" "$uid" "${groups:--}"
+    done <<< "$(getent passwd)"
+    systemctl is-active --quiet smbd && [ -f "$SERVE_CONF" ] || return 0
+    ours=" $(sed -n 's/^\[\(.*\)\]$/\1/p' "$SERVE_CONF" | tr '\n' ' ') "
+    while IFS='|' read -r kind name path users writers available; do
+        case "$kind" in
+            G)
+                printf 'port %s\n' "$name"
+                [ "$users" != Yes ] || for line in $path; do printf 'address %s\n' "$line"; done
+                ;;
+            S)
+                case "$ours" in *" $name "*) ;; *) continue ;; esac
+                [ "$name" != global ] || continue
+                groups="$(stat -c %g -- "$path" 2>/dev/null || printf '%s' -)"
+                if [ "$available" = No ]; then
+                    printf 'share %s %s %s - -\n' "$name" "$path" "$groups"
+                    continue
+                fi
+                listed=""
+                for line in $users; do
+                    case " $writers " in *" $line "*) ;; *) listed="${listed:+$listed,}$line" ;; esac
+                done
+                writers="$(printf '%s\n' $writers | sort | tr '\n' ',')"
+                writers="${writers%,}"
+                listed="$(printf '%s\n' ${listed//,/ } | sort | tr '\n' ',')"
+                listed="${listed%,}"
+                printf 'share %s %s %s %s %s\n' "$name" "$path" "$groups" "${listed:--}" "${writers:--}"
+                ;;
+        esac
+    done <<< "$(testparm -s 2>/dev/null | awk '
+        function flush() { if (s == "global") print "G|" port "|" ifs "|" bio; else if (s != "") print "S|" s "|" p "|" v "|" w "|" a }
+        /^\[.*\]$/ { flush(); s = substr($0, 2, length($0) - 2); p = ""; v = ""; w = ""; a = "Yes"; next }
+        { line = $0; sub(/^[ \t]+/, "", line); k = line; sub(/ = .*/, "", k); val = line; if (!sub(/^[^=]*= /, "", val)) val = ""
+          if (s == "global") { if (k == "smb ports") port = val; if (k == "interfaces") ifs = val; if (k == "bind interfaces only") bio = val }
+          else { if (k == "path") p = val; if (k == "valid users") v = val; if (k == "write list") w = val; if (k == "available") a = val } }
+        END { flush() }')"
 }
 
 verb="${1:-}"
@@ -6767,6 +7131,24 @@ case "$verb" in
         esac
         ;;
 
+    files-serve)
+        # A server serving its shared folders to computers over SMB (ServedFolders). write takes the whole served state
+        # on stdin, judged whole before anything changes (serve_parse, serve_judge), and makes this machine serve
+        # exactly it (serve_write), printing "closed <share>" for every share it closed; read prints what is in force
+        # (serve_read). An account's NT hash is as good as its password: it travels on stdin, leaves it only into
+        # pdbedit's import file in a folder of root's for the moment pdbedit reads it, and is never an argument, a log
+        # line or a refusal.
+        [ $# -eq 1 ] || usage
+        case "$1" in
+            read) serve_read ;;
+            write)
+                serve_parse
+                serve_judge
+                serve_write
+                ;;
+            *) usage ;;
+        esac
+        ;;
     *)
         usage
         ;;

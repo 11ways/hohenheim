@@ -95,6 +95,12 @@ public interface ServerProgram {
         JOIN(null, true),
 
         /**
+         * Samba of a server serving its shared folders to computers: never installed by the installer's run, only by
+         * Install what is missing once the server is switched to serve them.
+         */
+        SERVE(null, true),
+
+        /**
          * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
          * installer runs; a ZFS place without its tools is refused.
          */

@@ -26,6 +26,8 @@ import java.util.List;
  * other content; shared_folders.inner_groups, the further groups a folder made from such a pool's drives keeps. A new
  * table and two nullable columns, so no stored row changes; down() drops them first. A drive of such a pool lost while
  * the pool was open (lane hh-pool, 2026-12-15, wave P2b): disk_pool_members.lost_at, in the table this migration makes.
+ * A server serving its shared folders to computers (lane hh-smb, 2026-12-15, wave S3a): servers.serves_folders, the
+ * switch, false for every existing row through the column's default; an added column only, so down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -116,10 +118,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             column -> column.nullable(true)));
         builder.alterTable("shared_folders", table -> table.addColumn("inner_groups", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A server serving its shared folders to computers (lane hh-smb, 2026-12-15).
+        builder.alterTable("servers", table -> table.addColumn("serves_folders", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(false)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A server serving its shared folders to computers (lane hh-smb, 2026-12-15).
+        builder.alterTable("servers", table -> table.dropColumn("serves_folders"));
         // A pool of drives as they are (lane hh-pool, 2026-12-15).
         builder.alterTable("shared_folders", table -> table.dropColumn("inner_groups"));
         builder.alterTable("disk_pools", table -> table.dropColumn("conflicts"));

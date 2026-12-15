@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 35;
+    public static final int VERSION = 36;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -552,7 +552,15 @@ public final class PrivilegedHelper {
          * group (and its inner groups) alone (since 35). Asked only when a person opens a shared folder over SFTP, so
          * an older helper refuses that in words.
          */
-        VOLUME_FILES("volume-files", 35, false, true);
+        VOLUME_FILES("volume-files", 35, false, true),
+
+        /**
+         * {@code write}, the served state on stdin, {@code | read}: what a server serves its computers over SMB
+         * (FolderServing), its accounts, shares and Samba's settings written whole, the shares whose accounts shrank
+         * closed, and what is in force read back. Asked only of a server switched to serve its shared folders, so an
+         * older helper refuses that in words (since 36).
+         */
+        FILES_SERVE("files-serve", 36, false, true);
 
         private final String token;
         private final int since;

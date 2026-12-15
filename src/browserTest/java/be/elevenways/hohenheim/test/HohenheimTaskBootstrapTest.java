@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.task.RepairDatabaseLinks;
 import be.elevenways.hohenheim.server.task.RestartHungWorkloads;
 import be.elevenways.hohenheim.server.task.ResignDnssecZones;
 import be.elevenways.hohenheim.server.task.SecuritySweep;
+import be.elevenways.hohenheim.server.task.SettleServedFolders;
 import be.elevenways.hohenheim.server.task.SettleSharedGroups;
 import be.elevenways.hohenheim.server.task.ShowServerScreens;
 import be.elevenways.hohenheim.server.task.SuperviseProxyListeners;
@@ -141,7 +142,8 @@ class HohenheimTaskBootstrapTest {
         WatchSiteOutages.class,
         WatchRemoteFolders.class,
         SweepSandboxes.class,
-        KeepLocalNetworks.class);
+        KeepLocalNetworks.class,
+        SettleServedFolders.class);
 
     private static TaskService service;
 

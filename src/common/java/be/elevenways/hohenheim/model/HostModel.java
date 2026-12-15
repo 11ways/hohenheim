@@ -533,6 +533,17 @@ public class HostModel extends Model {
     public static final TextField SCREEN = SCHEMA.addField(
         TextField.builder().name("screen").nullable(true).build());
 
+    /**
+     * Whether the server serves its shared folders to computers over SMB (ServedFolders), on its local network only and
+     * never from the internet; off by default, as everything that writes to an outside system ships. Refused on while
+     * the firewall rules are off: the server door they write is what keeps the folders to its own networks.
+     */
+    public static final BooleanField SERVES_FOLDERS = SCHEMA.addField(
+        BooleanField.builder("serves_folders").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("serves_folders"))
+            .help(HohenheimMicrocopy.HELP.of("serves_folders"))
+            .build());
+
     /** A Linux interface name: at most 15 characters, none of them a slash or whitespace. */
     private static final Pattern INTERFACE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$");
 

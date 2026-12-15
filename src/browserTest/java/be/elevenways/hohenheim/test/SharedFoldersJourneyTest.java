@@ -1,12 +1,17 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.model.DiskPoolModel;
+import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
@@ -14,12 +19,17 @@ import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
+import be.elevenways.hohenheim.server.cms.HostAttention;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
+import be.elevenways.hohenheim.server.files.ServedAccounts;
+import be.elevenways.hohenheim.server.files.ServedFolders;
+import be.elevenways.hohenheim.server.files.ServedState;
+import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -27,6 +37,8 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolUnmountHook;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -41,13 +53,17 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.FakeIncusTransport;
 import be.elevenways.hohenheim.test.instance.FakeRemoteMounts;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -91,6 +107,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.Set;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1472,6 +1489,248 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         }
     }
 
+    /**
+     * A server serving its shared folders to computers (design D2 module 3, board FO183 screens 1 and 8), its helper's
+     * files-serve arm played by a fake that keeps what is in force and closes as the arm does, its kernel's server door
+     * by a fake nft: switched off it touches nothing; switched on it is refused while the firewall rules are off, said
+     * not as set while its local network is not known, and once it is, its helper receives exactly the two folders with
+     * the journey's two accounts (one writes Music, one only reads it) behind a door open to that network alone; an
+     * account taken away leaves the state and its share is closed; a closed pool withdraws its folders' shares before
+     * its place is unmounted and its opening brings them back; the firewall switched off withdraws everything; the
+     * switch off takes the door down and leaves the server alone.
+     */
+    @Test
+    void aServerServesItsSharedFoldersToComputersAsSet() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        FakeHostVolumes.install();
+        FakeServing serving = new FakeServing();
+        FolderServing.HOSTS.install(row -> serving);
+        cleanUp.push(FolderServing.HOSTS::uninstall);
+        DestinationKernel kernel = new DestinationKernel().listingChains();
+        boolean[] firewall = {false};
+        WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(kernel, () -> firewall[0]));
+        cleanUp.push(() -> WorkloadNetworkPolicy.overrideForTest(null));
+        Map<String, ServedAccounts.Account> given = new LinkedHashMap<>();
+        Identifier source = HohenheimIds.id("journey_served_accounts");
+        ServedAccounts.REGISTRY.add(source, SharedFoldersJourneyTest.class, new ServedAccounts() {
+            @Override
+            public Identifier id() {
+                return source;
+            }
+
+            @Override
+            public List<ServedAccounts.Account> of(Row of) {
+                return List.copyOf(given.values());
+            }
+        });
+        cleanUp.push(() -> ServedAccounts.REGISTRY.remove(source));
+        try {
+            AccessContext operator = TenantConduits.operator();
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            int serverId = HostModel.localHostId();
+            String serverName = HostModel.nameOf(serverId);
+            String serverCode = McpCalls.code(HostModel.MODEL_ID, serverId, operator);
+            cleanUp.push(() -> {
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+                    .assign(HostModel.SERVES_FOLDERS, false).updateAll();
+                Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+                host.set(HostModel.LAN_PARENT, null);
+                Models.get(HostModel.class).save(host);
+                for (Row latch : Models.get(HostAlertLatchModel.class).find()
+                        .where(HostAlertLatchModel.SERVER_ID.eq(serverId))
+                        .and(HostAlertLatchModel.SUBJECT.eq(ServedFolders.LATCH)).all()) {
+                    HardDeletes.row(Models.get(HostAlertLatchModel.class), latch);
+                }
+            });
+            String films = "films-" + tag;
+            String music = "music-" + tag;
+            Map<String, Row> folders = new LinkedHashMap<>();
+            for (String name : List.of(films, music)) {
+                McpHttpSession.Answer made = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                    name));
+                assertThat(made.error()).as(name + ": " + made.text()).isFalse();
+                Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, name));
+                folders.put(name, folder);
+                cleanUp.push(() -> forgetRow(folder.get(SharedFolderModel.ID)));
+            }
+            int musicId = folders.get(music).get(SharedFolderModel.ID);
+            String alice = "0123456789abcdef0123456789abcdef";
+            String bob = "fedcba9876543210fedcba9876543210";
+            given.put("kalice", new ServedAccounts.Account("kalice", alice, Set.of(), Set.of(musicId)));
+            given.put("kbob", new ServedAccounts.Account("kbob", bob, Set.of(musicId), Set.of()));
+            String filmsShare = "share " + films + " " + SharedFolders.hostPathOf(folders.get(films)) + " "
+                + folders.get(films).get(SharedFolderModel.GROUP_ID) + " - -\n";
+            int musicGroup = folders.get(music).get(SharedFolderModel.GROUP_ID);
+            String musicPlace = SharedFolders.hostPathOf(folders.get(music));
+            List<String> door = List.of("ip saddr 192.0.2.0/24 tcp dport 445 accept", "tcp dport 445 drop");
+
+            // 1. Switched off, as every server ships: the minute's look touches nothing, no read, no write, no door.
+            ServedFolders.settleAll();
+            assertThat(serving.calls).as("step 1: nothing touched").isEmpty();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 1: no door").isNull();
+
+            // 2. Switched on while the server's firewall rules are off: refused in the board's words, still off.
+            assertRefused(admin.call("server_set", Map.of("code", serverCode, "serves_folders", true)),
+                "step 2: firewall off", "Not while " + serverName + "'s firewall rules are switched off. They are what"
+                    + " keeps these folders to your own networks");
+            assertThat(serves(serverId)).as("step 2: still off").isFalse();
+            assertThat(serving.calls).as("step 2: nothing touched").isEmpty();
+
+            // 3. With the firewall on it switches on, but its local network is not known yet: nothing is computed,
+            //    nothing touched, and one attention item says since when and why.
+            firewall[0] = true;
+            McpHttpSession.Answer on = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
+            assertThat(on.error()).as("step 3: " + on.text()).isFalse();
+            assertThat(serves(serverId)).as("step 3: on").isTrue();
+            assertThat(serving.calls).as("step 3: nothing touched").isEmpty();
+            assertThat(unsettledWords(serverName)).as("step 3: one item, why")
+                .containsExactly(serverName + " does not serve its shared folders as set | Since");
+            assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 3: the reason")
+                .startsWith(serverName + "'s local network is not known yet");
+
+            // 4. Its local network known (192.0.2.0/24, its address 192.0.2.10): the minute's look writes exactly the
+            //    two shares, Music with the writer and the reader, Films nobody's yet, bound to that address, the door
+            //    applied first and read back, the item gone.
+            Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            host.set(HostModel.LAN_PARENT, "br-" + tag.substring(0, 4));
+            Models.get(HostModel.class).save(host);
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(serverId))
+                .assign(LocalNetworkModel.RANGE, "192.0.2.0/24").assign(LocalNetworkModel.ADDRESS, "192.0.2.10")
+                .assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 4: the state the helper received").containsExactly(
+                "port 445\naddress 192.0.2.10\naccount kalice " + alice + " " + musicGroup + "\naccount kbob " + bob
+                    + " -\n" + filmsShare + "share " + music + " " + musicPlace + " " + musicGroup + " kbob kalice\n");
+            assertThat(serving.calls).as("step 4: read, written, read back")
+                .containsExactly("read", "write", "read");
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 4: the door, the local network alone")
+                .isEqualTo(door);
+            assertThat(unsettledWords(serverName)).as("step 4: no item").isEmpty();
+            assertThat(HostAlerts.of(host).judged(ServedFolders.LATCH)).as("step 4: settled").isEqualTo("settled");
+
+            // 5. Nothing changed: the next look reads and writes nothing.
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 5: nothing written again").hasSize(1);
+
+            // 6. The reader's account taken from the source: written at once without it, and Music, whose accounts
+            //    shrank, closed so its open session ends.
+            given.remove("kbob");
+            ServedFolders.accountsChanged(host);
+            assertThat(serving.written).as("step 6: without the reader").hasSize(2).last().isEqualTo(
+                "port 445\naddress 192.0.2.10\naccount kalice " + alice + " " + musicGroup + "\n" + filmsShare
+                    + "share " + music + " " + musicPlace + " " + musicGroup + " - kalice\n");
+            assertThat(serving.closed).as("step 6: Music closed").last().isEqualTo(List.of(music));
+
+            // 7. The pool holding the folders closes: before its place is unmounted every share of it is withdrawn and
+            //    the door comes down; closed, the look serves nothing; open again, both shares are back.
+            String root = StorageAreas.first(host).root();
+            Row pool = Models.get(DiskPoolModel.class).createEmptyRow();
+            pool.set(DiskPoolModel.SERVER_ID, serverId);
+            pool.set(DiskPoolModel.NAME, "journey" + tag.substring(0, 4));
+            pool.set(DiskPoolModel.MOUNT_POINT, root);
+            pool.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
+            pool.set(DiskPoolModel.PART_MIB, 256L);
+            pool.set(DiskPoolModel.JOURNAL_MIB, 64L);
+            Models.get(DiskPoolModel.class).save(pool);
+            cleanUp.push(() -> HardDeletes.row(Models.get(DiskPoolModel.class), pool));
+            DiskPoolUnmountHook.runBefore(host, pool, root);
+            assertThat(serving.written).as("step 7: withdrawn before the unmount").hasSize(3).last().isEqualTo("");
+            assertThat(serving.closed).as("step 7: both closed").last().isEqualTo(List.of(films, music));
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 7: no door").isNull();
+            pool.set(DiskPoolModel.STATE, DiskPools.State.NOT_MOUNTED.token());
+            Models.get(DiskPoolModel.class).save(pool);
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 7: closed, nothing served").hasSize(3);
+            pool.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
+            Models.get(DiskPoolModel.class).save(pool);
+            DiskPoolUnmountHook.runAfterMount(host, pool, root);
+            assertThat(serving.written).as("step 7: back once open").hasSize(4).last().isEqualTo(serving.written
+                .get(1));
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 7: the door again").isEqualTo(door);
+
+            // 8. The firewall rules switched off while it serves: everything is withdrawn, said in the same words.
+            firewall[0] = false;
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 8: withdrawn").hasSize(5).last().isEqualTo("");
+            assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 8: why")
+                .startsWith("Not while " + serverName + "'s firewall rules are switched off");
+
+            // 9. Switched off with the firewall on again: the door comes down, it is settled, and from then on the
+            //    server is left alone.
+            firewall[0] = true;
+            McpHttpSession.Answer off = admin.call("server_set", Map.of("code", serverCode, "serves_folders", false));
+            assertThat(off.error()).as("step 9: " + off.text()).isFalse();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 9: no door").isNull();
+            assertThat(unsettledWords(serverName)).as("step 9: no item").isEmpty();
+            int touched = serving.calls.size();
+            ServedFolders.settleAll();
+            assertThat(serving.calls).as("step 9: left alone").hasSize(touched);
+            assertThat(serving.written).as("step 9: nothing more written").hasSize(5);
+        } finally {
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+            FakeHostVolumes.uninstall();
+            local.restore();
+        }
+    }
+
+    /** @return whether the server is switched to serve its shared folders, as stored */
+    private static boolean serves(int serverId) {
+        return Boolean.TRUE.equals(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId))
+            .get(HostModel.SERVES_FOLDERS));
+    }
+
+    /** @return the server's served-folders attention items as "title | the detail's first word", in English */
+    private static List<String> unsettledWords(String serverName) {
+        List<AttentionItem> items = new ArrayList<>();
+        HostAttention.servedFoldersUnsettled(items);
+        return items.stream().map(item -> said(item.title()) + " | " + said(Objects.requireNonNull(item.detail()))
+            .split(" ")[0]).filter(line -> line.startsWith(serverName + " ")).toList();
+    }
+
+    private static String said(Microcopy words) {
+        return words.resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
+    }
+
+    /**
+     * The helper's files-serve arm of a server, kept in memory: a write takes the whole state and closes every share
+     * whose accounts shrank or that went, by the rule the arm closes by; a read answers what is in force, the accounts
+     * numbered from the helper's window and without their hashes.
+     */
+    private static final class FakeServing implements FolderServing {
+
+        final List<String> calls = new ArrayList<>();
+        final List<String> written = new ArrayList<>();
+        final List<List<String>> closed = new ArrayList<>();
+        private final Map<String, Integer> numbers = new LinkedHashMap<>();
+        private ServedState inForce = ServedState.NOTHING;
+
+        @Override
+        public synchronized List<String> write(ServedState state) {
+            this.calls.add("write");
+            this.written.add(state.text());
+            List<String> shrunk = this.inForce.shrunkIn(state);
+            this.closed.add(shrunk);
+            List<ServedState.Account> accounts = new ArrayList<>();
+            for (ServedState.Account account : state.accounts()) {
+                int number = this.numbers.computeIfAbsent(account.name(), ignored -> 9001 + this.numbers.size());
+                accounts.add(new ServedState.Account(account.name(), number, null, account.groups()));
+            }
+            this.inForce = state.serves() ? new ServedState(state.port(), state.addresses(), List.of(),
+                state.shares(), accounts) : new ServedState(null, List.of(), List.of(), List.of(), accounts);
+            return shrunk;
+        }
+
+        @Override
+        public synchronized ServedState read() {
+            this.calls.add("read");
+            return this.inForce;
+        }
+    }
     /** Waits for the mounts and unmounts a save or removal handed to the background. */
     private static void settle(String step) {
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10))).as(step + ": the background settled")
