@@ -11,8 +11,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 /**
  * How a measurement ended as Hohenheim saw it: the program's own outcomes, and what only Hohenheim can say.
  *
- * AIDEV-NOTE: the program's four outcomes carry their {@link Outcome} and take its key, so they never spell it again;
- * {@link #of} maps back exhaustively. A run is RUNNING while its program, proven by its result path, lives on the
+ * AIDEV-NOTE: the program's four outcomes of a run carry their {@link Outcome} (its two of a sending never end a
+ * Hohenheim run) and take its key, so they never spell it again; {@link #of} maps back exhaustively. A run is
+ * RUNNING while its program, proven by its result path, lives on the
  * machine; it ends as what Hohenheim saw it end as, and everything else, Hohenheim's own failure included, is
  * {@link #OUTCOME_UNKNOWN}, never "failed" and never "measured".
  *
@@ -61,23 +62,24 @@ public enum SpeedOutcome {
 
     /** @return whether a run that ended so may hold a result: the program said it measured something */
     public boolean measuredSomething() {
-        return this.program != null && switch (this.program) {
-            case MEASURED, MEASURED_IN_PART -> true;
-            case STOPPED, COULD_NOT_RUN -> false;
-        };
+        return this.program != null && this.program.written();
     }
 
     public @NonNull Microcopy words() {
         return HohenheimMicrocopy.SPEED.of("speed_outcome_" + BenchWords.token(this.key));
     }
 
-    /** @return the outcome the program's own one is */
+    /**
+     * @return the outcome the program's own one is; a sending's (sent, not sent) is no measurement's ending, which
+     *         Hohenheim's runs never ask for, so it reads as outcome unknown
+     */
     public static @NonNull SpeedOutcome of(@NonNull Outcome program) {
         return switch (program) {
             case MEASURED -> MEASURED;
             case MEASURED_IN_PART -> MEASURED_IN_PART;
             case STOPPED -> STOPPED;
             case COULD_NOT_RUN -> COULD_NOT_RUN;
+            case SENT, NOT_SENT -> OUTCOME_UNKNOWN;
         };
     }
 

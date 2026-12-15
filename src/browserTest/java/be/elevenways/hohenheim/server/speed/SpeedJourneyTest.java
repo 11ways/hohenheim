@@ -674,8 +674,9 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(heard).as("step 20: every family told, in order").containsExactly(Family.values());
             assertThat(leftovers()).as("step 20: nothing stays").isEmpty();
 
-            // 21. A lost run whose program wrote "stopped" in its result: that is its own outcome, picked up as it is,
-            //     keeping nothing, and its result file removed.
+            // 21. A lost run whose file claims "stopped": the program keeps no file of a stopped run and its reader
+            //     refuses that outcome in one (Outcome.written), so it is no result: outcome unknown, not followed,
+            //     keeping nothing, and the file removed.
             String measuredResult = Objects.requireNonNull(Models.get(SpeedRunModel.class).findById(hiccup)
                 .get(SpeedRunModel.RESULT));
             String stoppedResult = measuredResult.replaceFirst("\"outcome\"\\s*:\\s*\"measured\"",
@@ -687,9 +688,9 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(SpeedRuns.settle(rival)).as("step 21: the lost run is found").isEqualTo(1);
             Row pickedStopped = Objects.requireNonNull(Models.get(SpeedRunModel.class).findById(stoppedLost));
             assertThat(pickedStopped.get(SpeedRunModel.OUTCOME) + " " + pickedStopped.get(SpeedRunModel.REASON))
-                .as("step 21: stopped, picked up").isEqualTo(SpeedOutcome.STOPPED.key() + " "
-                    + SpeedRuns.OwnReason.PICKED_UP.key());
-            assertThat((Object) pickedStopped.get(SpeedRunModel.RESULT)).as("step 21: a stopped run keeps nothing")
+                .as("step 21: no result, outcome unknown").isEqualTo(SpeedOutcome.OUTCOME_UNKNOWN.key() + " "
+                    + SpeedRuns.OwnReason.NOT_FOLLOWED.key());
+            assertThat((Object) pickedStopped.get(SpeedRunModel.RESULT)).as("step 21: it keeps nothing")
                 .isNull();
             assertThat(planted).as("step 21: its result file removed").doesNotExist();
 
