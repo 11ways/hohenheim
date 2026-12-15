@@ -170,7 +170,7 @@ public final class CheckAsker {
     }
 
     /** @return what the installed resolver answers for the host, every family; an address literal is itself */
-    static InetAddress @NonNull [] resolve(@NonNull String host) throws IOException {
+    public static InetAddress @NonNull [] resolve(@NonNull String host) throws IOException {
         byte[] literal = IpRanges.parseLiteral(IpRanges.stripBrackets(host));
         if (literal != null) {
             return new InetAddress[] {InetAddress.getByAddress(literal)};
@@ -179,7 +179,7 @@ public final class CheckAsker {
     }
 
     /** @return the addresses of one family among {@code all}; empty when it has none */
-    static InetAddress @NonNull [] ofFamily(InetAddress @NonNull [] all, @NonNull CheckFamily family) {
+    public static InetAddress @NonNull [] ofFamily(InetAddress @NonNull [] all, @NonNull CheckFamily family) {
         List<InetAddress> kept = new ArrayList<>();
         for (InetAddress address : all) {
             if (family.admits(address)) {

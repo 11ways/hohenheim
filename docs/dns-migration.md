@@ -149,6 +149,35 @@ Keep the old provider's zone alive for at least the old SOA expire (afraid's is
 2419200 seconds, 28 days) or until `propagate` has been clean for a full day.
 Deleting it early turns a stale cached delegation into an outage.
 
+## A zone whose apex follows a changing address
+
+`loeckout.be` is the shape: its apex A record holds the address of a server at home whose public address changes,
+and every other name is a CNAME to the apex (`*.loeckout.be` included). At afraid.org a crontab line kept the apex
+current. With Hohenheim on both ends, the server at home keeps its own name current (a dynamic DNS name on its
+server, `DynamicDnsClient`; the tool `server_dyndns_set`), and the Hohenheim holding the zone takes the reports at
+its `/nic/update` (`DynamicDnsService`). The move, in order:
+
+1. **Replace the crontab first, still at afraid.org.** On the home server's Hohenheim add a dynamic DNS name: the
+   name (`loeckout.be`), record type A, update address `https://freedns.afraid.org/nic/update`, the afraid.org
+   username and the update password or key as the token. Within a minute its state says `good` or `nochg` and the
+   address in force; then remove the crontab line.
+2. **Export, declare, create and import** as steps 1 to 3 above, on the Hohenheim that will hold the zone (a server
+   with the DNS role, reachable over https from the home server). The apex A record and the wildcard CNAME arrive as
+   ordinary records.
+3. **Arm the apex on the zone's Hohenheim**: on the apex A record, the row action "Dynamic DNS token" mints its
+   token and shows it once.
+4. **Point the home server at it**: a second dynamic DNS name for the same name, record type A, update address
+   `https://<that Hohenheim's panel address>/nic/update` and that token, no username. Within a minute the apex
+   record there holds the home server's address and the wildcard names answer it. Both names stay until the
+   delegation moved, so both providers serve the current address during the overlap.
+5. **Replicate, compare, delegate, prove and watch** as steps 4 to 9 above.
+6. **Remove the afraid.org name** on the home server once step 9 is clean; retire the zone at afraid.org after its
+   SOA expire.
+
+A refused report (`badauth`, `nohost`) stops that name and says why on its page and as an attention item; an
+update address that does not answer is retried with a growing wait and becomes an attention item after half an
+hour. No step above reads or writes a file by hand.
+
 ## Mail zones: the MX/TXT lines ARE the gate
 
 For any zone that carries mail, the records that matter are the ones nobody

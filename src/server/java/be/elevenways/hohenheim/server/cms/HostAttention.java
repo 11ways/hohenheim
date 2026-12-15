@@ -52,6 +52,8 @@ import be.elevenways.zenit.common.task.TaskStatus;
 import be.elevenways.zenit.common.task.orm.SystemTaskHistoryModel;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
+import be.elevenways.hohenheim.model.DynamicDnsNameModel;
+import be.elevenways.hohenheim.server.dns.DynamicDnsClient;
 
 import java.io.IOException;
 import java.nio.file.FileStore;
@@ -632,6 +634,24 @@ public final class HostAttention {
             return HostModel.nameOf(serverId);
         } catch (IllegalArgumentException gone) {
             return "removed host #" + serverId;
+        }
+    }
+
+    /**
+     * Each name a server of this machine keeps current that needs a person: stopped by a refusing answer, or not
+     * confirmed for longer than DynamicDnsClient.NOT_CONFIRMED_AFTER; one item per name, its state as the detail.
+     */
+    public static void dynamicDnsNames(@NonNull List<AttentionItem> items) {
+        for (Row name : DynamicDnsClient.needingAttention()) {
+            int id = name.get(DynamicDnsNameModel.ID);
+            int serverId = name.get(DynamicDnsNameModel.SERVER_ID);
+            items.add(item(AttentionSeverity.WARNING, "network-wired", HohenheimMicrocopy.ATTENTION_TITLE.of(
+                    DynamicDnsClient.stopped(name) ? "ddns_stopped" : "ddns_not_confirmed")
+                    .withArg("name", String.valueOf((Object) name.get(DynamicDnsNameModel.HOSTNAME)))
+                    .withArg("server", hostNameOf(serverId)),
+                DynamicDnsClient.stateOf(name), CmsRoutes.open(ADMIN, HohenheimSlugs.DYNAMIC_DNS_NAMES, id),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_dyndns_name"))
+                .about(AttentionSubject.host(serverId), null));
         }
     }
 }

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.auth.SiteAuthProviderGuards;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.dns.DnsPeerCascades;
 import be.elevenways.hohenheim.server.dns.DnsZoneCascades;
+import be.elevenways.hohenheim.server.dns.DynamicDnsClient;
 import be.elevenways.hohenheim.server.dns.DynamicDnsService;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
@@ -148,6 +149,9 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // A dyndns credential dies with its record, on every delete lane -- AFTER
         // TenantWrites so an unauthorized record delete refuses first.
         DynamicDnsService.installCredentialCascade();
+        // A name a server keeps pointing at its own address is an operator's, on a server of this machine, and starts
+        // its reports afresh when what it names changes.
+        DynamicDnsClient.install();
         // An access rule dies with the list that holds it and with the group that encloses
         // it, on every delete lane. AFTER TenantWrites for the same reason as above.
         be.elevenways.hohenheim.server.proxy.AccessRuleCascades.install();

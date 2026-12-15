@@ -106,7 +106,8 @@ public final class HohenheimMcpModule implements ZenitModule {
         SystemTaskHistoryModel.MODEL_ID, DeliveryModel.MODEL_ID, NotificationInboxModel.MODEL_ID,
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
         NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
-        SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID);
+        SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID,
+        DynamicDnsNameModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -346,6 +347,12 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(SandboxModel.MODEL_ID, RecordSource.of(SandboxModel.REF).project(SandboxModel.IMAGE,
             SandboxModel.STATE, SandboxModel.MEMORY_MB, SandboxModel.WORK_MB, SandboxModel.LAST_USED_AT,
             SandboxModel.INSTANCE_ID, SandboxModel.SERVER_ID).search(SandboxModel.IMAGE));
+        // The names a server keeps pointing at its own address (list kind=dynamic_dns_name of=S1), with what the last
+        // report established; the token stays on the record, never in a list.
+        made.put(DynamicDnsNameModel.MODEL_ID, RecordSource.of(DynamicDnsNameModel.REF).project(
+            DynamicDnsNameModel.HOSTNAME, DynamicDnsNameModel.RECORD_TYPE, DynamicDnsNameModel.UPDATE_URL,
+            DynamicDnsNameModel.LAST_ANSWER, DynamicDnsNameModel.ADDRESS, DynamicDnsNameModel.CONFIRMED_AT,
+            DynamicDnsNameModel.UNCONFIRMED_SINCE, DynamicDnsNameModel.SERVER_ID).search(DynamicDnsNameModel.HOSTNAME));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
         // The shared folders (list kind=shared_folder_app lists the apps using each): whoever manages their server
         // reads every one with its server's facts; a person a folder is shared with (FO183 screen 4) reads that one,

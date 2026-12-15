@@ -204,7 +204,8 @@ supervisors, backups and tasks never act on another server's things.
 
 What is shared is declared per kind (`SharedWithPeersBehaviour` on the model): a kind a person or an assistant
 declares, which says what should exist. Shared: access lists and their rules, backup targets, build hooks, database
-engines, databases, DynDNS credentials, DNS peers, records, zones and zone secondaries, environments, game domains,
+engines, databases, DynDNS credentials, dynamic DNS names (the names a server keeps current, with the state of its
+last report), DNS peers, records, zones and zone secondaries, environments, game domains,
 proxy backends, Git connections, apps (instances) with their attached databases, links to other apps, devices, files,
 quotas, variables and volumes, app templates with their databases, files, variables and volumes, notification
 channels, projects, protected paths,
@@ -252,7 +253,8 @@ stamps `status` and `status_observed_at`; the disk observation writes
 `disk_used_bytes` and `disk_observed_at` every ten minutes), app volumes (`used_bytes`, `observed_at`, measured),
 DNS zones (a secondary's refresh stamps `last_checked_at`, `last_transfer_at` and `serial`), DNS zone secondaries
 (every transfer and notify stamps `last_axfr_*` and `last_notify_*`), build hooks (`last_triggered_at` at every call)
-and backups, snapshots and database dumps (a scheduled run adds rows and moves their status).
+and backups, snapshots and database dumps (a scheduled run adds rows and moves their status), and dynamic DNS names
+(every report stamps its answer, when and the next one, every five minutes by default).
 
 ## Git connections of the cluster
 

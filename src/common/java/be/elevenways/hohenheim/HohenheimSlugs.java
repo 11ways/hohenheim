@@ -125,6 +125,9 @@ public final class HohenheimSlugs {
     /** The names added by hand to a network of one's own: on its page (NetworkNameModel). */
     public static final String OWN_NETWORK_NAMES = "own-network-names";
 
+    /** The names a server keeps pointing at its own address: a related page of Servers (DynamicDnsNameModel). */
+    public static final String DYNAMIC_DNS_NAMES = "dynamic-dns-names";
+
     private HohenheimSlugs() {
     }
 

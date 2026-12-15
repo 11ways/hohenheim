@@ -28,6 +28,9 @@ import java.util.List;
  * the pool was open (lane hh-pool, 2026-12-15, wave P2b): disk_pool_members.lost_at, in the table this migration makes.
  * A server serving its shared folders to computers (lane hh-smb, 2026-12-15, wave S3a): servers.serves_folders, the
  * switch, false for every existing row through the column's default; an added column only, so down() drops it first.
+ * A server keeping its own changing address current (lane hh-ddns, 2026-12-15, wave DD1): dynamic_dns_names, the
+ * names a server reports its address for (gone with their server), a shared kind born here. A new table, so no stored
+ * row changes; down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -121,10 +124,36 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A server serving its shared folders to computers (lane hh-smb, 2026-12-15).
         builder.alterTable("servers", table -> table.addColumn("serves_folders", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // A server keeping its own changing address current (lane hh-ddns, 2026-12-15).
+        builder.createTable("dynamic_dns_names", table -> {
+            table.id();
+            table.addColumn("server_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("hostname", ColumnType.STRING, column -> column.nullable(false).maxLength(253));
+            table.addColumn("record_type", ColumnType.STRING,
+                column -> column.nullable(false).maxLength(8).defaultValue("A"));
+            table.addColumn("update_url", ColumnType.STRING, column -> column.nullable(false).maxLength(1024));
+            table.addColumn("username", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("token", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
+            table.addColumn("last_answer", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
+            table.addColumn("answered_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("confirmed_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("unconfirmed_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("failure", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("attempts", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("next_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("dynamic_dns_names_server_name_type", List.of("server_id", "hostname", "record_type"));
+        });
+        StoredGenerations.birthStep(builder, "hohenheim:dynamic_dns_name");
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A server keeping its own changing address current (lane hh-ddns, 2026-12-15).
+        StoredGenerations.unbirthStep(builder, "hohenheim:dynamic_dns_name");
+        builder.dropTable("dynamic_dns_names");
         // A server serving its shared folders to computers (lane hh-smb, 2026-12-15).
         builder.alterTable("servers", table -> table.dropColumn("serves_folders"));
         // A pool of drives as they are (lane hh-pool, 2026-12-15).

@@ -56,35 +56,71 @@ public final class DynamicDnsService {
      */
     private static final String DIGEST_PREFIX = "sha256:";
 
-    /** dyndns2 status codes returned to the client (text/plain). */
+    /**
+     * The dyndns2 answers, as Dyn's update API documents its return codes (help.dyn.com/remote-access-api/return-codes)
+     * and the dyndns2 update addresses of others (afraid.org) answer them: THE closed set of the protocol, this
+     * server answering with some of them and its own client (DynamicDnsClient) judging every one.
+     *
+     * AIDEV-NOTE: a closed set on purpose, fixed by the protocol; an answer none of these words is UNKNOWN (no
+     * member), never one of them.
+     */
     public enum Status {
-        GOOD, NOCHG, BADAUTH, NOHOST, NOTFQDN, DNSERR, NOTPRIMARY
+        GOOD("good"), NOCHG("nochg"), BADAUTH("badauth"), NOHOST("nohost"), NOTFQDN("notfqdn"), DNSERR("dnserr"),
+        NOTPRIMARY("!yours"), DONATOR("!donator"), NUMHOST("numhost"), ABUSE("abuse"), BADAGENT("badagent"),
+        SERVER_TROUBLE("911");
+
+        private final @NonNull String word;
+
+        Status(@NonNull String word) {
+            this.word = word;
+        }
+
+        /** @return its word on the wire */
+        public @NonNull String word() {
+            return this.word;
+        }
+
+        /**
+         * @return what a client does after it, as the return codes page rules: a confirmed name reports again at its
+         *         interval, a server error waits at least half an hour, and every other answer stops the name until a
+         *         person changes what it names ("retrying automatically is abuse")
+         */
+        public @NonNull Then then() {
+            return switch (this) {
+                case GOOD, NOCHG -> Then.CONFIRMED;
+                case DNSERR, SERVER_TROUBLE -> Then.WAIT;
+                case BADAUTH, NOHOST, NOTFQDN, NOTPRIMARY, DONATOR, NUMHOST, ABUSE, BADAGENT -> Then.STOP;
+            };
+        }
+
+        /** @return the member a word names, null for a word none of them is */
+        public static @Nullable Status forWord(@Nullable String word) {
+            for (Status status : values()) {
+                if (status.word.equals(word)) {
+                    return status;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** What a client does after an answer. */
+    public enum Then {
+        CONFIRMED, WAIT, STOP
     }
 
     /** A dyndns2 result: the status plus the resolved IP for good/nochg replies. */
     public record UpdateResult(@NonNull Status status, @Nullable String ip) {
         /** The bare dyndns2 response line, e.g. {@code good 1.2.3.4} / {@code nochg 1.2.3.4} / {@code badauth}. */
         public @NonNull String wire() {
-            return switch (this.status) {
-                case GOOD -> "good " + this.ip;
-                case NOCHG -> "nochg " + this.ip;
-                case BADAUTH -> "badauth";
-                case NOHOST -> "nohost";
-                case NOTFQDN -> "notfqdn";
-                case DNSERR -> "dnserr";
-                case NOTPRIMARY -> "!yours";
-            };
+            return this.status.then() == Then.CONFIRMED ? this.status.word() + " " + this.ip : this.status.word();
         }
 
         /** @return the result a dyndns2 answer line says, null for a line that is none of them */
         public static @Nullable UpdateResult parse(@Nullable String wire) {
             String[] parts = wire == null ? new String[0] : wire.trim().split("\\s+", 2);
-            for (Status status : Status.values()) {
-                if (parts.length > 0 && new UpdateResult(status, "").wire().trim().equals(parts[0])) {
-                    return new UpdateResult(status, parts.length > 1 ? parts[1] : null);
-                }
-            }
-            return null;
+            Status status = parts.length == 0 ? null : Status.forWord(parts[0]);
+            return status == null ? null : new UpdateResult(status, parts.length > 1 ? parts[1].trim() : null);
         }
     }
 

@@ -528,6 +528,20 @@ public class HohenheimSettings {
          */
         public static final Consumer PEER_ALLOW_PRIVATE_NETWORKS = PrivateNetworkOptIn.consumer(
             HohenheimIds.id("dns_peer_private_networks"), "hohenheim.dns.peer_allow_private_networks");
+
+        /**
+         * How often a server reports its own address for each name it keeps current (DynamicDnsClient); the client
+         * never reports more often than {@code DynamicDnsClient.FLOOR}, whatever is set here.
+         */
+        public static final SettingDefinition<Integer> DYNAMIC_DNS_INTERVAL_MINUTES = GROUP
+            .buildSetting("dynamic_dns_interval_minutes", Integer.class)
+            .defaultValue(5)
+            .label("Dynamic DNS report interval")
+            .suffix("min")
+            .description("How often this server reports its own address for each name it keeps current (minimum 5:"
+                + " an update address may block a name that reports an unchanged address too often). A report that"
+                + " is not confirmed is tried again sooner, with a growing wait")
+            .build();
     }
 
     // --- Logging ---

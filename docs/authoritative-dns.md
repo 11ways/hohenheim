@@ -50,6 +50,17 @@ gate: see `dns-migration.md` and `tools/hoh-dns-diff`.
 - The dyndns credential (its own `dns_dyndns_credentials` table; a credential
   row IS the dynamic flag, only the sha256 digest at rest) is grant-gated on
   the model write pipeline, so hostname authority alone cannot arm a token.
+- The dyndns2 CLIENT, the other half: a server whose public address changes keeps names current itself
+  (`dynamic_dns_names`, `DynamicDnsClient`; on the Servers list's related pages, in the server's read and through
+  `server_dyndns_set`). Per name: the update address (another Hohenheim's `/nic/update`, or any dyndns2 one such as
+  afraid.org's), a username where it asks one, and the token, kept as typed (never a secret). A report sends no
+  `myip`: nothing here measures the public address, so the update address reads it off the connection, which rides
+  the record's family (A over IPv4, AAAA over IPv6), and the name keeps the address it answered. It reports at start,
+  every `dns.dynamic_dns_interval_minutes` (never under 5) and after a report nothing confirmed, with a wait from a
+  minute doubling to an hour (at least half an hour after `dnserr`/`911`); an answer none of the dyndns2 words is
+  unknown, never success. A refusing answer (`badauth`, `nohost`, `abuse`...) stops the name until a setting of it
+  changes. A stopped name, or one unconfirmed for half an hour, is an attention item. The answer vocabulary is ONE
+  enum, `DynamicDnsService.Status`, which both sides read.
 - A CNAME at the zone apex is refused: the synthesized SOA is not a row, so
   the sibling scan would never see the conflict.
 - Secondary freshness. `ProbeDnsSecondaries` (every 5 minutes, DNS role) asks

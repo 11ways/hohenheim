@@ -180,6 +180,8 @@ public final class HohenheimPanel extends Panel {
         // without it cannot place anything.
         addIf(peers, HostParts.admin(), HohenheimRoles.hostWorkloads());
         addIf(peers, ReconcileFindingParts.admin(), HohenheimRoles.hostWorkloads());
+        // The names a server keeps pointing at its own changing address, beside the servers they belong to.
+        addIf(peers, DynamicDnsNameParts.admin(), HohenheimRoles.hostWorkloads());
         // The Hohenheims this one is linked to, this server first: installation-wide, on every node.
         peers.add(LinkedServerParts.admin());
         // How fast every machine is, side by side (board FO178 screen 2): a view beside the Servers list.

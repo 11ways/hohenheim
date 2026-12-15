@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.EnvironmentModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceQuotaModel;
 import be.elevenways.hohenheim.model.ProjectModel;
+import be.elevenways.hohenheim.server.cms.DynamicDnsNameParts;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.cms.HostMediaOperations;
@@ -280,9 +281,17 @@ final class HohenheimHostTools {
         // Every machine side by side (board FO178 screen 2), and two of them beside each other when named.
         McpHostTool speedRead = McpCodeTool.single("speed_read", HohenheimTools.words("mcp_tool_speed_read"),
             McpHostTool.Annotations.ofReadOnly(), SpeedParts.READ_ALL, HohenheimHostTools::sideBySide);
+        // The names a server keeps pointing at its own changing address (DN1): one named by hostname and record_type (A
+        // or AAAA) set with where it reports (update_url, username, token), or removed; the server's read says where
+        // each one stands. A name is reported at once when set or changed.
+        McpHostTool dyndnsSet = McpCodeTool.builder("server_dyndns_set",
+                HohenheimTools.words("mcp_tool_host_dyndns_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .route(DynamicDnsNameParts.WRITES.set(), HohenheimMcpAnswers::changed)
+            .build();
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
             media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
-            purge, screenSet, brightnessSet, speedSet, speedRead);
+            purge, screenSet, brightnessSet, speedSet, speedRead, dyndnsSet);
     }
 
     /** The side-by-side list as the read words it, one line per machine. */

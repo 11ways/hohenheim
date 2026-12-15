@@ -264,6 +264,8 @@ public final class HostParts {
             ServerKerberosActions.readLines(keys, access).forEach((key, kerberos) -> lines.merge(key, kerberos, both));
             // How fast its machine is, as its Speed tab says it: each number, the weekly hour, a run going, the runs.
             SpeedTab.readLines(keys, access).forEach((key, speed) -> lines.merge(key, speed, both));
+            // The names it keeps pointing at its own address: each one's state and where it reports.
+            DynamicDnsNameParts.readLines(keys, access).forEach((key, names) -> lines.merge(key, names, both));
             return lines;
         });
     }
@@ -337,7 +339,8 @@ public final class HostParts {
                 .forRow((host, request) -> deleteBody(host)))
             .actions(actions)
             .tabs(ResourceTabs.<Row>of(tabs()).withHistory().historyInStrip().withContributions())
-            .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS))
+            .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS),
+                RelatedPage.toPeer(HohenheimSlugs.DYNAMIC_DNS_NAMES))
             .opensHeld(HELD)
             .build();
     }
