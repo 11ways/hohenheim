@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
@@ -139,7 +140,7 @@ public final class DiskPoolGrowth {
                     && rows.get(serial).get(HostDriveModel.POOL_ID) != null) {
                 refusals.add(DiskPools.words("pool_drive_in_pool").withArg("serial", serial));
             } else {
-                Long size = this.pools.usableDrive(server, rows.get(serial), serial, machine, asked.confirmed(),
+                Long size = Raid6PoolType.usableDrive(server, rows.get(serial), serial, machine, asked.confirmed(),
                     refusals);
                 if (size != null) {
                     added.add(new DiskPoolPlanner.Drive(serial, size));
@@ -217,7 +218,7 @@ public final class DiskPoolGrowth {
     public @NonNull Microcopy preview(@NonNull Row server, DiskPools.@NonNull Request asked,
                                       @NonNull HostShell shell) {
         DiskPools.refreshDrives(server, shell);
-        ServerProgram lacking = DiskPools.missingProgram(shell);
+        ServerProgram lacking = DiskPools.missingProgram(ProgramUses.DISK_POOLS, shell);
         if (lacking != null) {
             return DiskPools.words("pool_add_refused").withArg("name", asked.name())
                 .withArg("refusals", DiskPools.programWords(server, lacking));
@@ -255,7 +256,7 @@ public final class DiskPoolGrowth {
             throw Violations.ofForm(DiskPools.words("pool_busy").withArg("name", asked.name()));
         }
         try {
-            DiskPools.requirePrograms(server, shell);
+            DiskPools.requirePrograms(server, ProgramUses.DISK_POOLS, shell);
             DiskPools.refreshDrives(server, shell);
             Judged judged = this.judgeNow(server, asked, shell);
             if (judged.refused()) {
@@ -348,12 +349,7 @@ public final class DiskPoolGrowth {
 
     /** @return an addition judged against what the machine holds of its pool now */
     private @NonNull Judged judgeNow(@NonNull Row server, DiskPools.@NonNull Request asked, @NonNull HostShell shell) {
-        Row pool = DiskPools.NAME.matcher(asked.name()).matches()
-            ? Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), asked.name()) : null;
-        if (pool == null) {
-            return this.judge(server, asked, null, null);
-        }
-        DiskPools.Read read = DiskPools.read(shell, asked.name(), DiskPools.arraysOf(DiskPools.partsOf(pool)));
+        DiskPools.Read read = DiskPools.readNamed(server, asked.name(), shell);
         return this.judge(server, asked, read.machine(), read.refusal());
     }
 

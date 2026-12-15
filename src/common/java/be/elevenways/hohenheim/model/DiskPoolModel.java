@@ -59,6 +59,13 @@ public class DiskPoolModel extends Model {
     /** Where its filesystem is mounted on the server. */
     public static final StringField MOUNT_POINT = SCHEMA.addField(StringField.builder().name("mount_point").build());
 
+    /**
+     * Its type's token (the server's {@code DiskPoolTypes}): what it is made of and what may be done to it. A token
+     * the running build does not know, or none, holds the pool as it is; rows from before types are {@code raid6}.
+     */
+    public static final StringField TYPE = SCHEMA.addField(StringField.builder().name("type").nullable(true)
+        .build());
+
     /** Its state ({@code DiskPools.State}'s token). */
     public static final StringField STATE = SCHEMA.addField(StringField.builder().name("state").build());
 

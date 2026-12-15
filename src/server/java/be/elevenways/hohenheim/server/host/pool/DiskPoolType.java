@@ -1,0 +1,156 @@
+package be.elevenways.hohenheim.server.host.pool;
+
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ProgramUse;
+import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * A type of disk pool: what it takes and survives, the verbs and works it offers, and the mechanics the shell asks of
+ * it (its judgement, its machine read back, its health and the checks due).
+ *
+ * AIDEV-NOTE: the shell (DiskPools: lease, journal, settle, forward, alert latch, record, the tool) resolves a pool's
+ * type from its stored token ({@code disk_pools.type}) and calls it, never assuming one; a token no registered type
+ * carries fails closed there (DiskPools.typeOf): such a pool is not observed, opened, changed or taken apart. Types
+ * are discovered at compile time and register themselves (DiskPoolTypes#register): a type is one class. The shell
+ * calls a verb's method only when {@link #verbs()} lists the verb, so a verb's default here is never reached by a
+ * type that does not offer it; reached anyway, it refuses as a defect.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@BlastDiscoverable(registrar = "be.elevenways.hohenheim.server.host.pool.DiskPoolTypes#register")
+public interface DiskPoolType {
+
+    /** @return its id; the stored token is its path */
+    @NonNull Identifier id();
+
+    /** @return the stored token: its id's path */
+    default @NonNull String token() {
+        return this.id().getPath();
+    }
+
+    /** @return its name in words ({@code pool_type_<token>}) */
+    default @NonNull Microcopy words() {
+        return DiskPools.words("pool_type_" + this.token());
+    }
+
+    /** @return the fewest drives a pool of it is made of */
+    int leastDrives();
+
+    /** @return how many of its drives may fail with no file lost */
+    int mayFail();
+
+    /** @return whether it erases the drives it takes, rather than keeping what they hold */
+    boolean erasesDrives();
+
+    /** @return the programs a pool of it runs on its server */
+    @NonNull ProgramUse programs();
+
+    /** @return the verbs a pool of it offers */
+    @NonNull List<DiskPoolVerbs.Verb> verbs();
+
+    /** @return the works its journals may name; a settle holds a journal naming any other */
+    @NonNull List<DiskPoolSteps.Work> works();
+
+    /**
+     * Previews a pool of this type: the request judged against the machine read now, nothing touched.
+     *
+     * @return the plan, or every reason it is refused
+     */
+    @NonNull Microcopy preview(@NonNull DiskPools pools, @NonNull Row server, DiskPools.@NonNull Request request,
+                               @NonNull HostShell shell);
+
+    /**
+     * Makes a pool of this type, under the lease of its name the shell holds: judged first, then its rows and journal
+     * written and its work run through {@link DiskPools#forward}.
+     *
+     * @throws be.elevenways.zenit.common.validation.Violations every refusal, or the making's failure
+     */
+    DiskPools.@NonNull Made make(@NonNull DiskPools pools, @NonNull Row server, DiskPools.@NonNull Request request,
+                                 @NonNull HostShell shell, DiskPools.@NonNull Progress progress);
+
+    /** @return how replacing a drive runs and what the pool has afterwards, or every reason it is refused */
+    default @NonNull Microcopy previewReplace(@NonNull DiskPools pools, @NonNull Row server,
+                                              DiskPools.@NonNull Replacement asked, @NonNull HostShell shell) {
+        throw unoffered(DiskPoolVerbs.REPLACE);
+    }
+
+    /** Replaces a drive of a pool, under the lease of its name the shell holds. */
+    default @NonNull Microcopy replace(@NonNull DiskPools pools, @NonNull Row server,
+                                       DiskPools.@NonNull Replacement asked, @NonNull HostShell shell,
+                                       DiskPools.@NonNull Progress progress) {
+        throw unoffered(DiskPoolVerbs.REPLACE);
+    }
+
+    /** @return what adding drives gains and how it runs, or every reason it is refused */
+    default @NonNull Microcopy previewAdd(@NonNull DiskPools pools, @NonNull Row server,
+                                          DiskPools.@NonNull Request asked, @NonNull HostShell shell) {
+        throw unoffered(DiskPoolVerbs.ADD);
+    }
+
+    /** Adds drives to a pool, under the lease of its name the shell holds. */
+    default @NonNull Microcopy add(@NonNull DiskPools pools, @NonNull Row server, DiskPools.@NonNull Request asked,
+                                   @NonNull HostShell shell, DiskPools.@NonNull Progress progress) {
+        throw unoffered(DiskPoolVerbs.ADD);
+    }
+
+    /** Previews or switches a pool's spare reserve, under the lease of its name the shell holds. */
+    default @NonNull Microcopy reserve(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, boolean keep,
+                                       boolean preview, @NonNull HostShell shell) {
+        throw unoffered(DiskPoolVerbs.RESERVE);
+    }
+
+    /**
+     * Takes apart what a pool's operations made on the machine, its undo journal written first, and gives up its
+     * storage area once the machine let go of its mount ({@link DiskPools#giveUpArea}); the shell forgets the pool.
+     *
+     * @param journal the operation's journal, null for a pool no operation works on
+     * @param work    the work a journal written here names
+     */
+    void takeApart(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, @Nullable Row journal,
+                   @NonNull HostShell shell, DiskPoolSteps.@NonNull Work work);
+
+    /**
+     * Reads one pool back from its machine and records its state and health, the change of health alerted once
+     * through the shell's latch ({@link DiskPools#alert}).
+     *
+     * @return the pool as recorded now
+     */
+    @NonNull Row observe(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, @NonNull HostShell shell);
+
+    /** What a look does beside reading a pool that is ready and idle: its own upkeep, each failure only logged. */
+    void tend(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, @NonNull HostShell shell);
+
+    /** @return what was started of the checks due on the pool, nothing on a pool not ready and healthy */
+    @NonNull List<String> startDue(@NonNull Row pool, @NonNull HostShell shell, @NonNull Instant now);
+
+    /**
+     * @param parts the pool's parts as recorded
+     * @return the pool as the server's read says it: where, its state and health, its size and its running work
+     */
+    @NonNull Microcopy read(@NonNull Row pool, @NonNull List<Row> parts, @Nullable Row journal,
+                            @NonNull Map<String, Row> drives);
+
+    /** @return the pool's recorded health in words, as its attention item says it */
+    @NonNull Microcopy health(@NonNull StorageHealth health, @NonNull Row pool, @NonNull List<Row> parts,
+                              @Nullable Row journal, @NonNull Map<String, Row> drives);
+
+    /** @return the name prefixes of the storage devices the pool speaks for, which raise nothing of their own */
+    @NonNull Set<String> speaksFor(@NonNull Row pool);
+
+    /** @return the defect of a verb asked of a type that does not offer it, past the shell's refusal */
+    static @NonNull IllegalStateException unoffered(DiskPoolVerbs.@NonNull Verb verb) {
+        return new IllegalStateException("this pool type offers no " + verb.token());
+    }
+}

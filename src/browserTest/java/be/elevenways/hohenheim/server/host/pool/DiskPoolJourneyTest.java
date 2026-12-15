@@ -93,6 +93,8 @@ class DiskPoolJourneyTest {
      *    whose server stops answering keeps its journal. 5. The next contact with a drive gone takes it back. 6. A pool
      *    made anew whose files reach the end of its two built parts: each look builds the next part ahead and grows the
      *    filesystem over it, one a look, until every planned part is built; files that do not reach it build nothing.
+     *    7. Its stored type turned to one this build does not know: held at every verb in words, touching nothing; no
+     *    look reads it, no check starts, a journal on it is never settled; its read and its attention item say so.
      */
     @Test
     void aPoolIsJudgedMadeAndTakenBackByItsJournal() {
@@ -223,6 +225,54 @@ class DiskPoolJourneyTest {
                     .as("step 6: no journal left").isNull();
                 assertThat(grown.get(DiskPoolModel.BUILT_BYTES)).as("step 6: the plan's whole size, 4 parts of 768 MiB")
                     .isEqualTo(4 * 805306368L);
+
+                // 7. Its stored type turned to one this build does not know (a newer build's): every verb refuses it
+                //    in words before anything is touched, no look or check reads it, a journal on it is never settled,
+                //    and the server's read and the pool's attention item say why.
+                grown.set(DiskPoolModel.TYPE, "joined");
+                Models.get(DiskPoolModel.class).save(grown);
+                DiskPools pools = new DiskPools(SMALL);
+                String held = "tank is a disk pool of a type this Hohenheim does not know (joined): it is not read,"
+                    + " opened, changed or taken apart";
+                DiskPools.Replacement replace = new DiskPools.Replacement("tank", "D1", "D6", List.of());
+                DiskPools.Request add = new DiskPools.Request("tank", List.of("D6"), List.of());
+                fresh.calls.clear();
+                assertThat(said(pools.preview(server, replace, fresh))).as("step 7: no replacement previewed")
+                    .isEqualTo("The drive cannot be replaced in tank: " + held + ".");
+                assertThat(said(pools.previewAdd(server, add, fresh))).as("step 7: no addition previewed")
+                    .isEqualTo("tank cannot grow: " + held + ".");
+                assertThatThrownBy(() -> pools.replace(server, replace, fresh, DiskPools.Progress.NONE))
+                    .as("step 7: no replacement").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(held + "."));
+                assertThatThrownBy(() -> pools.add(server, add, fresh, DiskPools.Progress.NONE))
+                    .as("step 7: no addition").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(held + "."));
+                assertThatThrownBy(() -> pools.reserve(server, "tank", true, true, fresh))
+                    .as("step 7: no reserve").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(held));
+                assertThatThrownBy(() -> pools.takeApart(server, "tank", "tank", fresh))
+                    .as("step 7: not taken apart").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(held));
+                pools.observe(server, fresh);
+                assertThat(DiskPools.runDue(server, fresh, Now.instant())).as("step 7: no check starts").isEmpty();
+                Row left = Models.get(DiskPoolJournalModel.class).createEmptyRow();
+                left.set(DiskPoolJournalModel.POOL_ID, grown.get(DiskPoolModel.ID));
+                left.set(DiskPoolJournalModel.OPERATION, DiskPoolWorks.ADD.token());
+                left.set(DiskPoolJournalModel.PHASE, DiskPoolSteps.Phase.FORWARD.token());
+                left.set(DiskPoolJournalModel.STEP, "move:2");
+                left.set(DiskPoolJournalModel.PLAN, "{}");
+                Models.get(DiskPoolJournalModel.class).save(left);
+                assertThat(pools.settle(server, fresh)).as("step 7: its journal held, in words").singleElement()
+                    .satisfies(words -> assertThat(said(words)).isEqualTo(held));
+                assertThat(Models.get(DiskPoolJournalModel.class).findByPoolId(grown.get(DiskPoolModel.ID)))
+                    .as("step 7: the journal stays").isNotNull();
+                assertThat(fresh.calls).as("step 7: nothing touched, nothing even read").isEmpty();
+                assertThat(readLines(server)).as("step 7: the server's read says why")
+                    .contains("pool tank: Mounted at /srv/pool/tank. " + held);
+                assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server)))
+                    .as("step 7: one attention item, a warning saying why").singleElement()
+                    .satisfies(trouble -> assertThat(trouble.severity().name() + " " + said(trouble.words()))
+                        .isEqualTo("WARNING " + held));
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
             }
@@ -249,9 +299,9 @@ class DiskPoolJourneyTest {
                 pools.make(server, TANK, machine, DiskPools.Progress.NONE);
                 Row pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tank");
                 assertThat(health(pool)).as("step 1: healthy").isEqualTo("healthy Healthy: two drives may fail.");
-                assertThat(readLines(server)).as("step 1: the read")
+                assertThat(readLines(server)).as("step 1: the read, naming the pool's type")
                     .anySatisfy(line -> assertThat(line).startsWith("pool tank: Mounted at /srv/pool/tank. Ready."
-                        + " Healthy: two drives may fail. "));
+                        + " Healthy: two drives may fail. ").endsWith("; type RAID 6"));
 
                 // 2. D1 pulled: md still lists it in both parts (nothing wrote there); observing fails it out of each
                 //    and says which drive and that one more may fail; one latch moves, one trouble is raised.
@@ -407,7 +457,10 @@ class DiskPoolJourneyTest {
                 + ", so no disk pool can be made or changed there. Install it with Install what is missing on the page"
                 + " of " + SERVER + "."),
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
-                + " privileged helper of version 15 on this server; its page says how to bring it level."));
+                + " privileged helper of version 15 on this server; its page says how to bring it level."),
+            Arguments.of("a type this build does not know", new DiskPools.Request("tank", TANK.drives(),
+                TANK.confirmed(), "mirror"), SMALL, null, "mirror is no type of disk pool; the types known are raid6"
+                + " (RAID 6: at least 4 drives, of which 2 may fail; it erases the drives it takes)."));
     }
 
     @ParameterizedTest(name = "{0}")

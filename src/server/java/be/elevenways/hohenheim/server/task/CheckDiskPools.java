@@ -7,7 +7,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.host.pool.DiskPoolMending;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -21,9 +21,9 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * Starts what is due of each server's disk pools ({@link DiskPoolMending#runDue}): the weekly scrub and each part's
- * monthly array check, hourly, one thing per pool and run; what they find reaches the watcher through the kernel's log
- * and the parts' counters at the storage sweep.
+ * Starts what is due of each server's disk pools ({@link DiskPools#runDue}, each pool's type saying what): for a
+ * RAID 6 pool the weekly scrub and each part's monthly array check, hourly, one thing per pool and run; what they find
+ * reaches the watcher through the kernel's log and the parts' counters at the storage sweep.
  *
  * AIDEV-NOTE: a quarantined server and one whose shell is not on its own machine are left alone, as the self-tests
  * are; a server without pools is asked nothing.
@@ -66,7 +66,7 @@ public class CheckDiskPools extends ScheduledTask {
                     || Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)).isEmpty()) {
                 continue;
             }
-            DiskPoolMending.runDue(server, HostShell.forHost(server), Now.instant());
+            DiskPools.runDue(server, HostShell.forHost(server), Now.instant());
         }
     }
 }

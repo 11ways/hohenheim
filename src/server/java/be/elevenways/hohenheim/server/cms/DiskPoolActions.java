@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.host.pool.DiskPoolGrowth;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolSteps;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolWorks;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
@@ -75,6 +74,11 @@ public final class DiskPoolActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_reserve"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_reserve")).build();
 
+    /** The type of pool a making asks for, by its token; none is the default type. */
+    static final StringField TYPE = StringField.builder("type")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_type"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_type")).build();
+
     /**
      * @param name    the pool's name
      * @param drives  its drives, by serial
@@ -82,10 +86,28 @@ public final class DiskPoolActions {
      */
     public record Asked(@Nullable String name, @Nullable String drives, @Nullable String confirm) {
 
-        /** @return the request this asks */
+        /** @return the request this asks: drives added to a pool, which names no type */
         public DiskPools.@NonNull Request request() {
             return new DiskPools.Request(Objects.toString(this.name, "").trim(), serials(this.drives),
                 serials(this.confirm));
+        }
+    }
+
+    /**
+     * @param name    the pool's name
+     * @param drives  its drives, by serial
+     * @param confirm the drives that hold something, named to be erased
+     * @param type    the type it is made of, by its token; null or blank for the default type
+     */
+    public record MakeAsked(@Nullable String name, @Nullable String drives, @Nullable String confirm,
+                            @Nullable String type) {
+
+        /** @return the making this asks */
+        public DiskPools.@NonNull Request request() {
+            String pool = Objects.toString(this.name, "").trim();
+            String asked = Objects.toString(this.type, "").trim();
+            return asked.isEmpty() ? new DiskPools.Request(pool, serials(this.drives), serials(this.confirm))
+                : new DiskPools.Request(pool, serials(this.drives), serials(this.confirm), asked);
         }
     }
 
@@ -123,6 +145,10 @@ public final class DiskPoolActions {
         FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build(), Asked.class,
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
 
+    private static final OperationInput<MakeAsked> MAKE_INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).add(TYPE).build(), MakeAsked.class,
+        values -> new MakeAsked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM), values.get(TYPE)));
+
     private static final OperationInput<ReplaceAsked> REPLACE_INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(OLD).add(WITH).add(CONFIRM).build(), ReplaceAsked.class,
         values -> new ReplaceAsked(values.get(NAME), values.get(OLD), values.get(WITH), values.get(CONFIRM)));
@@ -136,15 +162,15 @@ public final class DiskPoolActions {
         FormSpec.builder().add(NAME).add(KEEP).build(), ReserveAsked.class,
         values -> new ReserveAsked(values.get(NAME), values.get(KEEP)));
     /** Previews a pool of a server's drives: its plan, or every reason it is refused; nothing is touched. */
-    public static final Operation<Row, Asked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
-        .input(INPUT)
+    public static final Operation<Row, MakeAsked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
+        .input(MAKE_INPUT)
         .result(Microcopy.class)
         .facts(OperationFact.READ_ONLY)
         .register();
 
     /** Makes a pool of a server's drives, erasing them; refused in words before anything is touched. */
-    public static final Operation<Row, Asked, Microcopy> MAKE = StorageAreaActions.onServer("make_disk_pool")
-        .input(INPUT)
+    public static final Operation<Row, MakeAsked, Microcopy> MAKE = StorageAreaActions.onServer("make_disk_pool")
+        .input(MAKE_INPUT)
         .result(Microcopy.class)
         .facts(OperationFact.DESTRUCTIVE)
         .command(OperationCommand.perSubject().execution(CommandExecution
@@ -241,11 +267,11 @@ public final class DiskPoolActions {
             call.reportOutcome(taken);
             return taken;
         });
-        OperationHandlers.attach(PREVIEW_ADD).handle(call -> new DiskPoolGrowth(new DiskPools()).preview(
-            call.subject(), Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
+        OperationHandlers.attach(PREVIEW_ADD).handle(call -> new DiskPools().previewAdd(call.subject(),
+            Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
         OperationHandlers.attach(ADD).handle(call -> {
-            Microcopy grown = new DiskPoolGrowth(new DiskPools()).add(call.subject(),
-                Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject()), progressOf(call));
+            Microcopy grown = new DiskPools().add(call.subject(), Objects.requireNonNull(call.input()).request(),
+                HostShell.forHost(call.subject()), progressOf(call));
             call.reportOutcome(grown);
             return grown;
         });

@@ -319,47 +319,44 @@ public final class DiskPoolMending {
     }
 
     /**
-     * Starts what is due of a server's pools, one thing per pool and run: the weekly scrub, else the monthly check of
-     * the next part, never on a pool that is not ready and healthy or while one of its parts syncs.
+     * Starts what is due of one pool, one thing per run: the weekly scrub, else the monthly check of the next part,
+     * never on a pool that is not ready and healthy or while one of its parts syncs.
      *
      * @return what was started, as {@code <pool> scrub} or {@code <pool> check <part>}
      */
-    public static @NonNull List<String> runDue(@NonNull Row server, @NonNull HostShell shell, @NonNull Instant now) {
+    static @NonNull List<String> startDue(@NonNull Row pool, @NonNull HostShell shell, @NonNull Instant now) {
         List<String> started = new ArrayList<>();
-        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(
-                be.elevenways.hohenheim.model.HostModel.ID))) {
-            String name = pool.get(DiskPoolModel.NAME);
-            if (DiskPools.State.ofToken(pool.get(DiskPoolModel.STATE)) != DiskPools.State.READY
-                    || StorageHealth.ofToken(pool.get(DiskPoolModel.HEALTH)) != StorageHealth.HEALTHY) {
-                continue;
+        String name = pool.get(DiskPoolModel.NAME);
+        if (DiskPools.State.ofToken(pool.get(DiskPoolModel.STATE)) != DiskPools.State.READY
+                || StorageHealth.ofToken(pool.get(DiskPoolModel.HEALTH)) != StorageHealth.HEALTHY) {
+            return started;
+        }
+        List<Row> parts = DiskPools.partsOf(pool);
+        if (parts.stream().anyMatch(part -> part.get(DiskPoolPartModel.SYNC) != null)) {
+            return started;
+        }
+        try {
+            if (due(pool.get(DiskPoolModel.SCRUBBED_AT), SCRUB_EVERY, now)) {
+                DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_CHECK, name, "scrub");
+                pool.set(DiskPoolModel.SCRUBBED_AT, now);
+                Models.get(DiskPoolModel.class).save(pool);
+                started.add(name + " scrub");
+                return started;
             }
-            List<Row> parts = DiskPools.partsOf(pool);
-            if (parts.stream().anyMatch(part -> part.get(DiskPoolPartModel.SYNC) != null)) {
-                continue;
-            }
-            try {
-                if (due(pool.get(DiskPoolModel.SCRUBBED_AT), SCRUB_EVERY, now)) {
-                    DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_CHECK, name, "scrub");
-                    pool.set(DiskPoolModel.SCRUBBED_AT, now);
-                    Models.get(DiskPoolModel.class).save(pool);
-                    started.add(name + " scrub");
-                    continue;
+            for (Row part : parts) {
+                if (Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT))
+                        && due(part.get(DiskPoolPartModel.CHECKED_AT), CHECK_EVERY, now)) {
+                    DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_CHECK, name, "check",
+                        String.valueOf((int) part.get(DiskPoolPartModel.NUMBER)),
+                        part.get(DiskPoolPartModel.ARRAY_UUID));
+                    part.set(DiskPoolPartModel.CHECKED_AT, now);
+                    Models.get(DiskPoolPartModel.class).save(part);
+                    started.add(name + " check " + part.get(DiskPoolPartModel.NUMBER));
+                    break;
                 }
-                for (Row part : parts) {
-                    if (Boolean.TRUE.equals(part.get(DiskPoolPartModel.BUILT))
-                            && due(part.get(DiskPoolPartModel.CHECKED_AT), CHECK_EVERY, now)) {
-                        DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_CHECK, name, "check",
-                            String.valueOf((int) part.get(DiskPoolPartModel.NUMBER)),
-                            part.get(DiskPoolPartModel.ARRAY_UUID));
-                        part.set(DiskPoolPartModel.CHECKED_AT, now);
-                        Models.get(DiskPoolPartModel.class).save(part);
-                        started.add(name + " check " + part.get(DiskPoolPartModel.NUMBER));
-                        break;
-                    }
-                }
-            } catch (IllegalStateException refused) {
-                Blast.log("POOLS: a check of", name, "did not start -", refused.getMessage());
             }
+        } catch (IllegalStateException refused) {
+            Blast.log("POOLS: a check of", name, "did not start -", refused.getMessage());
         }
         return started;
     }

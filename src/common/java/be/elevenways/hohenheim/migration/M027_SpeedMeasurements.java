@@ -17,6 +17,8 @@ import java.util.List;
  * lives), what finds and judges it later (the tested folder, the result path, the program's process) and, once it
  * ended, its result file and the summary the Speed tab reads; and speed_weekly, a server's weekly time, one row per
  * server, CASCADE with it. Two new tables, so no stored row changes; down() drops both first.
+ * A disk pool's type (lane hh-pool, 2026-12-15, design D1 module 1): disk_pools.type, the token of its type, every
+ * existing row a RAID 6 pool through the column's default; an added column only, so down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -74,10 +76,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.timestamps();
             table.unique("speed_weekly_host_id_unique", List.of("host_id"));
         });
+        // A disk pool's type (lane hh-pool, 2026-12-15).
+        builder.alterTable("disk_pools", table -> table.addColumn("type", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(32).defaultValue("raid6")));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A disk pool's type (lane hh-pool, 2026-12-15).
+        builder.alterTable("disk_pools", table -> table.dropColumn("type"));
         // How fast a machine is (lane hh-bh1, 2026-12-15).
         builder.dropTable("speed_weekly");
         builder.dropTable("speed_runs");

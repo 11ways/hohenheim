@@ -594,9 +594,10 @@ table migration:be.elevenways.hohenheim@2026_12_09_000001
   op add_index:network_names:network_names_network_name(network_id,name):unique
   op create_table:guest_name_servers[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,set_to|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,asked_before|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,resolver_before|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,set_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
 table migration:be.elevenways.hohenheim@2026_12_15_000001
-  checksum 056badee1d2b585c571b2394d5e63b81413ad28d2fc1d273ecea166f0f331645
+  checksum d8bc828342298f3ba8a9fc433618c2232bc05931ccbfddedd4638ec4acb109c8
   class be.elevenways.hohenheim.migration.M027_SpeedMeasurements
   name speed_measurements
+  op add_column:disk_pools:type|string|null=true|uniq=false|pk=false|auto=false|def=lit:raid6|len=32|prec=null,null
   op add_index:speed_runs:speed_runs_machine_started(machine,started_at)
   op add_index:speed_runs:speed_runs_outcome(outcome)
   op add_index:speed_weekly:speed_weekly_host_id_unique(host_id):unique
