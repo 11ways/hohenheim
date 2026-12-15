@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.cms.ProjectMembershipParts;
 import be.elevenways.hohenheim.server.cms.HostingRecordWrites;
 import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.cms.ServerScreenActions;
+import be.elevenways.hohenheim.server.cms.SpeedOperations;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -61,6 +62,10 @@ final class HohenheimHostTools {
     private static final String HOURS = "hours";
     private static final String CLEAR = "clear";
     private static final String RESERVE = "reserve";
+    private static final String MEASURE = "measure";
+    private static final String STOP = "stop";
+    private static final String WEEKLY = "weekly";
+    private static final String WEEKLY_CLEAR = "weekly_clear";
 
     private HohenheimHostTools() {
     }
@@ -243,9 +248,22 @@ final class HohenheimHostTools {
             .route(ServerScreenActions.REMOVE_BRIGHTNESS_HOURS, HohenheimMcpAnswers::said, PART, HOURS, ACTION,
                 REMOVE)
             .build();
+        // How fast its machine is (board FO178): measure now (without_disk leaves the disk part out; the run answers
+        // at once and its steps are the five numbers), stop the run going, or the weekly hour set by weekday and hour
+        // of the office clock or cleared. The server's read says its numbers, its weekly hour and its newest runs.
+        McpHostTool speedSet = McpCodeTool.builder("server_speed_set",
+                HohenheimTools.words("mcp_tool_host_speed_set"), HohenheimTools.writes())
+            .code(HohenheimTools.words("mcp_code_host"))
+            .choice(ACTION, HohenheimTools.words("mcp_speed_action"), List.of(MEASURE, STOP, WEEKLY, WEEKLY_CLEAR),
+                null)
+            .route(SpeedOperations.MEASURE, null, ACTION, MEASURE)
+            .route(SpeedOperations.STOP, HohenheimMcpAnswers::said, ACTION, STOP)
+            .route(SpeedOperations.SET_WEEKLY, HohenheimMcpAnswers::said, ACTION, WEEKLY)
+            .route(SpeedOperations.CLEAR_WEEKLY, HohenheimMcpAnswers::said, ACTION, WEEKLY_CLEAR)
+            .build();
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
             media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
-            purge, screenSet, brightnessSet);
+            purge, screenSet, brightnessSet, speedSet);
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

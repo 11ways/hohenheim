@@ -134,6 +134,7 @@ public final class HohenheimTemplateIds {
         "cms/widget-host-shared-folders");
     public static final Identifier LOCAL_NETWORK_PAGE = Identifier.of("hohenheim", "cms/local-network-page");
     public static final Identifier CELL_INSIDE_ANSWER = Identifier.of("hohenheim", "cms/cell/inside-answer");
+    public static final Identifier SERVER_SPEED = Identifier.of("hohenheim", "cms/server-speed");
 
     private HohenheimTemplateIds() {
     }

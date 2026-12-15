@@ -1,0 +1,15 @@
+{#- A server's Speed tab (SpeedTab, board FO178 screens 1 and 3): the record head around one live part
+    (hh-server-speed): a run's progress, its end and a changed weekly time redraw the part alone; the number its chart
+    shows is the address's (SpeedTab.NUMBER), null for the part's own choice. -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare part: Live<SpeedCard> %}
+{% declare chosen: String = null %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page" data-hh-speed>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    <hh-server-speed part={% part{:} %} chosen={% chosen %}></hh-server-speed>
+</section>
+{% /block %}

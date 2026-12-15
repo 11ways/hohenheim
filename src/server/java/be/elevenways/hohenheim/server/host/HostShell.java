@@ -110,6 +110,20 @@ public interface HostShell {
     }
 
     /**
+     * Starts a long program this process follows to its end and stops itself, as {@link #start} does, except that a
+     * stop gives it {@code stopGrace} after SIGTERM and the JVM's exit leaves it to its follower's ordered stop.
+     *
+     * AIDEV-NOTE: on a machine reached by ssh the local process is the ssh client: signalling it stops nothing there,
+     * so the follower stops the program on its machine itself, by its identity (SpeedProgram.ask).
+     *
+     * @return the running program, null when this shell cannot start one or the start was refused
+     */
+    default @Nullable RunningProcess startFollowed(@NonNull String script, @NonNull Duration timeout,
+                                                  @NonNull Duration stopGrace) {
+        return null;
+    }
+
+    /**
      * Whether snippets already run as root on the host, so a privileged command needs no
      * {@code sudo} in front of it.
      *
@@ -283,18 +297,29 @@ public interface HostShell {
 
         @Override
         public @Nullable RunningProcess start(@NonNull String script, @NonNull Duration timeout) {
+            return this.started(script, timeout, Duration.ZERO, false);
+        }
+
+        @Override
+        public @Nullable RunningProcess startFollowed(@NonNull String script, @NonNull Duration timeout,
+                                                      @NonNull Duration stopGrace) {
+            return this.started(script, timeout, stopGrace, true);
+        }
+
+        private @Nullable RunningProcess started(@NonNull String script, @NonNull Duration timeout,
+                                                 @NonNull Duration stopGrace, boolean followed) {
             List<String> argv = argvFor(script, null, 0);
             if (argv.isEmpty()) {
                 return null;
             }
             try {
-                return Subprocess.of(argv)
+                Subprocess process = Subprocess.of(argv)
                     .stdinPipe()
                     .streamStdout()
                     .stderrLimit(MAX_OUTPUT_CHARS)
                     .timeout(timeout)
-                    .stopGrace(Duration.ZERO)
-                    .start();
+                    .stopGrace(stopGrace);
+                return (followed ? process.ownerStopsAtExit() : process).start();
             } catch (RuntimeException refused) {
                 Blast.log("HostShell: could not start a snippet:", refused.getMessage());
                 return null;

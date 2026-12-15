@@ -1,0 +1,85 @@
+package be.elevenways.hohenheim.migration;
+
+import be.elevenways.zenit.common.orm.datasource.ColumnType;
+import be.elevenways.zenit.common.orm.migration.ForeignKeyAction;
+import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.util.List;
+
+/**
+ * The schema changes after M026_GuestAndNetworkNames, which a deploy publishes.
+ *
+ * AIDEV-NOTE: OPEN until a deploy applies it; each lane adds its own block at the end of up() and its undo as the
+ * first block of down(), kept separable, an added table or column only.
+ * How fast a machine is (lane hh-bh1, 2026-12-15, board FO178): speed_runs, one row per measurement of a machine
+ * (by its key), holding from its start who follows it (the follower token, whose lease says whether that follower
+ * lives), what finds and judges it later (the tested folder, the result path, the program's process) and, once it
+ * ended, its result file and the summary the Speed tab reads; and speed_weekly, a server's weekly time, one row per
+ * server, CASCADE with it. Two new tables, so no stored row changes; down() drops both first.
+ *
+ * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
+ * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
+ * reached that swap, and only for the SQLite control database the tool handles; the newer database is kept beside it,
+ * never deleted. Where the copy is put back, the older build boots on the schema it knew and these tables, with every
+ * run since the swap, stay in that newer database. Started on a database that records this migration, an older build
+ * refuses to boot (database.migration_integrity=fail, the default), as it does for every migration it does not know.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class M027_SpeedMeasurements extends HohenheimMigration {
+
+    public M027_SpeedMeasurements() {
+        super("2026_12_15_000001", "speed_measurements");
+    }
+
+    @Override
+    public void up(@NonNull MigrationBuilder builder) {
+        // How fast a machine is (lane hh-bh1, 2026-12-15).
+        builder.createTable("speed_runs", table -> {
+            table.id();
+            table.addColumn("machine", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("computer", ColumnType.STRING, column -> column.nullable(true).maxLength(100));
+            table.addColumn("trigger", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("asked_by", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("without_disk", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("host_id", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("follower", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("started_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("ended_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("outcome", ColumnType.STRING, column -> column.nullable(false).maxLength(32));
+            table.addColumn("reason", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("folder", ColumnType.STRING, column -> column.nullable(true).maxLength(1024));
+            table.addColumn("result_path", ColumnType.STRING, column -> column.nullable(true).maxLength(1024));
+            table.addColumn("pid", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("progress", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("refusal", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("archive", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
+            table.addColumn("summary", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("result", ColumnType.TEXT, column -> column.nullable(true));
+            table.timestamps();
+            table.addIndex("speed_runs_machine_started", List.of("machine", "started_at"));
+            table.addIndex("speed_runs_outcome", List.of("outcome"));
+        });
+        builder.createTable("speed_weekly", table -> {
+            table.id();
+            table.addColumn("host_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("servers", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("weekday", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("hour", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("minute", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("set_at", ColumnType.DATETIME, column -> column.nullable(false));
+            table.addColumn("set_by", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.timestamps();
+            table.unique("speed_weekly_host_id_unique", List.of("host_id"));
+        });
+    }
+
+    @Override
+    public void down(@NonNull MigrationBuilder builder) {
+        // How fast a machine is (lane hh-bh1, 2026-12-15).
+        builder.dropTable("speed_weekly");
+        builder.dropTable("speed_runs");
+    }
+}

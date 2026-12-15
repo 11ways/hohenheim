@@ -11,7 +11,6 @@ import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.protoblast.common.registry.Identifier;
-import be.elevenways.zenit.ai.server.mcp.host.McpDescribeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -212,14 +211,11 @@ public final class HohenheimMcpModule implements ZenitModule {
         accountTools = account;
         HohenheimSpamListTools spam = new HohenheimSpamListTools();
         spamLists = spam;
-        List<McpHostTool> described = new ArrayList<>(hand.tools());
-        described.addAll(people.tools());
-        described.addAll(account.tools());
         // zenit-auth's permissions are a kind of the one list (list kind=permission), as the spam service's are.
         McpHostServers.register(McpHostServer.builder(SERVER_NAME)
             .collections(McpRecordTools.byCode(), McpListTool.over(tools, AuthMcp.tools(), people,
-                    spam), hand, account,
-                McpDescribeTool.over(SERVER_NAME, described), new UploadTools())
+                    spam), hand, account, new UploadTools())
+            .describes()
             .codeExamples(code(SiteModel.MODEL_ID, 14), code(InstanceModel.MODEL_ID, 33),
                 code(DnsZoneModel.MODEL_ID, 7))
             .saysVersionOnce()

@@ -1,0 +1,152 @@
+{% tag HhServerSpeed {
+    /* A server's Speed tab as its live part (SpeedTab.PART, board FO178 screens 1 and 3): the lead line with Change
+       when and Measure now, the run going now with its five steps and Stop measuring, why the newest run did not
+       measure, the five numbers with their sentence and their line of the last runs, the scale sentence, the disk
+       part left out, the newest drop, ONE number over six months with the picker that chooses it, every run, and
+       what the machine said about itself. A run's progress line, its end and a changed weekly time re-read this part
+       alone for the reader; the picked number is the address's (chosen), so it stays across those re-reads. */
+    public required part: Live<SpeedCard>
+    public chosen: String = null
+    private computed card: SpeedCard = part{:}.value
+    private computed picked: String = chosen{:} ?? (card{:} != null ? card{:}.chosen : "")
+
+    style {
+        display: contents;
+    }
+
+    @mount
+    function follow() {
+        Live.follow(this, &part)
+    }
+
+    template {
+        {% each [card{:}] as shown %}
+        {% if shown != null %}
+        <pl-section-header>
+            <h2>{{ shown.title }}</h2>
+            <pl-section-header-actions data-hh-speed-actions>
+                {% if shown.clearWhen != null %}<span data-hh-speed-clear>{% render "zenitcms:action/invoke" var:action=shown.clearWhen %}</span>{% /if %}
+                {% if shown.changeWhen != null %}<span data-hh-speed-change>{% render "zenitcms:action/invoke" var:action=shown.changeWhen %}</span>{% /if %}
+                {% if shown.measure != null %}<span data-hh-speed-measure>{% render "zenitcms:form/page-action" var:page=shown.measure %}</span>{% /if %}
+            </pl-section-header-actions>
+        </pl-section-header>
+        <p class="text-muted" data-hh-speed-lead>{{ shown.lead }}</p>
+
+        {% if shown.running != null %}
+        <section data-hh-speed-running>
+            <h3>{{ shown.running.title }}</h3>
+            <p class="text-muted" data-hh-speed-running-lead>{{ shown.running.lead }}</p>
+            {% if shown.running.percent != null %}
+            <pl-progress value={% shown.running.percent %} max={% 100 %} ariaLabel={% shown.running.title %} data-hh-speed-progress></pl-progress>
+            {% else %}
+            <pl-progress indeterminate={% true %} ariaLabel={% shown.running.title %} data-hh-speed-progress></pl-progress>
+            {% /if %}
+            <pl-table>
+                <pl-table-body>
+                    {% each shown.running.steps as step %}
+                    <pl-table-row attr:data-hh-speed-step={% step.state %}>
+                        <pl-table-cell nowrap={% true %}>{% if step.state == "running" %}<b>{{ step.label }}</b>{% else %}{{ step.label }}{% /if %}</pl-table-cell>
+                        <pl-table-cell>{{ step.value }}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% if shown.running.stop != null %}<span data-hh-speed-stop>{% render "zenitcms:action/invoke" var:action=shown.running.stop %}</span>{% /if %}
+            <p class="text-muted" data-hh-speed-stop-note>{{ shown.running.note }}</p>
+        </section>
+        {% /if %}
+
+        {% if shown.refusal != null %}
+        <pl-alert variant="destructive" data-hh-speed-refused>
+            <pl-alert-title>{{ shown.refusal.title }}</pl-alert-title>
+            <pl-alert-description>{{ shown.refusal.description }}</pl-alert-description>
+        </pl-alert>
+        {% /if %}
+
+        <pl-grid size="sm" balanced data-hh-speed-figures>
+            {% each shown.figures as figure key figure.family %}
+            {% if figure.low %}
+            <pl-stat-card attr:data-hh-speed-figure={% figure.family %} label={% figure.label %} value={% figure.number %}
+                          description={% figure.sentence %} tone="warning">
+                {% if figure.sparkline %}<pl-sparkline points={% figure.sparkline %} label={% figure.label %}></pl-sparkline>{% /if %}
+            </pl-stat-card>
+            {% else %}
+            <pl-stat-card attr:data-hh-speed-figure={% figure.family %} label={% figure.label %} value={% figure.number %}
+                          description={% figure.sentence %}>
+                {% if figure.sparkline %}<pl-sparkline points={% figure.sparkline %} label={% figure.label %}></pl-sparkline>{% /if %}
+            </pl-stat-card>
+            {% /if %}
+            {% /each %}
+        </pl-grid>
+        <p class="text-muted" data-hh-speed-scale>{{ shown.scale }}</p>
+
+        {% if shown.leftOut != null %}
+        <pl-alert variant="warning" data-hh-speed-left-out>
+            <pl-alert-title>{{ shown.leftOut.title }}</pl-alert-title>
+            <pl-alert-description>{{ shown.leftOut.description }}</pl-alert-description>
+        </pl-alert>
+        {% /if %}
+
+        {% if shown.changed != null %}
+        <pl-alert variant="warning" data-hh-speed-changed>
+            <pl-alert-title>{{ shown.changed.title }}</pl-alert-title>
+            <pl-alert-description>{{ shown.changed.description }}</pl-alert-description>
+        </pl-alert>
+        {% /if %}
+
+        {% if shown.charts %}
+        <section data-hh-speed-history>
+            {% each shown.charts as chart key chart.family %}
+            {% if chart.family == picked{:} %}
+            <pl-section-header>
+                <h3>{{ chart.title }}</h3>
+                <pl-section-header-actions>
+                    <pl-nav orientation="horizontal" variant="segmented" size="sm" label={% shown.pickLabel %} data-hh-speed-picker>
+                        {% each shown.charts as pick key pick.family %}
+                        <pl-nav-item href={% pick.url %} active={% pick.family == picked{:} %} attr:data-hh-speed-pick={% pick.family %}>{{ pick.label }}</pl-nav-item>
+                        {% /each %}
+                    </pl-nav>
+                </pl-section-header-actions>
+            </pl-section-header>
+            <pl-chart attr:data-hh-speed-chart={% chart.family %} type="line" points={% true %} yMin={% 0.0 %}
+                      height={% 240.0 %} series={% chart.series %} markers={% chart.markers %} tickEvery={% chart.tickEvery %}
+                      ariaLabel={% chart.title %}></pl-chart>
+            {% /if %}
+            {% /each %}
+        </section>
+        {% /if %}
+
+        {% if shown.runs %}
+        <pl-table variant="card" data-hh-speed-runs>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fit">{{ t("speed_column_run", scope: "speed") }}</pl-table-head>
+                <pl-table-head columnWidth="fill">{{ t("speed_column_how", scope: "speed") }}</pl-table-head>
+                {% each shown.columns as column %}<pl-table-head nowrap={% true %} data-alignment="right">{{ column }}</pl-table-head>{% /each %}
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each shown.runs as run %}
+                <pl-table-row data-hh-speed-run>
+                    <pl-table-cell nowrap={% true %}>{{ run.when }}</pl-table-cell>
+                    <pl-table-cell><pl-badge variant={% run.variant %} data-hh-speed-run-state>{{ run.state }}</pl-badge> <span class="text-muted" data-hh-speed-run-note>{{ run.note }}</span></pl-table-cell>
+                    {% each run.numbers as cell %}<pl-table-cell nowrap={% true %} data-alignment="right" data-hh-speed-run-number>{% if cell.quiet %}<span class="text-muted">{{ cell.text }}</span>{% else %}{{ cell.text }}{% /if %}</pl-table-cell>{% /each %}
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% /if %}
+
+        {% if shown.facts %}
+        <section data-hh-speed-facts>
+            <h3>{{ shown.factsTitle }}</h3>
+            <pl-property-list variant="grid">
+                {% each shown.facts as fact %}
+                <pl-property label={% fact.label %} attr:data-hh-speed-fact={% fact.label %}>{{ fact.value }}</pl-property>
+                {% /each %}
+            </pl-property-list>
+        </section>
+        {% /if %}
+
+        {% /if %}
+        {% /each %}
+    }
+} %}

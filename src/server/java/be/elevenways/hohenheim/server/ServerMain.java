@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.security.BanService;
 import be.elevenways.hohenheim.server.security.SshAuthWatcher;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceApp;
 import be.elevenways.hohenheim.server.spamservice.SpamserviceConnection;
+import be.elevenways.hohenheim.server.speed.SpeedRuns;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.server.task.ReconcileInstanceStatus;
@@ -242,6 +243,10 @@ public class ServerMain {
             // closes: its app's status is put back and its history written by itself, never left for the next boot's
             // sweep with "has no datasource" logged (rehearsal R18B N1). Before the leases: its stamp is fenced.
             HostStep.always("maintenance windows", InstanceMaintenanceWindow::awaitEnded),
+            // A measurement this process follows lives and dies with it: its program is asked to stop by its identity
+            // and the stop waits, within the program's own bound, until its follower recorded "stopped" (a hold awaits
+            // in-flight work). Its follower noticed the runtime leaving READY already; this awaits what is left.
+            HostStep.always("speed measurements", SpeedRuns::stopFollowed),
             // Hand the host leases back so a successor controller does not have to
             // wait out the TTL; a crash still recovers through expiry.
             HostStep.always("host leases", () -> HostLeases.production().releaseAll()));
@@ -329,6 +334,10 @@ public class ServerMain {
         // than 23 never wrote, so another installation's claim passes its number by; SettleSharedGroups asks again
         // daily. Asks each server's helper: off the boot thread.
         recover(SharedFolders::settleLedgers);
+        // A measurement whose follower is gone (a stop, a crash, a rollback cut it off) is judged by its machine, never
+        // signalled: still running there it is left; gone, the result it wrote is its outcome, without one "outcome
+        // unknown"; a machine that does not answer keeps it running, asked again every minute. Off the boot thread.
+        recover(SpeedRuns::settle);
     }
 
     private static void recoverReleases() {

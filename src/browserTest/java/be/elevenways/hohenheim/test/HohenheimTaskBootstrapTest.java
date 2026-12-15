@@ -22,6 +22,7 @@ import be.elevenways.hohenheim.server.task.CheckDnsDelegations;
 import be.elevenways.hohenheim.server.task.CleanOldOutages;
 import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
+import be.elevenways.hohenheim.server.task.MeasureServersWeekly;
 import be.elevenways.hohenheim.server.task.MirrorDnsPeers;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
 import be.elevenways.hohenheim.server.task.ObserveInstanceMemory;
@@ -109,6 +110,7 @@ class HohenheimTaskBootstrapTest {
         CleanOldInstanceLogs.class,
         CleanOldOutages.class,
         CleanOrphanCertificates.class,
+        MeasureServersWeekly.class,
         KeepVpnWayIns.class,
         MirrorDnsPeers.class,
         MonitorStacks.class,

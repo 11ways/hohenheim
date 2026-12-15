@@ -74,9 +74,24 @@ public final class ServerMachines {
                 records.add(row);
             }
         }
+        return byId(records);
+    }
+
+    private static @NonNull List<Row> byId(@NonNull List<Row> records) {
         records.sort(Comparator.comparing(row -> (Integer) row.get(HostModel.ID),
             Comparator.nullsLast(Comparator.naturalOrder())));
         return records;
+    }
+
+    /** @return every record of the machine with this key ({@link #keyOf}), by id; one query */
+    public static @NonNull List<Row> recordsOfMachine(@NonNull String machine) {
+        List<Row> records = new ArrayList<>();
+        for (Row row : Models.get(HostModel.class).find().all()) {
+            if (machine.equals(keyOf(row))) {
+                records.add(row);
+            }
+        }
+        return byId(records);
     }
 
     /**
@@ -114,11 +129,20 @@ public final class ServerMachines {
      * @param records every record of one machine ({@link #recordsOf}), by id
      */
     public static @NonNull String nameOf(@NonNull List<Row> records) {
+        return nameOf(records, HostModel.localHostId());
+    }
+
+    /**
+     * {@link #nameOf(List)} for a caller naming many machines, which reads the controller's own record once.
+     *
+     * @param controllerId the controller's own record's id (HostModel.localHostId)
+     */
+    public static @NonNull String nameOf(@NonNull List<Row> records, int controllerId) {
         for (Row record : records) {
-            if (ServerPrograms.isController(record)) {
-                return ServerPrograms.nameOf(record);
+            if (Objects.equals(record.get(HostModel.ID), controllerId)) {
+                return ServerPrograms.nameOf(record, controllerId);
             }
         }
-        return ServerPrograms.nameOf(records.getFirst());
+        return ServerPrograms.nameOf(records.getFirst(), controllerId);
     }
 }

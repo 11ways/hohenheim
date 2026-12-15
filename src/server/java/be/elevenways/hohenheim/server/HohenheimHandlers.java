@@ -85,6 +85,7 @@ public final class HohenheimHandlers {
         HostMediaHandlers.init();
         InstanceDeploymentsPage.registerPart();
         HostMediaTab.registerPart();
+        SpeedTab.registerPart();
         SiteAccessLogPage.registerPart();
         AppsSendingReads.registerPart();
         SiteControlHandlers.initInstanceConsole();

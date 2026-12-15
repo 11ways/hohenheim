@@ -221,6 +221,12 @@ public final class ServerPrograms {
     /** Reading what an imported qcow2 disk unpacks to before it is copied (IncusMachineImport). */
     public static final ServerProgram QEMU_IMG = server("qemu-img", "qemu-utils", InstallerStep.INCUS);
 
+    /**
+     * The lock a measurement holds on its machine for its program's life (SpeedProgram), from a required package: a
+     * machine without it cannot be measured, which the measurement itself asks.
+     */
+    public static final ServerProgram FLOCK = server("flock", "util-linux", InstallerStep.DEBIAN);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).
@@ -229,7 +235,7 @@ public final class ServerPrograms {
                 "sync", "timeout", "tr", "wc", "sha256sum", "tail", "date", "ln", "chcon")) {
             server(command, "coreutils", InstallerStep.DEBIAN);
         }
-        for (String command : List.of("blkid", "findmnt", "flock", "lsblk", "mountpoint", "prlimit", "setpriv",
+        for (String command : List.of("blkid", "findmnt", "lsblk", "mountpoint", "prlimit", "setpriv",
                 "setsid", "wipefs", "partx", "nsenter")) {
             server(command, "util-linux", InstallerStep.DEBIAN);
         }
@@ -321,7 +327,16 @@ public final class ServerPrograms {
 
     /** @return how a server is named to a person: the controller's own by this server's name, any other by its own */
     public static @NonNull String nameOf(@NonNull Row server) {
-        return isController(server) ? LinkedServers.ownName()
+        return nameOf(server, HostModel.localHostId());
+    }
+
+    /**
+     * {@link #nameOf(Row)} for a caller naming many servers, which reads the controller's own record once.
+     *
+     * @param controllerId the controller's own record's id (HostModel.localHostId)
+     */
+    public static @NonNull String nameOf(@NonNull Row server, int controllerId) {
+        return Objects.equals(server.get(HostModel.ID), controllerId) ? LinkedServers.ownName()
             : String.valueOf((Object) server.get(HostModel.NAME));
     }
 

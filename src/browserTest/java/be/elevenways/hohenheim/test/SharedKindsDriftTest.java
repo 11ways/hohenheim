@@ -40,6 +40,8 @@ import be.elevenways.hohenheim.model.SandboxModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
+import be.elevenways.hohenheim.model.SpeedRunModel;
+import be.elevenways.hohenheim.model.SpeedWeeklyModel;
 import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.AppStates;
 import be.elevenways.hohenheim.server.cms.CertificateStates;
@@ -140,6 +142,10 @@ class SharedKindsDriftTest {
             + " Hohenheim's server into it, kept to say and undo it"),
         entry(LocalNetworkModel.class, "the install itself: a server's own local network, one row while the server"
             + " has a LAN parent, its range read from that server"),
+        entry(SpeedRunModel.class, "produced: a measurement of a machine's speed and its result, kept by the server"
+            + " that measured it and asked through its master"),
+        entry(SpeedWeeklyModel.class, "the install itself: the weekly hour a server measures its own machine at,"
+            + " kept where the measuring runs"),
         // AIDEV-NOTE: the next three are declared by people, so the rule would share them; they are not shared
         // until someone declares them (docs/cluster.md), which needs its own decision and a migration's birth.
         entry(NetworkNameModel.class, "not declared yet: a name added by hand to a network"),

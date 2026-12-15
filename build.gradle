@@ -163,6 +163,15 @@ configurations.resolvable('spamserviceDistributionPath') {
     transitive = false
 }
 
+// The program that measures a server (zenit-bench): its Linux x64 download rides the server resources with its
+// checksum, so a server unpacks exactly what this build carried, from the deployed jar, when a measurement is first
+// asked (SpeedProgram). Never a download at run time.
+def benchDistributionBucket = configurations.dependencyScope('benchDistribution')
+configurations.resolvable('benchDistributionPath') {
+    extendsFrom(benchDistributionBucket.get())
+    transitive = false
+}
+
 dependencies {
     commonCompileOnly libs.hawkeye.client
     commonCompileOnly libs.zenit.widget.common
@@ -171,6 +180,15 @@ dependencies {
     // (reputation pulls + client provisioning for managed sites).
     serverImplementation libs.spamservice.client
     spamserviceDistribution libs.spamservice.server
+    // The measuring program: its library (the result format, its comparison and vocabularies) and its download.
+    serverImplementation libs.zenitbench
+    benchDistribution(libs.zenitbench) {
+        artifact {
+            classifier = 'linux-x64'
+            extension = 'tar.gz'
+            type = 'tar.gz'
+        }
+    }
 
     // Database: SQLite or PostgreSQL (HohenheimDatabase admits both; zenit declares the drivers compileOnly).
     serverImplementation libs.jdbc.sqlite
@@ -235,6 +253,8 @@ dependencies {
     // The engine dimension's PostgreSQL cases (MigratedDatabase.postgres, EmptyDatabases): zenit's shared container.
     browserTestImplementation platform(libs.testcontainers.bom)
     browserTestImplementation libs.testcontainers.postgresql
+    // The speed journey's stand-in program: the real command and protocol over stand-in workloads, in seconds.
+    browserTestImplementation(testFixtures(libs.zenitbench))
 }
 
 // The runtime-image build contexts ride the SERVER resources, so a host that has to
@@ -259,8 +279,28 @@ tasks.register('runtimeImageManifest') {
     }
 }
 
+// The measuring program's download and its SHA-256, which the server checks before it unpacks it (SpeedProgram).
+def benchChecksum = layout.buildDirectory.file('generated/zenit-bench/zenit-bench-linux-x64.tar.gz.sha256')
+tasks.register('benchChecksum') {
+    def benchArchive = configurations.benchDistributionPath
+    inputs.files(benchArchive)
+    outputs.file(benchChecksum)
+    doLast {
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        benchArchive.singleFile.withInputStream { input ->
+            byte[] buffer = new byte[1 << 16]
+            for (int read = input.read(buffer); read > 0; read = input.read(buffer)) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        def target = benchChecksum.get().asFile
+        target.parentFile.mkdirs()
+        target.text = java.util.HexFormat.of().formatHex(digest.digest()) + '\n'
+    }
+}
+
 tasks.named('processServerResources') {
-    dependsOn 'runtimeImageManifest'
+    dependsOn 'runtimeImageManifest', 'benchChecksum'
     from('images') { into 'hohenheim-images' }
     from(runtimeImageManifest) { into 'hohenheim-images' }
     // The host installer rides the jar too, so a server's privileged helper is brought level from the deployed jar
@@ -274,6 +314,11 @@ tasks.named('processServerResources') {
         include 'incus-docker-forward.sh'
         into 'hohenheim-host'
     }
+    from(configurations.benchDistributionPath) {
+        into 'zenit-bench'
+        rename { 'zenit-bench-linux-x64.tar.gz' }
+    }
+    from(benchChecksum) { into 'zenit-bench' }
 }
 
 // --- JAR Tasks ---

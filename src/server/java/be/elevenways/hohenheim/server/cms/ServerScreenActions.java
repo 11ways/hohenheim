@@ -311,8 +311,8 @@ public final class ServerScreenActions {
         form.add(Plain.of(UNTIL_FIELD)).showWhen(UNTIL, WHEN, AT_HOURS);
     }
 
-    /** @return the weekdays as a toggle offers them, Monday first, by their ISO number */
-    private static @NonNull List<FieldOption<String>> weekdays() {
+    /** @return the weekdays as a toggle or a segmented choice offers them (Screen and Speed tabs), Monday first */
+    static @NonNull List<FieldOption<String>> weekdays() {
         List<FieldOption<String>> days = new ArrayList<>();
         for (DayOfWeek day : DayOfWeek.values()) {
             days.add(FieldOption.of(String.valueOf(day.getValue()),
@@ -380,7 +380,7 @@ public final class ServerScreenActions {
         }
     }
 
-    private static @NonNull LocalTime timeOf(OperationInput.@NonNull Values values, @NonNull String entry) {
+    static @NonNull LocalTime timeOf(OperationInput.@NonNull Values values, @NonNull String entry) {
         Object given = values.get(entry);
         if (given instanceof LocalTime time) {
             return time;

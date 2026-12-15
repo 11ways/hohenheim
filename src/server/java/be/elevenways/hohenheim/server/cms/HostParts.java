@@ -253,6 +253,8 @@ public final class HostParts {
             ServerLeftovers.readLines(keys, access).forEach((key, left) -> lines.merge(key, left, both));
             // Its Kerberos for the NFS folders of other machines it mounts: realm, domain, KDCs, a keytab held or not.
             ServerKerberosActions.readLines(keys, access).forEach((key, kerberos) -> lines.merge(key, kerberos, both));
+            // How fast its machine is, as its Speed tab says it: each number, the weekly hour, a run going, the runs.
+            SpeedTab.readLines(keys, access).forEach((key, speed) -> lines.merge(key, speed, both));
             return lines;
         });
     }
@@ -322,7 +324,7 @@ public final class HostParts {
     private static @NonNull List<RecordTab<Row>> tabs() {
         return List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
-            new HostMediaTab(), new ServerScreenActions.Tab());
+            new HostMediaTab(), new ServerScreenActions.Tab(), new SpeedTab());
     }
 
     static boolean local(@Nullable Object record) {

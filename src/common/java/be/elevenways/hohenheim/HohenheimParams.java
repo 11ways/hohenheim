@@ -143,6 +143,11 @@ public final class HohenheimParams {
         ParameterDefinition.builder(String.class).name("until")
             .stringResolver(value -> value).build();
 
+    /** The number a server's Speed tab charts: a family key of the measuring program ({@code one-core}, ...). */
+    public static final ParameterDefinition<String> SPEED_NUMBER =
+        ParameterDefinition.builder(String.class).name("number")
+            .stringResolver(value -> value).build();
+
     /** Present on the server's Traffic report: the span's steps as a file instead of the page. */
     public static final ParameterDefinition<String> TRAFFIC_DOWNLOAD =
         ParameterDefinition.builder(String.class).name("download")
