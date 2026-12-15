@@ -104,6 +104,10 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
     SITE_FILES_NOT_PERMITTED("site_files_not_permitted", DomainRefusal.Recovery.NEVER,
         "You are not allowed to reach this site's files"),
 
+    /** The caller may not open this shared folder; the same answer as for a folder it cannot see. */
+    FOLDER_FILES_NOT_PERMITTED("folder_files_not_permitted", DomainRefusal.Recovery.NEVER,
+        "You are not allowed to reach this shared folder's files"),
+
     /**
      * The requester already holds a certificate from its own signing request for exactly these names, from another
      * key: a new key for them is that certificate's rotation, never a second certificate renewed beside it. The

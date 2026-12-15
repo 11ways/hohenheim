@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.TenantDatabases;
 import be.elevenways.hohenheim.server.dns.DnsNames;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.FolderOpeners;
 import be.elevenways.hohenheim.server.project.ProjectGuards;
 import be.elevenways.hohenheim.server.proxy.HostnamePatterns;
 import be.elevenways.hohenheim.server.source.GitProviders;
@@ -630,6 +631,15 @@ public final class DeleteImpact {
     /** @return the names joined for a dialog sentence, empty when there are none */
     static @NonNull String join(@NonNull List<String> names) {
         return String.join(", ", names);
+    }
+
+    /** @return who a shared folder is shared with beside whoever manages its server, named: its delete names them */
+    public static @NonNull List<String> folderSharedWith(int folderId) {
+        List<String> names = new ArrayList<>();
+        for (FolderOpeners.Opener opener : FolderOpeners.of(List.of(folderId)).getOrDefault(folderId, List.of())) {
+            names.add(opener.who());
+        }
+        return names;
     }
 
     private static @Nullable String hostname(@NonNull Row domain) {

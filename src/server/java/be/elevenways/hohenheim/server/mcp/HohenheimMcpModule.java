@@ -29,6 +29,7 @@ import be.elevenways.zenit.auth.server.mcp.AuthTools;
 import be.elevenways.zenit.common.ZenitModule;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
+import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -251,10 +252,14 @@ public final class HohenheimMcpModule implements ZenitModule {
         return ((RecordCodeBehaviour.Allocated) Objects.requireNonNull(RecordCodeKinds.of(model))).spell(number);
     }
 
+    /** A shared folder's fields only whoever manages its server reads: where it lives, its group, its owning app. */
+    private static final Set<String> FOLDER_SERVER_FACTS = Set.of(SharedFolderModel.AREA_ID.getName(),
+        SharedFolderModel.GROUP_ID.getName(), SharedFolderModel.OWNER_APP_ID.getName());
+
     /**
      * The list of each kind whose model declares no source of its own (a panel's derived one reads it, which no
      * programmatic caller reads), registered under its own id so no panel or picker changes: the operator's, or for an
-     * app's variables everyone's who may view the app.
+     * app's variables everyone's who may view the app, or for a shared folder everyone's it is shared with.
      *
      * AIDEV-NOTE: a model that declares its own source later is listed by that one (install prefers it); this one then
      * goes.
@@ -302,10 +307,6 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(NetworkNameModel.MODEL_ID, RecordSource.of(NetworkNameModel.REF).project(NetworkNameModel.NAME,
             NetworkNameModel.ADDRESS, NetworkNameModel.LOCAL_NETWORK_ID, NetworkNameModel.NETWORK_ID)
             .search(NetworkNameModel.NAME));
-        // The shared folders, and the apps using each (list kind=shared_folder_app).
-        made.put(SharedFolderModel.MODEL_ID, RecordSource.of(SharedFolderModel.REF).project(SharedFolderModel.NAME,
-            SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID, SharedFolderModel.QUOTA_BYTES,
-            SharedFolderModel.GROUP_ID, SharedFolderModel.OWNER_APP_ID).search(SharedFolderModel.NAME));
         made.put(SharedFolderUseModel.MODEL_ID, RecordSource.of(SharedFolderUseModel.REF).project(
             SharedFolderUseModel.FOLDER_ID, SharedFolderUseModel.INSTANCE_ID, SharedFolderUseModel.CONTAINER_PATH,
             SharedFolderUseModel.WRITES, SharedFolderUseModel.TAKEN_AWAY_AT)
@@ -346,6 +347,16 @@ public final class HohenheimMcpModule implements ZenitModule {
             SandboxModel.STATE, SandboxModel.MEMORY_MB, SandboxModel.WORK_MB, SandboxModel.LAST_USED_AT,
             SandboxModel.INSTANCE_ID, SandboxModel.SERVER_ID).search(SandboxModel.IMAGE));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
+        // The shared folders (list kind=shared_folder_app lists the apps using each): whoever manages their server
+        // reads every one with its server's facts; a person a folder is shared with (FO183 screen 4) reads that one,
+        // its name, server and size limit, so he learns its code, the second half of his SFTP sign-in, and its read
+        // tells him how he opens it (TenantScopes.SHARED_FOLDERS, the kind's code read too: RoleGatedKindReads).
+        made.put(SharedFolderModel.MODEL_ID, RecordSource.of(SharedFolderModel.REF).project(SharedFolderModel.NAME,
+            SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID, SharedFolderModel.QUOTA_BYTES,
+            SharedFolderModel.GROUP_ID, SharedFolderModel.OWNER_APP_ID)
+            .fieldAccess(field -> FOLDER_SERVER_FACTS.contains(field) ? FieldAccess.requirePermission(
+                HohenheimPanel.ACCESS) : null)
+            .search(SharedFolderModel.NAME).scopedBy(TenantScopes.SHARED_FOLDERS));
         // The /manage Provisioning tab's own scope: an app's own variables, for whoever may view the app. A secret's
         // value is never projected (a source refuses it); its kind says it is one. A row Hohenheim wrote itself shows
         // by its name and that fact alone (SystemVariables.PLAIN_VALUE_READ).

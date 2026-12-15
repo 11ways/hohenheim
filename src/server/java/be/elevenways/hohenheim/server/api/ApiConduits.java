@@ -163,8 +163,10 @@ public final class ApiConduits {
                     refusal(conduit, Violations.ofForm(refusal.shown()));
                 // No pre-existing wire: core's edge answers its own status and names the certificate it is about; a
                 // move between servers runs on its app's server and answers its refusal in its run; the sandbox
-                // routes answer their own refusals (SandboxApi) and never come here.
-                case CERTIFICATE_NAMES_HELD, APP_MOVE_REFUSED, SANDBOXES_NOT_ALLOWED, SANDBOX_BUDGET_REACHED,
+                // routes answer their own refusals (SandboxApi) and never come here; a shared folder's files have no
+                // route of this API (SFTP answers their refusal itself).
+                case CERTIFICATE_NAMES_HELD, APP_MOVE_REFUSED, FOLDER_FILES_NOT_PERMITTED, SANDBOXES_NOT_ALLOWED,
+                     SANDBOX_BUDGET_REACHED,
                      SANDBOX_IMAGE_NOT_ALLOWED, SANDBOX_BUSY, SANDBOX_INPUT_REFUSED, SANDBOX_PATH_REFUSED,
                      SANDBOX_FILE_MISSING, SANDBOX_FILE_TOO_LARGE, SANDBOX_GONE, SANDBOX_UNAVAILABLE,
                      SANDBOX_IN_FLIGHT, SANDBOX_KEY_REFUSED, SANDBOX_TIER_NOT_ALLOWED, SANDBOX_NETWORK_NOT_ALLOWED,

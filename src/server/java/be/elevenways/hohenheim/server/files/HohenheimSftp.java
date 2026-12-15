@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -183,33 +184,54 @@ public final class HohenheimSftp {
      */
     public static @NonNull Map<String, Microcopy> waysIn(@NonNull Collection<String> apps,
                                                          @NonNull AccessContext reader, boolean write) {
+        return waysIn(InstanceModel.MODEL_ID, apps, reader, write);
+    }
+
+    /**
+     * How a shared folder is opened from anywhere, as its read tells an assistant and its page will show it (FO183
+     * screen 2, "From anywhere"): the address with the port and the reader's own sign-in in one line, and what the
+     * password is; else that SFTP is off or failed, as {@link #waysIn} says it for an app.
+     *
+     * @param folders the folders' keys
+     * @param write   whether the reader may change files, so the password's scopes include writing
+     * @return per folder key, its way in
+     */
+    public static @NonNull Map<String, Microcopy> folderWaysIn(@NonNull Collection<String> folders,
+                                                               @NonNull AccessContext reader, boolean write) {
+        return waysIn(SharedFolderModel.MODEL_ID, folders, reader, write);
+    }
+
+    /** {@link #waysIn} of the trees of one model: an app's or a shared folder's, worded by {@link #kindOf}. */
+    private static @NonNull Map<String, Microcopy> waysIn(@NonNull Identifier model, @NonNull Collection<String> keys,
+                                                          @NonNull AccessContext reader, boolean write) {
+        String kind = kindOf(model);
         Map<String, Microcopy> ways = new LinkedHashMap<>();
         SftpServer server = server();
         if (server == null) {
             Microcopy off = failure() != null && HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED)
-                ? HohenheimMicrocopy.HOHENHEIM.of("app_files_way_sftp_failed")
-                : HohenheimMicrocopy.HOHENHEIM.of("app_files_way_sftp_off")
+                ? HohenheimMicrocopy.HOHENHEIM.of(kind + "_files_way_sftp_failed")
+                : HohenheimMicrocopy.HOHENHEIM.of(kind + "_files_way_sftp_off")
                     .withArg("setting", HohenheimSettings.Sftp.ENABLED.getPath());
-            apps.forEach(app -> ways.put(app, off));
+            keys.forEach(key -> ways.put(key, off));
             return ways;
         }
         String host = hostShown();
         // Asked on a master that speaks for the reader, the files live HERE, on the server the master manages: the
         // way in names this server, never "this server's own address", which reads as the master's.
         if (reader.principal() instanceof SpokenForPrincipal) {
-            return heldWaysIn(InstanceModel.MODEL_ID, apps, reader);
+            return heldWaysIn(model, keys, reader);
         }
         PrincipalRef account = reader.principal().reference();
         Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
         String email = user == null ? null : user.get(UserModel.EMAIL);
         Microcopy way = HohenheimMicrocopy.HOHENHEIM
-            .of(host == null ? "app_files_way_sftp_here" : "app_files_way_sftp")
+            .of(kind + (host == null ? "_files_way_sftp_here" : "_files_way_sftp"))
             .withArg("host", host == null ? "" : host)
             .withArg("port", String.valueOf(server.port()))
             .withArg("scopes", String.join(" ", InstanceSftpRealm.passwordScopes(reader, write)))
-            .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, write)));
-        InstanceSftpRealm.mountNames(InstanceModel.MODEL_ID, apps).forEach((app, mount) ->
-            ways.put(app, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));
+            .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, model, write)));
+        InstanceSftpRealm.mountNames(model, keys).forEach((key, mount) ->
+            ways.put(key, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));
         return ways;
     }
 
@@ -224,11 +246,12 @@ public final class HohenheimSftp {
     }
 
     /**
-     * How a person this server's master speaks for gets large files into apps or sites held here: by SFTP at this
+     * How a person this server's master speaks for gets large files into apps, sites or shared folders held here: by
+     * SFTP at this
      * server, signed in as themselves (their own address on the master, then the thing's code) with their own key or
      * an API key of theirs there, which the master vouches for (ClusterSftp).
      *
-     * @param model the apps' or the sites' model
+     * @param model the apps', the sites' or the shared folders' model
      * @return per key, its way in; empty for a reader no master speaks for, or while SFTP does not run here; asks for
      *         nothing more for a reader no master speaks for
      */
@@ -244,14 +267,7 @@ public final class HohenheimSftp {
         if (server == null || master == null) {
             return ways;
         }
-        String kind;
-        if (InstanceModel.MODEL_ID.equals(model)) {
-            kind = "app";
-        } else if (SiteModel.MODEL_ID.equals(model)) {
-            kind = "site";
-        } else {
-            throw new IllegalArgumentException("No way in is worded for " + model);
-        }
+        String kind = kindOf(model);
         String host = hostShown();
         Microcopy held = HohenheimMicrocopy.HOHENHEIM
             .of(kind + (host == null ? "_files_way_sftp_held_here" : "_files_way_sftp_held"))
@@ -261,6 +277,23 @@ public final class HohenheimSftp {
             .withArg("port", String.valueOf(server.port()));
         InstanceSftpRealm.mountNames(model, keys).forEach((key, mount) -> ways.put(key, held.withArg("code", mount)));
         return ways;
+    }
+
+    /**
+     * @return the word a tree's ways in are worded under: {@code app}, {@code site} or {@code folder}
+     * @throws IllegalArgumentException for a model whose files are no tree here
+     */
+    private static @NonNull String kindOf(@NonNull Identifier model) {
+        if (InstanceModel.MODEL_ID.equals(model)) {
+            return "app";
+        }
+        if (SiteModel.MODEL_ID.equals(model)) {
+            return "site";
+        }
+        if (SharedFolderModel.MODEL_ID.equals(model)) {
+            return "folder";
+        }
+        throw new IllegalArgumentException("No way in is worded for " + model);
     }
 
     private static int valueOf(@NonNull SettingDefinition<Integer> setting) {

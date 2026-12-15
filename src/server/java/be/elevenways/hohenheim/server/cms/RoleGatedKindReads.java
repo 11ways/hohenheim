@@ -15,10 +15,10 @@ import be.elevenways.hohenheim.model.ReconcileFindingModel;
 import be.elevenways.hohenheim.model.ReleasedRouteClaimModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
-import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
@@ -69,7 +69,6 @@ public final class RoleGatedKindReads {
         operatorsRead(GameProxyBackendModel.REF);
         operatorsRead(NetworkModel.REF);
         operatorsRead(NetworkMemberModel.REF);
-        operatorsRead(SharedFolderModel.REF);
         operatorsRead(SharedFolderUseModel.REF);
         operatorsRead(ReconcileFindingModel.REF);
         operatorsRead(ReleasedRouteClaimModel.REF);
@@ -88,6 +87,8 @@ public final class RoleGatedKindReads {
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);
         scopeReads(InstanceBackupModel.REF, TenantScopes.INSTANCE_BACKUPS);
         scopeReads(InstanceSnapshotModel.REF, TenantScopes.INSTANCE_SNAPSHOTS);
+        // A shared folder is read by whoever manages its server and by the people it is shared with (FO183 screen 4).
+        scopeReads(SharedFolderModel.REF, TenantScopes.SHARED_FOLDERS);
     }
 
     /** A kind only the admin panel lists: read by whoever the admin panel admits. */

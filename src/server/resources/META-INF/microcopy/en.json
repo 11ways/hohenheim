@@ -4764,7 +4764,7 @@
     "scope": "permission"
   },
   "hohenheim_instances_files_all": {
-    "text": "Read and change the files of every app",
+    "text": "Read and change the files of every app and every shared folder",
     "scope": "permission"
   },
   "hohenheim_media_manage": {
@@ -19624,6 +19624,22 @@
     "text": "changing its files",
     "scope": "capability"
   },
+  "files_read_folder": {
+    "text": "Read",
+    "scope": "capability"
+  },
+  "files_read_folder_description": {
+    "text": "Opens and copies files, never changes one.",
+    "scope": "capability"
+  },
+  "files_write_folder": {
+    "text": "Read and write",
+    "scope": "capability"
+  },
+  "files_write_folder_description": {
+    "text": "Adds, changes and deletes files.",
+    "scope": "capability"
+  },
   "shell_instance_description": {
     "text": "a shell inside it",
     "scope": "capability"
@@ -22261,6 +22277,7 @@
   "site_lead": {"text": "These files are served at this site's addresses, at the same paths: /releases/app.dmg here is https://your-address/releases/app.dmg.", "scope": "instance_files"},
   "site_files_storage": {"text": "the storage this site's files are kept in is not available on this server", "scope": "site_fault"},
   "site_files_not_permitted": {"text": "You are not allowed to reach this site's files", "scope": "violations"},
+  "folder_files_not_permitted": {"text": "You are not allowed to reach this shared folder's files", "scope": "violations"},
   "files_tree_path_refused": {"text": "That path cannot hold a file here: start it with /, keep its folder existing, and use no part that is . or .. or starts with a dot", "scope": "violations"},
   "site_files_full": {"text": "This upload of {$incoming :bytes} would bring the site's files to {$after :bytes}, past their limit of {$bytes :bytes}; delete files first, or ask an administrator of this server to raise the site's Own files limit", "scope": "violations"},
   "site_files_limit_below_use": {"text": "The site's files hold {$used :bytes} now, more than a limit of {$limit :bytes}; delete files first or choose a larger limit", "scope": "violations"},
@@ -22688,6 +22705,12 @@
   "site_files_way_sftp_held_here": {"text": "This address's own files live on {$server}, not on the server you asked: large files go in by SFTP there, at the own address of {$server}, port {$port}, signed in as yourself: user <your address on {$master}>.{$code}, with your own SSH key on {$master} or an API key of yours there as the password; {$master} vouches for you, so {$server} needs no account of yours.", "scope": "hohenheim"},
   "app_files_way_sftp_failed": {"text": "SFTP is on here but did not start; the server's operator finds why on the dashboard. Until it runs only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files.", "scope": "hohenheim"},
   "app_files_way_sftp_off": {"text": "SFTP is off on this server, so only text goes in by tool (file_write), and an upload reference (request_upload_path) never reaches an app's files. Only the host's operator turns SFTP on (the host-only setting {$setting}); it takes effect after Hohenheim restarts.", "scope": "hohenheim"},
+  "folder_files_way_sftp": {"text": "sftp://{$host}:{$port} as {$user}, with a file password (an API key with the scopes {$scopes}) or an SSH key of the account", "scope": "hohenheim"},
+  "folder_files_way_sftp_here": {"text": "sftp://<this server's own address>:{$port} as {$user}, with a file password (an API key with the scopes {$scopes}) or an SSH key of the account", "scope": "hohenheim"},
+  "folder_files_way_sftp_held": {"text": "This folder lives on {$server}: sftp://{$host}:{$port} as <your address on {$master}>.{$code}, with your own SSH key on {$master} or an API key of yours there as the password; {$master} vouches for you, so {$server} needs no account of yours.", "scope": "hohenheim"},
+  "folder_files_way_sftp_held_here": {"text": "This folder lives on {$server}: SFTP at the own address of {$server}, port {$port}, as <your address on {$master}>.{$code}, with your own SSH key on {$master} or an API key of yours there as the password; {$master} vouches for you, so {$server} needs no account of yours.", "scope": "hohenheim"},
+  "folder_files_way_sftp_failed": {"text": "Not by SFTP now: SFTP is on here but did not start; the server's operator finds why on the dashboard.", "scope": "hohenheim"},
+  "folder_files_way_sftp_off": {"text": "Not by SFTP: it is off on this server. Only the host's operator turns SFTP on (the host-only setting {$setting}); it takes effect after Hohenheim restarts.", "scope": "hohenheim"},
   "game_proxy_not_proxy": {"text": "{$proxy} takes no backends: its game package declares no proxy file.", "scope": "violations"},
   "game_proxy_volume_missing": {"text": "{$proxy} has no volume named {$volume}, where its game package keeps {$file}. Declare that volume (the folder the proxy keeps {$file} in), then try again.", "scope": "violations"},
   "game_proxy_file_missing": {"text": "{$proxy} has no {$path}. Hohenheim writes only the backends and game addresses into the proxy's own file and never makes one: put the proxy's file there (or start the proxy once so it writes its own), then try again.", "scope": "violations"},
@@ -25024,7 +25047,7 @@
   "change_shared_folder_app_description": {"text": "Changes where an app finds a shared folder, or whether it may write.", "scope": "hohenheim"},
   "delete_shared_folder_app": {"text": "Take a shared folder away from an app", "scope": "hohenheim"},
   "delete_shared_folder_app_description": {"text": "Takes a shared folder away from an app when it next restarts.", "scope": "hohenheim"},
-  "mcp_tool_shared_folder_set": {"text": "Makes or changes a shared folder of a server: a folder several of its apps use, each at its own place inside it (shared_folder_app_set). Only when making it: name, and where it lives: area_id (left out: the server's first storage area), or another machine's folder with remote_kind (smb: SMB 3, always encrypted, with remote_account and remote_password; nfs: NFS by address), remote_address (the machine's name or address), remote_ip (nfs only, optional: the address a machine given by name is reached at, so its name is never looked up in DNS; the server then names it at that address in its own /etc/hosts while the folder is mounted), remote_path (smb: share or share/folder; nfs: an absolute path), remote_version and remote_options (the allowed set its help names; vers= there becomes remote_version, addr= remote_ip, and hard, which every mount is, is dropped). quota_bytes is a local folder's size limit, none to let it fill its area; remote_password may be changed later. A local folder's writers run in its own group, so each may change what another made; a folder on another machine keeps that machine's owners, and an app that uses it is not started while it is away, a running one's reads and writes held until it is back. It is mounted in the background after the call: its read says when Hohenheim last looked at it and its last refusal. Administrators only. Delete it with delete, refused while an app uses it: a local folder's files go with it, a folder on another machine is only unmounted. With remote_options sec=krb5, krb5i or krb5p (the server's Kerberos set first with server_kerberos_set): remote_principal, remote_uid (the server's number its apps write as, whose ticket Hohenheim keeps and renews; a number of a user who logs in on the server is refused unless host_user_tickets is true, which hands that user's own ticket cache to Hohenheim) and remote_keytab (base64) or remote_keytab_from (where a KDC app keeps it: the app's code, a colon and the secret). The programs its mount runs are installed first where the server lacks them; an install refused is its mount's refusal. Answers the folder's code (SF1).", "scope": "hohenheim"},
+  "mcp_tool_shared_folder_set": {"text": "Makes or changes a shared folder of a server: a folder several of its apps use, each at its own place inside it (shared_folder_app_set). Only when making it: name, and where it lives: area_id (left out: the server's first storage area), or another machine's folder with remote_kind (smb: SMB 3, always encrypted, with remote_account and remote_password; nfs: NFS by address), remote_address (the machine's name or address), remote_ip (nfs only, optional: the address a machine given by name is reached at, so its name is never looked up in DNS; the server then names it at that address in its own /etc/hosts while the folder is mounted), remote_path (smb: share or share/folder; nfs: an absolute path), remote_version and remote_options (the allowed set its help names; vers= there becomes remote_version, addr= remote_ip, and hard, which every mount is, is dropped). quota_bytes is a local folder's size limit, none to let it fill its area; remote_password may be changed later. A local folder's writers run in its own group, so each may change what another made; a folder on another machine keeps that machine's owners, and an app that uses it is not started while it is away, a running one's reads and writes held until it is back. It is mounted in the background after the call: its read says when Hohenheim last looked at it and its last refusal. Administrators only. Delete it with delete, refused while an app uses it: a local folder's files go with it, a folder on another machine is only unmounted. With remote_options sec=krb5, krb5i or krb5p (the server's Kerberos set first with server_kerberos_set): remote_principal, remote_uid (the server's number its apps write as, whose ticket Hohenheim keeps and renews; a number of a user who logs in on the server is refused unless host_user_tickets is true, which hands that user's own ticket cache to Hohenheim) and remote_keytab (base64) or remote_keytab_from (where a KDC app keeps it: the app's code, a colon and the secret). The programs its mount runs are installed first where the server lacks them; an install refused is its mount's refusal. Answers the folder's code (SF1). A folder on its server's own storage is opened from anywhere over SFTP and shared with a person by share_set (access files.read, or files.write for read and write; remove=true takes it away); its read says the address with the reader's sign-in and who may open it.", "scope": "hohenheim"},
   "mcp_code_shared_folder_set": {"text": "The shared folder to change, by its code (SF1); leave out to make one.", "scope": "hohenheim"},
   "shared_folder_thing": {"text": "a shared folder", "scope": "hohenheim"},
   "mcp_tool_shared_folder_app_set": {"text": "Gives an app a shared folder of its own server, or changes that: folder (SF1, only when giving it) appears inside the app at container_path when it next restarts; writes true lets it add, change and delete files there, else the folder is mounted read only. A running app gets a change, and loses a folder taken away with delete, when it restarts; until then a use taken away shows taken_away_at. Administrators only. Take it away with delete. Answers the use's code (FU1).", "scope": "hohenheim"},
@@ -25419,6 +25442,13 @@
   "sf_read_not_mounted": {"text": "Not mounted at the look at {$at :datetime}", "scope": "shared_folder"},
   "sf_read_use": {"text": "{$app} at {$path}: {$access}", "scope": "shared_folder"},
   "sf_read_use_leaving": {"text": "{$app} at {$path}: {$access}; taken away, it keeps it until it restarts", "scope": "shared_folder"},
+  "sf_read_from_anywhere": {"text": "From anywhere", "scope": "shared_folder"},
+  "sf_read_may_open": {"text": "May open it", "scope": "shared_folder"},
+  "sf_read_may_manager": {"text": "Whoever manages {$server}: {$access}", "scope": "shared_folder"},
+  "sf_read_may_holder": {"text": "{$who}: {$access}", "scope": "shared_folder"},
+  "sf_delete_confirm": {"text": "The shared folder goes; on its server's own storage its files go with it.", "scope": "shared_folder"},
+  "sf_delete_confirm_named": {"text": "{$name} goes; on its server's own storage its files go with it.", "scope": "shared_folder"},
+  "sf_delete_confirm_shared": {"text": "{$name} goes; on its server's own storage its files go with it. It is shared with {$people}, who can no longer open it.", "scope": "shared_folder"},
   "net_card_next_start": {"text": "Its card on {$network} comes up at its next start: the running guest could not bring it up yet.", "scope": "own_network"},
   "net_read_card_waits": {"text": "Waiting card", "scope": "own_network"},
   "runtime_image_build_memory_setting": {"text": "it builds with {$needed :bytes} of memory, the build memory setting, and server '{$server}' can give it only {$free :bytes} now. Lower it with {$tool} {$argument}, or free memory on '{$server}'.", "scope": "violations"},

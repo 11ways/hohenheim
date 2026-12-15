@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.cms.HohenheimPanel;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
@@ -96,10 +97,10 @@ public final class HohenheimAccess {
         HohenheimMicrocopy.PERMISSION.of("hohenheim_sites_manage_all"), Permission.Delegation.DELEGABLE);
 
     /**
-     * The files of every app, read and written, and nothing else: what an operator's SFTP password or key carries, so
-     * it reaches any app's files without the reach of the admin permission. A type-level permission on instances
-     * NARROWED to {@link HohenheimCapabilities#FILES_READ} and {@link HohenheimCapabilities#FILES_WRITE}
-     * ({@code HohenheimGrantPolicy}).
+     * The files of every app and every shared folder, read and written, and nothing else: what an operator's SFTP
+     * password or key carries, so it reaches any app's or folder's files without the reach of the admin permission. A
+     * type-level permission on instances and on shared folders NARROWED to {@link HohenheimCapabilities#FILES_READ}
+     * and {@link HohenheimCapabilities#FILES_WRITE} ({@code HohenheimGrantPolicy}).
      *
      * AIDEV-NOTE: NOT delegable. Writing every tenant's files is operator power; an operator holds it through the
      * admin role's wildcard and hands it to nobody.
@@ -360,6 +361,24 @@ public final class HohenheimAccess {
      */
     public static void requireSiteManage(int siteId) {
         OperationGates.requireSiteManage(siteId);
+    }
+
+    /**
+     * THE service gate of a shared folder's files.
+     *
+     * @throws Violations {@code folder_files_not_permitted}
+     * @see OperationGates#requireFolderCapability
+     */
+    public static void requireFolderCapability(int folderId, @NonNull String capability) {
+        OperationGates.requireFolderCapability(folderId, capability);
+    }
+
+    /**
+     * Whether the context holds one of the file manager's capabilities on the shared folder: its grant, or the
+     * server's management (the admin permission, or {@link #FILES_ALL} on a credential narrowed to files).
+     */
+    public static boolean hasFolderCapability(@NonNull AccessContext ctx, int folderId, @NonNull String capability) {
+        return ctx.hasCapability(SharedFolderModel.MODEL_ID, folderId, capability);
     }
 
     /**

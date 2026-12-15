@@ -31,11 +31,12 @@ import java.util.function.Supplier;
  * virtual: they list the next step towards each root and nothing else, and every change there is refused by
  * {@link InstanceFilePath}'s one refusal, because they lie outside every volume.
  *
- * AIDEV-NOTE: the service's capability refusals ({@code instance_not_permitted}, {@code site_files_not_permitted})
- * reach the client as PERMISSION_DENIED in their own words; every other refusal is a worded failure, in the words a
- * tool's caller reads ({@link McpToolSurface#forTool}): a file-transfer client has no screen, so a refusal pointing at
- * a tab ("the proxy's Backends tab") names the tool that does it instead. A site's tree has the one root "/", so no
- * directory of it is virtual.
+ * AIDEV-NOTE: the service's capability refusal of the tree ({@link FileRoot#refusal}: {@code instance_not_permitted},
+ * {@code site_files_not_permitted}, {@code folder_files_not_permitted}) reaches the client as PERMISSION_DENIED in its
+ * own words; every other refusal is a worded failure, in the words a tool's caller reads
+ * ({@link McpToolSurface#forTool}): a file-transfer client has no screen, so a refusal pointing at a tab ("the proxy's
+ * Backends tab") names the tool that does it instead. A site's and a folder's tree have the one root "/", so no
+ * directory of them is virtual.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -57,7 +58,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public @NonNull List<SftpEntry> list(@NonNull String path) {
-        return refusing(() -> {
+        return this.refusing(() -> {
             List<String> virtual = this.virtualChildren(path);
             if (virtual != null) {
                 List<SftpEntry> entries = new ArrayList<>(virtual.size());
@@ -76,7 +77,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public @Nullable SftpEntry stat(@NonNull String path) {
-        return refusing(() -> {
+        return this.refusing(() -> {
             if (this.virtualChildren(path) != null) {
                 return virtualEntry(PosixPaths.nameOf(path));
             }
@@ -87,12 +88,12 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public long readTo(@NonNull String path, @NonNull Path spool) {
-        return refusing(() -> this.files.readTo(this.root, path, spool));
+        return this.refusing(() -> this.files.readTo(this.root, path, spool));
     }
 
     @Override
     public void writeFrom(@NonNull String path, @NonNull Path spool, boolean replace) {
-        refusing(() -> {
+        this.refusing(() -> {
             this.verbs.uploadFrom(this.root, path, spool, replace);
             return null;
         });
@@ -100,7 +101,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public void makeDirectory(@NonNull String path) {
-        refusing(() -> {
+        this.refusing(() -> {
             this.verbs.makeDirectory(this.root, path);
             return null;
         });
@@ -108,7 +109,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public void rename(@NonNull String from, @NonNull String to) {
-        refusing(() -> {
+        this.refusing(() -> {
             this.verbs.rename(this.root, from, to);
             return null;
         });
@@ -116,7 +117,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public void delete(@NonNull String path) {
-        refusing(() -> {
+        this.refusing(() -> {
             this.verbs.delete(this.root, path);
             return null;
         });
@@ -124,7 +125,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public void setMode(@NonNull String path, @NonNull String octal) {
-        refusing(() -> {
+        this.refusing(() -> {
             this.files.setMode(this.root, path, octal);
             return null;
         });
@@ -132,7 +133,7 @@ final class InstanceSftpMount implements SftpMount {
 
     @Override
     public void setModified(@NonNull String path, long epochSeconds) {
-        refusing(() -> {
+        this.refusing(() -> {
             this.files.setModified(this.root, path, epochSeconds);
             return null;
         });
@@ -174,21 +175,20 @@ final class InstanceSftpMount implements SftpMount {
 
 
     /**
-     * Runs one file-manager call, turning the capability refusal into the permission refusal SFTP reports and every
-     * other refusal into the words a tool's caller reads.
+     * Runs one file-manager call, turning the tree's capability refusal into the permission refusal SFTP reports and
+     * every other refusal into the words a tool's caller reads.
      *
-     * AIDEV-NOTE: the violation's key is compared with {@link HohenheimRefusalReason#code()}, which IS the key the
-     * service gates throw ({@code OperationGates}), so the mapping reads the refusal's home instead of a literal.
+     * AIDEV-NOTE: the violation's key is compared with {@link HohenheimRefusalReason#code()} of the tree's own refusal,
+     * which IS the key the service gates throw ({@code OperationGates}), so the mapping reads the refusal's home
+     * instead of a literal.
      */
-    private static <T> T refusing(@NonNull Supplier<T> call) {
+    private <T> T refusing(@NonNull Supplier<T> call) {
         try {
             return call.get();
         } catch (Violations refused) {
             List<Violation> worded = new ArrayList<>();
             for (Violation violation : refused) {
-                String key = violation.message().key();
-                if (HohenheimRefusalReason.INSTANCE_NOT_PERMITTED.code().equals(key)
-                        || HohenheimRefusalReason.SITE_FILES_NOT_PERMITTED.code().equals(key)) {
+                if (this.root.refusal().code().equals(violation.message().key())) {
                     throw new DomainRefusal(ZenitRefusalReason.PERMISSION_DENIED,
                         "The file manager refused the capability this SFTP request needs", violation.message());
                 }

@@ -23,6 +23,7 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
@@ -325,6 +326,14 @@ public final class TenantScopes {
 
     /** The storages a tenant may USE: the ones everyone may use plus their own (every storage picker). */
     public static final RowScope USABLE_STORAGES = RowScope.perPrincipal(HohenheimAccess::storageScope);
+
+    /**
+     * Shared folders: whoever manages their server every one (the admin permission, or an operator's files credential
+     * through every folder's files), anyone else those shared with him (FO183 screen 4), to read or to write.
+     */
+    public static final RowScope SHARED_FOLDERS = RowScope.perPrincipal(
+        ctx -> HohenheimAccess.grantScope(ctx, Models.get(SharedFolderModel.class), SharedFolderModel.MODEL_ID,
+            HohenheimCapabilities.FILES_READ, SharedFolderModel.ID::in));
 
     private TenantScopes() {
     }

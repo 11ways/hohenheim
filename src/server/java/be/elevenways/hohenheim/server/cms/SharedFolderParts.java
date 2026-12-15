@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -12,6 +13,8 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.instance.FolderOpeners;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
@@ -20,8 +23,10 @@ import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.hohenheim.shared.ServerSharedFoldersView;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
+import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordLead;
@@ -119,8 +124,11 @@ public final class SharedFolderParts {
 
     /**
      * A read of shared folders, as each one's page says them: where it lives, for another machine's folder what the
-     * minute's watch last found there (never a call to its server), and the apps using it by code, where each finds it
-     * and whether it writes; the same few queries however many folders are read.
+     * minute's watch last found there (never a call to its server), the apps using it by code, where each finds it
+     * and whether it writes, and for a folder of its server's own storage how it is opened from anywhere (FO183 screen
+     * 2: the address and the reader's sign-in in one line) and who may open it; the same few queries however many
+     * folders are read. Where it lives and its apps are said to whoever manages its server alone: a person it is
+     * shared with reads it too (TenantScopes.SHARED_FOLDERS).
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
@@ -146,22 +154,31 @@ public final class SharedFolderParts {
                 : InstanceModel.nameOf(app));
         }
         String livesOnLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_lives_on"));
+        String anywhereLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_from_anywhere"));
+        String mayOpenLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_may_open"));
+        Map<String, Microcopy> ways = waysIn(folders, access);
+        Map<Integer, List<FolderOpeners.Opener>> openers = FolderOpeners.of(ids);
+        Map<Integer, String> serverNames = serverNames(folders);
         String mountLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_mount"));
         String usedByLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by"));
+        // Where a folder lives on its server and which apps use it are its server's facts: whoever manages the server
+        // reads them; a person it is shared with reads how he opens it and who may (FO183 screen 2), never another
+        // app's code.
+        boolean manages = HohenheimAccess.isAdmin(access);
         for (Row folder : folders) {
             int folderId = folder.get(SharedFolderModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
             StorageAreas.Area area = areas.get(folderId);
-            if (RemoteFolders.isRemote(folder)) {
+            if (manages && RemoteFolders.isRemote(folder)) {
                 said.add(new RecordReadLines.Line(livesOnLabel, access.text(livesOn(folder, areas))));
                 said.add(new RecordReadLines.Line(mountLabel, access.text(mountWords(folder))));
-            } else {
+            } else if (manages) {
                 said.add(new RecordReadLines.Line(livesOnLabel, access.text(area == null
                     ? livesOn(folder, areas)
                     : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_lives_on").withArg("area", area.words())
                         .withArg("path", SharedFolders.pathOn(area, folder.get(SharedFolderModel.NAME))))));
             }
-            for (Row use : usesOf.getOrDefault(folderId, List.of())) {
+            for (Row use : manages ? usesOf.getOrDefault(folderId, List.<Row>of()) : List.<Row>of()) {
                 Integer appId = use.get(SharedFolderUseModel.INSTANCE_ID);
                 said.add(new RecordReadLines.Line(usedByLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
                     .of(use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null ? "sf_read_use" : "sf_read_use_leaving")
@@ -170,9 +187,55 @@ public final class SharedFolderParts {
                     .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of(Boolean.TRUE.equals(
                         use.get(SharedFolderUseModel.WRITES)) ? "sf_read_write" : "sf_read_only")))));
             }
+            if (!RemoteFolders.isRemote(folder)) {
+                Microcopy way = ways.get(String.valueOf(folderId));
+                if (way != null) {
+                    said.add(new RecordReadLines.Line(anywhereLabel, access.text(way)));
+                }
+                said.add(new RecordReadLines.Line(mayOpenLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
+                    .of("sf_read_may_manager").withArg("server", serverNames.getOrDefault(
+                        (Integer) folder.get(SharedFolderModel.SERVER_ID), ""))
+                    .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_write")))));
+                for (FolderOpeners.Opener opener : openers.getOrDefault(folderId, List.of())) {
+                    said.add(new RecordReadLines.Line(mayOpenLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
+                        .of("sf_read_may_holder").withArg("who", opener.who())
+                        .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of(opener.writes() ? "sf_read_write"
+                            : "sf_read_only")))));
+                }
+            }
             lines.put(String.valueOf(folderId), said);
         }
         return lines;
+    }
+
+    /**
+     * @return per folder key of its server's own storage, how the reader opens it from anywhere: one way for the
+     *         folders it may write in and one for the rest, each read once
+     */
+    private static @NonNull Map<String, Microcopy> waysIn(@NonNull List<Row> folders, @NonNull AccessContext access) {
+        List<String> writes = new ArrayList<>();
+        List<String> reads = new ArrayList<>();
+        for (Row folder : folders) {
+            if (RemoteFolders.isRemote(folder)) continue;
+            int folderId = folder.get(SharedFolderModel.ID);
+            (HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_WRITE) ? writes : reads)
+                .add(String.valueOf(folderId));
+        }
+        Map<String, Microcopy> ways = new HashMap<>();
+        if (!writes.isEmpty()) ways.putAll(HohenheimSftp.folderWaysIn(writes, access, true));
+        if (!reads.isEmpty()) ways.putAll(HohenheimSftp.folderWaysIn(reads, access, false));
+        return ways;
+    }
+
+    /** @return the name of each folder's server, by server id, read in one query */
+    private static @NonNull Map<Integer, String> serverNames(@NonNull List<Row> folders) {
+        Set<Integer> serverIds = new LinkedHashSet<>();
+        folders.forEach(folder -> serverIds.add(folder.get(SharedFolderModel.SERVER_ID)));
+        Map<Integer, String> names = new HashMap<>();
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(List.copyOf(serverIds))).all()) {
+            names.put(server.get(HostModel.ID), String.valueOf((Object) server.get(HostModel.NAME)));
+        }
+        return names;
     }
 
     /**
@@ -396,9 +459,28 @@ public final class SharedFolderParts {
                 .build())
             .list(list.build())
             .writes(ResourceMutations.rows().create().update().delete().build())
+            .deleteConfirmation(DeleteConfirmation.<Row>of(deleteBody(null))
+                .forRow((folder, request) -> deleteBody(folder)))
             .tabs(ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new SharedFolderPage())).withHistory()
                 .withContributions())
             .build();
+    }
+
+    /**
+     * Names the folder, that its files go with it on its server's own storage, and who it is shared with beside
+     * whoever manages its server: they can no longer open it.
+     *
+     * @param folder the folder, null for the record-less fallback
+     */
+    private static @NonNull ConfirmationSpec deleteBody(@Nullable Row folder) {
+        if (folder == null) {
+            return DeleteConfirmation.body(HohenheimMicrocopy.SHARED_FOLDER.of("sf_delete_confirm"));
+        }
+        String shared = DeleteImpact.join(DeleteImpact.folderSharedWith(folder.get(SharedFolderModel.ID)));
+        Microcopy body = HohenheimMicrocopy.SHARED_FOLDER
+            .of(shared.isEmpty() ? "sf_delete_confirm_named" : "sf_delete_confirm_shared")
+            .withArg("name", String.valueOf((Object) folder.get(SharedFolderModel.NAME)));
+        return DeleteConfirmation.body(shared.isEmpty() ? body : body.withArg("people", shared));
     }
 
     /** @return every storage area as a card, offered under its own server; none holds the first area's place */

@@ -166,6 +166,23 @@ final class OperationGates {
     }
 
     /**
+     * THE service gate of a shared folder's files: a tenant-originated caller must hold the capability on the folder
+     * (its grant, or the server's management), while operator and declared system work passes, as
+     * {@link #requireSiteManage} does for a site.
+     *
+     * @throws Violations {@code folder_files_not_permitted}, the same for a folder the caller cannot see
+     */
+    static void requireFolderCapability(int folderId, @NonNull String capability) {
+        if (!TenantWrites.isTenantOriginated()) {
+            return;
+        }
+        AccessContext ctx = TenantWrites.acting();
+        if (ctx == null || !ctx.actsAsPerson() || !HohenheimAccess.hasFolderCapability(ctx, folderId, capability)) {
+            throw Violations.ofForm(HohenheimRefusalReason.FOLDER_FILES_NOT_PERMITTED.message());
+        }
+    }
+
+    /**
      * THE operation-funnel gate for a capability-sensitive managed-database act (backup,
      * destroy). It sits on the SERVICE for the reason {@link #requireOperationCapability}
      * spells out one tier over: the row action, the download endpoint and any later caller

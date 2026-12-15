@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
@@ -11,16 +13,20 @@ import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -33,6 +39,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
@@ -44,27 +51,37 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import com.microsoft.playwright.Page;
+import org.apache.sshd.sftp.common.SftpConstants;
+import org.apache.sshd.sftp.common.SftpException;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -73,18 +90,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * A shared folder through the real MCP endpoint and the panel, its server's storage played by the fake host volumes:
  * an operator makes one on a server (its group handed out by the server's ledger), gives it to one app that writes and
  * one that only reads, sees that only those two may mount it (the writer in the folder's group, on Docker and Incus
  * alike, the reader read only), reads it on the server's overview, on its own page and on each app's Folders tab,
- * changes and takes it away from the running writer, which keeps it until its restart, and takes it down again, every
- * refusal said in words before anything changes.
+ * changes and takes it away from the running writer, which keeps it until its restart, shares it with a person who
+ * opens it over SFTP (read, then read and write, then taken away), and takes it down again, every refusal said in words
+ * before anything changes.
  * Each screen of board FO153 it walks is saved under build/shared-folders/ to compare with the board.
  *
  * AIDEV-NOTE: that the group and its default ACL let a second writer change the first one's files, that a read-only
@@ -820,6 +840,120 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(adminGet("/admin/instances/" + media + "/page/overview").body())
                 .as("step 13: nothing waits any more").doesNotContain("waits for a restart");
 
+            times.step("13b");
+            // 13b. Shared with Roel to read (FO183 screen 4, through share_set as every record is shared): the folder's
+            //      read, as Roel reads it, says how he opens it from anywhere in one line, his own sign-in in it, and
+            //      who may open it; its delete names him. SFTP runs on this server.
+            List<Runnable> restore = new ArrayList<>();
+            cleanUp.push(() -> {
+                HohenheimSftp.stop();
+                restore.forEach(Runnable::run);
+            });
+            // The server spools under a fresh data path, which the volume root follows unless it is set: it is set to
+            // where the folder lives, so the folder stays at its place.
+            SftpTestClient.remember(restore, HohenheimSettings.Storage.VOLUME_ROOT);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, VolumeBackends.volumeRoot());
+            int port = SftpTestClient.startServer(restore);
+            Files.writeString(volumes.directoryOf(serverName, hostPath).resolve("song.flac"), "la la la");
+            SharedFolders.Files reached = SharedFolders.filesOf(folderId);
+            assertThat(List.of(reached.place(), reached.tree().listDirectory(reached.place(), "/", 10).stream()
+                    .map(InstanceFileSupport.Entry::name).toList().toString()))
+                .as("step 13b: its files are reached at its place, as SFTP reaches them")
+                .containsExactly(hostPath, "[song.flac]");
+            String roelEmail = PREFIX + "roel-" + tag + "@example.org";
+            UUID roel = ApiSupport.user(roelEmail, "Roel " + tag);
+            UUID nobody = ApiSupport.user(PREFIX + "nobody-" + tag + "@example.org");
+            UUID keeper = ApiSupport.user(PREFIX + "keeper-" + tag + "@example.org");
+            GrantService.createDirectGrant(GrantSubjectType.USER, keeper, "*", true);
+            String roelCode = Objects.requireNonNull(RecordCodes.codes(UserModel.MODEL_ID,
+                List.of(roel.toString()), operator).get(roel.toString()), "step 13b: Roel's code");
+            McpHttpSession.Answer sharedRead = admin.call("share_set", Map.of("record", folderCode, "to", roelCode,
+                "access", HohenheimCapabilities.FILES_READ));
+            assertThat(sharedRead.error()).as("step 13b: " + sharedRead.text()).isFalse();
+            AccessContext roelReads = holder(roel);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, folderId, roelReads, "May open it"))
+                .as("step 13b: who may open it, as Roel reads it")
+                .containsExactly("Whoever manages " + serverName + ": Read and write", "Roel " + tag + ": Read");
+            String signIn = InstanceSftpRealm.username(roelEmail, folderCode);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, folderId, roelReads, "From anywhere"))
+                .as("step 13b: the address with his own sign-in, and what the password is").singleElement()
+                .asString().contains(":" + port + " as " + signIn).contains("cap:hohenheim:shared_folder#files.read")
+                .doesNotContain("files.write");
+            assertThat(DeleteImpact.folderSharedWith(folderId)).as("step 13b: its delete names him")
+                .containsExactly("Roel " + tag);
+
+            times.step("13c");
+            // 13c. Roel makes a file password of what he holds, lists and downloads over SFTP; his upload is refused in
+            //      the folder's words and lands nothing.
+            String roelReading = ApiKeyService.create(roelReads, roel, "laptop",
+                InstanceSftpRealm.passwordScopes(roelReads, false), null).plaintext();
+            Path folderOnDisk = volumes.directoryOf(serverName, hostPath);
+            try (SftpTestClient client = SftpTestClient.start()) {
+                try (SftpTestClient.Connection read = client.signIn(port, signIn, roelReading)) {
+                    assertThat(SftpTestClient.names(read.sftp(), "/")).as("step 13c: he lists the folder")
+                        .contains("song.flac");
+                    assertThat(SftpTestClient.readText(read.sftp(), "/song.flac")).as("step 13c: and downloads")
+                        .isEqualTo("la la la");
+                    SftpException refused = SftpTestClient.refusal(catchThrowable(() -> SftpTestClient.writeBytes(
+                        read.sftp(), "/mine.txt", "mine".getBytes(StandardCharsets.UTF_8))));
+                    assertThat(refused.getStatus()).as("step 13c: his upload is refused")
+                        .isEqualTo(SftpConstants.SSH_FX_PERMISSION_DENIED);
+                    assertThat(refused.getMessage()).as("step 13c: in the folder's words")
+                        .contains("You are not allowed to reach this shared folder's files");
+                    assertThat(folderOnDisk.resolve("mine.txt")).as("step 13c: nothing landed").doesNotExist();
+                }
+
+                times.step("13d");
+                // 13d. Given read and write, a password of what he now holds uploads: the file lands in the folder's
+                //      group with a group-writable mode, as an app's write lands.
+                McpHttpSession.Answer sharedWrite = admin.call("share_set", Map.of("record", folderCode, "to",
+                    roelCode, "access", HohenheimCapabilities.FILES_WRITE));
+                assertThat(sharedWrite.error()).as("step 13d: " + sharedWrite.text()).isFalse();
+                String roelWriting = ApiKeyService.create(roelReads, roel, "desktop",
+                    InstanceSftpRealm.passwordScopes(roelReads, true), null).plaintext();
+                SftpTestClient.Connection open = client.signIn(port, signIn, roelWriting);
+                SftpTestClient.writeBytes(open.sftp(), "/mine.txt", "mine".getBytes(StandardCharsets.UTF_8));
+                Path landed = folderOnDisk.resolve("mine.txt");
+                String landedMode = PosixFilePermissions.toString(Files.getPosixFilePermissions(landed));
+                assertThat(List.of(Files.readString(landed), landedMode,
+                        String.valueOf(FakeHostVolumes.FOLDER_FILE_GROUPS.get(landed.toString()))))
+                    .as("step 13d: his file, rw-rw-r--, in the folder's group").containsExactly("mine", "rw-rw-r--",
+                        String.valueOf(group));
+                assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, folderId, operator, "May open it"))
+                    .as("step 13d: the operator reads Roel's new level").contains("Roel " + tag + ": Read and write");
+
+                times.step("13e");
+                // 13e. Taken away: the session he still has open is refused at its next request (every request asks
+                //      the realm again), and his next sign-in is refused like a wrong password.
+                McpHttpSession.Answer takenAway = admin.call("share_set", Map.of("record", folderCode, "to", roelCode,
+                    "remove", true));
+                assertThat(takenAway.error()).as("step 13e: " + takenAway.text()).isFalse();
+                assertThat(SftpTestClient.refusal(catchThrowable(() -> SftpTestClient.names(open.sftp(), "/")))
+                    .getStatus()).as("step 13e: the open session's next request is refused")
+                    .isEqualTo(SftpConstants.SSH_FX_PERMISSION_DENIED);
+                open.close();
+                SftpTestClient.refusedAtSignIn(catchThrowable(() -> client.signIn(port, signIn, roelWriting)),
+                    "step 13e: his next sign-in");
+                assertThat(DeleteImpact.folderSharedWith(folderId)).as("step 13e: shared with nobody").isEmpty();
+
+                times.step("13f");
+                // 13f. An account with no grant cannot sign in to that folder even with a key of every file scope;
+                //      whoever manages the server can, with his own file password.
+                String nobodysKey = ApiKeyService.create(nobody, "SFTP", InstanceSftpRealm.FILE_SCOPES, null)
+                    .plaintext();
+                SftpTestClient.refusedAtSignIn(catchThrowable(() -> client.signIn(port, InstanceSftpRealm.username(
+                    PREFIX + "nobody-" + tag + "@example.org", folderCode), nobodysKey)), "step 13f: no grant");
+                String keepersKey = ApiKeyService.create(holder(keeper), keeper, "SFTP",
+                    InstanceSftpRealm.passwordScopes(holder(keeper), true), null).plaintext();
+                try (SftpTestClient.Connection managing = client.signIn(port, InstanceSftpRealm.username(
+                        PREFIX + "keeper-" + tag + "@example.org", folderCode), keepersKey)) {
+                    assertThat(SftpTestClient.names(managing.sftp(), "/")).as("step 13f: whoever manages the server")
+                        .contains("song.flac", "mine.txt");
+                }
+            }
+            Files.delete(folderOnDisk.resolve("song.flac"));
+            Files.delete(folderOnDisk.resolve("mine.txt"));
+
             times.step("14");
             // 14. Taken down: once the reader, which does not run, has it taken away at once, the folder goes, and
             //     its directory with it.
@@ -1390,6 +1524,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
     private static InstanceSpec guest(String name, int appId, ContainerHardening.Profile profile) {
         return InstanceSpec.builder(PREFIX + name, "debian/12", ResourceLimits.none(), profile,
             OwnerLabels.of(InstanceModel.MODEL_ID, appId)).binds(InstanceVolumes.workloadMounts(appId)).build();
+    }
+
+    /** The account's own session, as a page or a tool call of it reads. */
+    private static AccessContext holder(UUID account) {
+        return AccessContext.detached(new UserPrincipal(account, "user-" + account));
     }
 
     @SuppressWarnings("unchecked")

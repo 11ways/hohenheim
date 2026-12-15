@@ -436,10 +436,11 @@ public final class InstanceFileOperations {
         return new Read(path, null, textOf(content), content.length, files.volumeRoots(root), room);
     }
 
-    /** @return a site's room, which every read of its files says; null for an app's volumes */
+    /** @return a site's room, which every read of its files says; null for an app's volumes and a shared folder */
     private static SiteFiles.@Nullable Room roomOf(@NonNull FileRoot root) {
         return switch (root) {
             case FileRoot.App app -> null;
+            case FileRoot.Folder folder -> null;
             case FileRoot.Site site -> {
                 try {
                     yield SiteFiles.roomOf(site.siteId());

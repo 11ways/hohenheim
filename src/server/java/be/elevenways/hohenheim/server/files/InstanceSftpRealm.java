@@ -3,11 +3,15 @@ package be.elevenways.hohenheim.server.files;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.ManagePanel;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.auth.CapabilityScopes;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Permission;
 import be.elevenways.zenit.common.security.Principal;
@@ -27,14 +31,17 @@ import java.util.Objects;
 
 /**
  * What an SFTP login's mount name means here: an app's code (AP26) or id, reached exactly as the automation API
- * reaches it, or a site's code (S27) for a static-files site serving its own files.
+ * reaches it, a site's code (S27) for a static-files site serving its own files, or a shared folder's code (SF1) for
+ * a folder on its server's own storage.
  *
  * AIDEV-NOTE: the login {@code <email>.<code>} names a record by its code because names are user words and not
  * unique; an app's bare id still signs in (the login before app codes), and a code starts with a letter, so the
  * spellings never collide. {@link #mount} answers null for an id that is not canonical digits, absent, trashed,
- * generated or not readable alike ({@link InstanceFiles#reachableInstance}), and for a code naming no live own-files
- * site the caller manages ({@link #reachableSite}), so probing reveals nothing. zenit-sftp asks it at login and again
- * at every request, and the mount it answers lives for that one request: nothing is cached past it.
+ * generated or not readable alike ({@link InstanceFiles#reachableInstance}), for a code naming no live own-files
+ * site the caller manages ({@link #reachableSite}), and for a code naming no folder of its server's storage the caller
+ * may read ({@link #reachableFolder}), so probing reveals nothing. zenit-sftp asks it at login and again at every
+ * request, and the mount it answers lives for that one request: nothing is cached past it, so a grant taken away
+ * refuses the very next request of a session already open.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -45,9 +52,9 @@ public final class InstanceSftpRealm implements SftpRealm {
     private static final String SITE_SCOPE = CapabilityScopes.format(SiteModel.MODEL_ID, HohenheimCapabilities.MANAGE);
 
     /**
-     * What an SSH key login is narrowed to: the instance tier's gate, the files of every app and the manage of every
-     * site (which only an operator holds, so a tenant's key is never widened by them), the file manager's two
-     * capabilities and a site's manage, in API key grammar.
+     * What an SSH key login is narrowed to: the instance tier's gate, the files of every app and every shared folder
+     * and the manage of every site (which only an operator holds, so a tenant's key is never widened by them), the file
+     * manager's two capabilities on apps and on shared folders, and a site's manage, in API key grammar.
      *
      * AIDEV-NOTE: the gate is carried because a narrowed credential DENIES every permission it does not declare, and
      * an explicit gate denial precedes every row, the narrowed type-level row included: an operator's files key
@@ -58,7 +65,8 @@ public final class InstanceSftpRealm implements SftpRealm {
      */
     public static final List<String> FILE_SCOPES = List.of(ManagePanel.ACCESS.value(),
         HohenheimAccess.FILES_ALL.value(), HohenheimAccess.SITES_MANAGE_ALL.value(), scopeOf(InstanceFiles.READ),
-        scopeOf(InstanceFiles.WRITE), SITE_SCOPE);
+        scopeOf(InstanceFiles.WRITE), SITE_SCOPE, folderScopeOf(InstanceFiles.READ),
+        folderScopeOf(InstanceFiles.WRITE));
 
     /** The permissions an SFTP credential carries beside its capabilities, as far as its holder holds them. */
     private static final List<Permission> PERMISSIONS = List.of(ManagePanel.ACCESS, HohenheimAccess.FILES_ALL);
@@ -71,6 +79,7 @@ public final class InstanceSftpRealm implements SftpRealm {
             case null -> false;
             case FileRoot.App app -> InstanceFiles.reachableInstance(access, app.instanceId()) != null;
             case FileRoot.Site site -> reachableSite(access, site.siteId());
+            case FileRoot.Folder folder -> reachableFolder(access, folder.folderId());
         };
         if (!reachable) {
             return null;
@@ -80,7 +89,8 @@ public final class InstanceSftpRealm implements SftpRealm {
     }
 
     /**
-     * The tree a mount name spells, judging nobody: an app by its code or canonical id, a site by its code.
+     * The tree a mount name spells, judging nobody: an app by its code or canonical id, a site or a shared folder by
+     * its code.
      *
      * @return null for a name that spells none
      */
@@ -95,7 +105,12 @@ public final class InstanceSftpRealm implements SftpRealm {
         }
         String key = RecordCodes.keyOfCode(SiteModel.MODEL_ID, mountName);
         Integer siteId = key == null ? null : RawValues.parsedInt(key);
-        return siteId == null ? null : FileRoot.site(siteId);
+        if (siteId != null) {
+            return FileRoot.site(siteId);
+        }
+        String folderKey = RecordCodes.keyOfCode(SharedFolderModel.MODEL_ID, mountName);
+        Integer folderId = folderKey == null ? null : RawValues.parsedInt(folderKey);
+        return folderId == null ? null : FileRoot.folder(folderId);
     }
 
     /** @return the mount name a login names the tree by: its code */
@@ -136,31 +151,51 @@ public final class InstanceSftpRealm implements SftpRealm {
         return true;
     }
 
+    /**
+     * Whether the folder lies on its server's own storage (another machine's folder is opened on that machine) and the
+     * caller may read it; every refusal answers alike.
+     */
+    static boolean reachableFolder(@NonNull AccessContext access, int folderId) {
+        if (!HohenheimAccess.hasFolderCapability(access, folderId, InstanceFiles.READ)) {
+            return false;
+        }
+        Row folder = Models.get(SharedFolderModel.class).findById(folderId);
+        return folder != null && !RemoteFolders.isRemote(folder);
+    }
+
     @Override
     public @NonNull List<String> keyScopes() {
         return FILE_SCOPES;
     }
 
     /**
-     * The scopes an SFTP password minted by this holder carries: the gate and the files of every app as far as the
-     * holder holds them (a key never asks for more than its holder has, or minting it is refused), then read, and
-     * write for a holder who may change files.
+     * The scopes an SFTP password minted by this holder carries: the gate and the files of every app and shared folder
+     * as far as the holder holds them, then read on apps and on shared folders, and write for a holder who may change
+     * files, each on the model the holder holds it somewhere (a key never asks for more than its holder has, or minting
+     * it is refused: a person given a folder alone holds nothing of an app).
      */
     public static @NonNull List<String> passwordScopes(@NonNull AccessContext holder, boolean write) {
         List<String> scopes = heldPermissions(holder);
-        scopes.add(scopeOf(InstanceFiles.READ));
-        if (write) {
-            scopes.add(scopeOf(InstanceFiles.WRITE));
+        List<String> capabilities = write ? List.of(InstanceFiles.READ, InstanceFiles.WRITE)
+            : List.of(InstanceFiles.READ);
+        for (Identifier model : List.of(InstanceModel.MODEL_ID, SharedFolderModel.MODEL_ID)) {
+            for (String capability : capabilities) {
+                if (HohenheimAccess.reachesAny(holder, model, capability)) {
+                    scopes.add(CapabilityScopes.format(model, capability));
+                }
+            }
         }
         return List.copyOf(scopes);
     }
 
     /**
-     * Whether the API key the reader calls with works as the SFTP password {@link #passwordScopes} describes: it is a
-     * key of its own (never a browser session or an account acting as itself) and covers each of those scopes, the
-     * judgement the login's mount makes of the same key.
+     * Whether the API key the reader calls with works as the SFTP password {@link #passwordScopes} describes for the
+     * trees of one model: it is a key of its own (never a browser session or an account acting as itself) and covers
+     * each of those scopes, the judgement the login's mount makes of the same key.
+     *
+     * @param model the apps' or the shared folders' model
      */
-    public static boolean passwordWorks(@NonNull AccessContext reader, boolean write) {
+    public static boolean passwordWorks(@NonNull AccessContext reader, @NonNull Identifier model, boolean write) {
         Principal key = reader.principal();
         if (key.isInteractive() || key.credentialReference() == null) {
             return false;
@@ -170,8 +205,8 @@ public final class InstanceSftpRealm implements SftpRealm {
                 return false;
             }
         }
-        return key.coversCapability(InstanceModel.MODEL_ID, InstanceFiles.READ)
-            && (!write || key.coversCapability(InstanceModel.MODEL_ID, InstanceFiles.WRITE));
+        return key.coversCapability(model, InstanceFiles.READ)
+            && (!write || key.coversCapability(model, InstanceFiles.WRITE));
     }
 
     /**
@@ -197,7 +232,7 @@ public final class InstanceSftpRealm implements SftpRealm {
         return scopes;
     }
 
-    /** @return the login name an account signs in to an app's files (its id) or a site's (its code) with */
+    /** @return the login name an account signs in to an app's files (its code), a site's or a folder's with */
     public static @NonNull String username(@NonNull String email, @NonNull String mountName) {
         return email + "." + mountName;
     }
@@ -217,5 +252,9 @@ public final class InstanceSftpRealm implements SftpRealm {
 
     private static @NonNull String scopeOf(@NonNull String capability) {
         return CapabilityScopes.format(InstanceModel.MODEL_ID, capability);
+    }
+
+    private static @NonNull String folderScopeOf(@NonNull String capability) {
+        return CapabilityScopes.format(SharedFolderModel.MODEL_ID, capability);
     }
 }

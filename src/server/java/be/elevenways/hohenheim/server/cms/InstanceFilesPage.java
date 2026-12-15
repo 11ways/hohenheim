@@ -249,6 +249,8 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
                     // The listing read the same storage and answered; a count that fails now is left unsaid.
                 }
             }
+            case FileRoot.Folder folder -> {
+            }
         }
     }
 

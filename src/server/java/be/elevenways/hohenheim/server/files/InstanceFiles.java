@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedFileParts;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
@@ -890,6 +891,8 @@ public final class InstanceFiles {
                 case FileRoot.App app -> SiteFiles.Admitted.NONE;
                 case FileRoot.Site site -> SiteFiles.requireRoom((StoredFileTree) files(), site.siteId(), bytes,
                     replaced);
+                // A folder's room is its area's and its size limit's, which the filesystem enforces itself.
+                case FileRoot.Folder folder -> SiteFiles.Admitted.NONE;
             };
         }
 
@@ -901,6 +904,7 @@ public final class InstanceFiles {
             return switch (root) {
                 case FileRoot.App app -> SiteFiles.Admitted.NONE;
                 case FileRoot.Site site -> SiteFiles.admitChange(site.siteId());
+                case FileRoot.Folder folder -> SiteFiles.Admitted.NONE;
             };
         }
     }
@@ -955,7 +959,7 @@ public final class InstanceFiles {
         }
         InstanceFileSupport.Entry leaf = opened.walk(target);
         if (leaf == null) {
-            return new FileTarget(opened, target, "0644", owner, null);
+            return new FileTarget(opened, target, root.newFileMode(), owner, null);
         }
         if (leaf.kind() != FilesystemNodeKind.FILE) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_not_a_file"));
@@ -1035,6 +1039,9 @@ public final class InstanceFiles {
      * AIDEV-NOTE: a driver that {@code browsesWholeTree} (an Incus guest, a whole system) is ONE root "/" on the
      * workload itself, stopped or running: its daemon reaches a stopped guest's files with no sibling.
      *
+     * AIDEV-NOTE: a shared folder's files are ONE root "/" reached through its area's operations
+     * ({@link SharedFolders#filesOf}), its place on the server the handle; no container holds them.
+     *
      * @throws Violations {@code app_not_serving} for an application nothing serves, {@code site_files_off} for a site
      *                    that serves no files of its own
      */
@@ -1064,6 +1071,10 @@ public final class InstanceFiles {
             case FileRoot.Site site -> new Opened(SiteFiles.treeOf(site.siteId()),
                 Handle.of(SiteFiles.prefixOf(site.siteId())),
                 Map.of(), List.of(InstanceFilePath.TREE_ROOT));
+            case FileRoot.Folder folder -> {
+                SharedFolders.Files files = SharedFolders.filesOf(folder.folderId());
+                yield new Opened(files.tree(), Handle.of(files.place()), Map.of(), List.of(InstanceFilePath.TREE_ROOT));
+            }
         };
     }
 

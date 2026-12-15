@@ -164,6 +164,9 @@ public final class InstanceFileEndpoints {
         Operation<Row, InstanceFileOperations.MoveInput, String> operation = switch (root) {
             case FileRoot.App app -> extract ? InstanceFileOperations.EXTRACT : InstanceFileOperations.PACK;
             case FileRoot.Site site -> extract ? InstanceFileOperations.EXTRACT_SITE : InstanceFileOperations.PACK_SITE;
+            // No Files tab draws a shared folder: an archive is neither packed nor unpacked there.
+            case FileRoot.Folder folder -> throw new IllegalStateException("No Files tab offers shared folder "
+                + folder.folderId());
         };
         String directory = back.isEmpty() ? parentOf(path) : back;
         Row subject = root.model().findById(root.recordId());
@@ -457,6 +460,7 @@ public final class InstanceFileEndpoints {
             CmsRoutes.subpage(HohenheimSlugs.ADMIN, switch (root) {
                 case FileRoot.App app -> HohenheimSlugs.INSTANCES;
                 case FileRoot.Site site -> HohenheimSlugs.SITES;
+                case FileRoot.Folder folder -> HohenheimSlugs.SHARED_FOLDERS;
             }, root.recordId(), HohenheimSlugs.Tab.FILES).toUrl());
         return RouteLocation.with(base, HohenheimParams.FILES_PATH,
             directory.isEmpty() ? null : directory);

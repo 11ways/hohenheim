@@ -630,10 +630,11 @@ public enum HohenheimActivityAction implements ActivityAction {
             case APPROVED, UNAPPROVED -> List.of(InstanceTemplateModel.MODEL_ID);
             case QUARANTINE_LIFTED -> List.of(ReleasedRouteClaimModel.MODEL_ID);
             case HTTPS_FORCED -> List.of(SiteDomainModel.MODEL_ID);
-            // A site's own stored files record the same verbs as an app's volumes (FileVerbs).
+            // A site's own stored files and a shared folder's files record the same verbs as an app's volumes
+            // (FileVerbs).
             case FILES_SAVE, FILES_UPLOAD, FILES_MKDIR, FILES_RENAME, FILES_DELETE, FILES_WRITE, FILES_EXTRACT,
                  FILES_ARCHIVE ->
-                List.of(InstanceModel.MODEL_ID, SiteModel.MODEL_ID);
+                List.of(InstanceModel.MODEL_ID, SiteModel.MODEL_ID, SharedFolderModel.MODEL_ID);
             case CONSOLE_COMMAND, DEVICE_ATTACHED, DEVICE_RESIZED, DEVICE_DETACHED, TEMPLATE_CAPTURED, VOLUME_DECLARED,
                  VOLUME_REDECLARED, VOLUME_MOVE_UNDONE, VOLUME_MOVE_FAILED, APP_UPDATED, APP_UPDATE_FAILED,
                  PREVIEW_TRIGGERED,

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -19,6 +20,7 @@ import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.runtime.GuestGroup;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.shared.RemoteFolderKind;
@@ -741,6 +743,26 @@ public final class SharedFolders {
         } catch (RuntimeException unmeasured) {
             return null;
         }
+    }
+
+    /** A shared folder's files as its area reaches them: the tree and the folder's place on its server, its handle. */
+    public record Files(@NonNull InstanceFileSupport tree, @NonNull String place) {
+    }
+
+    /**
+     * @return the files of a folder on its server's own storage
+     * @throws Violations {@code folder_files_not_permitted} for a folder that is gone or lives on another machine,
+     *                    which is opened on that machine: the same answer as for one the caller may not open
+     */
+    public static @NonNull Files filesOf(int folderId) {
+        Row folder = Models.get(SharedFolderModel.class).findById(folderId);
+        Row server = folder == null || RemoteFolders.isRemote(folder) ? null : serverOf(folder);
+        if (folder == null || server == null) {
+            throw Violations.ofForm(HohenheimRefusalReason.FOLDER_FILES_NOT_PERMITTED.message());
+        }
+        StorageAreas.Area area = areaOf(folder, server);
+        return new Files(StorageAreas.operations(server, area).folderFiles(),
+            pathOn(area, folder.get(SharedFolderModel.NAME)));
     }
 
     // -- the folder's rules -------------------------------------------------------------------

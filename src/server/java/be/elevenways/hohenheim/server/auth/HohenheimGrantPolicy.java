@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteOutageModel;
@@ -559,6 +560,28 @@ final class HohenheimGrantPolicy {
                 // The requester IS the owner: the (id, kind) pair renewal re-decides authority
                 // against every sweep.
                 .ownedBy(CertificateModel.REQUESTER));
+        // Shared folders (FO183 screen 4): the file manager's own two capabilities and nothing else, shared one level
+        // each, "Read" and "Read and write": write implies read here, unlike on an app, where a read-only and a
+        // write-only file browser are both offered. Whoever manages the folder's server holds both: the administrator,
+        // and an operator's SFTP credential through FILES_ALL narrowed to the two, as on apps. Delegable as an app's
+        // file capabilities are, because a holder mints his own file password from what he holds.
+        RecordGrants.declareGrantable(GrantableModel.of(SharedFolderModel.MODEL_ID).sharedAsLevels());
+        KnownCapabilities.register(SharedFolderModel.MODEL_ID,
+            KnownCapability.of(FILES_READ)
+                .label(HohenheimMicrocopy.CAPABILITY.of("files_read_folder"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("files_read_folder_description"))
+                .asDelegable()
+                .impliedBy(FILES_WRITE),
+            KnownCapability.of(FILES_WRITE)
+                .label(HohenheimMicrocopy.CAPABILITY.of("files_write_folder"))
+                .describe(HohenheimMicrocopy.CAPABILITY.of("files_write_folder_description"))
+                .elevated()
+                .asDelegable());
+        RecordCapabilityRules.declare(SharedFolderModel.MODEL_ID,
+            RecordCapabilityRules.create().visibility(FILES_READ)
+                .gate(ManagePanel.ACCESS)
+                .admin(HohenheimPanel.ACCESS)
+                .typeLevelFor(HohenheimAccess.FILES_ALL, FILES_READ, FILES_WRITE));
         TrafficTvLinkLevel.declare();
     }
 
