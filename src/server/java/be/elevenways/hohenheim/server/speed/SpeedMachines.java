@@ -21,7 +21,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,17 +100,7 @@ public final class SpeedMachines {
         public Comparison.@Nullable Kept kept() {
             List<SpeedResults.Run> measured = this.speed.measured();
             RunSummary summary = measured.isEmpty() ? null : measured.getFirst().summary();
-            if (summary == null || summary.workloadSet() == null) {
-                return null;
-            }
-            Map<Family, Comparison.KeptFamily> families = new EnumMap<>(Family.class);
-            for (Family family : Family.values()) {
-                RunSummary.FamilySummary planned = summary.family(family);
-                if (planned != null) {
-                    families.put(family, new Comparison.KeptFamily(planned.measured(), summary.state(family)));
-                }
-            }
-            return new Comparison.Kept(summary.workloadSet(), this.facts, families);
+            return summary == null ? null : summary.kept(this.facts);
         }
 
         /** @return when its newest measured run started, null when none in reach */

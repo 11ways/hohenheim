@@ -514,8 +514,8 @@ public final class SpeedParts {
     }
 
     /**
-     * Puts two machines beside each other by the program's own comparison (Comparison.beside): what differs, what is
-     * the same in one line, and what is not compared and why.
+     * Puts two machines beside each other in the program's shared words (BenchWords.beside): what differs, what is
+     * not compared and why, and what is the same in one line.
      *
      * @return the panel's lead: "What differs, besides the numbers", or why there is nothing to compare
      */
@@ -527,54 +527,16 @@ public final class SpeedParts {
             return HohenheimMicrocopy.SPEED.of("speed_pair_none").withArg("machine",
                 first == null ? one.name() : two.name());
         }
-        Comparison.Beside beside = Comparison.beside(first, second);
-        String against = reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_against"));
-        for (Comparison.FactChange change : beside.differ()) {
-            // A fact of texts by name (the kernel's protections) says which of its names differ; the tab's facts
-            // hold the whole values one step away. Every other fact stands as its two compared values.
-            Microcopy names = BenchWords.namesDiffer(change.fact(), change.from(), change.to());
-            lines.add(names != null ? new SpeedPair.Line("differs", reader.text(BenchWords.fact(change.fact())),
-                reader.text(names), null, null)
-                : new SpeedPair.Line("differs", reader.text(BenchWords.fact(change.fact())),
-                    reader.text(BenchWords.comparedValue(change.fact(), change.from())),
-                    reader.text(BenchWords.comparedValue(change.fact(), change.to())), against));
-        }
-        List<Microcopy> otherOptions = new ArrayList<>();
-        for (String option : Comparison.otherOptions(first.facts(), second.facts())) {
-            otherOptions.add(Microcopy.literal(option));
-        }
-        boolean promiseSaid = false;
-        for (Comparison.FamilyBeside family : beside.families()) {
-            if (family.notBeside() != null) {
-                lines.add(new SpeedPair.Line("apart", reader.text(BenchWords.family(family.family())),
-                    reader.text(BenchWords.beside(family.notBeside()).withArg("first", one.name())
-                        .withArg("second", two.name()).withArg("options", Microcopy.list(otherOptions))), null,
-                    null));
-            } else if (family.family().onDisk() && beside.promiseNotKnown()) {
-                // Jelle's ruling: an unknown promise is said beside the numbers it stands next to, never refused.
-                lines.add(new SpeedPair.Line("apart", reader.text(BenchWords.family(family.family())),
-                    reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_promise_not_known")), null, null));
-                promiseSaid = true;
-            }
-        }
-        for (Fact fact : beside.notKnown()) {
-            if (promiseSaid && fact == Fact.FOLDER_SYNC_PROMISE) {
-                continue;
-            }
-            boolean firstKnows = Comparison.comparable(fact, first.facts()) != null;
-            lines.add(new SpeedPair.Line("apart", reader.text(BenchWords.fact(fact)),
-                reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_not_known").withArg("machine",
-                    firstKnows ? two.name() : one.name())), null, null));
-        }
-        if (!beside.same().isEmpty()) {
-            // Board FO178 screen 2: what is the same stands last, in one line, each fact worded as the tab's facts
-            // say it ("Linux", "4 threads", "70% full"), never as a label and a raw value.
-            List<Microcopy> same = new ArrayList<>();
-            for (Fact fact : beside.same()) {
-                same.add(BenchWords.said(fact, first.facts()));
-            }
-            lines.add(new SpeedPair.Line("same", reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_same")),
-                reader.text(Microcopy.list(same)), null, null));
+        String against = reader.text(BenchWords.against());
+        for (BenchWords.BesideLine line : BenchWords.beside(first, second, Microcopy.literal(one.name()),
+                Microcopy.literal(two.name()))) {
+            String kind = switch (line.kind()) {
+                case DIFFERS -> "differs";
+                case NOT_KNOWN, NOT_BESIDE -> "apart";
+                case SAME -> "same";
+            };
+            lines.add(new SpeedPair.Line(kind, reader.text(line.label()), reader.text(line.said()),
+                line.other() == null ? null : reader.text(line.other()), line.other() == null ? null : against));
         }
         return HohenheimMicrocopy.SPEED.of("speed_pair_lead");
     }
