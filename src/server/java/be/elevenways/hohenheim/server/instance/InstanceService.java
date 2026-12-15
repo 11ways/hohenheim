@@ -908,7 +908,7 @@ public final class InstanceService {
         // its machine first, so a change of them takes at the next start (OwnNetworks).
         // A guest using a folder on another machine is left to Hohenheim's start too, which waits for that folder.
         InstanceSpec spec = declared.withControllerStarts(ServerStarts.ordersStarts(resolved.serverId())
-                || SharedFolders.usesRemote(instanceId))
+                || SharedFolders.usesFolderThatMayBeAway(instanceId))
             .withNetworkCards(OwnNetworks.cardsFor(instanceId));
         // The run this create replaces keeps its last output where the Console tab and a log read of a missing
         // container find it: a crashed run's log is never lost to its redeploy (F52). Best effort: a write that fails

@@ -5,7 +5,6 @@ import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
-import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
@@ -753,7 +752,8 @@ public final class IncusInstanceRuntime
                 continue;
             }
             Integer instanceId = OwnerLabels.instanceIdOf(owner);
-            boolean wanted = controllerStarts || instanceId != null && SharedFolders.usesRemote(instanceId);
+            boolean wanted = controllerStarts
+                || instanceId != null && SharedFolders.usesFolderThatMayBeAway(instanceId);
             Map<?, ?> config = instance.get("config") instanceof Map<?, ?> map ? map : Map.of();
             boolean leftToUs = IncusDefinitions.CONTROLLER_STARTS.equals(config.get(IncusDefinitions.AUTOSTART_KEY));
             if (leftToUs == wanted) {

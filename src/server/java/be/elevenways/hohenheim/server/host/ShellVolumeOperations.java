@@ -25,7 +25,7 @@ import java.util.Map;
  * @since 0.10.0
  */
 abstract sealed class ShellVolumeOperations implements VolumeOperations
-        permits BtrfsVolumeOperations, ZfsVolumeOperations, XfsVolumeOperations {
+        permits BtrfsVolumeOperations, ZfsVolumeOperations, XfsVolumeOperations, JoinedVolumeOperations {
 
     protected final HostShell shell;
 
@@ -91,6 +91,14 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     @Override
     public void mapGroup(@NonNull String hostPath) {
         run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "map"),
+            "shared_folder_group_failed", hostPath);
+    }
+
+    /** Through the helper alone, as {@link #mapGroup}, since {@link PrivilegedHelper#INNER_GROUPS_SINCE}. */
+    @Override
+    public void mapInnerGroup(@NonNull String hostPath, int group) {
+        run(PrivilegedHelper.throughHelper(this.shell, PrivilegedHelper.INNER_GROUPS_SINCE,
+            PrivilegedHelper.Verb.VOLUME_GROUP, hostPath, "map", String.valueOf(group)),
             "shared_folder_group_failed", hostPath);
     }
 

@@ -124,6 +124,14 @@ public interface VolumeBackend extends WordedKind {
     boolean fastSynchronousWrites();
 
     /**
+     * @return whether a storage area of this kind holds shared folders only, which it keeps without a size limit or
+     *         snapshot (a pool of drives as they are): never an app's own folder or a database
+     */
+    default boolean sharedFoldersOnly() {
+        return false;
+    }
+
+    /**
      * The stored tokens of every kind a quota-demanding workload may be placed on, so a picker narrows on the SAME fact
      * placement refuses on.
      */

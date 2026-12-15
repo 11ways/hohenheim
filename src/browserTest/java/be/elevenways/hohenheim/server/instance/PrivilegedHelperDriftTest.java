@@ -102,7 +102,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("32 bceab2418abe45d7ff53fd32ec075a99fd05cd0a38fec7419014418612d23d06");
+            .isEqualTo("33 1ca974db022e20914a579a9b8313669b666b845dd3e3cb12b2dde1b5372d9c3c");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -462,8 +462,9 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.Verb.SCREEN_BRIGHT.since()).as("step 24: screen-bright is since 32").isEqualTo(32);
         assertThat(PrivilegedHelper.Verb.SCREEN_BRIGHT.optional()).as("step 24: and optional").isTrue();
         assertThat(PrivilegedHelper.needed()).as("step 24: no server is asked for 32").isLessThan(32);
-        assertThat(ServerScreens.GLASS_SINCE).as("step 24: a page's turns need the unit of this helper")
-            .isEqualTo(PrivilegedHelper.VERSION);
+        // The unit came with helper 32; a later helper (33: pool-join) keeps it, so the number stays 32.
+        assertThat(ServerScreens.GLASS_SINCE).as("step 24: a page's turns need the unit of helper 32")
+            .isEqualTo(32);
         assertThat(body).as("step 24: the read arm prints the backlight and the boot last")
             .contains("        screen_graphics\n        screen_backlight\n        screen_boot\n        ;;\n")
             .as("step 24: a whole percent, 1 to 100, and nothing else")

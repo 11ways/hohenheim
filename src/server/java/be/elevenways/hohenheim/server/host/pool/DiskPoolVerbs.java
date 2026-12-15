@@ -41,6 +41,9 @@ public final class DiskPoolVerbs {
     /** A pool taken apart on request. */
     public static final Verb TAKE_APART = new Verb("take_apart", null);
 
+    /** A closed pool opened without one of its drives, which is away; it joins again by itself once back. */
+    public static final Verb OPEN_WITHOUT = new Verb("open_without", null);
+
     private DiskPoolVerbs() {
     }
 }

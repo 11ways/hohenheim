@@ -11,8 +11,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -112,6 +112,20 @@ public interface DiskPoolType {
     }
 
     /**
+     * Previews or opens a closed pool without one of its drives, which is away, under the lease of its name the shell
+     * holds.
+     *
+     * @param drive   the drive it opens without, by serial
+     * @param typed   what the caller typed to confirm it: the drive's label, or its serial when it has none
+     * @param preview only judged and said, nothing touched
+     */
+    default @NonNull Microcopy openWithout(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                           @NonNull String drive, @Nullable String typed, boolean preview,
+                                           @NonNull HostShell shell) {
+        throw unoffered(DiskPoolVerbs.OPEN_WITHOUT);
+    }
+
+    /**
      * Takes apart what a pool's operations made on the machine, its undo journal written first, and gives up its
      * storage area once the machine let go of its mount ({@link DiskPools#giveUpArea}); the shell forgets the pool.
      *
@@ -132,19 +146,23 @@ public interface DiskPoolType {
     /** What a look does beside reading a pool that is ready and idle: its own upkeep, each failure only logged. */
     void tend(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, @NonNull HostShell shell);
 
+    /**
+     * @return the serials of the drives the server holds now, as a settle judges an interrupted work by them; null
+     *         when the server could not be read, so nothing is decided
+     */
+    @Nullable Collection<String> present(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell);
+
     /** @return what was started of the checks due on the pool, nothing on a pool not ready and healthy */
     @NonNull List<String> startDue(@NonNull Row pool, @NonNull HostShell shell, @NonNull Instant now);
 
     /**
-     * @param parts the pool's parts as recorded
+     * @param recorded what the pool's rows hold, read for every pool of the read at once
      * @return the pool as the server's read says it: where, its state and health, its size and its running work
      */
-    @NonNull Microcopy read(@NonNull Row pool, @NonNull List<Row> parts, @Nullable Row journal,
-                            @NonNull Map<String, Row> drives);
+    @NonNull Microcopy read(@NonNull Row pool, DiskPools.@NonNull Recorded recorded);
 
     /** @return the pool's recorded health in words, as its attention item says it */
-    @NonNull Microcopy health(@NonNull StorageHealth health, @NonNull Row pool, @NonNull List<Row> parts,
-                              @Nullable Row journal, @NonNull Map<String, Row> drives);
+    @NonNull Microcopy health(@NonNull StorageHealth health, @NonNull Row pool, DiskPools.@NonNull Recorded recorded);
 
     /** @return the name prefixes of the storage devices the pool speaks for, which raise nothing of their own */
     @NonNull Set<String> speaksFor(@NonNull Row pool);

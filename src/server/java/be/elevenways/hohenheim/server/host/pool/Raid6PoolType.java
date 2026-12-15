@@ -28,6 +28,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -109,17 +110,7 @@ public final class Raid6PoolType implements DiskPoolType {
             refusals.add(helper != null ? helper : DiskPools.words("pool_helper_unanswered").withArg("detail", "-"));
         }
         String name = request.name();
-        if (!DiskPools.NAME.matcher(name).matches()) {
-            refusals.add(DiskPools.words("pool_name_invalid").withArg("name", name));
-        } else if (Models.get(DiskPoolModel.class).findNamed(serverId, name) != null) {
-            refusals.add(DiskPools.words("pool_name_in_use").withArg("name", name));
-        } else {
-            for (StorageAreas.Area area : StorageAreas.of(server)) {
-                if (area.root().equals(DiskPools.mountOf(name))) {
-                    refusals.add(DiskPools.words("pool_name_in_use").withArg("name", name));
-                }
-            }
-        }
+        refusals.addAll(DiskPools.nameRefusals(server, name));
         if (machine != null && !machine.foreign().isEmpty()) {
             refusals.add(DiskPools.words("pool_name_clash").withArg("name", name)
                 .withArg("found", String.join(", ", machine.foreign())));
@@ -855,8 +846,9 @@ public final class Raid6PoolType implements DiskPoolType {
     // -- words ----------------------------------------------------------------------------------------------------
 
     @Override
-    public @NonNull Microcopy read(@NonNull Row pool, @NonNull List<Row> parts, @Nullable Row journal,
-                                   @NonNull Map<String, Row> drives) {
+    public @NonNull Microcopy read(@NonNull Row pool, DiskPools.@NonNull Recorded recorded) {
+        List<Row> parts = recorded.parts();
+        Row journal = recorded.journal();
         List<Microcopy> built = new ArrayList<>();
         int waiting = 0;
         for (Row part : parts) {
@@ -878,7 +870,7 @@ public final class Raid6PoolType implements DiskPoolType {
             .withArg("mount", pool.get(DiskPoolModel.MOUNT_POINT))
             .withArg("state", DiskPools.words("pool_state_" + (state == null ? "unknown" : state.token())))
             .withArg("health", health == null ? DiskPools.words("pool_health_unread")
-                : this.health(StorageHealth.ofToken(health), pool, parts, journal, drives))
+                : this.health(StorageHealth.ofToken(health), pool, recorded))
             .withArg("built", size == null ? 0L : size).withArg("planned", planned == null ? 0L : planned)
             .withArg("parts", built.isEmpty() ? DiskPools.words("pool_read_no_parts") : Microcopy.list(built))
             .withArg("waiting", waiting).withArg("type", this.words());
@@ -886,9 +878,17 @@ public final class Raid6PoolType implements DiskPoolType {
     }
 
     @Override
-    public @NonNull Microcopy health(@NonNull StorageHealth health, @NonNull Row pool, @NonNull List<Row> parts,
-                                     @Nullable Row journal, @NonNull Map<String, Row> drives) {
-        return DiskPools.healthWords(health, parts, drives, DiskPools.moreWords(pool, journal, parts));
+    public @NonNull Microcopy health(@NonNull StorageHealth health, @NonNull Row pool,
+                                     DiskPools.@NonNull Recorded recorded) {
+        return DiskPools.healthWords(health, recorded.parts(), recorded.drives(), DiskPools.moreWords(pool,
+            recorded.journal(), recorded.parts()));
+    }
+
+    @Override
+    public @Nullable Collection<String> present(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell) {
+        PoolMachine machine = DiskPools.read(shell, pool.get(DiskPoolModel.NAME),
+            DiskPools.arraysOf(DiskPools.partsOf(pool))).machine();
+        return machine == null ? null : machine.disks().keySet();
     }
 
     /** @return the prefix of its parts' md arrays, {@code hoh-<pool>-p}: the pool alerts for them itself */

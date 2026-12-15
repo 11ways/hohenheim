@@ -1,0 +1,392 @@
+package be.elevenways.hohenheim.server.host.pool;
+
+import be.elevenways.hohenheim.model.DiskPoolMemberModel;
+import be.elevenways.hohenheim.model.DiskPoolModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.test.support.ServedApp;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A pool of drives as they are on real kernel code: one throwaway Incus virtual machine on the test server with four
+ * sparse block volumes holding Btrfs filesystems full of files, the REAL helper installed into it by install-host.sh
+ * with those drives allowed, mergerfs installed from its pinned release by the helper, and Hohenheim judging, making,
+ * closing and opening the pool through its host shell seam; a Docker container and an unprivileged Incus system
+ * container write through the pool's folder.
+ *
+ * AIDEV-NOTE: the machine and its volumes are named {@code p2-<random>} and deleted at the end, also when a step
+ * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
+ * still takes new files. The writers are started by hand with the groups the folder's row holds (its own and its
+ * inner groups), the numbers Hohenheim gives its apps' workloads; that Hohenheim refuses an app's start while the pool
+ * is closed is proven in DiskPoolJourneyTest, here the kernel's and Incus's behaviour around it.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+@Tag("slow") // live lane: a real Incus host and a virtual machine; runs only when asked for by class
+class JoinedPoolLiveTest {
+
+    @RegisterExtension
+    static final ServedApp APP = HohenheimServedApp.app();
+
+    private static final LocaleChain ENGLISH = LocaleChain.ofTags("en");
+
+    /** The drives, by their device name in the machine: three to join and one holding a snapshot. */
+    private static final List<String> DRIVES = List.of("a1", "a2", "a3", "a4");
+
+    private static LiveIncusHost daystrom;
+    private static String vm;
+    private static final List<String> SECONDS = new ArrayList<>();
+
+    @Test
+    void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
+        long started = System.nanoTime();
+        daystrom = LiveIncusHost.requirePrimary();
+        vm = "p2-" + UUID.randomUUID().toString().substring(0, 8);
+        String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
+        try {
+            for (String drive : DRIVES) {
+                daystrom.hostCommand(120, "incus", "storage", "volume", "create", "default", vm + "-" + drive,
+                    "--type=block", "size=20GiB");
+            }
+            daystrom.hostCommand(900, "incus", "init", "images:debian/13", vm, "--vm", "-c", "limits.cpu=2", "-c",
+                "limits.memory=2GiB", "-c", "security.secureboot=false");
+            for (String drive : DRIVES) {
+                daystrom.hostCommand(120, "incus", "storage", "volume", "attach", "default", vm + "-" + drive, vm,
+                    drive);
+            }
+            daystrom.hostCommand(120, "incus", "start", vm);
+            agent();
+            in("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends"
+                + " btrfs-progs gdisk sudo acl attr e2fsprogs curl ca-certificates docker.io docker-cli incus"
+                + " dnsmasq-base >/dev/null", 900);
+            // Fetched while the drives are made: the writers' images.
+            in("(docker pull -q alpine:3.21 >/dev/null 2>&1 &); incus admin init --minimal"
+                + " && (incus image copy images:alpine/3.21 local: --alias p2-alpine >/dev/null 2>&1 &)", 300);
+            lap("machine");
+
+            // 1. Three populated Btrfs drives (a1 whole, a2 on partition 1, a3 labelled argon), a path on a1 and a3
+            //    with other content, a hard link pair on a2, top folders with the facts file's groups, a loose file at
+            //    a1's root; a4 holds a snapshot. The real installer allows the four.
+            in("set -e; d() { lsblk -dnr -o NAME,SERIAL | awk -v s=incus_$1 '$2 == s { print $1 }'; };"
+                + " A1=$(d a1); A2=$(d a2); A3=$(d a3); A4=$(d a4);"
+                + " sgdisk -o -n 1:0:0 -t 1:8300 /dev/$A2 >/dev/null; udevadm settle;"
+                + " for i in $(seq 1 20); do [ -b /dev/${A2}1 ] && break; sleep 0.5; done; mkfs.btrfs -q -f /dev/$A1;"
+                + " mkfs.btrfs -q -f /dev/${A2}1; mkfs.btrfs -q -f -L argon /dev/$A3;"
+                + " mkfs.btrfs -q -f -L belzagor /dev/$A4;"
+                + " for x in a1:$A1 a2:${A2}1 a3:$A3 a4:$A4; do n=${x%%:*}; m=/mnt/p/$n; mkdir -p $m;"
+                + " mount /dev/${x#*:} $m;"
+                + " mkdir $m/videos $m/downloads $m/audio; chown 8001:8002 $m/videos; chmod 2775 $m/videos;"
+                + " chown 8003:8003 $m/downloads; chmod 0777 $m/downloads; chown 8001:8003 $m/audio;"
+                + " chmod 0775 $m/audio; echo $n > $m/videos/on-$n.txt; done;"
+                + " echo key > /mnt/p/a1/key.pub; head -c 1048576 /dev/urandom > /mnt/p/a2/downloads/x;"
+                + " chown 8003:8003 /mnt/p/a2/downloads/x; chmod 0664 /mnt/p/a2/downloads/x;"
+                + " ln /mnt/p/a2/downloads/x /mnt/p/a2/videos/x; echo one > /mnt/p/a1/videos/info.nfo;"
+                + " echo other > /mnt/p/a3/videos/info.nfo; echo argon-old > /mnt/p/a3/videos/argon.txt;"
+                + " head -c 8388608 /dev/urandom > /mnt/p/a1/videos/film.mkv;"
+                + " btrfs subvolume snapshot -r /mnt/p/a4 /mnt/p/a4/snapshots-2024 >/dev/null;"
+                + " for n in a1 a2 a3 a4; do umount /mnt/p/$n; done", 120);
+            // The script's argument is quoted for the test server's shell, so the file is written inside the machine.
+            HostShell.Result pushed = daystrom.hostCommandGiving(Files.readString(HostFixtures.INSTALLER), 120, "incus",
+                "exec", vm, "-T", "--", "sh", "-c", HostShell.quote("cat > /root/install-host.sh"));
+            assertThat(pushed.exitCode()).as("the installer pushed into the machine: " + pushed.text()).isZero();
+            in("useradd --system --user-group --shell /usr/sbin/nologin hohenheim && bash /root/install-host.sh"
+                + " --helper-only --volume-root /srv/hoh-volumes --pool-drive incus_a1 --pool-drive incus_a2"
+                + " --pool-drive incus_a3 --pool-drive incus_a4 >/dev/null", 300);
+            // mergerfs from its pinned release and the join's other programs, through the helper as Install what is
+            // missing runs it.
+            assertThat(in(PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.Verb.PROGRAMS_INSTALL, "mergerfs",
+                "rsync", "setfattr", "getfattr", "fusermount3"), 300)).as("step 1: mergerfs from its release")
+                .contains("installed mergerfs");
+            assertThat(in("mergerfs --version | head -n 1", 30)).as("step 1: the pinned release")
+                .startsWith("mergerfs v2.42.0");
+            lap("drives");
+
+            // The machine's record reaches the machine wherever Hohenheim opens its shell itself (a shared folder's
+            // operations), every other record its real one.
+            HostShell.Shells before = HostShell.SHELLS.installed();
+            HostShell.Shells real = HostShell.SHELLS.require();
+            HostShell.SHELLS.install(row -> row != null && vm.equals(row.get(HostModel.NAME)) ? SHELL : real.of(row));
+            try {
+                Db.run(APP.database(), () -> {
+                    Row server = Models.get(HostModel.class).createEmptyRow();
+                    server.set(HostModel.NAME, vm);
+                    server.set(HostModel.MODE, HostModel.MODE_SSH);
+                    Models.get(HostModel.class).save(server);
+                    journey(Models.get(HostModel.class).findByName(vm));
+                });
+            } finally {
+                HostShell.SHELLS.restoreInstalled(before);
+            }
+        } finally {
+            SECONDS.add("whole " + (System.nanoTime() - started) / 1_000_000_000L + " s");
+        }
+    }
+
+    private static void journey(@NonNull Row server) {
+        DiskPools pools = new DiskPools();
+
+        // 2. The preview: a4's snapshot refused by name; then the three, nothing touched (mounts and drives read back).
+        String before = in("findmnt -rn -o TARGET | sort; for d in $(lsblk -nr -o NAME,FSTYPE | awk '$2 == \"btrfs\""
+            + " { print $1 }'); do btrfs inspect-internal dump-super /dev/$d | grep '^generation'; done", 60);
+        assertThat(said(pools.preview(server, request("incus_a1", "incus_a4"), SHELL))).as("step 2: refused")
+            .contains("The drive incus_a4 holds 1 snapshot, snapshots-2024: in a pool it would show as a folder and"
+                + " count its files twice. Remove it, then take the drive.");
+        String preview = said(pools.preview(server, request("incus_a1", "incus_a2", "incus_a3"), SHELL));
+        assertThat(preview).as("step 2: the preview").startsWith("tardis: 3 drives as one pool of ")
+            .contains("videos (written by group 8002)").contains("downloads (written by anyone)")
+            .contains("audio (written by group 8003)")
+            .contains("its group of writers is 8002; apps that write also run in 8003.")
+            .contains("1 path is on two drives with different content")
+            .contains("1 file lies beside the folders (key.pub)");
+        assertThat(in("findmnt -rn -o TARGET | sort; for d in $(lsblk -nr -o NAME,FSTYPE | awk '$2 == \"btrfs\""
+            + " { print $1 }'); do btrfs inspect-internal dump-super /dev/$d | grep '^generation'; done", 60))
+            .as("step 2: nothing mounted, nothing written").isEqualTo(before);
+        lap("preview");
+
+        // 3. Made: joined, its area and ONE shared folder; owners, groups and modes kept; the loose file at a1's root.
+        DiskPools.Made made = pools.make(server, request("incus_a1", "incus_a2", "incus_a3"), SHELL,
+            DiskPools.Progress.NONE);
+        assertThat(made.pool().get(DiskPoolModel.STATE) + " " + made.pool().get(DiskPoolModel.HEALTH))
+            .as("step 3: ready, healthy: " + said(made.words())).isEqualTo("ready healthy");
+        assertThat(in("findmnt -n -o FSTYPE,SOURCE /srv/pool/tardis", 30)).as("step 3: joined")
+            .isEqualTo("fuse.mergerfs hoh-tardis");
+        String folderPath = "/srv/pool/tardis/shared/tardis";
+        assertThat(in("cd " + folderPath + " && stat -c '%n %u:%g %a' videos downloads audio downloads/x", 30))
+            .as("step 3: files keep owner, group and mode")
+            .isEqualTo("videos 8001:8002 2775\ndownloads 8003:8003 777\naudio 8001:8003 775\n"
+                + "downloads/x 8003:8003 664");
+        Row folder = Models.get(SharedFolderModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(folder.get(SharedFolderModel.GROUP_ID) + " " + folder.get(SharedFolderModel.INNER_GROUPS))
+            .as("step 3: one shared folder, its group and its inner group").isEqualTo("8002 [8003]");
+        assertThat(StorageAreas.of(server).stream().filter(area -> area.root().equals("/srv/pool/tardis"))
+            .map(area -> area.kind().token()).toList()).as("step 3: its area").containsExactly(
+                "hohenheim:joined_drives");
+        String a1 = "/srv/pool/.tardis/" + uuidOf(made.pool(), "incus_a1");
+        assertThat(in("ls " + a1 + " && ls " + a1 + "/shared/tardis", 30)).as("step 3: the loose file stays at the"
+            + " root, every top folder moved").isEqualTo("key.pub\nshared\naudio\ndownloads\nvideos");
+        lap("make");
+
+        // 4. Writers: a Docker app and an unprivileged Incus system container, with the folder's groups; each writes
+        //    and links downloads into videos, one inode through the join; FUSE passthrough is on.
+        StorageAreas.Area area = SharedFoldersOf.area(server);
+        StorageAreas.operations(server, area).mapGroup(folderPath);
+        StorageAreas.operations(server, area).mapInnerGroup(folderPath, 8003);
+        in("docker run --rm --user 8004:8003 --group-add 8002 -v " + folderPath + ":/data alpine:3.21 sh -c"
+            + " 'echo d > /data/downloads/docker.mkv && ln /data/downloads/docker.mkv /data/videos/docker.mkv'"
+            + " && docker run -d --name p2-writer --restart unless-stopped --user 8004:8003 --group-add 8002 -v "
+            + folderPath + ":/data alpine:3.21 sleep 100000 >/dev/null", 300);
+        // Incus reads root's subordinate groups when it starts: the folder's groups mapped above take with a restart.
+        in("systemctl restart incus; for i in $(seq 1 60); do incus image info p2-alpine >/dev/null 2>&1 && break;"
+            + " sleep 2; done;"
+            + " incus init p2-alpine p2-ct -c boot.autostart=false -c raw.idmap=\"$(printf 'gid 8002 8002\\ngid 8003"
+            + " 8003')\" >/dev/null && incus config device add p2-ct data disk source=" + folderPath + " path=/data"
+            + " >/dev/null && incus start p2-ct && incus exec p2-ct --user 1500 --group 8002 -- sh -c 'echo c >"
+            + " /data/downloads/ct.mkv && ln /data/downloads/ct.mkv /data/videos/ct.mkv'", 300);
+        // The drive's own count first, then the join's, read after its attribute cache (1 s) ran out: run 11 read
+        // the join's count right after the container's link and found 1; whether the drive held 2 then was not read.
+        assertThat(in("for m in /srv/pool/.tardis/*; do [ -e $m/shared/tardis/downloads/ct.mkv ] && stat -c %h"
+            + " $m/shared/tardis/downloads/ct.mkv; done; true", 30)).as("step 4: two names on the drive")
+            .isEqualTo("2");
+        assertThat(in("sleep 2; cd " + folderPath + " && stat -c '%n %u:%g %a %h' downloads/docker.mkv downloads/ct.mkv"
+            + " && [ $(stat -c %i downloads/docker.mkv) = $(stat -c %i videos/docker.mkv) ] && [ $(stat -c %i"
+            + " downloads/ct.mkv) = $(stat -c %i videos/ct.mkv) ] && echo one-inode-each", 30))
+            .as("step 4: each wrote with its numbers and linked, one inode through the join")
+            .isEqualTo("downloads/docker.mkv 8004:8003 644 2\ndownloads/ct.mkv 1001500:8002 644 2\none-inode-each");
+        assertThat(in("getfattr --only-values -n user.mergerfs.passthrough.io /srv/pool/tardis/.mergerfs"
+            + " 2>/dev/null", 30))
+            .as("step 4: FUSE passthrough on").isEqualTo("rw");
+        lap("writers");
+
+        // 5. A block of film.mkv overwritten on a1 below Btrfs: read through the join, an error, never a shorter file.
+        in("f=" + a1 + "/shared/tardis/videos/film.mkv; dev=$(findmnt -n -o SOURCE " + a1 + ");"
+            + " l=$(filefrag -v $f | awk '$1 == \"0:\" { sub(/\\.\\./, \"\", $4); print $4 }');"
+            + " p=$(btrfs-map-logical -l $((l * 4096 + 1048576)) $dev | awk '/physical/ { print $6; exit }');"
+            + " dd if=/dev/urandom of=$dev bs=4096 count=1 seek=$((p / 4096)) oflag=direct conv=notrunc status=none;"
+            + " sync; echo 3 > /proc/sys/vm/drop_caches", 60);
+        HostShell.Result damaged = SHELL.run("cat " + folderPath + "/videos/film.mkv | wc -c", 60);
+        assertThat(damaged.text()).as("step 5: an error, never a shorter file").contains("Input/output error")
+            .doesNotContain("8388608");
+        lap("damage");
+
+        String others = in("for u in " + uuidOf(made.pool(), "incus_a1") + " " + uuidOf(made.pool(), "incus_a2")
+            + "; do (cd /srv/pool/.tardis/$u/shared/tardis && find . -type f); done | sort -u", 30);
+
+        // 6. a3 detached and the machine restarted: closed, nothing mounted at its place, a write refused there, the
+        //    Docker app not running, the Incus container not started, one alert naming the drive's serial.
+        restart(() -> quietly("incus", "storage", "volume", "detach", "default", vm + "-a3", vm));
+        pools.observe(server, SHELL);
+        Row pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH)).as("step 6: closed")
+            .isEqualTo("not_mounted faulted");
+        assertThat(in("findmnt -n /srv/pool/tardis || echo none; touch /srv/pool/tardis/x 2>&1 || true;"
+            + " docker inspect -f '{{.State.Running}}' p2-writer; incus list p2-ct -f csv -c s", 60))
+            .as("step 6: nothing mounted, a write refused, the apps not running")
+            .isEqualTo("none\ntouch: cannot touch '/srv/pool/tardis/x': Operation not permitted\nfalse\nSTOPPED");
+        assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server))).as("step 6: one alert")
+            .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
+                .startsWith("Closed: argon").contains(" is not there since ").contains("serial incus_a3"));
+        assertThat(DiskPools.placeAway(server, "/srv/pool/tardis")).as("step 6: an app's start is refused").isNotNull();
+        lap("closed");
+
+        // 7. Opened without it (its label typed): degraded, the apps start, argon's files absent, nothing else changed.
+        assertThat(said(pools.openWithout(server, "tardis", "incus_a3", "argon", false, SHELL)))
+            .as("step 7: opened").startsWith("tardis is open without argon");
+        pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.HEALTH)).as("step 7: degraded").isEqualTo("degraded");
+        in("docker start p2-writer >/dev/null && incus start p2-ct", 60);
+        assertThat(in("docker inspect -f '{{.State.Running}}' p2-writer; incus list p2-ct -f csv -c s;"
+            + " cd " + folderPath + " && find . -type f | sort", 30)).as("step 7: running; only argon's files gone")
+            .isEqualTo("true\nRUNNING\n" + others);
+        in("echo new > " + folderPath + "/videos/argon.txt", 30);
+        lap("open without");
+
+        // 8. a3 attached again: joined last at runtime, healthy, the paths on two drives counted exactly (info.nfo,
+        //    and argon.txt written again while it was away).
+        try {
+            daystrom.hostCommand(120, "incus", "storage", "volume", "attach", "default", vm + "-a3", vm, "a3");
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+        in("sleep 3; udevadm settle", 60);
+        pools.observe(server, SHELL);
+        pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.HEALTH) + " " + pool.get(DiskPoolModel.CONFLICTS))
+            .as("step 8: healthy, two paths on two drives").isEqualTo("healthy 2");
+        assertThat(in("getfattr --only-values -n user.mergerfs.branches /srv/pool/tardis/.mergerfs 2>/dev/null", 30))
+            .as("step 8: argon last").endsWith("/srv/pool/.tardis/" + uuidOf(pool, "incus_a3") + "=RW");
+        assertThat(in("cat " + folderPath + "/videos/argon.txt", 30)).as("step 8: what apps saw keeps showing")
+            .isEqualTo("new");
+        lap("back");
+        HardDeletes.row(Models.get(HostModel.class), server);
+    }
+
+    @AfterAll
+    static void tearDown() {
+        if (vm == null) {
+            return;
+        }
+        System.out.println("P2 SECONDS " + vm + ": " + String.join(", ", SECONDS));
+        quietly("incus", "delete", "--force", vm);
+        for (String drive : DRIVES) {
+            quietly("incus", "storage", "volume", "delete", "default", vm + "-" + drive);
+        }
+        try {
+            String left = daystrom.hostCommand("incus", "list", "-f", "csv", "-c", "n") + "\n"
+                + daystrom.hostCommand("incus", "storage", "volume", "list", "default", "-f", "csv", "-c", "n");
+            System.out.println("P2 LEFT " + vm + ": " + (left.contains(vm) ? "SOMETHING: " + left : "nothing"));
+        } catch (IOException unread) {
+            System.out.println("P2 LEFT " + vm + ": not read - " + unread.getMessage());
+        }
+    }
+
+    /** The making of the pool tardis of these drives, of drives as they are. */
+    private static DiskPools.@NonNull Request request(@NonNull String... serials) {
+        return new DiskPools.Request("tardis", List.of(serials), List.of(), JoinedPoolType.ID.getPath());
+    }
+
+    /** @return the filesystem UUID of the pool's member on the drive {@code serial} */
+    private static @NonNull String uuidOf(@NonNull Row pool, @NonNull String serial) {
+        Map<String, String> uuids = new LinkedHashMap<>();
+        for (Row member : DiskPools.poolMembers(pool)) {
+            uuids.put(member.get(DiskPoolMemberModel.SERIAL), member.get(DiskPoolMemberModel.FS_UUID));
+        }
+        return uuids.get(serial);
+    }
+
+    /** Stops the machine, does {@code meanwhile}, starts it and waits until its boot has ended. */
+    private static void restart(@NonNull Runnable meanwhile) throws IllegalStateException {
+        try {
+            daystrom.hostCommand(300, "incus", "stop", vm);
+            meanwhile.run();
+            daystrom.hostCommand(120, "incus", "start", vm);
+            agent();
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+        SECONDS.add("boot: " + in("systemctl is-system-running --wait >/dev/null; systemd-analyze | head -n 1", 300));
+    }
+
+    private static void agent() throws IOException {
+        daystrom.hostCommand(330, "timeout", "300", "incus", "wait", vm, "agent", "--interval", "2");
+    }
+
+    private static void lap(@NonNull String what) {
+        SECONDS.add(what + " at " + Now.instant());
+    }
+
+    /** @return what a command printed in the machine, as root; the test fails naming it when it fails */
+    private static @NonNull String in(@NonNull String script, long timeoutSeconds) {
+        HostShell.Result result = SHELL.run(script, timeoutSeconds);
+        assertThat(result.exitCode()).as("in " + vm + ": " + script.substring(0, Math.min(160, script.length()))
+            + " -> " + result.text()).isZero();
+        return result.text();
+    }
+
+    private static void quietly(@NonNull String... command) {
+        try {
+            daystrom.hostCommand(300, command);
+        } catch (IOException ignored) {
+            System.out.println("P2 cleanup: " + String.join(" ", command) + " - " + ignored.getMessage());
+        }
+    }
+
+    private static String said(@NonNull Microcopy words) {
+        return words.resolve(ENGLISH, Zenit.getMessageResolver());
+    }
+
+    /** The machine's root shell through {@code incus exec} on the test server: Hohenheim's HostShell seam. */
+    private static final HostShell SHELL = (script, timeoutSeconds) -> {
+        String end = "@@p2-exit ";
+        try {
+            String out = daystrom.hostCommand(timeoutSeconds + 30, "incus", "exec", vm, "-T", "--", "sh", "-c",
+                HostShell.quote("{ " + script + "\n} </dev/null 2>&1; echo \"" + end + "$?\""));
+            int at = out.lastIndexOf(end);
+            return at < 0 ? new HostShell.Result(255, out)
+                : new HostShell.Result(Integer.parseInt(out.substring(at + end.length()).trim()),
+                    out.substring(0, at).trim());
+        } catch (IOException | RuntimeException unreached) {
+            return new HostShell.Result(255, String.valueOf(unreached.getMessage()));
+        }
+    };
+
+    /** The pool's area as the folder's own operations reach it. */
+    private static final class SharedFoldersOf {
+
+        private SharedFoldersOf() {
+        }
+
+        static StorageAreas.@NonNull Area area(@NonNull Row server) {
+            return StorageAreas.of(server).stream().filter(area -> area.root().equals("/srv/pool/tardis")).findFirst()
+                .orElseThrow();
+        }
+    }
+}

@@ -122,6 +122,7 @@ screen:cage:cage screen:firefox-esr:firefox-esr screen:kbd:chvt screen:wlr-randr
 vpn:netbird:netbird
 remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit remote:krb5-user:klist
 remote:nfs-common:nfsidmap remote:nfs-common:rpc.gssd remote:rpcbind:rpcinfo
+join:mergerfs:mergerfs join:rsync:rsync join:attr:setfattr join:attr:getfattr join:fuse3:fusermount3
 "
 
 # The packages of step $1 of PROGRAM_PACKAGES, each once, in the table's order, separated by spaces.
@@ -1996,7 +1997,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=32
+HELPER_VERSION=33
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2032,6 +2033,17 @@ SHARED_GROUPS_LOCK="$SHARED_GROUPS.lock"
 # written only through shadow's usermod, whose files lie under SHADOW_PREFIX (the machine's own: empty).
 SHADOW_PREFIX=
 SUBGID="$SHADOW_PREFIX/etc/subgid"
+# A pool of drives as they are (pool-join): mergerfs's options for its join (design D1 3; RULINGS: inodecalc
+# hybrid-hash keeps both names of a hard link one inode, FUSE passthrough keeps a read error an error, D1 E9), and the
+# one release of mergerfs a server runs, pinned by version and SHA-256 here alone: programs-install fetches exactly
+# that file from mergerfs's own releases and installs nothing whose SHA-256 differs (Debian 13 ships 2.40.2, which has
+# no passthrough). minfreespace keeps 15 GiB of every member free: a member short of it takes no new file.
+JOIN_OPTIONS=allow_other,category.create=mfs,minfreespace=15G,func.readdir=cosr,cache.files=auto-full,passthrough.io=rw,cache.readdir=true,inodecalc=hybrid-hash
+MERGERFS_VERSION=2.42.0
+MERGERFS_SHA256=07241c090b33c56d07f09930bf71e3bfa1da86c326a3558b35d7ceaae7520337
+# The file mergerfs_release fetched, and why it could not.
+MERGERFS_FILE=""
+MERGERFS_SAID=""
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -2837,6 +2849,9 @@ usage() {
     printf '       hohenheim-helper pool-mend <pool> read <part> <uuid> <offset> | write <part> <uuid> <offset>' >&2
     printf ' <slot> <sha256> <page>\n' >&2
     printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
+    printf '       hohenheim-helper pool-join <pool> read <serial>... | state|conflicts <uuid>...\n' >&2
+    printf '       hohenheim-helper pool-join <pool> adopt <folder> <group> <uuid>... | open <uuid>... | close\n' >&2
+    printf '       hohenheim-helper pool-join <pool> release <uuid>...\n' >&2
     printf '       hohenheim-helper programs-install <program>...\n' >&2
     printf '       hohenheim-helper device-aside add|remove <address> <vendor>:<device>\n' >&2
     printf '       hohenheim-helper device-start\n' >&2
@@ -2849,7 +2864,7 @@ usage() {
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
     printf '       hohenheim-helper vpn-route up <https management address> <peer name> <ranges> < setup key\n' >&2
     printf '       hohenheim-helper vpn-route ranges <ranges> | down\n' >&2
-    printf '       hohenheim-helper volume-group <path> claim [<group>]|map|release\n' >&2
+    printf '       hohenheim-helper volume-group <path> claim [<group>]|map [<group>]|release\n' >&2
     printf '       hohenheim-helper volume-group list\n' >&2
     printf '       hohenheim-helper remote-mount <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount\n' >&2
     printf '       hohenheim-helper remote-kerberos set <realm> <domain> <kdc>[,<kdc>...] [take-over] < base64 keytab | read | clear\n' >&2
@@ -2935,7 +2950,7 @@ pool_roots() {
             *) continue ;;
         esac
         name="${target#"$POOL_MOUNTS"/}"
-        if [[ "$name" =~ $plain ]] && [ "$source" = "/dev/mapper/hoh_$name-data" ]; then
+        if [[ "$name" =~ $plain ]] && { [ "$source" = "/dev/mapper/hoh_$name-data" ] || [ "$source" = "hoh-$name" ]; }; then
             printf '%s\n' "$target"
         fi
     done || true
@@ -3017,6 +3032,13 @@ shared_groups_elsewhere() {
         [ -n "$root" ] && [ -d "$root/shared" ] && [ ! -L "$root/shared" ] || continue
         find "$root/shared" -mindepth 1 -maxdepth 1 -type d -printf '%G %p\n' 2>/dev/null \
             | while read -r group path; do [ "$path" = "$folder" ] || printf '%s\n' "$group"; done || true
+        # A pool of drives as they are holds the top folders of its drives inside its folder, each with the group it
+        # came with (an inner group, which that folder's writers run in): no other folder is ever given one.
+        if [ "$(findmnt -n -o FSTYPE --mountpoint "$root" 2>/dev/null || true)" = fuse.mergerfs ]; then
+            find "$root/shared" -mindepth 2 -maxdepth 2 -type d -printf '%G %p\n' 2>/dev/null \
+                | while read -r group path; do case "$path" in "$folder"/*) ;; *) printf '%s\n' "$group" ;; esac; done \
+                || true
+        fi
     done <<< "$(printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; pool_roots)"
 }
 
@@ -3383,6 +3405,238 @@ pool_partition() {
     PART="$(pool_partition_name "$1")"
     [ -n "$PART" ] || refuse "$DISK has no partition $1"
     [ "$(lsblk -dnr -o PARTLABEL "/dev/$PART")" = "$2" ] || refuse "partition $1 of $DISK is not $2"
+}
+
+# --- pools of drives as they are (pool-join) ---
+
+# Refuses a filesystem UUID that is not the plain lowercase form Btrfs gives.
+join_uuid() {
+    local plain='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    [[ "$1" =~ $plain ]] || refuse "'$1' is not a filesystem UUID"
+}
+
+# Sets UNIT to the name of the mount unit of the absolute path $1, as systemd-escape spells it for the paths of a pool
+# (letters, digits, dots and dashes): a dash is \x2d, a slash a dash.
+join_unit() {
+    local path="${1#/}"
+    path="${path//-/\\x2d}"
+    UNIT="${path//\//-}.mount"
+}
+
+# Sets MEMBER to the block device of the Btrfs filesystem with UUID $1 and MEMBER_SERIAL to its disk's serial, refusing
+# one that is not Btrfs, not a whole disk or its first partition, or on a disk root did not allow a pool at install;
+# both are empty while no device holds it (a member away).
+join_member() {
+    local dev parent number
+    MEMBER=""
+    MEMBER_SERIAL=""
+    [ -L "/dev/disk/by-uuid/$1" ] || return 0
+    dev="$(readlink -f "/dev/disk/by-uuid/$1")"
+    [ -b "$dev" ] || return 0
+    [ "$(blkid -p -o value -s TYPE "$dev" 2>/dev/null || true)" = btrfs ] || refuse "$dev holds no Btrfs filesystem"
+    parent="$(lsblk -dnr -o PKNAME "$dev")"
+    if [ -z "$parent" ]; then
+        MEMBER_SERIAL="$(lsblk -dnr -o SERIAL "$dev")"
+    else
+        number="$(cat "/sys/class/block/${dev##*/}/partition" 2>/dev/null || true)"
+        [ "$number" = 1 ] || refuse "$dev is not the first partition of its disk"
+        MEMBER_SERIAL="$(lsblk -dnr -o SERIAL "/dev/$parent")"
+    fi
+    pool_disk "$MEMBER_SERIAL"
+    MEMBER="$dev"
+}
+
+# Makes $1 an empty directory, immutable, to mount on: nothing written there while nothing is mounted lands on the
+# system disk (D1 E7). A mount point in use is left as it is; one that holds anything is refused.
+join_point() {
+    local point="$1"
+    if mountpoint -q -- "$point" 2>/dev/null; then
+        return 0
+    fi
+    [ -d "$point" ] || mkdir -p -- "$point" || refuse "$point cannot be made"
+    [ -z "$(ls -A -- "$point" 2>/dev/null)" ] || refuse "$point is not empty, so nothing is mounted over it"
+    chattr +i -- "$point" 2>/dev/null || refuse "$point cannot be made immutable"
+}
+
+# Writes pool $1's units over the members with UUIDs $2..., in that order, and sets JOIN_UNIT: a mount unit per member,
+# the join's mount unit requiring and ordered after every one of them (a member away fails it, so the pool stays
+# closed, D1 E7), and the pool's target, enabled, wanting the join at boot; never local-fs.target, which held the boot
+# for a member away. A member's device is waited for 15 s at most, so a member away does not hold the boot's end.
+join_units() {
+    local pool="$1" uuid where branches="" requires=""
+    shift
+    for uuid in "$@"; do
+        where="$POOL_MOUNTS/.$pool/$uuid"
+        join_unit "/dev/disk/by-uuid/$uuid"
+        mkdir -p -- "/etc/systemd/system/${UNIT%.mount}.device.d" || refuse "the wait for $uuid cannot be written"
+        replace_file "/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf" "[Unit]
+JobRunningTimeoutSec=15s
+" 0644
+        join_unit "$where"
+        replace_file "/etc/systemd/system/$UNIT" "[Unit]
+Description=Hohenheim pool $pool, member $uuid
+
+[Mount]
+What=/dev/disk/by-uuid/$uuid
+Where=$where
+Type=btrfs
+Options=noatime
+" 0644
+        branches="${branches:+$branches:}$where"
+        requires="${requires:+$requires }$UNIT"
+    done
+    join_unit "$POOL_MOUNTS/$pool"
+    JOIN_UNIT="$UNIT"
+    replace_file "/etc/systemd/system/$JOIN_UNIT" "[Unit]
+Description=Hohenheim pool $pool
+Requires=$requires
+After=$requires
+
+[Mount]
+What=$branches
+Where=$POOL_MOUNTS/$pool
+Type=fuse.mergerfs
+Options=$JOIN_OPTIONS,fsname=hoh-$pool
+" 0644
+    replace_file "/etc/systemd/system/hohenheim-pool-$pool.target" "[Unit]
+Description=Hohenheim pool $pool
+Wants=$JOIN_UNIT
+After=$JOIN_UNIT
+
+[Install]
+WantedBy=multi-user.target
+" 0644
+    systemctl daemon-reload || refuse "systemd did not read the units of pool $pool"
+    systemctl enable "hohenheim-pool-$pool.target" >/dev/null 2>&1 \
+        || refuse "the target of pool $pool could not be enabled"
+}
+
+# Moves every top folder of the member mounted at $1 into shared/$2/ there: a rename on the drive itself, no copy, so
+# owner, group, mode and hard links stay; shared/$2 is made with group $3 and mode 2775 where it is missing. What is
+# no folder, or a hidden one, stays where it lies. A move repeated after a cut finds its folders moved already.
+join_adopt() {
+    local point="$1" folder="$2" group="$3"
+    if [ -e "$point/shared" ] && { [ ! -d "$point/shared" ] || [ -L "$point/shared" ]; }; then
+        refuse "$point/shared is no folder"
+    fi
+    mkdir -p -- "$point/shared" || refuse "$point/shared cannot be made"
+    if [ ! -d "$point/shared/$folder" ]; then
+        { mkdir -- "$point/shared/$folder" && { [ "$group" = - ] || chgrp -- "$group" "$point/shared/$folder"; } \
+            && chmod 2775 -- "$point/shared/$folder"; } || refuse "$point/shared/$folder cannot be made"
+    fi
+    (set +f
+    for entry in "$point"/*; do
+        name="${entry##*/}"
+        [ -d "$entry" ] && [ ! -L "$entry" ] && [ "$name" != shared ] || continue
+        [ ! -e "$point/shared/$folder/$name" ] || refuse "$name lies both at the root of $point and in shared/$folder"
+        mv -T -- "$entry" "$point/shared/$folder/$name" || refuse "$name could not be moved into shared/$folder"
+    done) || exit 77
+}
+
+# Prints what drive $1 (a serial) holds, as a pool of drives as they are judges it, touching nothing: "@@drive <serial>
+# <partition> <type|-> <size>"; for Btrfs "@@fs <serial> <uuid> <label>", "@@space <serial> <size> <used>", each
+# subvolume ("@@subvolume <serial> snapshot|subvolume <path>"), each top folder ("@@top <serial> <uid> <gid> <mode>
+# <name>"), what lies beside them ("@@loosefile <serial> <name>", the first 100, and "@@loose <serial> <count>"). A
+# filesystem not mounted is mounted read only with its log never replayed (rescue=nologreplay), so nothing is written,
+# and join_read_done unmounts it; READ_POINTS gathers where each is read, for join_conflicts.
+join_read() {
+    local serial="$1" dev part=0 type uuid label point line
+    pool_disk "$serial"
+    dev="$DISK"
+    type="$(blkid -p -o value -s TYPE "$dev" 2>/dev/null || true)"
+    if [ -z "$type" ] && [ -n "$(pool_partition_name 1)" ]; then
+        dev="/dev/$(pool_partition_name 1)"
+        part=1
+        type="$(blkid -p -o value -s TYPE "$dev" 2>/dev/null || true)"
+    fi
+    printf '@@drive %s %s %s %s\n' "$serial" "$part" "${type:--}" "$(lsblk -bdnr -o SIZE "$DISK")"
+    [ "$type" = btrfs ] || return 0
+    uuid="$(blkid -p -o value -s UUID "$dev")"
+    join_uuid "$uuid"
+    label="$(blkid -p -o value -s LABEL "$dev" 2>/dev/null || true)"
+    printf '@@fs %s %s %s\n' "$serial" "$uuid" "$label"
+    point="$(findmnt -rn -S "UUID=$uuid" -o TARGET,FSROOT 2>/dev/null | awk '$2 == "/" { print $1; exit }' || true)"
+    if [ -z "$point" ]; then
+        point="/run/hohenheim-pool-read/$uuid"
+        mkdir -p -- "$point" || refuse "$point cannot be made"
+        READ_TEMPS+=("$point")
+        mount -t btrfs -o ro,rescue=nologreplay -- "$dev" "$point" \
+            || refuse "the Btrfs filesystem on $serial cannot be read"
+    fi
+    READ_POINTS+=("$point")
+    line="$(df -B1 --output=size,used -- "$point" | tail -n 1 | tr -s ' ' | sed 's/^ //' || true)"
+    printf '@@space %s %s\n' "$serial" "$line"
+    btrfs subvolume list -s -- "$point" 2>/dev/null | sed -n 's/^.* path //p' \
+        | while IFS= read -r line; do printf '@@subvolume %s snapshot %s\n' "$serial" "$line"; done
+    btrfs subvolume list -- "$point" 2>/dev/null | sed -n 's/^.* path //p' \
+        | while IFS= read -r line; do printf '@@subvolume %s subvolume %s\n' "$serial" "$line"; done
+    (set +f
+    count=0
+    for entry in "$point"/* "$point"/.[!.]* "$point"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        name="${entry##*/}"
+        if [ -d "$entry" ] && [ ! -L "$entry" ] && [ "${name#.}" = "$name" ]; then
+            printf '@@top %s %s %s\n' "$serial" "$(stat -c '%u %g %a' -- "$entry")" "$name"
+        else
+            count=$((count + 1))
+            [ "$count" -gt 100 ] || printf '@@loosefile %s %s\n' "$serial" "$name"
+        fi
+    done
+    printf '@@loose %s %s\n' "$serial" "$count")
+}
+
+# Unmounts and removes what join_read mounted read only.
+join_read_done() {
+    local point
+    for point in ${READ_TEMPS[@]+"${READ_TEMPS[@]}"}; do
+        umount -- "$point" 2>/dev/null || true
+        rmdir -- "$point" 2>/dev/null || true
+    done
+}
+
+# Prints "@@conflicts <count>": how many paths are files on two or more of the mounted filesystems $@ with another
+# size or time of change, rsync's quick check (no file is read); the join shows the copy of the member listed first.
+join_conflicts() {
+    local point
+    if [ $# -lt 2 ]; then
+        printf '@@conflicts 0\n'
+        return 0
+    fi
+    for point in "$@"; do
+        find "$point" -mindepth 1 -type f -printf '%s:%T@\t%P\n' 2>/dev/null || true
+    done | awk -F '\t' '{ if ($2 in seen) { if (seen[$2] != $1 && !($2 in other)) { other[$2] = 1; n++ } }
+        else seen[$2] = $1 } END { printf "@@conflicts %d\n", n }'
+}
+
+# Fetches the release of mergerfs pinned above (MERGERFS_VERSION) into MERGERFS_FILE, its SHA-256 checked against
+# MERGERFS_SHA256; returns 1 with MERGERFS_SAID set when it cannot, leaving no file. Built for Debian 13 on amd64 only.
+mergerfs_release() {
+    local codename
+    MERGERFS_SAID=""
+    MERGERFS_FILE="/var/cache/hohenheim/mergerfs_${MERGERFS_VERSION}.debian-trixie_amd64.deb"
+    codename="$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null || true)"
+    if [ "$(uname -m)" != x86_64 ] || [ "$codename" != trixie ]; then
+        MERGERFS_SAID="the pinned mergerfs $MERGERFS_VERSION is built for Debian 13 (trixie) on amd64, not ${codename:-this release} on $(uname -m)"
+        return 1
+    fi
+    mkdir -p -m 0755 -- /var/cache/hohenheim
+    if ! timeout 300 curl -fsSL -o "$MERGERFS_FILE" \
+            "https://github.com/trapexit/mergerfs/releases/download/$MERGERFS_VERSION/mergerfs_${MERGERFS_VERSION}.debian-trixie_amd64.deb" \
+            </dev/null >/dev/null 2>&1; then
+        rm -f -- "$MERGERFS_FILE"
+        MERGERFS_SAID="mergerfs $MERGERFS_VERSION could not be fetched from its releases"
+        return 1
+    fi
+    if [ "$(sha256sum -- "$MERGERFS_FILE" | cut -d ' ' -f 1)" != "$MERGERFS_SHA256" ]; then
+        rm -f -- "$MERGERFS_FILE"
+        MERGERFS_SAID="the fetched mergerfs $MERGERFS_VERSION is not the file pinned by its SHA-256"
+        return 1
+    fi
+}
+
+# Whether the area's root is the join of a pool of drives as they are: its folders are plain folders, never removed.
+on_join() {
+    [ "$(findmnt -n -o FSTYPE --mountpoint "$VOLUME_ROOT" 2>/dev/null || true)" = fuse.mergerfs ]
 }
 
 # Whether the area's root is XFS with project quota: its folders are then plain folders with a project id each.
@@ -4029,6 +4283,10 @@ case "$verb" in
         enter "$VOLUME_ROOT" "${rel%/*}"
         leaf="${rel##*/}"
         [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
+        if on_join; then
+            ensure_dir "$leaf"
+            exit 0
+        fi
         if on_xfs; then
             ensure_dir "$leaf"
             enter "$VOLUME_ROOT" "$rel"
@@ -4248,6 +4506,10 @@ case "$verb" in
                 rel="$BELOW"
                 ;;
         esac
+        # A folder of a pool of drives as they are holds the files its drives came with: Hohenheim never deletes it.
+        if on_join; then
+            refuse "'$1' lies on a pool of drives as they are, whose folders Hohenheim never deletes"
+        fi
         # Nothing to destroy under an absent parent: the legacy rm -rf succeeded there too.
         [ -d "$VOLUME_ROOT/${rel%/*}" ] || exit 0
         enter "$VOLUME_ROOT" "${rel%/*}"
@@ -5241,6 +5503,169 @@ case "$verb" in
             *) usage ;;
         esac
         ;;
+    pool-join)
+        # A pool of drives as they are (design D1 2A): drives holding Btrfs filesystems, each mounted by its UUID at
+        # $POOL_MOUNTS/.<pool>/<uuid> and joined by mergerfs at $POOL_MOUNTS/<pool>, every mount point an empty
+        # immutable directory first. read judges drives (by serial), touching nothing; state reads the members (by UUID)
+        # and the join; conflicts counts the paths on two mounted members; adopt writes the units, mounts the members,
+        # moves every top folder of each into shared/<folder>/ there and mounts the join; open joins exactly the members
+        # named, in that order (a mounted join gains a returning member last, at runtime, so what apps saw stays); close
+        # unmounts the join, its mount point left empty and immutable; release takes every unit and mount point away,
+        # the files on the drives untouched. Only a filesystem on a disk root allowed a pool, whole or on its first
+        # partition, is ever mounted.
+        [ $# -ge 2 ] || usage
+        pool_name "$1"
+        pool="$1"
+        action="$2"
+        shift 2
+        join="$POOL_MOUNTS/$pool"
+        members="$POOL_MOUNTS/.$pool"
+        case "$action" in
+            read)
+                [ $# -ge 1 ] || usage
+                READ_POINTS=()
+                READ_TEMPS=()
+                trap join_read_done EXIT
+                for serial in "$@"; do
+                    join_read "$serial"
+                done
+                join_conflicts ${READ_POINTS[@]+"${READ_POINTS[@]}"}
+                ;;
+            state)
+                for uuid in "$@"; do
+                    join_uuid "$uuid"
+                    there=away
+                    if [ -L "/dev/disk/by-uuid/$uuid" ] && [ -b "$(readlink -f "/dev/disk/by-uuid/$uuid")" ]; then
+                        there=present
+                    fi
+                    if mountpoint -q -- "$members/$uuid" 2>/dev/null; then
+                        printf '@@member %s %s mounted\n' "$uuid" "$there"
+                        line="$(df -B1 --output=size,used -- "$members/$uuid" 2>/dev/null | tail -n 1 | tr -s ' ' \
+                            | sed 's/^ //' || true)"
+                        [ -z "$line" ] || printf '@@space %s %s\n' "$uuid" "$line"
+                    else
+                        printf '@@member %s %s unmounted\n' "$uuid" "$there"
+                    fi
+                done
+                if mountpoint -q -- "$join" 2>/dev/null; then
+                    printf '@@join mounted\n'
+                    printf '@@branches %s\n' "$(getfattr --only-values -n user.mergerfs.branches -- \
+                        "$join/.mergerfs" 2>/dev/null || true)"
+                    printf '@@passthrough %s\n' "$(getfattr --only-values -n user.mergerfs.passthrough.io -- \
+                        "$join/.mergerfs" 2>/dev/null || true)"
+                else
+                    printf '@@join closed\n'
+                    case "$(lsattr -d -- "$join" 2>/dev/null | cut -d ' ' -f 1 || true)" in
+                        *i*) printf '@@immutable yes\n' ;;
+                        *) printf '@@immutable no\n' ;;
+                    esac
+                fi
+                ;;
+            conflicts)
+                points=()
+                for uuid in "$@"; do
+                    join_uuid "$uuid"
+                    mountpoint -q -- "$members/$uuid" || refuse "member $uuid of pool $pool is not mounted"
+                    points+=("$members/$uuid")
+                done
+                join_conflicts ${points[@]+"${points[@]}"}
+                ;;
+            adopt|open)
+                if [ "$action" = adopt ]; then
+                    [ $# -ge 3 ] || usage
+                    folder="$1"
+                    group="$2"
+                    shift 2
+                    [[ "$folder" =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || refuse "'$folder' is not a shared folder's name"
+                    [ "$group" = - ] || shared_group "$group"
+                fi
+                [ $# -ge 1 ] || usage
+                pool_lock "$pool"
+                for uuid in "$@"; do
+                    join_uuid "$uuid"
+                    join_member "$uuid"
+                    [ -n "$MEMBER" ] || refuse "the filesystem $uuid of pool $pool is not there"
+                done
+                join_point "$join"
+                mkdir -p -- "$members" || refuse "$members cannot be made"
+                for uuid in "$@"; do
+                    join_point "$members/$uuid"
+                done
+                join_units "$pool" "$@"
+                branches=""
+                if mountpoint -q -- "$join"; then
+                    branches="$(getfattr --only-values -n user.mergerfs.branches -- "$join/.mergerfs" 2>/dev/null)" \
+                        || refuse "the members of the join of $pool cannot be read"
+                fi
+                for uuid in "$@"; do
+                    join_unit "$members/$uuid"
+                    systemctl start "$UNIT" || refuse "the filesystem $uuid could not be mounted"
+                    mountpoint -q -- "$members/$uuid" || refuse "the filesystem $uuid is not mounted at $members/$uuid"
+                    if [ "$action" = adopt ]; then
+                        join_adopt "$members/$uuid" "$folder" "$group"
+                    fi
+                    if [ -n "$branches" ]; then
+                        case ":$branches:" in
+                            *":$members/$uuid="*) ;;
+                            *) setfattr -n user.mergerfs.branches -v "+>$members/$uuid" -- "$join/.mergerfs" \
+                                || refuse "the filesystem $uuid could not join pool $pool" ;;
+                        esac
+                    fi
+                done
+                if ! mountpoint -q -- "$join"; then
+                    systemctl reset-failed "$JOIN_UNIT" >/dev/null 2>&1 || true
+                    systemctl start "$JOIN_UNIT" || refuse "the join of pool $pool could not be mounted"
+                fi
+                mountpoint -q -- "$join" || refuse "the join of pool $pool is not mounted"
+                echo "$action"ed
+                ;;
+            close)
+                [ $# -eq 0 ] || usage
+                pool_lock "$pool"
+                join_unit "$join"
+                systemctl stop "$UNIT" >/dev/null 2>&1 || true
+                if mountpoint -q -- "$join"; then
+                    umount -- "$join" 2>/dev/null || refuse "$join is in use, so pool $pool stays open"
+                fi
+                join_point "$join"
+                echo closed
+                ;;
+            release)
+                pool_lock "$pool"
+                for uuid in "$@"; do
+                    join_uuid "$uuid"
+                done
+                systemctl disable "hohenheim-pool-$pool.target" >/dev/null 2>&1 || true
+                join_unit "$join"
+                systemctl stop "$UNIT" >/dev/null 2>&1 || true
+                ! mountpoint -q -- "$join" || refuse "$join is in use, so pool $pool stays"
+                for uuid in "$@"; do
+                    join_unit "$members/$uuid"
+                    systemctl stop "$UNIT" >/dev/null 2>&1 || true
+                    ! mountpoint -q -- "$members/$uuid" || refuse "$members/$uuid is in use, so pool $pool stays"
+                    rm -f -- "/etc/systemd/system/$UNIT"
+                    join_unit "/dev/disk/by-uuid/$uuid"
+                    rm -f -- "/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf"
+                    rmdir -- "/etc/systemd/system/${UNIT%.mount}.device.d" 2>/dev/null || true
+                    join_unit "$members/$uuid"
+                    if [ -d "$members/$uuid" ]; then
+                        chattr -i -- "$members/$uuid" 2>/dev/null || true
+                        rmdir -- "$members/$uuid" 2>/dev/null || true
+                    fi
+                done
+                join_unit "$join"
+                rm -f -- "/etc/systemd/system/$UNIT" "/etc/systemd/system/hohenheim-pool-$pool.target"
+                systemctl daemon-reload || true
+                if [ -d "$join" ]; then
+                    chattr -i -- "$join" 2>/dev/null || true
+                    rmdir -- "$join" 2>/dev/null || true
+                fi
+                rmdir -- "$members" 2>/dev/null || true
+                echo released
+                ;;
+            *) usage ;;
+        esac
+        ;;
     programs-install)
         # The programs Hohenheim asks for by NAME, every one a program of PROGRAM_PACKAGES, each name checked before
         # anything is installed; then one package at a time from the distribution's archive, noninteractive and
@@ -5268,6 +5693,7 @@ case "$verb" in
             # The vpn step's client comes from NetBird's own repository at its pinned version, and this helper notes
             # that it installed it: vpn-route enrolls, stops and removes no client it did not install.
             pin=""
+            target="$PACKAGE"
             if [ "$PACKAGE_STEP" = vpn ]; then
                 if ! netbird_source; then
                     echo "failed $program $NETBIRD_SAID"
@@ -5276,13 +5702,21 @@ case "$verb" in
                 pin="=$NETBIRD_VERSION"
                 updated="no"
             fi
+            # mergerfs comes from its own release, the one file pinned above, never from Debian's archive.
+            if [ "$PACKAGE_STEP" = join ] && [ "$PACKAGE" = mergerfs ]; then
+                if ! mergerfs_release; then
+                    echo "failed $program $MERGERFS_SAID"
+                    continue
+                fi
+                target="$MERGERFS_FILE"
+            fi
             if [ "$updated" = "no" ]; then
                 timeout 300 apt-get update -q </dev/null >/dev/null 2>&1 || true
                 updated="yes"
             fi
             said=""
             if said="$(DEBIAN_FRONTEND=noninteractive timeout 600 apt-get install -y -q -o DPkg::Lock::Timeout=120 \
-                    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$PACKAGE$pin" </dev/null 2>&1)" \
+                    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$target$pin" </dev/null 2>&1)" \
                     && command -v "$program" >/dev/null 2>&1; then
                 brought="$brought$PACKAGE "
                 mkdir -p -m 0755 -- "$PROGRAMS_INSTALLED"
@@ -5664,7 +6098,7 @@ case "$verb" in
             done < "$SHARED_GROUPS"
             exit 0
         fi
-        [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$2" = claim ]; } || usage
+        [ $# -eq 2 ] || { [ $# -eq 3 ] && { [ "$2" = claim ] || [ "$2" = map ]; }; } || usage
         case "$2" in claim|map|release) ;; *) usage ;; esac
         volume "$1"
         rel="$BELOW"
@@ -5695,6 +6129,17 @@ case "$verb" in
         [ -d "$folder" ] && [ ! -L "$folder" ] || refuse "'$1' is not there"
         if [ "$2" = map ]; then
             [ -n "$GROUP_OF" ] || refuse "'$1' holds no group on this machine yet"
+            # An inner group of a folder on a pool of drives as they are: one a folder directly inside it carries,
+            # which no other folder holds; its writers' unprivileged guests map it beside the folder's own.
+            if [ -n "$wanted" ] && [ "$wanted" != "$GROUP_OF" ]; then
+                [ -n "$(find "$folder" -mindepth 1 -maxdepth 1 -type d -gid "$wanted" -print -quit 2>/dev/null)" ] \
+                    || refuse "no folder directly inside '$1' carries group $wanted"
+                case " $(shared_groups_elsewhere "$folder" | tr '\n' ' ') " in
+                    *" $wanted "*) refuse "group $wanted is held by another shared folder of this machine" ;;
+                esac
+                subgid_add "$wanted"
+                exit 0
+            fi
             subgid_add "$GROUP_OF"
             exit 0
         fi

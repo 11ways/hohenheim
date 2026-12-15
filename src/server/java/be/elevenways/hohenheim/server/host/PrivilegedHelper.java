@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 32;
+    public static final int VERSION = 33;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -137,6 +137,12 @@ public final class PrivilegedHelper {
      * the root as it is and says why.
      */
     public static final int ROOT_LIMIT_SINCE = 30;
+
+    /**
+     * Since this version the volume-group arm maps an inner group of a folder on a pool of drives as they are
+     * ({@code map <group>}); asked only for such a folder, so an older helper refuses that in its words.
+     */
+    public static final int INNER_GROUPS_SINCE = 33;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -401,6 +407,14 @@ public final class PrivilegedHelper {
 
         /** {@code <pool> scrub | check <part> <uuid>}: the weekly scrub and a part's monthly array check (since 12). */
         POOL_CHECK("pool-check", 12, false, true, true),
+
+        /**
+         * {@code <pool> read <serial>... | state|conflicts <uuid>... | adopt <folder> <group|-> <uuid>... | open
+         * <uuid>... | close | release <uuid>...}: a pool of drives as they are, its drives judged, mounted by their
+         * filesystems' UUIDs and joined (since 33). Asked only of a server making or holding such a pool, so an older
+         * helper refuses it in words and no other pool lacks it.
+         */
+        POOL_JOIN("pool-join", 33, false, true, false),
 
         /**
          * {@code <program>...}: install the package of each program named, every one a program of the installer's

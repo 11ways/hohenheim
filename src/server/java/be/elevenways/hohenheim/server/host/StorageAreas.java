@@ -446,7 +446,8 @@ public final class StorageAreas {
             }
         }
         VolumeBackends.Detection detection = VolumeBackends.probeRoot(shell, wanted, true);
-        if (!detection.backend().supportsQuota()) {
+        if (!detection.backend().supportsQuota() && !(detection.backend().isImplemented()
+                && detection.backend().sharedFoldersOnly())) {
             // A filesystem no kind recognises has no kind to name: its own type is in the detail (R18 D5, "it is None").
             Microcopy unusable = detection.backend() == VolumeBackend.NONE
                 ? HohenheimMicrocopy.VIOLATIONS.of("storage_area_unrecognised")
@@ -824,6 +825,9 @@ public final class StorageAreas {
         }
         if (area.kind().supportsSnapshot()) {
             offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_snapshots"));
+        }
+        if (area.kind().sharedFoldersOnly()) {
+            offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_shared_folders_only"));
         }
         if (area.kind().fastSynchronousWrites()) {
             offers.add(HohenheimMicrocopy.STORAGE_AREA.of("offers_fast_writes"));

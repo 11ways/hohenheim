@@ -97,6 +97,15 @@ public class SharedFolderModel extends Model {
     public static final TextField LEDGER_REFUSAL = SCHEMA.addField(TextField.builder().name("ledger_refusal")
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_ledger_refusal")).visibleIn(EditView.DETAIL).build());
 
+    /**
+     * The other group numbers of the shared window its top folders carry, a JSON list: a folder made from a pool of
+     * drives as they are keeps the group each of its drives' top folders came with, and its writers run in every one
+     * beside {@link #GROUP_ID}; null for none. Set when it is made and never changed.
+     */
+    public static final TextField INNER_GROUPS = SCHEMA.addField(TextField.builder().name("inner_groups")
+        .nullable(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_inner_groups")).visibleIn(EditView.DETAIL)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

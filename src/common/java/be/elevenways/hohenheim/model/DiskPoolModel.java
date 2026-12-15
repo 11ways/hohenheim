@@ -119,6 +119,13 @@ public class DiskPoolModel extends Model {
     public static final LongField UNIT_MIB = SCHEMA.addField(LongField.builder().name("unit_mib").nullable(true)
         .build());
 
+    /**
+     * How many paths a pool of drives as they are holds as files on two of its drives with other content, as last
+     * counted (when it was made, and when a drive joined again); null for a pool that counts none.
+     */
+    public static final LongField CONFLICTS = SCHEMA.addField(LongField.builder().name("conflicts").nullable(true)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

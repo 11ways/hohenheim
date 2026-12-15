@@ -87,6 +87,14 @@ public interface ServerProgram {
         REMOTE(null, true),
 
         /**
+         * mergerfs and its tools of a server holding a pool of drives as they are: never installed by the installer's
+         * run, only by Install what is missing once such a pool is asked for; mergerfs itself from its own release,
+         * the one file the helper pins by version and SHA-256 ({@code MERGERFS_VERSION}, {@code MERGERFS_SHA256}),
+         * never from Debian's archive.
+         */
+        JOIN(null, true),
+
+        /**
          * Never installed: it comes with the storage it serves (a ZFS pool), which exists before the
          * installer runs; a ZFS place without its tools is refused.
          */

@@ -156,6 +156,12 @@ public interface VolumeOperations {
     void mapGroup(@NonNull String hostPath);
 
     /**
+     * Let unprivileged system containers map an inner group of a folder on a pool of drives as they are: one a folder
+     * directly inside it carries, which no other folder holds; refused for any other number.
+     */
+    void mapInnerGroup(@NonNull String hostPath, int group);
+
+    /**
      * Give a shared folder's group number back to its machine once the folder is gone, and its mapping for guests with
      * it; refused while the folder is there.
      */
@@ -337,6 +343,7 @@ public interface VolumeOperations {
         @Override public void share(@NonNull String hostPath, int group) { throw refuse(); }
         @Override public int claimGroup(@NonNull String hostPath, @Nullable Integer own) { throw refuse(); }
         @Override public void mapGroup(@NonNull String hostPath) { throw refuse(); }
+        @Override public void mapInnerGroup(@NonNull String hostPath, int group) { throw refuse(); }
         @Override public void releaseGroup(@NonNull String hostPath) { throw refuse(); }
         @Override public @NonNull Map<String, Integer> sharedGroups() { throw refuse(); }
 

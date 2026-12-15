@@ -6,10 +6,12 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.pool.DiskPoolPlanner;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
+import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -123,7 +125,7 @@ public final class DiskPools {
     static final long GIB = 1024L * MIB;
 
     /** How long one helper arm may take: a claim cuts a disk, a volume's making formats it. */
-    private static final long ARM_SECONDS = 600;
+    static final long ARM_SECONDS = 600;
 
     /** The read line of a server's pool, followed by its name. */
     public static final String READ_LINE = "pool ";
@@ -132,7 +134,7 @@ public final class DiskPools {
      * The name a read asks the helper of when the request names no valid pool: what the fast volume group holds is
      * read the same, and a pool of this name, if one exists, is only read.
      */
-    private static final String PROBE = "probe";
+    static final String PROBE = "probe";
 
     /** A pool's state. */
     public enum State {
@@ -613,7 +615,9 @@ public final class DiskPools {
                 throw Violations.ofForm(words("pool_work_failed").withArg("name", name)
                     .withArg("error", errorOf(failed)));
             }
-            return words("pool_taken_apart").withArg("name", name).withArg("server", nameOf(server));
+            // A type that keeps what its drives hold leaves every file there: said so, never "empty".
+            return words(Objects.requireNonNull(typeOf(pool)).erasesDrives() ? "pool_taken_apart"
+                : "pool_taken_apart_kept").withArg("name", name).withArg("server", nameOf(server));
         } finally {
             lease.release();
         }
@@ -787,6 +791,28 @@ public final class DiskPools {
         }
         try {
             return Objects.requireNonNull(typeOf(pool)).reserve(this, server, pool, keep, preview, shell);
+        } finally {
+            lease.release();
+        }
+    }
+
+    /**
+     * Previews or opens a closed pool without one of its drives through its type, under the lease of its name.
+     *
+     * @param drive   the drive it opens without, by serial
+     * @param typed   the drive's label typed again, or its serial when it has none
+     * @param preview only judged and said, nothing touched
+     * @throws Violations every refusal, before anything is touched
+     */
+    public @NonNull Microcopy openWithout(@NonNull Row server, @NonNull String name, @NonNull String drive,
+                                          @Nullable String typed, boolean preview, @NonNull HostShell shell) {
+        Row pool = offering(server, name, DiskPoolVerbs.OPEN_WITHOUT);
+        Lease lease = leases().acquireReentrant(keyOf(server, name), 0);
+        if (lease == null) {
+            throw Violations.ofForm(words("pool_busy").withArg("name", name));
+        }
+        try {
+            return Objects.requireNonNull(typeOf(pool)).openWithout(this, server, pool, drive, typed, preview, shell);
         } finally {
             lease.release();
         }
@@ -1027,13 +1053,13 @@ public final class DiskPools {
                 continue;
             }
             try {
-                PoolMachine machine = read(shell, name, arraysOf(partsOf(pool))).machine();
-                if (machine == null) {
+                Collection<String> present = type.present(server, pool, shell);
+                if (present == null) {
                     continue;
                 }
                 String operation = journal.get(DiskPoolJournalModel.OPERATION);
                 DiskPoolSteps.Decision decision = DiskPoolSteps.decide(journal.get(DiskPoolJournalModel.PHASE),
-                    operation, journal.get(DiskPoolJournalModel.STEP), planOf(journal), machine.disks().keySet());
+                    operation, journal.get(DiskPoolJournalModel.STEP), planOf(journal), present);
                 Blast.log("POOLS: settling", operation, "on", name, "on", nameOf(server), "at",
                     journal.get(DiskPoolJournalModel.STEP), "->", decision);
                 DiskPoolSteps.Work work = DiskPoolWorks.ofToken(operation);
@@ -1355,6 +1381,19 @@ public final class DiskPools {
     }
 
     /**
+     * What a pool's rows hold, as its read and its attention item say it.
+     *
+     * @param parts   its parts as recorded (a RAID 6 pool's)
+     * @param members its members as recorded (a pool of drives as they are)
+     * @param folders the shared folders on its place
+     * @param journal its open operation's journal, null for none
+     * @param drives  its server's drives by serial
+     */
+    public record Recorded(@NonNull List<Row> parts, @NonNull List<Row> members, @NonNull List<Row> folders,
+                           @Nullable Row journal, @NonNull Map<String, Row> drives) {
+    }
+
+    /**
      * @param name   the pool's name, null for one that has none yet a read can name (an invalid one)
      * @param arrays the pool's own arrays as {@code <part>:<uuid>}; every other array of its name is foreign
      */
@@ -1424,6 +1463,22 @@ public final class DiskPools {
                 drives.put(serial, drive);
             }
         }
+        Map<Integer, List<Row>> membersOf = new LinkedHashMap<>();
+        for (Row member : Models.get(DiskPoolMemberModel.class).find().noCache()
+                .where(DiskPoolMemberModel.POOL_ID.in(poolIds)).orderBy(DiskPoolMemberModel.NUMBER, SortOrder.ASC)
+                .all()) {
+            membersOf.computeIfAbsent(member.get(DiskPoolMemberModel.POOL_ID), unused -> new ArrayList<>())
+                .add(member);
+        }
+        Map<Integer, List<StorageAreas.Area>> areas = StorageAreas.ofServers(ids);
+        Map<Integer, List<Row>> foldersOn = new HashMap<>();
+        for (Row folder : Models.get(SharedFolderModel.class).find().noCache()
+                .where(SharedFolderModel.SERVER_ID.in(ids)).orderBy(SharedFolderModel.NAME, SortOrder.ASC).all()) {
+            Integer areaId = folder.get(SharedFolderModel.AREA_ID);
+            if (areaId != null) {
+                foldersOn.computeIfAbsent(areaId, unused -> new ArrayList<>()).add(folder);
+            }
+        }
         LocaleChain locales = access.getLocales();
         MessageResolver resolver = access.getMessageResolver();
         for (Row pool : pools) {
@@ -1431,7 +1486,9 @@ public final class DiskPools {
             DiskPoolType type = typeOf(pool);
             Microcopy said = type == null ? words("pool_read_type_unknown")
                 .withArg("mount", pool.get(DiskPoolModel.MOUNT_POINT)).withArg("said", unknownTypeWords(pool))
-                : type.read(pool, partsOf.getOrDefault(id, List.of()), journals.get(id), drives);
+                : type.read(pool, new Recorded(partsOf.getOrDefault(id, List.of()),
+                    membersOf.getOrDefault(id, List.of()), foldersOnPlace(pool, areas, foldersOn), journals.get(id),
+                    drives));
             lines.computeIfAbsent(String.valueOf((Object) pool.get(DiskPoolModel.SERVER_ID)),
                 unused -> new ArrayList<>()).add(new RecordReadLines.Line(READ_LINE + pool.get(DiskPoolModel.NAME),
                     said.resolve(locales, resolver)));
@@ -1514,9 +1571,46 @@ public final class DiskPools {
             }
             Row journal = Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
             troubled.add(new Trouble(server, pool.get(DiskPoolModel.NAME), severity, type.health(health, pool,
-                partsOf(pool), journal, driveRows(server.get(HostModel.ID)))));
+                new Recorded(partsOf(pool), poolMembers(pool), List.of(), journal,
+                    driveRows(server.get(HostModel.ID))))));
         }
         return troubled;
+    }
+
+    /** @return the folders that live on the pool's place, of those read for the servers at once */
+    private static @NonNull List<Row> foldersOnPlace(@NonNull Row pool, @NonNull Map<Integer, List<StorageAreas.Area>>
+                                                     areas, @NonNull Map<Integer, List<Row>> foldersOn) {
+        for (StorageAreas.Area area : areas.getOrDefault((Integer) pool.get(DiskPoolModel.SERVER_ID), List.of())) {
+            if (area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
+                return foldersOn.getOrDefault(area.id(), List.of());
+            }
+        }
+        return List.of();
+    }
+
+    /**
+     * Why an app may not start on a folder at {@code root} of the server now: that root is the place of a pool that
+     * is not open (closed, being made or taken apart, or of a type this build does not know); null when it is open or
+     * no pool's place.
+     */
+    public static @Nullable Microcopy placeAway(@NonNull Row server, @NonNull String root) {
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
+            if (root.equals(pool.get(DiskPoolModel.MOUNT_POINT))
+                    && (typeOf(pool) == null || State.ofToken(pool.get(DiskPoolModel.STATE)) != State.READY)) {
+                return words("pool_place_away").withArg("name", pool.get(DiskPoolModel.NAME));
+            }
+        }
+        return null;
+    }
+
+    /** @return whether {@code root} of the server is the place of one of its pools, which may close */
+    public static boolean isPlace(@NonNull Row server, @NonNull String root) {
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
+            if (root.equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1600,10 +1694,46 @@ public final class DiskPools {
             Models.get(HostDriveModel.class).find().where(HostDriveModel.POOL_ID.eq(poolId))
                 .assign(HostDriveModel.POOL_ID, null).assign(HostDriveModel.POOL_ROLE, null).updateAll();
             Models.get(DiskPoolJournalModel.class).find().where(DiskPoolJournalModel.POOL_ID.eq(poolId)).delete();
+            Models.get(DiskPoolMemberModel.class).find().where(DiskPoolMemberModel.POOL_ID.eq(poolId)).delete();
             Models.get(DiskPoolPartModel.class).find().where(DiskPoolPartModel.POOL_ID.eq(poolId)).delete();
             Models.get(DiskPoolModel.class).find().where(DiskPoolModel.ID.eq(poolId)).delete();
             return null;
         });
+    }
+
+    /**
+     * @return why the name {@code name} cannot be a new pool's on the server: not a name the helper takes, another
+     *         pool's, or another storage area's place; empty when it can
+     */
+    static @NonNull List<Microcopy> nameRefusals(@NonNull Row server, @NonNull String name) {
+        if (!NAME.matcher(name).matches()) {
+            return List.of(words("pool_name_invalid").withArg("name", name));
+        }
+        if (Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), name) != null) {
+            return List.of(words("pool_name_in_use").withArg("name", name));
+        }
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            if (area.root().equals(mountOf(name))) {
+                return List.of(words("pool_name_in_use").withArg("name", name));
+            }
+        }
+        return List.of();
+    }
+
+    /** @return the serials of the whole disks the server's drive inventory lists now, null when it was not read */
+    static @Nullable Set<String> presentSerials(@NonNull HostShell shell) {
+        HostShell.Result result = shell.run(HostDrives.lines(shell));
+        List<HostDrives.Listed> listed = HostDrives.parse(result.text(), result.exitCode());
+        if (listed == null) {
+            return null;
+        }
+        Set<String> serials = new LinkedHashSet<>();
+        for (HostDrives.Listed drive : listed) {
+            if (drive.serial() != null) {
+                serials.add(drive.serial());
+            }
+        }
+        return serials;
     }
 
     /**
@@ -1724,6 +1854,11 @@ public final class DiskPools {
     /** @return a pool's parts in the volume's order */
     static @NonNull List<Row> partsOf(@NonNull Row pool) {
         return Models.get(DiskPoolPartModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
+    }
+
+    /** @return a pool's members in the join's order */
+    static @NonNull List<Row> poolMembers(@NonNull Row pool) {
+        return Models.get(DiskPoolMemberModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
     }
 
     /** @return a stored part's members, by serial */

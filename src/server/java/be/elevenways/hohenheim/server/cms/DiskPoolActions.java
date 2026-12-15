@@ -79,6 +79,16 @@ public final class DiskPoolActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_type"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_type")).build();
 
+    /** The drive a closed pool opens without, by serial. */
+    static final StringField DRIVE = StringField.builder("drive")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_drive"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_drive")).required().build();
+
+    /** That drive's label typed again, or its serial when it has none, as the open without it asks. */
+    static final StringField CONFIRM_DRIVE = StringField.builder("label")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_typed_drive"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_typed_drive")).build();
+
     /**
      * @param name    the pool's name
      * @param drives  its drives, by serial
@@ -141,6 +151,14 @@ public final class DiskPoolActions {
     public record ReserveAsked(@Nullable String name, @Nullable Boolean reserve) {
     }
 
+    /**
+     * @param name  the pool's name
+     * @param drive the drive it opens without, by serial
+     * @param label that drive's label typed again, or its serial when it has none
+     */
+    public record OpenWithoutAsked(@Nullable String name, @Nullable String drive, @Nullable String label) {
+    }
+
     private static final OperationInput<Asked> INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build(), Asked.class,
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
@@ -161,6 +179,10 @@ public final class DiskPoolActions {
     private static final OperationInput<ReserveAsked> RESERVE_INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(KEEP).build(), ReserveAsked.class,
         values -> new ReserveAsked(values.get(NAME), values.get(KEEP)));
+
+    private static final OperationInput<OpenWithoutAsked> OPEN_WITHOUT_INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(DRIVE).add(CONFIRM_DRIVE).build(), OpenWithoutAsked.class,
+        values -> new OpenWithoutAsked(values.get(NAME), values.get(DRIVE), values.get(CONFIRM_DRIVE)));
     /** Previews a pool of a server's drives: its plan, or every reason it is refused; nothing is touched. */
     public static final Operation<Row, MakeAsked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
         .input(MAKE_INPUT)
@@ -241,6 +263,23 @@ public final class DiskPoolActions {
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
             .register();
 
+    /** Previews opening a closed pool without a drive that is away: what its apps then find; nothing is touched. */
+    public static final Operation<Row, OpenWithoutAsked, Microcopy> PREVIEW_OPEN_WITHOUT =
+        StorageAreaActions.onServer("preview_disk_pool_open_without")
+            .input(OPEN_WITHOUT_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.READ_ONLY)
+            .register();
+
+    /** Opens a closed pool without a drive that is away, its label typed again; the drive joins again once back. */
+    public static final Operation<Row, OpenWithoutAsked, Microcopy> OPEN_WITHOUT =
+        StorageAreaActions.onServer("open_disk_pool_without")
+            .input(OPEN_WITHOUT_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.DESTRUCTIVE)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .register();
+
     static {
         OperationHandlers.attach(PREVIEW).handle(call -> new DiskPools().preview(call.subject(),
             Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
@@ -281,6 +320,12 @@ public final class DiskPoolActions {
             call.reportOutcome(set);
             return set;
         });
+        OperationHandlers.attach(PREVIEW_OPEN_WITHOUT).handle(call -> openWithout(call, true));
+        OperationHandlers.attach(OPEN_WITHOUT).handle(call -> {
+            Microcopy opened = openWithout(call, false);
+            call.reportOutcome(opened);
+            return opened;
+        });
     }
 
     private DiskPoolActions() {
@@ -290,6 +335,14 @@ public final class DiskPoolActions {
         ReserveAsked asked = Objects.requireNonNull(call.input());
         return new DiskPools().reserve(call.subject(), Objects.toString(asked.name(), "").trim(),
             !Boolean.FALSE.equals(asked.reserve()), preview, HostShell.forHost(call.subject()));
+    }
+
+    private static @NonNull Microcopy openWithout(@NonNull OperationCall<Row, OpenWithoutAsked> call,
+                                                  boolean preview) {
+        OpenWithoutAsked asked = Objects.requireNonNull(call.input());
+        return new DiskPools().openWithout(call.subject(), Objects.toString(asked.name(), "").trim(),
+            Objects.toString(asked.drive(), "").trim(), asked.label() == null ? null : asked.label().trim(), preview,
+            HostShell.forHost(call.subject()));
     }
 
     /** @return an operation's progress reported on its run, a stop asked there ending it */

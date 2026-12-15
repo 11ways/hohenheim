@@ -436,6 +436,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
+        public void mapInnerGroup(@NonNull String hostPath, int group) {
+            SEEN.add("map " + hostPath + " " + group);
+        }
+
+        @Override
         public void releaseGroup(@NonNull String hostPath) {
             for (String root : UNMOUNTED) {
                 if (hostPath.startsWith(root + "/")) {

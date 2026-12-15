@@ -203,6 +203,12 @@ public final class HostParts {
     /** Switches a disk pool's spare reserve on or off. */
     public static final Operation<Row, ?, Microcopy> SET_POOL_RESERVE = DiskPoolActions.SET_RESERVE;
 
+    /** Previews opening a closed disk pool without a drive that is away; nothing is touched. */
+    public static final Operation<Row, ?, Microcopy> PREVIEW_OPEN_POOL_WITHOUT = DiskPoolActions.PREVIEW_OPEN_WITHOUT;
+
+    /** Opens a closed disk pool without a drive that is away. */
+    public static final Operation<Row, ?, Microcopy> OPEN_POOL_WITHOUT = DiskPoolActions.OPEN_WITHOUT;
+
     /** Installs the programs a server lacks, as its page lists them, through its privileged helper. */
     public static final Operation<Row, Void, Microcopy> INSTALL_MISSING_PROGRAMS = ServerProgramActions.INSTALL;
 

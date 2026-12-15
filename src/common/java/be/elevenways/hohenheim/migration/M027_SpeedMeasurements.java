@@ -1,7 +1,9 @@
 package be.elevenways.hohenheim.migration;
 
 import be.elevenways.zenit.common.orm.datasource.ColumnType;
+import be.elevenways.zenit.common.orm.generation.StoredGenerations;
 import be.elevenways.zenit.common.orm.migration.ForeignKeyAction;
+import be.elevenways.zenit.common.orm.migration.M001_ZenitBaseline;
 import be.elevenways.zenit.common.orm.migration.MigrationBuilder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
@@ -19,6 +21,10 @@ import java.util.List;
  * server, CASCADE with it. Two new tables, so no stored row changes; down() drops both first.
  * A disk pool's type (lane hh-pool, 2026-12-15, design D1 module 1): disk_pools.type, the token of its type, every
  * existing row a RAID 6 pool through the column's default; an added column only, so down() drops it first.
+ * A pool of drives as they are (lane hh-pool, 2026-12-15, design D1 module 2): disk_pool_members, the drives of such a
+ * pool (gone with their pool), a shared kind born here; disk_pools.conflicts, the paths on two of its drives with
+ * other content; shared_folders.inner_groups, the further groups a folder made from such a pool's drives keeps. A new
+ * table and two nullable columns, so no stored row changes; down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -33,7 +39,10 @@ import java.util.List;
 public final class M027_SpeedMeasurements extends HohenheimMigration {
 
     public M027_SpeedMeasurements() {
-        super("2026_12_15_000001", "speed_measurements");
+        // Not in one transaction and after core's baseline, as a shared kind's birth step asks (StoredGenerations):
+        // disk_pool_members is a shared kind born here.
+        super("2026_12_15_000001", "speed_measurements", false);
+        dependsOn(M001_ZenitBaseline.class);
     }
 
     @Override
@@ -79,10 +88,41 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A disk pool's type (lane hh-pool, 2026-12-15).
         builder.alterTable("disk_pools", table -> table.addColumn("type", ColumnType.STRING,
             column -> column.nullable(true).maxLength(32).defaultValue("raid6")));
+        // A pool of drives as they are (lane hh-pool, 2026-12-15).
+        builder.createTable("disk_pool_members", table -> {
+            table.id();
+            table.addColumn("pool_id", ColumnType.INTEGER,
+                column -> column.nullable(false).references("disk_pools", "id").onDelete(ForeignKeyAction.CASCADE));
+            table.addColumn("number", ColumnType.INTEGER, column -> column.nullable(false));
+            table.addColumn("serial", ColumnType.STRING, column -> column.nullable(false).maxLength(128));
+            table.addColumn("partition_number", ColumnType.INTEGER, column -> column.nullable(false).defaultValue(0));
+            table.addColumn("fs_uuid", ColumnType.STRING, column -> column.nullable(false).maxLength(36));
+            table.addColumn("label", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
+            table.addColumn("state", ColumnType.STRING, column -> column.nullable(false).maxLength(16));
+            table.addColumn("size_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("used_bytes", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("loose", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("away_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("left_out_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("back_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("checked_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.timestamps();
+            table.unique("disk_pool_members_number", List.of("pool_id", "number"));
+        });
+        StoredGenerations.birthStep(builder, "hohenheim:disk_pool_member");
+        builder.alterTable("disk_pools", table -> table.addColumn("conflicts", ColumnType.LONG,
+            column -> column.nullable(true)));
+        builder.alterTable("shared_folders", table -> table.addColumn("inner_groups", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A pool of drives as they are (lane hh-pool, 2026-12-15).
+        builder.alterTable("shared_folders", table -> table.dropColumn("inner_groups"));
+        builder.alterTable("disk_pools", table -> table.dropColumn("conflicts"));
+        StoredGenerations.unbirthStep(builder, "hohenheim:disk_pool_member");
+        builder.dropTable("disk_pool_members");
         // A disk pool's type (lane hh-pool, 2026-12-15).
         builder.alterTable("disk_pools", table -> table.dropColumn("type"));
         // How fast a machine is (lane hh-bh1, 2026-12-15).

@@ -148,6 +148,16 @@ public final class DiskPoolKinds {
         (run, part) -> run.planned("failed") + " leaves the pool's records, given back empty if it answers",
         DiskPoolKinds::letGo);
 
+    /** A pool of drives as they are: its members mounted, their top folders moved into its folder, joined (D1 2A). */
+    public static final DiskPoolSteps.Kind ADOPT = declare("adopt", "adopt",
+        (run, part) -> "mount and join " + String.join(" ", JoinedPoolType.uuidsOf(run.pool())) + " at "
+            + run.mount() + ", their top folders moved into shared/" + run.name(), JoinedPoolType::adopt);
+
+    /** The one shared folder a pool of drives as they are is made with, over its drives' top folders. */
+    public static final DiskPoolSteps.Kind FOLDER = declare("folder", "folder",
+        (run, part) -> "make the shared folder " + run.name() + " at " + run.mount() + "/shared/" + run.name(),
+        JoinedPoolType::folder);
+
     private DiskPoolKinds() {
     }
 

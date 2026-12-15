@@ -15,6 +15,8 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.runtime.GuestGroup;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
@@ -389,11 +391,12 @@ public final class SharedFolders {
     // -- what the drivers ask --------------------------------------------------------------
 
     /**
-     * One app's use of a folder as a mount: the folder's directory, where it is inside the app, whether it writes, and
-     * the folder's group, null for a folder on another machine, whose numbers are that machine's.
+     * One app's use of a folder as a mount: the folder's directory, where it is inside the app, whether it writes, the
+     * folder's group (null for a folder on another machine, whose numbers are that machine's), its inner groups (a
+     * folder made from a pool of drives as they are: the groups its top folders came with) and the folder's id.
      */
     public record Mount(@NonNull String hostPath, @NonNull String containerPath, boolean writes,
-                        @Nullable Integer group) {
+                        @Nullable Integer group, @NonNull List<Integer> inner, int folderId) {
     }
 
     /**
@@ -442,7 +445,9 @@ public final class SharedFolders {
             mounts.add(new Mount(RemoteFolders.isRemote(folder) ? RemoteFolders.pointOf(folder)
                     : pathOn(areaOf(folder, server), folder.get(SharedFolderModel.NAME)),
                 use.get(SharedFolderUseModel.CONTAINER_PATH), Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES)),
-                RemoteFolders.isRemote(folder) ? null : folder.get(SharedFolderModel.GROUP_ID)));
+                RemoteFolders.isRemote(folder) ? null : folder.get(SharedFolderModel.GROUP_ID),
+                RemoteFolders.isRemote(folder) ? List.of() : JoinedPoolType.innerGroupsOf(folder),
+                folder.get(SharedFolderModel.ID)));
         }
         return mounts;
     }
@@ -501,6 +506,7 @@ public final class SharedFolders {
         for (Mount mount : mounts) {
             if (mount.writes() && mount.group() != null) {
                 groups.add(mount.group());
+                groups.addAll(mount.inner());
             }
         }
         return groups;
@@ -584,7 +590,11 @@ public final class SharedFolders {
             Row server = serverOf(folder);
             if (server != null && !RemoteFolders.isRemote(folder)) {
                 StorageAreas.Area area = areaOf(folder, server);
-                StorageAreas.operations(server, area).mapGroup(pathOn(area, folder.get(SharedFolderModel.NAME)));
+                String path = pathOn(area, folder.get(SharedFolderModel.NAME));
+                StorageAreas.operations(server, area).mapGroup(path);
+                for (int inner : JoinedPoolType.innerGroupsOf(folder)) {
+                    StorageAreas.operations(server, area).mapInnerGroup(path, inner);
+                }
             }
         }
     }
@@ -739,7 +749,8 @@ public final class SharedFolders {
                     SharedFolderModel.REMOTE_VERSION,
                     SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
                     SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID,
-                    SharedFolderModel.HOST_USER_TICKETS, SharedFolderModel.OWNER_APP_ID)) {
+                    SharedFolderModel.HOST_USER_TICKETS, SharedFolderModel.OWNER_APP_ID,
+                    SharedFolderModel.INNER_GROUPS)) {
                 if (row.changes(fixed, stored)) {
                     throw Violations.ofField(fixed.getName(), null,
                         HohenheimMicrocopy.VIOLATIONS.of("shared_folder_fixed"));
@@ -1414,18 +1425,37 @@ public final class SharedFolders {
         return uses;
     }
 
-    /** @return whether an app (a release: its application) uses a folder on another machine, taken away or not */
-    public static boolean usesRemote(int instanceId) {
+    /**
+     * @return whether an app (a release: its application) uses a folder that may be away, taken away or not: one on
+     *         another machine, or one whose place is a pool of its server, which closes while a drive is away
+     */
+    public static boolean usesFolderThatMayBeAway(int instanceId) {
         List<Row> uses = Models.get(SharedFolderUseModel.class).findOfApp(ownerOf(instanceId));
         if (uses.isEmpty()) {
             return false;
         }
         for (Row folder : foldersOf(uses).values()) {
-            if (RemoteFolders.isRemote(folder)) {
+            Row server = RemoteFolders.isRemote(folder) ? null : serverOf(folder);
+            if (RemoteFolders.isRemote(folder) || server != null && DiskPools.isPlace(server,
+                    areaOf(folder, server).root())) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** @return the folders of this server a workload of the app mounts ({@link #mountsOf}), in its uses' order */
+    static @NonNull List<Row> localFoldersMountedBy(int instanceId) {
+        List<Row> folders = new ArrayList<>();
+        for (Mount mount : mountsOf(instanceId)) {
+            if (mount.group() != null) {
+                Row folder = Models.get(SharedFolderModel.class).findById(mount.folderId());
+                if (folder != null) {
+                    folders.add(folder);
+                }
+            }
+        }
+        return folders;
     }
 
     /** @return the folders on other machines a workload of the app mounts ({@link #mountsOf}), in its uses' order */

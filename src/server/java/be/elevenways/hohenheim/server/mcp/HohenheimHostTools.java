@@ -126,14 +126,16 @@ final class HohenheimHostTools {
             .route(HostParts.SET_KERBEROS, HohenheimMcpAnswers::said)
             .build();
         // A server's disk pools: a pool made from its drives and a name (of type, by default the default type), a drive
-        // of one replaced, drives added, its spare reserve switched (reserve true or false), or one taken apart (its name
-        // typed again under typed); with preview true only judged and its plan answered, nothing touched; the server's
-        // read lists the pools with their types. The actions are DiskPoolVerbs'; a pool's type says which it offers.
+        // of one replaced, drives added, its spare reserve switched (reserve true or false), a closed pool opened
+        // without a drive that is away (open_without: drive, and its label typed again under label), or one taken
+        // apart (its name typed again under typed); with preview true only judged and its plan answered, nothing
+        // touched; the server's read lists the pools with their types, drives and folders. The actions are
+        // DiskPoolVerbs'; a pool's type says which it offers.
         McpHostTool poolSet = McpCodeTool.builder("server_pool_set", HohenheimTools.words("mcp_tool_host_pool_set"),
                 HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_host"))
             .choice(ACTION, HohenheimTools.words("mcp_pool_action"), List.of(MAKE, REPLACE, DiskPoolVerbs.ADD.token(),
-                TAKE_APART, RESERVE), MAKE)
+                TAKE_APART, RESERVE, DiskPoolVerbs.OPEN_WITHOUT.token()), MAKE)
             .flag(PREVIEW, HohenheimTools.words("mcp_pool_preview"))
             .route(HostParts.PREVIEW_POOL, HohenheimMcpAnswers::said, ACTION, MAKE, PREVIEW, "true")
             .route(HostParts.MAKE_POOL, null, ACTION, MAKE, PREVIEW, "false")
@@ -145,6 +147,10 @@ final class HohenheimHostTools {
             .route(HostParts.ADD_POOL_DRIVES, null, ACTION, DiskPoolVerbs.ADD.token(), PREVIEW, "false")
             .route(HostParts.PREVIEW_POOL_RESERVE, HohenheimMcpAnswers::said, ACTION, RESERVE, PREVIEW, "true")
             .route(HostParts.SET_POOL_RESERVE, HohenheimMcpAnswers::said, ACTION, RESERVE, PREVIEW, "false")
+            .route(HostParts.PREVIEW_OPEN_POOL_WITHOUT, HohenheimMcpAnswers::said, ACTION,
+                DiskPoolVerbs.OPEN_WITHOUT.token(), PREVIEW, "true")
+            .route(HostParts.OPEN_POOL_WITHOUT, HohenheimMcpAnswers::said, ACTION, DiskPoolVerbs.OPEN_WITHOUT.token(),
+                PREVIEW, "false")
             .build();
         McpHostTool leftovers = McpCodeTool.builder("server_leftover_cleanup",
                 HohenheimTools.words("mcp_tool_host_leftover_cleanup"), HohenheimTools.destroys())

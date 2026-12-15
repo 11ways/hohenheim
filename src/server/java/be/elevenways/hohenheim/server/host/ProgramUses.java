@@ -15,6 +15,8 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.WatchedThingModel;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.outside.CheckKinds;
 import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.source.SshProviderKind;
@@ -137,7 +139,27 @@ public final class ProgramUses {
 
     /** A disk pool on the server: its arrays, partitions, LVM, filesystem and its mount at boot. */
     public static final ProgramUse DISK_POOLS = everywhere("disk_pools", diskPoolPrograms(),
-        server -> !Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID)).isEmpty());
+        server -> aPoolRuns(server, "disk_pools"));
+
+    /** A pool of drives as they are on the server: its join, its members' mounts and their units. */
+    public static final ProgramUse JOINED_POOLS = everywhere("joined_pools", List.of(ServerPrograms.MERGERFS,
+        ServerPrograms.RSYNC, ServerPrograms.SETFATTR, ServerPrograms.GETFATTR, ServerPrograms.FUSERMOUNT3,
+        ServerPrograms.BTRFS, ServerPrograms.SYSTEMCTL, ServerPrograms.CHATTR, ServerPrograms.LSATTR),
+        server -> aPoolRuns(server, "joined_pools"));
+
+    /**
+     * @return whether a pool of the server is of a type whose programs are the use {@code path}: a server with only a
+     *         pool of drives as they are is never asked for mdadm, nor one with only RAID 6 pools for mergerfs
+     */
+    private static boolean aPoolRuns(@NonNull Row server, @NonNull String path) {
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
+            DiskPoolType type = DiskPoolTypes.of(pool);
+            if (type != null && type.programs().id().getPath().equals(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** @return what a disk pool runs */
     private static @NonNull List<ServerProgram> diskPoolPrograms() {

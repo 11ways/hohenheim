@@ -411,6 +411,11 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `rpc.gssd` | `nfs-common` | remote | every server | a shared folder on another machine over NFS with Kerberos |
 | `rpcinfo` | `rpcbind` | remote | every server | a shared folder on another machine over NFS with Kerberos |
 | `qemu-img` | `qemu-utils` | incus | every server | judging what an imported virtual machine disk unpacks to |
+| `mergerfs` | `mergerfs` | join | every server | joining the drives of a pool of drives as they are |
+| `rsync` | `rsync` | join | every server | copying a drive's files onto the others of a pool of drives as they are |
+| `setfattr` | `attr` | join | every server | joining a drive to a mounted pool of drives as they are |
+| `getfattr` | `attr` | join | every server | reading the drives and passthrough of a mounted pool of drives as they are |
+| `fusermount3` | `fuse3` | join | every server | the FUSE mounts of a pool of drives as they are |
 
 "Installed" names the installer step: base on every run; docker with the instances, databases or stacks role;
 btrfs with a btrfs volume root, loop file or Incus pool; xfs with an XFS `--area`; incus with `--incus-pool`; pool
@@ -420,7 +425,9 @@ the installer's run, only by the helper once a server was chosen to route its lo
 own repository, its key trusted by fingerprint, the client at the version the helper pins); remote never by the
 installer's run, only by Install what is missing once a shared folder on another machine was made on the server, or
 by the helper before `server_kerberos_set` and a folder's mount on another machine run them (Debian's `nfs-common`
-brings `rpcbind`, which listens on port 111: keep it behind the firewall); with its storage
+brings `rpcbind`, which listens on port 111: keep it behind the firewall); join never by the installer's run, only by
+Install what is missing once a pool of drives as they are is asked for (mergerfs from its own release, the one file
+the helper pins by version and SHA-256, never Debian's older package); with its storage
 never, as it comes with the ZFS pool made before the installer runs (a ZFS place without its tools is refused).
 
 ### A shared folder on another machine over NFS with Kerberos

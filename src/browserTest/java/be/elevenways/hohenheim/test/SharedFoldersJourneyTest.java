@@ -998,7 +998,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("shared_folder_app_set", Map.of("app", McpCalls.code(InstanceModel.MODEL_ID,
                 privileged, operator), "folder", archiveCode, "container_path", "/mnt/alia", "writes", true)).error())
                 .as("step 5: THE ASSERTION, the privileged container writes (archdev)").isFalse();
-            assertThat(SharedFolders.usesRemote(privileged)).as("step 5: its start is left to Hohenheim").isTrue();
+            assertThat(SharedFolders.usesFolderThatMayBeAway(privileged)).as("step 5: its start is left to Hohenheim")
+                .isTrue();
 
             // 5b. NFS with Kerberos (archdev's /mnt/alia, sec=krb5p): refused while the server has no Kerberos; the
             //     server's Kerberos is never taken over silently: settings Hohenheim did not write there are refused

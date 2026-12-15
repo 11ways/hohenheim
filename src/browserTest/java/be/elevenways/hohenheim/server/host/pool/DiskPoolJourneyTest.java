@@ -1,20 +1,24 @@
 package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
+import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -229,10 +233,10 @@ class DiskPoolJourneyTest {
                 // 7. Its stored type turned to one this build does not know (a newer build's): every verb refuses it
                 //    in words before anything is touched, no look or check reads it, a journal on it is never settled,
                 //    and the server's read and the pool's attention item say why.
-                grown.set(DiskPoolModel.TYPE, "joined");
+                grown.set(DiskPoolModel.TYPE, "nosuchkind");
                 Models.get(DiskPoolModel.class).save(grown);
                 DiskPools pools = new DiskPools(SMALL);
-                String held = "tank is a disk pool of a type this Hohenheim does not know (joined): it is not read,"
+                String held = "tank is a disk pool of a type this Hohenheim does not know (nosuchkind): it is not read,"
                     + " opened, changed or taken apart";
                 DiskPools.Replacement replace = new DiskPools.Replacement("tank", "D1", "D6", List.of());
                 DiskPools.Request add = new DiskPools.Request("tank", List.of("D6"), List.of());
@@ -459,8 +463,9 @@ class DiskPoolJourneyTest {
             Arguments.of("a helper older than the pool", TANK, SMALL, PrivilegedHelper.TOO_OLD, "A disk pool needs the"
                 + " privileged helper of version 15 on this server; its page says how to bring it level."),
             Arguments.of("a type this build does not know", new DiskPools.Request("tank", TANK.drives(),
-                TANK.confirmed(), "mirror"), SMALL, null, "mirror is no type of disk pool; the types known are raid6"
-                + " (RAID 6: at least 4 drives, of which 2 may fail; it erases the drives it takes)."));
+                TANK.confirmed(), "mirror"), SMALL, null, "mirror is no type of disk pool; the types known are joined"
+                + " (Drives as they are: at least 1 drive, of which 0 may fail; it keeps what the drives hold) and"
+                + " raid6 (RAID 6: at least 4 drives, of which 2 may fail; it erases the drives it takes)."));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -773,6 +778,180 @@ class DiskPoolJourneyTest {
                 HardDeletes.row(Models.get(HostModel.class), server);
             }
         });
+    }
+
+    /**
+     * A pool of drives as they are (FO184): 1. Judged in words before anything is touched: a drive not allowed, one
+     *    that is not Btrfs, one holding a snapshot named; only read. 2. The preview: the drives, the top folders and
+     *    who writes them, the one folder and its groups, the paths on two drives, the files beside the folders.
+     *    3. Made: adopted and joined, its members in the asked order, its area of the join's kind, ONE shared folder
+     *    with its own group and its inner group, healthy. 4. A verb its type does not offer is refused both ways. 5. A
+     *    drive
+     *    away: closed, ONE alert naming it, its apps' starts refused in the pool's words. 6. Opened without it only
+     *    with its label typed: degraded, the drive left out. 7. Back: joined again last, the paths on two drives
+     *    counted, healthy again and said so.
+     */
+    @Test
+    void aPoolOfDrivesAsTheyAreIsJudgedJoinedClosedAndOpenedWithout() throws Exception {
+        // The folder is made, grouped and shared by the folders' own operations on a fake host, its ledger holding
+        // the number the drives' top folder carries, as the helper's claim reads it off the folder.
+        FakeHostVolumes.install();
+        FakeHostVolumes.SHARED_GROUPS.put(SERVER, new LinkedHashMap<>(Map.of("/srv/pool/tardis/shared/tardis",
+            8002)));
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            try {
+                DiskPools pools = new DiskPools(SMALL);
+                JoinMachine machine = new JoinMachine();
+
+                // 1. Refused in words, nothing touched: only the drives allowed at install are read.
+                DiskPools.Request wrong = new DiskPools.Request("tardis", List.of("D1", "D4", "D5", "D7"), List.of(),
+                    "joined");
+                assertThat(said(pools.preview(server, wrong, machine))).as("step 1: every refusal, in words")
+                    .isEqualTo("tardis cannot be made: The drive D7 was not allowed for a disk pool when the server was"
+                        + " installed (install-host.sh --pool-drive). The drive D4 holds 1 snapshot, snap-2024: in a"
+                        + " pool it would show as a folder and count its files twice. Remove it, then take the drive."
+                        + " The drive D5 holds ext4, not Btrfs.");
+                assertThat(machine.calls).as("step 1: only read").containsExactly("pool-join tardis read D1 D4 D5");
+
+                // 2. The preview of three drives: whole disk, partition 1, a label; nothing touched.
+                machine.calls.clear();
+                DiskPools.Request tardis = new DiskPools.Request("tardis", List.of("D1", "D2", "D3"), List.of(),
+                    "joined");
+                String preview = said(pools.preview(server, tardis, machine));
+                assertThat(preview).as("step 2: the preview")
+                    .startsWith("tardis: 3 drives as one pool of 6.4 GB: 3.3 GB of files, 3.1 GB free. Nothing is"
+                        + " touched"
+                        + " yet.")
+                    .contains("Protects against nothing: a lost drive loses the files on it.")
+                    .contains("D1 (botany, ").contains("D2 (no label, ").contains("D3 (argon, ")
+                    .contains("videos (written by group 8002)").contains("downloads (written by anyone)")
+                    .contains("audio (written by group 8003)").contains("roel (written by anyone)")
+                    .contains("They become one shared folder, tardis: its group of writers is 8002; apps that write"
+                        + " also run in 8003. The files keep their owners and rights.")
+                    .contains("3 paths are on two drives with different content: the drive higher in the list shows.")
+                    .endsWith("1 file lies beside the folders (key.pub): it stays on its drive; no app sees it.");
+                assertThat(machine.calls).as("step 2: only read").containsExactly("pool-join tardis read D1 D2 D3");
+
+                // 3. Made: joined in the asked order, the area of the join's kind, one shared folder, healthy.
+                machine.calls.clear();
+                DiskPools.Made made = pools.make(server, tardis, machine, DiskPools.Progress.NONE);
+                assertThat(said(made.words())).as("step 3: made")
+                    .isEqualTo("tardis is made on pool-journey: its drives are joined at /srv/pool/tardis, every file"
+                        + " where it was");
+                assertThat(machine.calls).as("step 3: read, adopted, then read back")
+                    .contains("pool-join tardis read D1 D2 D3", "pool-join tardis adopt tardis 8002 "
+                        + JoinMachine.U1 + " " + JoinMachine.U2 + " " + JoinMachine.U3);
+                assertThat(FakeHostVolumes.SEEN).as("step 3: the folder claims its group and is shared with it")
+                    .contains("group /srv/pool/tardis/shared/tardis 8002", "share /srv/pool/tardis/shared/tardis 8002");
+                Row pool = made.pool();
+                assertThat(pool.get(DiskPoolModel.TYPE) + " " + pool.get(DiskPoolModel.STATE) + " "
+                    + pool.get(DiskPoolModel.HEALTH) + " " + pool.get(DiskPoolModel.CONFLICTS))
+                    .as("step 3: ready and healthy").isEqualTo("joined ready healthy 3");
+                assertThat(joinMembers(pool)).as("step 3: the members in the join's order")
+                    .containsExactly("1 D1 0 botany in", "2 D2 1 - in", "3 D3 0 argon in");
+                Row folder = Models.get(SharedFolderModel.class).findNamed(server.get(HostModel.ID), "tardis");
+                assertThat(folder.get(SharedFolderModel.GROUP_ID) + " " + folder.get(SharedFolderModel.INNER_GROUPS))
+                    .as("step 3: one folder, its own group and its inner group").isEqualTo("8002 [8003]");
+                assertThat(StorageAreas.of(server).stream().filter(area -> area.root().equals("/srv/pool/tardis"))
+                    .map(area -> area.kind().token()).toList()).as("step 3: the area of the join's kind")
+                    .containsExactly("hohenheim:joined_drives");
+
+                // 4. A verb its type does not offer, both ways.
+                assertThatThrownBy(() -> pools.reserve(server, "tardis", true, true, machine))
+                    .as("step 4: no reserve on a pool of drives as they are").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(
+                        "tardis is a pool of the kind Drives as they are, which offers no spare reserve"));
+                Row tank = DiskPools.newPool(server, "tank", Objects.requireNonNull(DiskPoolTypes.ofToken("raid6")));
+                tank.set(DiskPoolModel.PART_MIB, 0L);
+                tank.set(DiskPoolModel.JOURNAL_MIB, 0L);
+                tank.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
+                Models.get(DiskPoolModel.class).save(tank);
+                assertThatThrownBy(() -> pools.openWithout(server, "tank", "D1", "D1", true, machine))
+                    .as("step 4: no opening without a drive on a RAID 6 pool").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(
+                        "tank is a pool of the kind RAID 6, which offers no opening without a drive"));
+                HardDeletes.row(Models.get(DiskPoolModel.class), tank);
+
+                // 5. D3 (argon) away: closed, one alert naming it, an app's start refused in the pool's words.
+                machine.away.add(JoinMachine.U3);
+                machine.calls.clear();
+                pools.observe(server, machine);
+                pool = Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID));
+                assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                    .as("step 5: closed").isEqualTo("not_mounted faulted");
+                assertThat(machine.calls).as("step 5: the join closed").contains("pool-join tardis close");
+                assertThat(latchOf(server, "tardis")).as("step 5: one latch").isEqualTo("faulted");
+                assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server)))
+                    .as("step 5: one attention item naming the drive").singleElement()
+                    .satisfies(trouble -> assertThat(said(trouble.words())).startsWith("Closed: argon is not there"
+                        + " since ").contains("Put the drive back: serial D3. The apps that use tardis wait"));
+                assertThat(said(Objects.requireNonNull(DiskPools.placeAway(server, "/srv/pool/tardis"))))
+                    .as("step 5: what an app's start is refused with")
+                    .isEqualTo("tardis is closed: one of its drives is not there");
+
+                // 6. Opened without it only with its label typed: degraded, the drive left out.
+                assertThatThrownBy(() -> pools.openWithout(server, "tardis", "D3", "D3", false, machine))
+                    .as("step 6: its label, not its serial").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(
+                        "Type argon to open tardis without it"));
+                assertThat(said(pools.openWithout(server, "tardis", "D3", null, true, machine)))
+                    .as("step 6: the preview").startsWith("Open tardis without argon: the apps start and find its"
+                        + " files gone").endsWith("Type argon to open without it.");
+                machine.calls.clear();
+                assertThat(said(pools.openWithout(server, "tardis", "D3", "argon", false, machine)))
+                    .as("step 6: opened").isEqualTo("tardis is open without argon: its files are missing until it is"
+                        + " back, and then it joins again by itself");
+                assertThat(machine.calls).as("step 6: joined without it")
+                    .contains("pool-join tardis open " + JoinMachine.U1 + " " + JoinMachine.U2);
+                pool = Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID));
+                assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                    .as("step 6: open, degraded").isEqualTo("ready degraded");
+                assertThat(DiskPools.placeAway(server, "/srv/pool/tardis")).as("step 6: apps may start").isNull();
+
+                // 7. Back: joined again last, the paths on two drives counted, healthy and said so.
+                machine.away.clear();
+                machine.conflicts = 4;
+                machine.calls.clear();
+                pools.observe(server, machine);
+                pool = Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID));
+                assertThat(machine.calls).as("step 7: joined last, counted").contains("pool-join tardis open "
+                    + JoinMachine.U1 + " " + JoinMachine.U2 + " " + JoinMachine.U3, "pool-join tardis conflicts "
+                    + JoinMachine.U1 + " " + JoinMachine.U2 + " " + JoinMachine.U3);
+                assertThat(joinMembers(pool)).as("step 7: argon numbered last")
+                    .containsExactly("1 D1 0 botany in", "2 D2 1 - in", "4 D3 0 argon in");
+                assertThat(pool.get(DiskPoolModel.HEALTH) + " " + pool.get(DiskPoolModel.CONFLICTS))
+                    .as("step 7: healthy, the paths counted").isEqualTo("healthy 4");
+                assertThat(readLines(server)).as("step 7: the read says the pool, its drives and its folder")
+                    .anySatisfy(line -> assertThat(line).startsWith("pool tardis: Mounted at /srv/pool/tardis. Ready."
+                        + " Healthy: all 3 drives are there. argon is back in tardis since ")
+                        .contains("Shared folders: tardis.").contains("D3 (argon, there, ")
+                        .contains("4 paths are on two drives with different content"));
+            } finally {
+                HardDeletes.row(Models.get(HostModel.class), server);
+                FakeHostVolumes.uninstall();
+            }
+        });
+    }
+
+    /** @return each member of a pool as {@code <number> <serial> <partition> <label|-> <state>} */
+    private static @NonNull List<String> joinMembers(@NonNull Row pool) {
+        List<String> members = new ArrayList<>();
+        for (Row member : Models.get(DiskPoolMemberModel.class).findByPoolId(pool.get(DiskPoolModel.ID))) {
+            members.add(member.get(DiskPoolMemberModel.NUMBER) + " " + member.get(DiskPoolMemberModel.SERIAL) + " "
+                + member.get(DiskPoolMemberModel.PARTITION) + " "
+                + Objects.requireNonNullElse(member.get(DiskPoolMemberModel.LABEL), "-") + " "
+                + member.get(DiskPoolMemberModel.STATE));
+        }
+        return members;
+    }
+
+    /** @return the latch state of the server's pool called {@code name}, null when it has none */
+    private static String latchOf(@NonNull Row server, @NonNull String name) {
+        Row latch = Models.get(HostAlertLatchModel.class).find().noCache()
+            .where(HostAlertLatchModel.SERVER_ID.eq(server.get(HostModel.ID)))
+            .where(HostAlertLatchModel.SUBJECT.eq(DiskPools.LATCH + name)).first();
+        return latch == null ? null : latch.get(HostAlertLatchModel.JUDGED);
     }
 
     /**
@@ -1227,6 +1406,110 @@ class DiskPoolJourneyTest {
                 + "@@segments\n@@fs\n" + (this.volume ? "TYPE=btrfs\nLABEL=tank\n" : "") + "@@mount\n"
                 + (this.volume ? "/srv/pool/tank /dev/mapper/hoh_tank-data btrfs\n" : "") + "@@fsmin\n"
                 + (this.volume ? this.fsMin + "\n" : "");
+        }
+    }
+
+    /**
+     * The journey's server as its helper answers a pool of drives as they are: pool-join's read of four Btrfs drives
+     * (D1 a whole disk labelled botany, D2 on partition 1, D3 labelled argon, D4 holding a snapshot) and of D5's ext4,
+     * its state while drives come and go, and the shared folder's group from the machine's ledger.
+     */
+    private static final class JoinMachine implements HostShell {
+
+        static final String U1 = "11111111-1111-4111-8111-111111111111";
+        static final String U2 = "22222222-2222-4222-8222-222222222222";
+        static final String U3 = "33333333-3333-4333-8333-333333333333";
+
+        /** One helper call: its verb and its arguments. */
+        private static final Pattern HELPER = Pattern.compile("hohenheim-helper' ([a-z-]+)((?: '[^']*')*); else");
+
+        private static final Map<String, String> READ = Map.of(
+            "D1", "@@drive D1 0 btrfs 2147483648\n@@fs D1 " + U1 + " botany\n@@space D1 2147483648 1100000000\n"
+                + "@@top D1 8001 8002 2775 videos\n@@top D1 8003 8003 777 downloads\n@@loosefile D1 key.pub\n"
+                + "@@loose D1 1\n",
+            "D2", "@@drive D2 1 btrfs 2147483648\n@@fs D2 " + U2 + " \n@@space D2 2147483648 1100000000\n"
+                + "@@top D2 8001 8002 2775 videos\n@@top D2 8001 8003 775 audio\n@@loose D2 0\n",
+            "D3", "@@drive D3 0 btrfs 2147483648\n@@fs D3 " + U3 + " argon\n@@space D3 2147483648 1100000000\n"
+                + "@@top D3 8001 8002 2775 videos\n@@top D3 8007 100 777 roel\n@@loose D3 0\n",
+            "D4", "@@drive D4 0 btrfs 2147483648\n@@fs D4 44444444-4444-4444-8444-444444444444 belzagor\n"
+                + "@@space D4 2147483648 1000\n@@subvolume D4 snapshot snap-2024\n@@subvolume D4 subvolume snap-2024\n"
+                + "@@top D4 0 0 755 snap-2024\n@@loose D4 0\n",
+            "D5", "@@drive D5 0 ext4 3221225472\n");
+
+        private final List<String> calls = new ArrayList<>();
+        private final Set<String> away = new LinkedHashSet<>();
+        private final List<String> joined = new ArrayList<>();
+        private int conflicts = 3;
+
+        @Override
+        public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+            if (PrivilegedHelper.POOL_DRIVES_LINES.equals(script)) {
+                return new Result(0, INVENTORY.formatted(""));
+            }
+            if ("true".equals(script) || script.contains("hohenheim-volume-kept")) {
+                return new Result(0, "");
+            }
+            if (script.startsWith("p=") && script.contains("df -B1")) {
+                return new Result(0, "6442450944 3142450944");
+            }
+            if (script.startsWith("p=")) {
+                return new Result(0, "/srv/pool/tardis\nfuse.mergerfs\nrw,relatime,allow_other\n"
+                    + "target=/srv/pool/tardis");
+            }
+            if (script.startsWith("PATH=")) {
+                StringBuilder answer = new StringBuilder();
+                for (ServerProgram program : ProgramUses.JOINED_POOLS.programs()) {
+                    answer.append("present ").append(program.command()).append('\n');
+                }
+                return new Result(0, answer.toString());
+            }
+            Matcher call = HELPER.matcher(script);
+            assertThat(call.find()).as("a helper arm: " + script).isTrue();
+            List<String> args = new ArrayList<>(List.of(call.group(2).replace("'", "").trim().split(" ")));
+            this.calls.add(call.group(1) + " " + String.join(" ", args));
+            if (call.group(1).equals("volume-group")) {
+                return new Result(0, "8002");
+            }
+            if (!call.group(1).equals("pool-join")) {
+                return new Result(0, "");
+            }
+            List<String> named = args.subList(2, args.size());
+            return switch (args.get(1)) {
+                case "read" -> {
+                    StringBuilder read = new StringBuilder();
+                    named.forEach(serial -> read.append(READ.get(serial)));
+                    yield new Result(0, read + "@@conflicts " + this.conflicts + "\n");
+                }
+                case "state" -> {
+                    StringBuilder state = new StringBuilder();
+                    for (String uuid : named) {
+                        boolean there = !this.away.contains(uuid);
+                        state.append("@@member ").append(uuid).append(there ? " present mounted\n"
+                            : " away unmounted\n");
+                        if (there) {
+                            state.append("@@space ").append(uuid).append(" 2147483648 1100000000\n");
+                        }
+                    }
+                    yield new Result(0, state + (this.joined.isEmpty() ? "@@join closed\n@@immutable yes\n"
+                        : "@@join mounted\n@@passthrough rw\n"));
+                }
+                case "adopt" -> {
+                    this.joined.clear();
+                    this.joined.addAll(named.subList(2, named.size()));
+                    yield new Result(0, "adopted");
+                }
+                case "open" -> {
+                    this.joined.clear();
+                    this.joined.addAll(named);
+                    yield new Result(0, "opened");
+                }
+                case "close" -> {
+                    this.joined.clear();
+                    yield new Result(0, "closed");
+                }
+                case "conflicts" -> new Result(0, "@@conflicts " + this.conflicts + "\n");
+                default -> new Result(64, "usage");
+            };
         }
     }
 }

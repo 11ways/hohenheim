@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.RemoteMounts;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
@@ -644,7 +645,8 @@ public final class RemoteFolders {
     // -- an app that uses one --------------------------------------------------------------
 
     /**
-     * Refuses the start of an app while a folder on another machine it mounts is not there: one the watch stored away
+     * Refuses the start of an app while a folder it mounts is not there: one of this server whose place is a pool
+     * that is not open (DiskPools.placeAway), or one on another machine: one the watch stored away
      * and has not found back since is refused without asking its machine; every other is read once on its server,
      * within RemoteMounts.Shell.READ_SECONDS. One read away is marked so (its alert, its page); one whose read did not
      * end in time is not known, refused without being marked; one there has its Kerberos ticket kept first.
@@ -652,6 +654,17 @@ public final class RemoteFolders {
      * @throws Violations {@code shared_folder_remote_away} naming the app, the folder and why
      */
     public static void requireThere(int instanceId) {
+        // A folder of this server whose place is a pool that is not open (closed while a drive is away): refused in
+        // the pool's words, before any folder on another machine is asked.
+        for (Row folder : SharedFolders.localFoldersMountedBy(instanceId)) {
+            Row server = SharedFolders.serverOf(folder);
+            Microcopy away = server == null ? null
+                : DiskPools.placeAway(server, SharedFolders.areaOf(folder, server).root());
+            if (away != null) {
+                Row app = Models.get(InstanceModel.class).findById(instanceId);
+                throw refusal(app == null ? String.valueOf(instanceId) : InstanceModel.nameOf(app), folder, away);
+            }
+        }
         List<Row> folders = SharedFolders.remoteFoldersMountedBy(instanceId);
         if (folders.isEmpty()) {
             return;
@@ -840,7 +853,7 @@ public final class RemoteFolders {
      * through the background restart every refused start shares (InstanceStatusReconciler), which decides again under
      * the app's claim and records a new refusal as its cause.
      */
-    private static void startWaiting(@NonNull Row folder, @NonNull Row server, @NonNull Instant awaySince) {
+    public static void startWaiting(@NonNull Row folder, @NonNull Row server, @NonNull Instant awaySince) {
         List<Integer> appIds = new ArrayList<>();
         for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
             if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
@@ -856,7 +869,8 @@ public final class RemoteFolders {
                     || stopped.isBefore(awaySince)) {
                 continue;
             }
-            Blast.log("SHARED FOLDER:", sourceOf(folder), "is back on", server.get(HostModel.NAME), "- starting",
+            Blast.log("SHARED FOLDER:", isRemote(folder) ? sourceOf(folder) : folder.get(SharedFolderModel.NAME),
+                "is back on", server.get(HostModel.NAME), "- starting",
                 InstanceModel.nameOf(app), "again");
             InstanceStatusReconciler.redeployInBackground(new InstanceService(), app.get(InstanceModel.ID),
                 server.get(HostModel.ID), InstanceModel.nameOf(app), Set.of(InstanceModel.STATUS_ERROR));

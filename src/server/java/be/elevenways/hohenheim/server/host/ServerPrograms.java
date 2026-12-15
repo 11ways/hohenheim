@@ -227,6 +227,21 @@ public final class ServerPrograms {
      */
     public static final ServerProgram FLOCK = server("flock", "util-linux", InstallerStep.DEBIAN);
 
+    /** The join of a pool of drives as they are, from its own pinned release (InstallerStep.JOIN). */
+    public static final ServerProgram MERGERFS = server("mergerfs", "mergerfs", InstallerStep.JOIN);
+
+    /** A drive's files copied onto the others of a pool of drives as they are, when it is taken out. */
+    public static final ServerProgram RSYNC = server("rsync", "rsync", InstallerStep.JOIN);
+
+    /** A member joined to, or set apart in, a mounted join of a pool of drives as they are (pool-join). */
+    public static final ServerProgram SETFATTR = server("setfattr", "attr", InstallerStep.JOIN);
+
+    /** The members and FUSE passthrough of a mounted join read back (pool-join). */
+    public static final ServerProgram GETFATTR = server("getfattr", "attr", InstallerStep.JOIN);
+
+    /** FUSE's own mount and unmount, which mergerfs runs through. */
+    public static final ServerProgram FUSERMOUNT3 = server("fusermount3", "fuse3", InstallerStep.JOIN);
+
     static {
         // Debian's required packages: every Debian install has them, so no server is asked for them; declared for the
         // audit of what the helper and the heartbeat run (ServerProgramsDriftTest).

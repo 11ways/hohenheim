@@ -54,6 +54,9 @@ public final class DiskPoolWorks {
     /** The next part built ahead of the data that reaches the built ones (design 2.3 B). */
     public static final DiskPoolSteps.Work AHEAD = register(new Ahead());
 
+    /** A pool of drives as they are made: its drives joined as they are, its area and its shared folder (D1 2A). */
+    public static final DiskPoolSteps.Work ADOPT = register(new Adopt());
+
     private DiskPoolWorks() {
     }
 
@@ -392,6 +395,42 @@ public final class DiskPoolWorks {
                 .withArg("number", Integer.parseInt(Objects.requireNonNull(run.planned("part"))
                     .replaceAll("\\.0$", "")))
                 .withArg("usable", Objects.requireNonNullElse(pool.get(DiskPoolModel.BUILT_BYTES), 0L));
+        }
+    }
+
+    private static final class Adopt implements DiskPoolSteps.Work {
+
+        @Override public @NonNull Identifier id() { return HohenheimIds.id("adopt"); }
+
+        @Override
+        public @NonNull List<String> stages() {
+            return List.of("adopt", "register", "folder");
+        }
+
+        @Override
+        public @NonNull List<DiskPoolSteps.Step> steps(@NonNull DiskPoolRun run) {
+            return List.of(new DiskPoolSteps.Step(DiskPoolKinds.ADOPT, 0),
+                new DiskPoolSteps.Step(DiskPoolKinds.REGISTER, 0), new DiskPoolSteps.Step(DiskPoolKinds.FOLDER, 0));
+        }
+
+        /**
+         * Finished when its journal names a known step and every drive of its plan is there; else taken apart, which
+         * unmounts and forgets and leaves every file on its drive.
+         */
+        @Override
+        public DiskPoolSteps.@NonNull Decision decide(DiskPoolSteps.@Nullable Step reached, @NonNull Map<?, ?> plan,
+                                                      @NonNull Collection<String> present) {
+            List<String> drives = DiskPoolKinds.stringsOf(plan.get("drives"));
+            return reached != null && !drives.isEmpty() && present.containsAll(drives)
+                ? DiskPoolSteps.Decision.FINISH : DiskPoolSteps.Decision.TAKE_APART;
+        }
+
+        @Override public boolean undoneOnFailure() { return true; }
+
+        @Override
+        public @NonNull Microcopy finished(@NonNull DiskPoolRun run) {
+            return DiskPoolRun.words("pool_join_made").withArg("name", run.name())
+                .withArg("server", run.serverName()).withArg("mount", run.mount());
         }
     }
 }
