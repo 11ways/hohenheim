@@ -489,7 +489,16 @@ class LinkedServersJourneyTest {
             ownDomain.set(SiteDomainModel.HOSTNAME, "own.robbedoes.test");
             ownDomain.set(SiteDomainModel.MATCH_TYPE, SiteDomainModel.MATCH_EXACT);
             ownDomain.set(SiteDomainModel.FORCE_SSL, false);
-            Models.get(SiteDomainModel.class).save(ownDomain);
+            //     The master's own write of a shared kind costs no read of the links: a server with no master nudges
+            //     nobody, so a nudge of a write in the background never lands in a list's count (step 3).
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
+                .getResolvedDatasource());
+            DatasourceProbe.Statements ownWrite = probe.statementsOf(() -> {
+                Models.get(SiteDomainModel.class).save(ownDomain);
+                assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("step 2b: the nudge settled").isTrue();
+            });
+            assertThat(ownWrite.executedNaming("linked_servers"))
+                .as("step 2b: the master's own write reads no link: %s", naming(ownWrite, "linked_servers")).isZero();
             HttpResponse<String> addressesTab = asAdministrator("/admin/" + HohenheimSlugs.SITES + "/" + ownSite
                 + "/page/" + SiteParts.DOMAINS_TAB);
             assertThat(addressesTab.statusCode()).as("step 2b: the master's own site's Addresses tab").isEqualTo(200);
@@ -550,8 +559,6 @@ class LinkedServersJourneyTest {
             assertThat(kept(peer)).as("step 3: in step again").isEqualTo(kuifje.ask("counts"));
 
             //    The master's statements per sync stay flat as Kuifje's rows grow: one site or six, in one commit.
-            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(PeerRecordModel.class)
-                .getResolvedDatasource());
             ForkedHohenheim writer = kuifje;
             DatasourceProbe.Statements one = probe.statementsOf(() -> grow(writer, "sites 1"));
             DatasourceProbe.Statements six = probe.statementsOf(() -> grow(writer, "sites 6"));
@@ -585,7 +592,9 @@ class LinkedServersJourneyTest {
             assertThat(unreadable).as("step 3: an unreadable state is listed under its server, saying so")
                 .contains("gaston").contains("This server cannot read what gaston told of this app");
             for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
-                assertThat(manyApps.executedNaming(table)).as("step 3: the list's reads on %s stay flat", table)
+                assertThat(manyApps.executedNaming(table))
+                    .as("step 3: the list's reads on %s stay flat: %s, where few read %s", table,
+                        naming(manyApps, table), naming(fewApps, table))
                     .isEqualTo(fewApps.executedNaming(table)).isPositive();
                 assertThat(threeServers.executedNaming(table))
                     .as("step 3: %s read as often for three servers: %s, where one server read %s", table,
@@ -621,7 +630,8 @@ class LinkedServersJourneyTest {
             for (String list : lists) {
                 for (String table : List.of(PeerRecordModel.TABLE, "linked_servers")) {
                     assertThat(manyThings.get(list).executedNaming(table))
-                        .as("step 3: the %s list's reads on %s stay flat as rows grow", list, table)
+                        .as("step 3: the %s list's reads on %s stay flat as rows grow: %s, where few read %s", list,
+                            table, naming(manyThings.get(list), table), naming(fewThings.get(list), table))
                         .isEqualTo(fewThings.get(list).executedNaming(table)).isPositive();
                     assertThat(threeServersThings.get(list).executedNaming(table))
                         .as("step 3: the %s list reads %s as often for three servers: %s, where one server read %s",
@@ -2900,9 +2910,10 @@ class LinkedServersJourneyTest {
      * JourneyTest's measure).
      *
      * AIDEV-NOTE: the page is served on the server's own thread, so the probe counts every thread while it is read; a
-     * nudge still on its way from an earlier write reads linked_servers once (ClusterNudge.tellMaster asks who the
-     * master is), and a cold first render may read what later renders find cached. Either landed in one count and not
-     * the next: the Domains list read linked_servers three times for few rows and twice for many (2026-12-01).
+     * cold first render may read what later renders find cached. A nudge of the master's own write in the background
+     * read linked_servers once to ask who the master is, landing in one count and not the next (the Domains list read
+     * it three times for few rows and twice for many, 2026-12-01; four and five, 2026-12-15): a server with no master
+     * now reads nothing to nudge (ClusterNudge.tellMaster, step 2b).
      */
     private static DatasourceProbe.Statements quietStatements(DatasourceProbe probe, Runnable read) {
         assertThat(ClusterNudge.awaitIdle(Duration.ofSeconds(20))).as("nudges settled before a count").isTrue();

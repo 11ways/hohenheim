@@ -17,7 +17,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * AIDEV-NOTE: the call carries nothing but "ask me": the master answers it by syncing this server through the reads
  * only its master may make. A master that does not answer is not asked again; its minute check heals it. A server with
- * no master sends nothing, whatever it writes. Installed once per process, by ClusterHandlers.
+ * no master sends nothing and reads nothing, whatever it writes (LinkedServers.hasMaster answers without a statement
+ * once known): a master's every shared write would otherwise read linked_servers in the background. Installed once per
+ * process, by ClusterHandlers.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -51,6 +53,9 @@ public final class ClusterNudge {
     }
 
     private static void tellMaster() {
+        if (!LinkedServers.hasMaster()) {
+            return;
+        }
         Row master = LinkedServers.master();
         if (master == null || LinkedServers.stopsSending(master)) {
             return;

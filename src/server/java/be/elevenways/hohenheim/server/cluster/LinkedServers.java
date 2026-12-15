@@ -69,6 +69,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * THE verbs of the link between two Hohenheims: issue a join code, add a server with one, answer a join, a status
@@ -167,8 +168,12 @@ public final class LinkedServers {
     /**
      * Whether this server has a master, as this process knows it: read at the first ask (SFTP's start asks), kept by
      * the join that adds the master's row and the forgetting that removes it; null until read.
+     *
+     * AIDEV-NOTE: a first read stores its answer only while nothing is known, so a read that began before a join or a
+     * forgetting committed never overwrites what that join or forgetting set: a stale "no master" would stop every
+     * nudge to the master (ClusterNudge) until a restart.
      */
-    private static volatile @Nullable Boolean managed;
+    private static final AtomicReference<@Nullable Boolean> managed = new AtomicReference<>();
 
     private LinkedServers() {
     }
@@ -340,10 +345,10 @@ public final class LinkedServers {
      * @return whether this server has a master, without a read once this process knows it
      */
     public static boolean hasMaster() {
-        Boolean known = managed;
+        Boolean known = managed.get();
         if (known == null) {
-            known = master() != null;
-            managed = known;
+            boolean read = master() != null;
+            return managed.compareAndSet(null, read) ? read : Boolean.TRUE.equals(managed.get());
         }
         return known;
     }
@@ -553,7 +558,7 @@ public final class LinkedServers {
                     case EXPIRED -> JoinRefusal.EXPIRED;
                 });
                 case OneTimeCodes.Used<Row> used -> {
-                    managed = true;
+                    managed.set(true);
                     // The codes of what the master keeps moved inside the join; the rest follow now it committed.
                     ClusterCodes.followJoin();
                     yield new Accepted(ownStatus(ownKey));
@@ -1047,7 +1052,7 @@ public final class LinkedServers {
                 case MANAGED_BY -> {
                     ClusterCodes.left();
                     MovedConnections.adoptHeld(null);
-                    Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() -> managed = false);
+                    Models.get(LinkedServerModel.class).getResolvedDatasource().afterCommit(() -> managed.set(false));
                 }
                 case MANAGES -> {
                     ClusterCodes.released(row);
