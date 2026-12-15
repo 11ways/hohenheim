@@ -29,17 +29,18 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
-import be.elevenways.zenit.bench.Disturbance;
-import be.elevenways.zenit.bench.Fact;
-import be.elevenways.zenit.bench.Family;
-import be.elevenways.zenit.bench.LeftOutReason;
-import be.elevenways.zenit.bench.PinnedRuntime;
-import be.elevenways.zenit.bench.ReferenceTable;
-import be.elevenways.zenit.bench.ResultFile;
-import be.elevenways.zenit.bench.RunSummary;
-import be.elevenways.zenit.bench.Scratch;
-import be.elevenways.zenit.bench.Watchdog;
-import be.elevenways.zenit.bench.words.BenchWords;
+import be.elevenways.constateur.Disturbance;
+import be.elevenways.constateur.Fact;
+import be.elevenways.constateur.Family;
+import be.elevenways.constateur.Launcher;
+import be.elevenways.constateur.LeftOutReason;
+import be.elevenways.constateur.PinnedRuntime;
+import be.elevenways.constateur.ReferenceTable;
+import be.elevenways.constateur.ResultFile;
+import be.elevenways.constateur.RunSummary;
+import be.elevenways.constateur.Scratch;
+import be.elevenways.constateur.Watchdog;
+import be.elevenways.constateur.words.BenchWords;
 import be.elevenways.zenit.browsertest.ShownText;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
@@ -98,12 +99,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * An operator measures the controller's own server with a STAND-IN program (zenit-bench's real command, protocol,
+ * An operator measures the controller's own server with a STAND-IN program (Constateur's real command, protocol,
  * result file, scratch file, room rule and stop over stand-in workloads, built from its test fixtures), and the Speed
  * tab, the server's read and the assistant's tool say what it measured, board FO178 screens 1 and 3; the speed view
  * then puts every machine and the computers added by hand side by side, two of them beside each other (screen 2).
  *
- * AIDEV-NOTE: the stand-in rides a download built here (a {@code zenit-bench/bench} launcher running StandInBench on
+ * AIDEV-NOTE: the stand-in rides a download built here (a {@code constateur/bench} launcher running StandInBench on
  * this test's own classpath), handed to {@link SpeedProgram#SOURCE}; everything after that is the product's own road:
  * the real local shell unpacks it under the data folder, starts it, follows its lines, stores its process and signals
  * it. The launcher reads a mode file first, so a step can make it print a line that is no JSON, end without a word or
@@ -224,7 +225,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat((String) stored.get(SpeedRunModel.FOLDER)).as("step 2: the folder as the machine resolved it")
                 .isEqualTo(DataDirectory.path().toRealPath().toString());
             assertThat((String) stored.get(SpeedRunModel.RESULT_PATH)).as("step 2: the result path it ran with")
-                .isEqualTo(DataDirectory.path().toRealPath() + "/.zenit-bench/run-" + stored.get(SpeedRunModel.ID)
+                .isEqualTo(DataDirectory.path().toRealPath() + "/" + SpeedProgram.HOME + "/run-"
+                    + stored.get(SpeedRunModel.ID)
                     + "-" + stored.get(SpeedRunModel.FOLLOWER) + ".json");
             assertThat((Long) stored.get(SpeedRunModel.PID)).as("step 2: the process it said, stored").isPositive();
             assertThat((String) stored.get(SpeedRunModel.SUMMARY)).as("step 2: the summary written once")
@@ -270,7 +272,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(leftovers()).as("step 3: nothing stays in the data folder").isEmpty();
             RunningProcess sleeper = Objects.requireNonNull(HostShell.local().start("exec sleep 30",
                 Duration.ofMinutes(1)));
-            assertThat(SpeedProgram.ask(HostShell.local(), "/nowhere/.zenit-bench/run-1.json", true, false))
+            assertThat(SpeedProgram.ask(HostShell.local(), "/nowhere/" + SpeedProgram.HOME + "/run-1.json", true,
+                false))
                 .as("step 3: no process of that run lives here").isEqualTo(SpeedProgram.Seen.GONE);
             assertThat(sleeper.isAlive()).as("step 3: and another process is never signalled").isTrue();
             sleeper.stop();
@@ -465,7 +468,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(newest(machine).get(SpeedRunModel.TRIGGER)).as("step 11: by the weekly run")
                 .isEqualTo(SpeedRuns.Trigger.WEEKLY.key());
             assertThat(SpeedWeekly.runDue()).as("step 11: once in that hour").isZero();
-            int silentRun = runningRow("speed-a.invalid", "/srv/.zenit-bench/run-0.json");
+            int silentRun = runningRow("speed-a.invalid", "/srv/" + SpeedProgram.HOME + "/run-0.json");
             weeklyRow(serverA, Now.instant().atZone(OfficeZone.office()).minusMinutes(1));
             assertThat(SpeedWeekly.runDue()).as("step 11: the silent machine's hour").isEqualTo(1);
             assertThat(read(serverA).get("speed run 1")).as("step 11: recorded with why").contains("Skipped. ")
@@ -714,7 +717,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             Path noProcesses = Files.createDirectories(work.resolve("no-proc"));
             HostShell blind = (script, timeout) -> HostShell.local().run(script.replace("/proc/", noProcesses + "/"),
                 timeout);
-            assertThat(SpeedProgram.ask(blind, "/nowhere/.zenit-bench/run-1.json", false, false))
+            assertThat(SpeedProgram.ask(blind, "/nowhere/" + SpeedProgram.HOME + "/run-1.json", false, false))
                 .as("step 23: did not answer").isEqualTo(SpeedProgram.Seen.NOT_ANSWERED);
 
             // 24. Two unpacks into one folder at once, through two shells: one move wins, the other keeps the
@@ -735,8 +738,35 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             unpacks.forEach(CompletableFuture::join);
             assertThat(names(race)).as("step 24: one copy, the fresh temporary kept, the stale one gone")
                 .containsExactlyInAnyOrder(own, fresh.getFileName().toString());
-            assertThat(names(race.resolve(own))).as("step 24: nothing nested").containsExactly("zenit-bench");
-            assertThat(race.resolve(own).resolve("zenit-bench/bench")).as("step 24: the program").isExecutable();
+            assertThat(names(race.resolve(own))).as("step 24: nothing nested").containsExactly(Launcher.FOLDER);
+            assertThat(race.resolve(own).resolve(Launcher.FOLDER).resolve(Launcher.UNIX_NAME))
+                .as("step 24: the program").isExecutable();
+            //     The program's folder of before its rename to Constateur goes by the same means, and only while its
+            //     lock is free: a measurement running from it holds that lock and keeps all of it; once free, its
+            //     builds, a stale temporary folder and its lock go, and the folder itself once nothing else is in it.
+            Path formerTested = Files.createDirectories(work.resolve("former"));
+            Path former = Files.createDirectories(formerTested.resolve(SpeedProgram.FORMER_HOME));
+            Files.createDirectories(former.resolve("0123456789abcdef").resolve("zenit-bench"));
+            Path formerPart = Files.createDirectories(former.resolve("0123456789abcdef.part.old1"));
+            assertThat(HostShell.local().run("touch -d '10 minutes ago' " + HostShell.quote(formerPart.toString()))
+                .ok()).as("step 24: a stale temporary folder of the former program").isTrue();
+            Path formerLock = Files.createFile(former.resolve(SpeedProgram.LOCK));
+            HostShell holding = (script, timeout) -> HostShell.local().run("exec 7>>"
+                + HostShell.quote(formerLock.toString()) + " && flock -n 7 && { " + script + "\n}", timeout);
+            assertThat(SpeedProgram.clearFormerHome(holding, formerTested.toString()))
+                .as("step 24: a measurement holds the former folder's lock").isEqualTo("busy");
+            assertThat(names(former)).as("step 24: nothing of it taken").containsExactlyInAnyOrder("0123456789abcdef",
+                formerPart.getFileName().toString(), SpeedProgram.LOCK);
+            Files.writeString(former.resolve("notes.txt"), "not the program's");
+            assertThat(SpeedProgram.clearFormerHome(HostShell.local(), formerTested.toString()))
+                .as("step 24: what is not the program's stays, said").isEqualTo("kept: notes.txt");
+            assertThat(names(former)).as("step 24: the program's own went").containsExactly("notes.txt");
+            Files.delete(former.resolve("notes.txt"));
+            assertThat(SpeedProgram.clearFormerHome(HostShell.local(), formerTested.toString()))
+                .as("step 24: then the folder goes").isEqualTo("gone");
+            assertThat(names(formerTested)).as("step 24: nothing left of the former name").isEmpty();
+            assertThat(SpeedProgram.clearFormerHome(HostShell.local(), formerTested.toString()))
+                .as("step 24: a machine without it is told nothing").isEmpty();
 
             // 25. Stopping Hohenheim fits the service's stop time: the shutdown step waits the program's own stop bound
             //     and a margin, which leaves at least half of the unit's TimeoutStopSec to the rest of the stop.
@@ -750,7 +780,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 26. A running run whose machine has no server record left can never be asked: it ends "outcome
             //     unknown", its server removed, instead of running for good.
-            int orphan = runningRow("speed-gone.invalid", "/srv/.zenit-bench/run-0-gone.json");
+            int orphan = runningRow("speed-gone.invalid", "/srv/" + SpeedProgram.HOME + "/run-0-gone.json");
             assertThat(SpeedRuns.settle(rival)).as("step 26: the lost run is found").isEqualTo(1);
             Row orphaned = Objects.requireNonNull(Models.get(SpeedRunModel.class).findById(orphan));
             assertThat(orphaned.get(SpeedRunModel.OUTCOME) + " " + orphaned.get(SpeedRunModel.REASON))
@@ -810,7 +840,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(controllerCopies()).as("step 28: no copy beside the data").isEmpty();
 
             // 29. Every member of the program's vocabularies and Hohenheim's own has its words in both catalogs: the
-            //     program's in bench-words' catalogs on the classpath, Hohenheim's own in its own resources.
+            //     program's in constateur-words' catalogs on the classpath, Hohenheim's own in its own resources.
             Path resources = Path.of("src/server/resources");
             try (URLClassLoader own29 = new URLClassLoader(new URL[] {resources.toUri().toURL()}, null)) {
                 ShippedCatalogs catalogs = new ShippedCatalogs("META-INF/microcopy/", own29);
@@ -822,7 +852,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                     }
                 }
             }
-            // bench-words' own catalogs alone: the jar (or folder) BenchWords loads from, no other module's beside it.
+            // constateur-words' own catalogs alone: the jar (or folder) BenchWords loads from, no other module's
+            // beside it.
             URL benchWords = BenchWords.class.getProtectionDomain().getCodeSource().getLocation();
             try (URLClassLoader words29 = new URLClassLoader(new URL[] {benchWords}, null)) {
                 ShippedCatalogs shipped29 = new ShippedCatalogs("META-INF/microcopy/", words29);

@@ -2,8 +2,8 @@ package be.elevenways.hohenheim.server.speed;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
-import be.elevenways.zenit.bench.words.BenchWords;
-import be.elevenways.zenit.bench.Outcome;
+import be.elevenways.constateur.words.BenchWords;
+import be.elevenways.constateur.Outcome;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;

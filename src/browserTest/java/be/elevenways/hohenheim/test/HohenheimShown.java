@@ -1,6 +1,6 @@
 package be.elevenways.hohenheim.test;
 
-import be.elevenways.zenit.bench.ShownModels;
+import be.elevenways.constateur.ShownModels;
 import be.elevenways.zenit.browsertest.ShownText;
 
 /**

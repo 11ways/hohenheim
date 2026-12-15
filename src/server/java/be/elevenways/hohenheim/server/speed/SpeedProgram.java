@@ -10,8 +10,10 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
-import be.elevenways.zenit.bench.ResultFile;
-import be.elevenways.zenit.bench.Scratch;
+import be.elevenways.constateur.Download;
+import be.elevenways.constateur.Launcher;
+import be.elevenways.constateur.ResultFile;
+import be.elevenways.constateur.Scratch;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -29,7 +31,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The measuring program (zenit-bench) on a machine: the Linux x64 download this build carries, checked against the
+ * The measuring program (Constateur) on a machine: the Linux x64 download this build carries, checked against the
  * checksum its build pinned, unpacked on the machine the first time a measurement is asked there, the command a run
  * starts, and how the machine is asked whether a run's program still lives there.
  *
@@ -37,14 +39,15 @@ import java.util.Map;
  * anywhere at run time. It is copied out of the jar into a temporary file of its own only when a machine lacks it
  * (so two machines unpacking at once never share one), streamed to the machine and removed again. Hohenheim has no
  * home for unpacked tools outside the data folder (the nixpacks cache lives there too), so the machine keeps exactly
- * one copy, {@code <tested folder>/.zenit-bench/<first 16 of its checksum>} (about 60 MB, which a backup of the data
+ * one copy, {@code <tested folder>/.constateur/<first 16 of its checksum>} (about 60 MB, which a backup of the data
  * folder carries), by and as the user the machine's shell runs as. Any other name of exactly that shape is an earlier
  * or later build's and is removed once no process runs from it, so a rollback unpacks its own again from its own jar;
  * nothing of another shape is ever touched. An unpack goes into a temporary folder of its own and is moved into place
  * by a move that fails rather than nests; the loser of two unpacks at once keeps the winner's copy, which is the same
  * build by its name, and a temporary folder is removed only once it is older than any unpack may take
  * ({@link #unpack}). A process is this run's program only when its command line holds the run's own result path as
- * one argument ({@link #ask}): a process id alone is no identity.
+ * one argument ({@link #ask}): a process id alone is no identity. The program's folder of before its rename to
+ * Constateur ({@link #FORMER_HOME}) is taken away by the same means ({@link #clearFormerHome}).
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -52,10 +55,21 @@ import java.util.Map;
 public final class SpeedProgram {
 
     /** Where the download rides the jar's resources. */
-    static final String RESOURCE = "/zenit-bench/zenit-bench-linux-x64.tar.gz";
+    static final String RESOURCE = "/" + Launcher.FOLDER + "/" + Download.LINUX_X64.archive();
 
     /** The folder, inside the tested folder, the program is unpacked and its result files are written in. */
-    static final String HOME = ".zenit-bench";
+    static final String HOME = "." + Launcher.NAME;
+
+    /**
+     * The program's folder of before its rename to Constateur, which servers measured before still hold.
+     *
+     * AIDEV-NOTE: the former name is kept only to take that folder away ({@link #clearFormerHome}); a run started
+     * from it before the rename is found by its stored result path, which names it, as every run is.
+     */
+    static final String FORMER_HOME = ".zenit-bench";
+
+    /** The launcher inside a build's folder: the one folder its download unpacks to, then the command. */
+    private static final String LAUNCHER = "/" + Launcher.FOLDER + "/" + Launcher.UNIX_NAME;
 
     /**
      * The lock file beside the program that a launch holds for its program's life (flock on a descriptor the program
@@ -190,14 +204,19 @@ public final class SpeedProgram {
      * Has the program of a run's build remove what a cut-off run left in its tested folder (its own leftover sweep,
      * which takes nothing still locked); nothing else ever deletes there. A build no longer unpacked removes nothing.
      *
+     * AIDEV-NOTE: the build is looked up beside the run's own result file, which a run started before the rename to
+     * Constateur wrote under FORMER_HOME, and its launcher in the one folder its download unpacked to, whatever that
+     * build named it; so a run cut off by the deploy that renamed the program is swept by its own build.
+     *
      * @return what the program said, for the log
      */
     static @NonNull String clearLeftovers(@NonNull HostShell shell, @NonNull String folder, @NonNull String sha256,
                                           @NonNull String resultFile) {
-        String launcher = folder + "/" + HOME + "/" + sha256.substring(0, Math.min(16, sha256.length()))
-            + "/zenit-bench/bench";
-        HostShell.Result said = shell.run("l=" + HostShell.quote(launcher) + "; [ -x \"$l\" ] || { echo 'no program';"
-            + " exit 0; }; exec \"$l\" --clear-leftovers --machine --folder " + HostShell.quote(folder) + " --result "
+        String build = resultFile.substring(0, Math.max(0, resultFile.lastIndexOf('/'))) + "/"
+            + sha256.substring(0, Math.min(16, sha256.length()));
+        HostShell.Result said = shell.run("l=; for c in " + HostShell.quote(build) + "/*/" + Launcher.UNIX_NAME
+            + "; do [ -x \"$c\" ] && l=$c; done; [ -n \"$l\" ] || { echo 'no program'; exit 0; }; exec \"$l\""
+            + " --clear-leftovers --machine --folder " + HostShell.quote(folder) + " --result "
             + HostShell.quote(resultFile), ASK_SECONDS);
         return said.text();
     }
@@ -313,7 +332,7 @@ public final class SpeedProgram {
         String tested = said.get(1);
         String own = sha256.substring(0, 16);
         String folder = tested + "/" + HOME + "/" + own;
-        String launcher = folder + "/zenit-bench/bench";
+        String launcher = folder + LAUNCHER;
         HostShell.Result present = shell.run("[ -x " + HostShell.quote(launcher) + " ] && echo present || echo absent");
         if (!present.ok()) {
             throw new Refused("speed_refused_unanswered", Map.of("reason", present.text().trim()), false);
@@ -333,15 +352,46 @@ public final class SpeedProgram {
             }
         }
         // Another build's copy goes once no process runs from it; a copy in use stays until a later measurement.
-        shell.run("for old in " + HostShell.quote(tested + "/" + HOME) + "/*; do name=${old##*/}; [ \"$name\" = "
-            + own + " ] && continue; printf '%s\\n' \"$name\" | grep -Eqx '[0-9a-f]{16}' || continue;"
-            + " busy=; for e in /proc/[0-9]*/exe; do x=$(readlink \"$e\" 2>/dev/null) || continue; case \"$x\" in"
-            + " \"$old\"/*) busy=1;; esac; done; [ -n \"$busy\" ] || rm -rf -- \"$old\"; done");
+        shell.run(otherBuildsGo(tested + "/" + HOME, own));
+        String former = clearFormerHome(shell, tested);
+        if (!former.isEmpty()) {
+            Blast.log("SPEED: the measuring program's folder of before its rename to Constateur, in", tested, "-",
+                former);
+        }
         return new Installed(shell, tested, launcher, sha256);
     }
 
+    /** @return the snippet removing every build's copy in {@code home} but {@code keep} no process runs from */
+    private static @NonNull String otherBuildsGo(@NonNull String home, @NonNull String keep) {
+        return "for old in " + HostShell.quote(home) + "/*; do name=${old##*/}; [ \"$name\" = "
+            + HostShell.quote(keep)
+            + " ] && continue; printf '%s\\n' \"$name\" | grep -Eqx '[0-9a-f]{16}' || continue;"
+            + " busy=; for e in /proc/[0-9]*/exe; do x=$(readlink \"$e\" 2>/dev/null) || continue; case \"$x\" in"
+            + " \"$old\"/*) busy=1;; esac; done; [ -n \"$busy\" ] || rm -rf -- \"$old\"; done";
+    }
+
     /**
-     * Unpacks a download into {@code <tested>/.zenit-bench/<name>}: into a temporary folder of its own, moved into
+     * Takes away the program's folder of before its rename to Constateur ({@link #FORMER_HOME}) by the means another
+     * build's copy goes, and only while its lock is free (no measurement runs there): each build's copy no process
+     * runs from, an unpack's temporary folder older than any unpack takes, the lock, then the folder itself once
+     * nothing else is left in it. Anything of another shape stays, and so does the folder, said by name.
+     *
+     * @return "gone", "busy" (its lock is held), "kept: " and what stays, or "" when the machine has no such folder
+     */
+    static @NonNull String clearFormerHome(@NonNull HostShell shell, @NonNull String tested) {
+        String former = tested + "/" + FORMER_HOME;
+        HostShell.Result said = shell.run("f=" + HostShell.quote(former)
+            + "; [ -d \"$f\" ] && [ ! -L \"$f\" ] || exit 0;"
+            + " exec 8>>\"$f/" + LOCK + "\" && " + ServerPrograms.FLOCK.command() + " -n 8 || { echo busy; exit 0; }; "
+            + otherBuildsGo(former, "") + "; find \"$f\" -maxdepth 1 -name '*.part*' -mmin +"
+            + Math.ceilDiv(UNPACK_SECONDS, 60) + " -exec rm -rf -- {} + 2>/dev/null; rm -f -- \"$f/" + LOCK + "\";"
+            + " if rmdir -- \"$f\" 2>/dev/null; then echo gone; else echo \"kept: $(ls -A \"$f\" | tr '\\n' ' ')\"; fi",
+            ASK_SECONDS);
+        return said.ok() ? said.text().trim() : "not answered: " + said.text().trim();
+    }
+
+    /**
+     * Unpacks a download into {@code <tested>/.constateur/<name>}: into a temporary folder of its own, moved into
      * place by a move that fails rather than nests; when another unpack moved its copy there first, that copy is the
      * same build (its name is the build's checksum) and is kept. A temporary folder is removed only once it is older
      * than {@link #UNPACK_SECONDS}, so another unpack's that may still be in use is never touched.
@@ -358,7 +408,7 @@ public final class SpeedProgram {
             + Math.ceilDiv(UNPACK_SECONDS, 60) + " -exec rm -rf -- {} + 2>/dev/null || true;"
             + " t=$(mktemp -d " + folder + ".part.XXXXXX);"
             + " tar -xzf - -C \"$t\"; if mv -T -- \"$t\" " + folder + " 2>/dev/null; then exit 0; fi; rm -rf -- \"$t\";"
-            + " [ -x " + folder + "/zenit-bench/bench ] || { echo 'the unpacked program could not be moved into place';"
+            + " [ -x " + folder + LAUNCHER + " ] || { echo 'the unpacked program could not be moved into place';"
             + " exit 1; }", archive, UNPACK_SECONDS);
         if (!unpacked.ok()) {
             throw new Refused("speed_refused_unpack", Map.of("folder", tested, "reason", unpacked.text().trim()),
@@ -400,7 +450,7 @@ public final class SpeedProgram {
         @Override
         public @NonNull Path copy() throws IOException {
             String pinned = this.sha256();
-            Path file = Files.createTempFile("zenit-bench-", ".tar.gz");
+            Path file = Files.createTempFile(Launcher.NAME + "-", ".tar.gz");
             MessageDigest digest = DigestAlgorithm.SHA_256.digest();
             try (InputStream in = SpeedProgram.class.getResourceAsStream(RESOURCE);
                  OutputStream out = new DigestOutputStream(Files.newOutputStream(file), digest)) {

@@ -2,11 +2,11 @@ package be.elevenways.hohenheim.server.speed;
 
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.protoblast.server.process.RunningProcess;
-import be.elevenways.zenit.bench.Launcher;
-import be.elevenways.zenit.bench.PinnedRuntime;
-import be.elevenways.zenit.bench.ReferenceTable;
-import be.elevenways.zenit.bench.StandInBench;
-import be.elevenways.zenit.bench.Workload;
+import be.elevenways.constateur.Launcher;
+import be.elevenways.constateur.PinnedRuntime;
+import be.elevenways.constateur.ReferenceTable;
+import be.elevenways.constateur.StandInBench;
+import be.elevenways.constateur.Workload;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -27,12 +27,12 @@ import java.util.jar.Manifest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The stand-in measuring program every speed journey measures with: zenit-bench's real command, protocol and result
+ * The stand-in measuring program every speed journey measures with: Constateur's real command, protocol and result
  * file over stand-in workloads (StandInBench), packed as the real download, its machine described by a control file.
  *
  * AIDEV-NOTE: the launcher runs StandInBench on this test JVM's own classpath and java, so a forked Hohenheim on the
  * same machine (ForkedHohenheim) measures with the very archive this JVM packed. It starts through the real
- * launcher's text (zenit-bench's Launcher, the pinned flags, every variable the runtime reads removed), so the flags
+ * launcher's text (Constateur's Launcher, the pinned flags, every variable the runtime reads removed), so the flags
  * a stand-in run reports are the ones the real download's launcher decides. The class path rides a jar's manifest:
  * the JDK reads no arguments of a process whose command line is past a page (4 KiB), which left the flags unknown.
  *
@@ -50,7 +50,7 @@ public final class SpeedStandIn {
      *         the program an option it refuses (usage)
      */
     public static @NonNull Path pack(@NonNull Path work, @NonNull Path control, @NonNull Path mode) throws Exception {
-        Path folder = Files.createDirectories(work.resolve("pack/zenit-bench"));
+        Path folder = Files.createDirectories(work.resolve("pack").resolve(Launcher.FOLDER));
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         Files.writeString(folder.resolve("bench"), "#!/bin/sh\ncase \"$(cat " + HostShell.quote(mode.toString())
             + " 2>/dev/null)\" in\n  noise) echo 'this line is no JSON' ;;\n  silent) exit 0 ;;\n"
@@ -74,7 +74,7 @@ public final class SpeedStandIn {
         HostShell.Result packed = HostShell.local().run("chmod 755 " + HostShell.quote(folder.resolve("bench")
             .toString()) + " " + HostShell.quote(folder.resolve("launch").toString()) + " && tar -czf "
             + HostShell.quote(archive.toString()) + " -C " + HostShell.quote(work.resolve("pack").toString())
-            + " zenit-bench");
+            + " " + Launcher.FOLDER);
         assertThat(packed.ok()).as("the stand-in download is packed: " + packed.text()).isTrue();
         return archive;
     }

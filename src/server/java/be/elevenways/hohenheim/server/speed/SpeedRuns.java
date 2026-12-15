@@ -12,17 +12,17 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.process.RunningProcess;
-import be.elevenways.zenit.bench.RunSummary;
-import be.elevenways.zenit.bench.words.BenchWords;
-import be.elevenways.zenit.bench.Family;
-import be.elevenways.zenit.bench.Json;
-import be.elevenways.zenit.bench.JsonProgress;
-import be.elevenways.zenit.bench.LeftOutReason;
-import be.elevenways.zenit.bench.Outcome;
-import be.elevenways.zenit.bench.ResultFile;
-import be.elevenways.zenit.bench.RunResult;
-import be.elevenways.zenit.bench.Scratch;
-import be.elevenways.zenit.bench.Watchdog;
+import be.elevenways.constateur.RunSummary;
+import be.elevenways.constateur.words.BenchWords;
+import be.elevenways.constateur.Family;
+import be.elevenways.constateur.Json;
+import be.elevenways.constateur.JsonProgress;
+import be.elevenways.constateur.LeftOutReason;
+import be.elevenways.constateur.Outcome;
+import be.elevenways.constateur.ResultFile;
+import be.elevenways.constateur.RunResult;
+import be.elevenways.constateur.Scratch;
+import be.elevenways.constateur.Watchdog;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -118,12 +118,12 @@ public final class SpeedRuns {
     static final Duration CEILING = Duration.ofMinutes(16);
 
     /**
-     * The program's own bound on ending after SIGTERM (zenit-bench docs/thresholds.md): its forced end
+     * The program's own bound on ending after SIGTERM (Constateur's docs/thresholds.md): its forced end
      * Watchdog.GRACE_SECONDS after any stop, then its shutdown hooks' Scratch.CLOSE_MILLIS; a stopped run writes no
      * result. 25 s today.
      *
      * AIDEV-NOTE: a SIGTERM that lands while the program writes a measured run's result waits for that write, which
-     * is bounded by zenit-bench's Main.RESULT_SECONDS (20 s, package-private there), equal to the forced end's grace.
+     * is bounded by Constateur's Main.RESULT_SECONDS (20 s, package-private there), equal to the forced end's grace.
      */
     static final Duration PROGRAM_STOP = Duration.ofSeconds(Watchdog.GRACE_SECONDS).plusMillis(Scratch.CLOSE_MILLIS);
 
