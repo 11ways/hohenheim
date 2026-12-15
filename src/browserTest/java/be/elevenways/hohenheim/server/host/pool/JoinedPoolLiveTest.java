@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -42,7 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * closing and opening the pool through its host shell seam; a Docker container and an unprivileged Incus system
  * container write through the pool's folder.
  *
- * AIDEV-NOTE: the machine and its volumes are named {@code p2-<random>} and deleted at the end, also when a step
+ * AIDEV-NOTE: the machine and its volumes are named {@code p2b-<random>} and deleted at the end, also when a step
  * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
  * still takes new files. The writers are started by hand with the groups the folder's row holds (its own and its
  * inner groups), the numbers Hohenheim gives its apps' workloads; that Hohenheim refuses an app's start while the pool
@@ -70,7 +71,7 @@ class JoinedPoolLiveTest {
     void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        vm = "p2-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "p2b-" + UUID.randomUUID().toString().substring(0, 8);
         String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
         try {
             for (String drive : DRIVES) {
@@ -286,6 +287,79 @@ class JoinedPoolLiveTest {
         assertThat(in("cat " + folderPath + "/videos/argon.txt", 30)).as("step 8: what apps saw keeps showing")
             .isEqualTo("new");
         lap("back");
+
+        // 9. In use, a reader holding a file of a1 open and both writers running, argon detached: its udev rule stops
+        //    new files at once and marks it; the next look closes the pool (lazily: the reader keeps its file), nothing
+        //    is mounted at its place, the place refuses a write, and the one alert says what was written last.
+        String uuidA3 = uuidOf(pool, "incus_a3");
+        in("mkfifo /run/p2b-reader && (nohup sh -c 'exec 3<" + folderPath + "/videos/info.nfo; read x < /run/p2b-reader'"
+            + " >/dev/null 2>&1 &)", 30);
+        detach("a3");
+        assertThat(in("sleep 1; touch " + folderPath + "/downloads/after-lost 2>&1 || true; cat"
+            + " /run/hohenheim/pool-lost/tardis/" + uuidA3 + " >/dev/null && echo marked", 30))
+            .as("step 9: no new file within a second, the mark there")
+            .isEqualTo("touch: cannot touch '" + folderPath + "/downloads/after-lost': Read-only file system\nmarked");
+        pools.observe(server, SHELL);
+        pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH)).as("step 9: closed")
+            .isEqualTo("not_mounted faulted");
+        assertThat(in("findmnt -n /srv/pool/tardis || echo none; touch /srv/pool/tardis/x 2>&1 || true", 60))
+            .as("step 9: nothing mounted, a write refused")
+            .isEqualTo("none\ntouch: cannot touch '/srv/pool/tardis/x': Operation not permitted");
+        assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server))).as("step 9: one alert")
+            .singleElement().satisfies(trouble -> assertThat(said(trouble.words())).startsWith("Closed: argon")
+                .contains("It went away while tardis was in use: what was written to it in its last 30 seconds may be"
+                    + " lost.").contains("serial incus_a3"));
+        // The writers are no apps of this Hohenheim (it reaches the machine's shell, not its daemons): stopped here as
+        // the look stops an app (DiskPoolJourneyTest), proving both stop on a closed place and start once it opens.
+        assertThat(in("docker stop -t 5 p2-writer >/dev/null && incus stop p2-ct && docker inspect -f"
+            + " '{{.State.Running}}' p2-writer && incus list p2-ct -f csv -c s", 120)).as("step 9: the writers stop")
+            .isEqualTo("false\nSTOPPED");
+        lap("lost in use");
+
+        // 10. argon attached again: the next look opens the pool with every drive, the mark is spent, healthy, the
+        //     writers start and see argon's files.
+        attach("a3");
+        pools.observe(server, SHELL);
+        pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH)).as("step 10: open, healthy")
+            .isEqualTo("ready healthy");
+        assertThat(DiskPools.poolMembers(pool)).as("step 10: no drive lost any more")
+            .allMatch(member -> member.get(DiskPoolMemberModel.LOST_AT) == null);
+        assertThat(in("ls -A /run/hohenheim/pool-lost/tardis; docker start p2-writer >/dev/null && incus start p2-ct"
+            + " && docker exec p2-writer cat /data/videos/argon.txt && incus exec p2-ct -- cat /data/videos/on-a3.txt",
+            120)).as("step 10: the mark spent; the writers run and see argon's files").isEqualTo("new\na3");
+        lap("open again");
+
+        // 11. That an app the operator stopped stays stopped is Hohenheim's decision alone: DiskPoolJourneyTest.
+
+        // 12. Taken apart once the reader let go and the writers stopped: release ran, nothing mounted, the units and
+        //     the rule gone, every drive keeps its files with step 3's owners, groups and modes, and the folder and its
+        //     numbers are gone from Hohenheim and from the machine's ledger with nothing pending.
+        in("echo done > /run/p2b-reader; docker rm -f p2-writer >/dev/null && incus stop p2-ct; sleep 2", 120);
+        Map<String, String> uuids = new LinkedHashMap<>();
+        for (String drive : List.of("incus_a1", "incus_a2", "incus_a3")) {
+            uuids.put(drive, uuidOf(pool, drive));
+        }
+        assertThat(said(pools.takeApart(server, "tardis", "tardis", SHELL))).as("step 12: taken apart")
+            .startsWith("tardis on " + vm + " is taken apart: its drives keep every file");
+        assertThat(in("findmnt -rn -o TARGET | grep -c /srv/pool || true; ls /etc/systemd/system | grep -c"
+            + " 'srv-pool\\|hohenheim-pool' || true; ls /etc/udev/rules.d | grep -c hohenheim-pool || true;"
+            + " cat /etc/hohenheim/shared-groups; ls -A /srv/pool 2>/dev/null; true", 60))
+            .as("step 12: nothing mounted, no unit, no rule, an empty ledger").isEqualTo("0\n0\n0");
+        StringBuilder kept = new StringBuilder();
+        for (String uuid : uuids.values()) {
+            kept.append(in("mkdir -p /mnt/k && mount -o ro /dev/disk/by-uuid/" + uuid + " /mnt/k && cd /mnt/k/shared/"
+                + "tardis && stat -c '%n %u:%g %a' videos downloads; cd /; umount /mnt/k", 60)).append('\n');
+        }
+        assertThat(kept.toString()).as("step 12: every drive keeps its folders as step 3 found them")
+            .isEqualTo(("videos 8001:8002 2775\ndownloads 8003:8003 777\n").repeat(3));
+        assertThat(Models.get(SharedFolderModel.class).findNamed(server.get(HostModel.ID), "tardis"))
+            .as("step 12: the folder is gone").isNull();
+        assertThat(Models.get(SharedGroupReleaseModel.class).find().noCache()
+            .where(SharedGroupReleaseModel.SERVER_ID.eq(server.get(HostModel.ID))).all())
+            .as("step 12: nothing pending").isEmpty();
+        lap("taken apart");
         HardDeletes.row(Models.get(HostModel.class), server);
     }
 
@@ -337,6 +411,25 @@ class JoinedPoolLiveTest {
 
     private static void agent() throws IOException {
         daystrom.hostCommand(330, "timeout", "300", "incus", "wait", vm, "agent", "--interval", "2");
+    }
+
+    /** Detaches the machine's drive {@code drive} on the test server while it runs. */
+    private static void detach(@NonNull String drive) {
+        try {
+            daystrom.hostCommand(120, "incus", "storage", "volume", "detach", "default", vm + "-" + drive, vm);
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+    }
+
+    /** Attaches the machine's drive {@code drive} again while it runs and waits until udev settled. */
+    private static void attach(@NonNull String drive) {
+        try {
+            daystrom.hostCommand(120, "incus", "storage", "volume", "attach", "default", vm + "-" + drive, vm, drive);
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+        in("sleep 3; udevadm settle", 60);
     }
 
     private static void lap(@NonNull String what) {

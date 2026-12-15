@@ -1997,7 +1997,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=33
+HELPER_VERSION=34
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2044,6 +2044,9 @@ MERGERFS_SHA256=07241c090b33c56d07f09930bf71e3bfa1da86c326a3558b35d7ceaae7520337
 # The file mergerfs_release fetched, and why it could not.
 MERGERFS_FILE=""
 MERGERFS_SAID=""
+# Where the udev rule of a pool's member marks the moment its filesystem left (pool-join lost): one file per member,
+# holding the epoch second; gone at the next boot, as the join itself is.
+POOL_LOST=/run/hohenheim/pool-lost
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -2851,7 +2854,7 @@ usage() {
     printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
     printf '       hohenheim-helper pool-join <pool> read <serial>... | state|conflicts <uuid>...\n' >&2
     printf '       hohenheim-helper pool-join <pool> adopt <folder> <group> <uuid>... | open <uuid>... | close\n' >&2
-    printf '       hohenheim-helper pool-join <pool> release <uuid>...\n' >&2
+    printf '       hohenheim-helper pool-join <pool> release <uuid>... | lost <uuid>\n' >&2
     printf '       hohenheim-helper programs-install <program>...\n' >&2
     printf '       hohenheim-helper device-aside add|remove <address> <vendor>:<device>\n' >&2
     printf '       hohenheim-helper device-start\n' >&2
@@ -3463,7 +3466,7 @@ join_point() {
 # closed, D1 E7), and the pool's target, enabled, wanting the join at boot; never local-fs.target, which held the boot
 # for a member away. A member's device is waited for 15 s at most, so a member away does not hold the boot's end.
 join_units() {
-    local pool="$1" uuid where branches="" requires=""
+    local pool="$1" uuid where branches="" requires="" rules=""
     shift
     for uuid in "$@"; do
         where="$POOL_MOUNTS/.$pool/$uuid"
@@ -3509,6 +3512,19 @@ WantedBy=multi-user.target
     systemctl daemon-reload || refuse "systemd did not read the units of pool $pool"
     systemctl enable "hohenheim-pool-$pool.target" >/dev/null 2>&1 \
         || refuse "the target of pool $pool could not be enabled"
+    # A member leaving while the join is in use: udev runs this helper's lost arm for it at once (D1 E7: 0.007 s), so
+    # nothing new is written to the pool from then on, long before the next look closes it.
+    for uuid in "$@"; do
+        rules="${rules}ACTION==\"remove\", SUBSYSTEM==\"block\", ENV{ID_FS_UUID}==\"$uuid\", RUN+=\"$(readlink -f -- "$0") pool-join $pool lost $uuid\"
+"
+    done
+    replace_file "/etc/udev/rules.d/90-hohenheim-pool-$pool.rules" "$rules" 0644
+    udevadm control --reload || refuse "udev did not read the rules of pool $pool"
+}
+
+# Whether a member of pool $1 left while the pool was in use (a mark of the lost arm is there).
+join_lost() {
+    [ -n "$(ls -A -- "$POOL_LOST/$1" 2>/dev/null || true)" ]
 }
 
 # Moves every top folder of the member mounted at $1 into shared/$2/ there: a rename on the drive itself, no copy, so
@@ -5510,8 +5526,10 @@ case "$verb" in
         # and the join; conflicts counts the paths on two mounted members; adopt writes the units, mounts the members,
         # moves every top folder of each into shared/<folder>/ there and mounts the join; open joins exactly the members
         # named, in that order (a mounted join gains a returning member last, at runtime, so what apps saw stays); close
-        # unmounts the join, its mount point left empty and immutable; release takes every unit and mount point away,
-        # the files on the drives untouched. Only a filesystem on a disk root allowed a pool, whole or on its first
+        # unmounts the join, its mount point left empty and immutable (lazily while a member is lost: what still holds a
+        # file of it keeps that file, the place is empty at once), and lets go of every member whose drive is gone;
+        # release takes every unit, rule and mount point away, the files on the drives untouched; lost is udev's, run
+        # when a member leaves (join_units). Only a filesystem on a disk root allowed a pool, whole or on its first
         # partition, is ever mounted.
         [ $# -ge 2 ] || usage
         pool_name "$1"
@@ -5546,6 +5564,7 @@ case "$verb" in
                     else
                         printf '@@member %s %s unmounted\n' "$uuid" "$there"
                     fi
+                    [ ! -f "$POOL_LOST/$pool/$uuid" ] || printf '@@lost %s %s\n' "$uuid" "$(cat -- "$POOL_LOST/$pool/$uuid")"
                 done
                 if mountpoint -q -- "$join" 2>/dev/null; then
                     printf '@@join mounted\n'
@@ -5617,6 +5636,10 @@ case "$verb" in
                     systemctl start "$JOIN_UNIT" || refuse "the join of pool $pool could not be mounted"
                 fi
                 mountpoint -q -- "$join" || refuse "the join of pool $pool is not mounted"
+                # The members joined are there again: their marks of a loss are spent.
+                for uuid in "$@"; do
+                    rm -f -- "$POOL_LOST/$pool/$uuid"
+                done
                 echo "$action"ed
                 ;;
             close)
@@ -5625,9 +5648,20 @@ case "$verb" in
                 join_unit "$join"
                 systemctl stop "$UNIT" >/dev/null 2>&1 || true
                 if mountpoint -q -- "$join"; then
-                    umount -- "$join" 2>/dev/null || refuse "$join is in use, so pool $pool stays open"
+                    umount -- "$join" 2>/dev/null || { join_lost "$pool" && umount -l -- "$join"; } \
+                        || refuse "$join is in use, so pool $pool stays open"
                 fi
                 join_point "$join"
+                # A member whose drive is gone holds a filesystem nothing can write any more; it is let go of lazily (its
+                # join may still be held by a reader) so the drive, back, is mounted anew at an empty, immutable place.
+                (set +f
+                for point in "$members"/*; do
+                    mountpoint -q -- "$point" 2>/dev/null || continue
+                    source="$(findmnt -n -o SOURCE --mountpoint "$point" 2>/dev/null || true)"
+                    [ ! -b "$source" ] || continue
+                    umount -l -- "$point" || refuse "$point could not be let go of"
+                    join_point "$point"
+                done) || exit 77
                 echo closed
                 ;;
             release)
@@ -5635,7 +5669,16 @@ case "$verb" in
                 for uuid in "$@"; do
                     join_uuid "$uuid"
                 done
-                systemctl disable "hohenheim-pool-$pool.target" >/dev/null 2>&1 || true
+                # The pool's folders leave the ledger with it; read off each member while it is still mounted (also
+                # when the pool is closed), the inner groups their writers mapped beside each folder's own
+                # (volume-group map). Their files keep every group.
+                inner="$(for uuid in "$@"; do
+                    ! mountpoint -q -- "$members/$uuid" \
+                        || find "$members/$uuid/shared" -mindepth 2 -maxdepth 2 -type d -printf '%G\n' 2>/dev/null \
+                        || true
+                done | sort -un)"
+                # Nothing is forgotten before every mount let go: a mount that does not let go leaves the units and the
+                # boot's target as they were, so the pool opens again at its next look or boot.
                 join_unit "$join"
                 systemctl stop "$UNIT" >/dev/null 2>&1 || true
                 ! mountpoint -q -- "$join" || refuse "$join is in use, so pool $pool stays"
@@ -5643,6 +5686,10 @@ case "$verb" in
                     join_unit "$members/$uuid"
                     systemctl stop "$UNIT" >/dev/null 2>&1 || true
                     ! mountpoint -q -- "$members/$uuid" || refuse "$members/$uuid is in use, so pool $pool stays"
+                done
+                systemctl disable "hohenheim-pool-$pool.target" >/dev/null 2>&1 || true
+                for uuid in "$@"; do
+                    join_unit "$members/$uuid"
                     rm -f -- "/etc/systemd/system/$UNIT"
                     join_unit "/dev/disk/by-uuid/$uuid"
                     rm -f -- "/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf"
@@ -5661,7 +5708,49 @@ case "$verb" in
                     rmdir -- "$join" 2>/dev/null || true
                 fi
                 rmdir -- "$members" 2>/dev/null || true
+                # The numbers of its folders go back (their mapping first, as volume-group release gives one back),
+                # unless another folder's ledger line holds one too.
+                shared_ledger ""
+                kept=""
+                gone="$inner"
+                if [ -e "$SHARED_GROUPS" ]; then
+                    while read -r group path; do
+                        case "$path" in
+                            "$join"/shared/*) gone="$gone $group" ;;
+                            *) kept="$kept$group $path"$'\n' ;;
+                        esac
+                    done < "$SHARED_GROUPS"
+                fi
+                held=" $(printf '%s' "$kept" | cut -d ' ' -f 1 | tr '\n' ' ') "
+                for group in $gone; do
+                    [[ "$group" =~ ^[1-9][0-9]{0,4}$ ]] || continue
+                    [ "$group" -ge "$SHARED_GROUP_FIRST" ] && [ "$group" -le "$SHARED_GROUP_LAST" ] || continue
+                    case "$held" in *" $group "*) continue ;; esac
+                    subgid_drop "$group"
+                done
+                [ ! -e "$SHARED_GROUPS" ] || replace_file "$SHARED_GROUPS" "$kept" 0644
+                rm -f -- "/etc/udev/rules.d/90-hohenheim-pool-$pool.rules"
+                udevadm control --reload 2>/dev/null || true
+                (set +f; rm -f -- "$POOL_LOST/$pool"/*)
+                rmdir -- "$POOL_LOST/$pool" 2>/dev/null || true
                 echo released
+                ;;
+            lost)
+                # udev's, the moment a member's filesystem leaves: every branch of the mounted join takes no new file
+                # (an append to an open one still lands, D1 E7) and a mark says when, for the next look. No lock is
+                # taken, so an arm at work on the pool does not hold this back.
+                [ $# -eq 1 ] || usage
+                join_uuid "$1"
+                mkdir -p -m 0700 -- "$POOL_LOST/$pool" || refuse "the mark of pool $pool cannot be made"
+                date +%s > "$POOL_LOST/$pool/$1" || refuse "the mark of pool $pool cannot be written"
+                if mountpoint -q -- "$join"; then
+                    branches="$(getfattr --absolute-names --only-values -n user.mergerfs.branches -- \
+                        "$join/.mergerfs" 2>/dev/null)" || refuse "the members of the join of $pool cannot be read"
+                    setfattr -n user.mergerfs.branches \
+                        -v "$(printf '%s' "$branches" | sed -E 's/=[A-Z]+(,[^:]*)?(:|$)/=NC\1\2/g')" -- \
+                        "$join/.mergerfs" || refuse "the join of $pool still takes new files"
+                fi
+                echo lost
                 ;;
             *) usage ;;
         esac
