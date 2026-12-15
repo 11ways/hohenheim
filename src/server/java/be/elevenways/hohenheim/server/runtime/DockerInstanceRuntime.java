@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.RestoreCapacity;
@@ -221,8 +222,9 @@ public final class DockerInstanceRuntime
         // connection is a network of one's own, whose rules its network wrote (OwnNetworks) before this create.
         NetworkCard main = NetworkCard.mainOf(spec.networkCards());
         if (main != null && !spec.publications().isEmpty()) {
-            throw new IOException("REFUSED to publish ports of '" + spec.handle() + "': its connection is a network"
-                + " of one's own, which nothing outside it reaches; it is reached on its address there.");
+            throw new DeployFailure.Named(DeployFailure.OWN_NETWORK_PORTS, "REFUSED to publish ports of '"
+                + spec.handle() + "': its connection is a network of one's own, which nothing outside it reaches; it"
+                + " is reached on its address there.", Map.of("address", main.address()));
         }
         String network = this.posture == NetworkPosture.PRIVATE && main == null
             ? WorkloadNetworks.ensure(this.docker, this.policy, spec.handle(), spec.ownerLabels(),
@@ -3120,7 +3122,7 @@ public final class DockerInstanceRuntime
         if (!spec.deviceFiles().isEmpty()) {
             List<Map<String, Object>> devices = new ArrayList<>();
             for (String path : spec.deviceFiles()) {
-                devices.add(Map.of("PathOnHost", path, "PathInContainer", path, "CgroupPermissions", "rwm"));
+                devices.add(ContainerHardening.deviceEntry(path));
             }
             hostConfig.put("Devices", devices);
         }
@@ -3210,10 +3212,20 @@ public final class DockerInstanceRuntime
         return new OwnedBinds(binds, groups).equals(ownedBinds(spec));
     }
 
+    /** The container's {@code HostConfig} against what a network's way out is given ({@link GatewayRole}). */
+    @Override
+    public boolean createdInRole(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
+        Map<?, ?> hostConfig = inspect.get("HostConfig") instanceof Map<?, ?> map ? map : Map.of();
+        return GatewayRole.heldBy(hostConfig) == GatewayRole.holds(OwnerLabels.instanceIdOf(
+            OwnerLabels.parse(spec.ownerLabels())));
+    }
+
     /**
      * Gives the container a card it joins with, or takes one off, at once, running or stopped; a card that stays has
      * nothing to rewrite, as a container holds no raw socket and no address of its own choosing (ContainerHardening
-     * keeps NET_RAW and NET_ADMIN off a member), so it sends as its own address alone. Its connection is its create's.
+     * keeps NET_RAW and NET_ADMIN off a member; only a network's way out holds NET_ADMIN, GatewayRole, whose card
+     * forwards others' packets, so its own address is the one it is not held to). Its connection is its create's.
      */
     @Override
     public @NonNull GuestCardOutcome changeCard(@NonNull String handle, @Nullable NetworkCard was,

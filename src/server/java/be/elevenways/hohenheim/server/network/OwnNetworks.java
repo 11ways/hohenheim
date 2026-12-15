@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.GatewayRole;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -213,8 +214,23 @@ public final class OwnNetworks {
         List<Row> networks = Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(ids)).all();
         Map<Integer, List<Row>> memberRows = membersOf(ids);
         Map<Integer, OwnNetworkState> states = statesOf(networks, memberRows);
-        Map<Integer, String> codes = codesOf(states.values().stream()
-            .flatMap(state -> state.members().stream()).toList());
+        List<Integer> memberIds = states.values().stream().flatMap(state -> state.members().stream())
+            .map(OwnNetworkState.Member::instanceId).toList();
+        List<Row> apps = memberIds.isEmpty() ? List.of()
+            : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(memberIds)).all();
+        List<OwnedInstances.Known> known = OwnedInstances.knownAsAll(apps);
+        List<String> knownCodes = OwnedInstances.codesOf(known);
+        Map<Integer, String> codes = new HashMap<>();
+        Map<Integer, Row> appsById = new HashMap<>();
+        Map<Integer, String> names = new HashMap<>();
+        for (int i = 0; i < apps.size(); i++) {
+            Integer id = apps.get(i).get(InstanceModel.ID);
+            appsById.put(id, apps.get(i));
+            names.put(id, shownNameOf(apps.get(i), known.get(i)));
+            if (knownCodes.get(i) != null) {
+                codes.put(id, knownCodes.get(i));
+            }
+        }
         Map<String, List<RecordReadLines.Line>> read = new LinkedHashMap<>();
         for (OwnNetworkState state : states.values()) {
             Map<Integer, String> changedFiles = new HashMap<>();
@@ -231,6 +247,7 @@ public final class OwnNetworks {
             List<RecordReadLines.Line> lines = new ArrayList<>();
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
                 access.text(state.wayOut().description())));
+            lines.addAll(wayOutLines(state, appsById, names, access));
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_names_under")),
                 state.domain()));
             for (OwnNetworkState.Member member : state.members()) {
@@ -518,6 +535,18 @@ public final class OwnNetworks {
         return null;
     }
 
+    /** @return whether an app is the way out of a network it is on, its way out Through an app */
+    public static boolean isWayOut(int instanceId) {
+        for (Row network : Models.get(NetworkModel.class).find()
+                .where(NetworkModel.GATEWAY_INSTANCE_ID.eq(instanceId)).all()) {
+            if (NetworkModel.wayOutOf(network).needsGateway() && Models.get(NetworkMemberModel.class)
+                    .findPair(network.get(NetworkModel.ID), instanceId) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @return the network's computed state from its rows, its way in and the installation's ending */
     public static @NonNull OwnNetworkState stateOf(@NonNull Row network) {
         int id = network.get(NetworkModel.ID);
@@ -586,20 +615,36 @@ public final class OwnNetworks {
             : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
     }
 
-    /** @return each member's code as its reader knows it (an engine by its database's), its apps read once */
-    private static @NonNull Map<Integer, String> codesOf(@NonNull List<OwnNetworkState.Member> members) {
-        List<Integer> ids = members.stream().map(OwnNetworkState.Member::instanceId).toList();
-        List<Row> apps = ids.isEmpty() ? List.of()
-            : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(ids)).all();
-        List<String> known = OwnedInstances.codesOf(OwnedInstances.knownAsAll(apps));
-        Map<Integer, String> codes = new HashMap<>();
-        for (int i = 0; i < apps.size(); i++) {
-            String code = known.get(i);
-            if (code != null) {
-                codes.put(apps.get(i).get(InstanceModel.ID), code);
-            }
+    /**
+     * What a read of a network says of its way out through an app beyond its name: what a Docker app is given as it, a
+     * way out of a kind that cannot pass packets on, and one that is not live, through which nothing leaves.
+     *
+     * @param apps  the network's member apps by id, read with the read's members
+     * @param names their names as a network's screens say them ({@link #shownNameOf}), by id
+     */
+    private static @NonNull List<RecordReadLines.Line> wayOutLines(@NonNull OwnNetworkState state,
+                                                                   @NonNull Map<Integer, Row> apps,
+                                                                   @NonNull Map<Integer, String> names,
+                                                                   @NonNull AccessContext access) {
+        OwnNetworkState.Member member = state.gatewayMember();
+        Row app = member == null ? null : apps.get(member.instanceId());
+        if (app == null) {
+            return List.of();
         }
-        return codes;
+        String label = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_gateway"));
+        String name = names.get(member.instanceId());
+        List<RecordReadLines.Line> lines = new ArrayList<>();
+        if (GatewayRole.givenTo(app)) {
+            lines.add(new RecordReadLines.Line(label, access.text(GatewayRole.words(name))));
+        } else if (!GatewayRole.canForward(app)) {
+            lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                "net_gateway_cannot_forward").withArg("app", name))));
+        }
+        if (!InstanceResize.isLive(app.get(InstanceModel.STATUS))) {
+            lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                "net_gateway_not_running").withArg("app", name))));
+        }
+        return lines;
     }
 
     /** @return the installation's ending, {@code internal} by default; see {@link PrivateNames#ending} */
@@ -679,10 +724,14 @@ public final class OwnNetworks {
         List<OwnedInstances.Known> known = OwnedInstances.knownAsAll(apps);
         List<String> names = new ArrayList<>(apps.size());
         for (int i = 0; i < apps.size(); i++) {
-            names.add(InstanceModel.MODEL_ID.equals(known.get(i).model()) ? InstanceModel.nameOf(apps.get(i))
-                : known.get(i).name());
+            names.add(shownNameOf(apps.get(i), known.get(i)));
         }
         return names;
+    }
+
+    /** @return an app's name as a network's screens say it, from what it is known as ({@link OwnedInstances}) */
+    private static @NonNull String shownNameOf(@NonNull Row app, OwnedInstances.@NonNull Known known) {
+        return InstanceModel.MODEL_ID.equals(known.model()) ? InstanceModel.nameOf(app) : known.name();
     }
 
     /**
@@ -929,7 +978,8 @@ public final class OwnNetworks {
 
     /**
      * Rewrites the cards of the app that stopped being the network's way out and of the one that became it, so only
-     * the way out passes others' packets, at once and not at their next start.
+     * the way out passes others' packets, at once and not at their next start; a running Docker app among them is
+     * made again once the change commits, so it holds what the way out is given (GatewayRole) only while it is it.
      */
     private static void followGateway(@NonNull Row network, @Nullable Integer was) {
         Integer now = network.get(NetworkModel.GATEWAY_INSTANCE_ID);
@@ -948,6 +998,10 @@ public final class OwnNetworks {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("network_card_change_failed")
                     .withArg("app", appName(member.instanceId())).withArg("network", state.name())
                     .withArg("reason", GuestCardRefused.reasonOf(failed)));
+            }
+            Row app = Models.get(InstanceModel.class).findById(member.instanceId());
+            if (app != null && GatewayRole.givenTo(app)) {
+                InstanceResize.restartAfterCommit(member.instanceId());
             }
         }
     }

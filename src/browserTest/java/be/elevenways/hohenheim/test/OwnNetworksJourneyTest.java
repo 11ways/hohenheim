@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -26,9 +27,11 @@ import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.dns.GeneratedDnsRecords;
+import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.incus.IncusNetworkPolicy;
+import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
 import be.elevenways.hohenheim.server.instance.InstanceResize;
@@ -38,7 +41,9 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.network.OwnNetworkMachine;
 import be.elevenways.hohenheim.server.network.OwnNetworkState;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.util.Json;
@@ -86,6 +91,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -434,6 +440,119 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 assertThat(daemon.createBodyOf(container)).as("step 4b: " + what + " never reached the daemon")
                     .isNull();
             });
+
+            times.step("4c");
+            // 4c. A Docker app as the way out, a VPN client (R4): its author still may not declare NET_ADMIN, in
+            //     today's words. Joined beside its own way out and made the way out by network_set alone, running, it
+            //     is made again once the change commits; its create through the real driver carries what the policy
+            //     stamps from that fact and nothing else: NET_ADMIN beside its kind's baseline, the tunnel device
+            //     beside the device file its own row gives it, and the two network settings. A member's create holds
+            //     none of it, a device file no row gives is refused (the tunnel device passed by a caller too), and the
+            //     network's read says what its way out holds and that it is not running. Set back to none, its
+            //     container no longer matches and is made again without any of it. The gate is the way out again
+            //     after, which the read says cannot pass packets on, and the app leaves.
+            int tunnel = workload(cleanUp, "tunnel-" + tag, "hohenheim:docker_container", HostModel.localHostId(),
+                Map.of("image", "alpine", "tag", "3.22"));
+            cleanUp.push(() -> {
+                OwnNetworks.deleteForInstance(tunnel);
+                HardDeletes.where(Models.get(InstanceDeviceModel.class), InstanceDeviceModel.INSTANCE_ID.eq(tunnel));
+            });
+            String tunnelCode = McpCalls.code(InstanceModel.MODEL_ID, tunnel, operator);
+            String tunnelName = OwnNetworks.shownNameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(tunnel)));
+            assertRefused(admin.call("app_docker_container_set", Map.of("code", tunnelCode, "capabilities",
+                List.of("NET_ADMIN"))), "step 4c: an author declaring it", "Only these capabilities can be declared");
+            McpHttpSession.Answer rendered = admin.call("app_device_set", Map.of("app", tunnelCode, "kind",
+                "device_file", "name", "render", "device", "/dev/dri/renderD128"));
+            assertThat(rendered.error()).as("step 4c: its own device row: " + rendered.text()).isFalse();
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "tunnel", "app",
+                tunnelCode)).error()).as("step 4c: it joins beside its own way out").isFalse();
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(tunnel))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            restarts.clear();
+            McpHttpSession.Answer tunnelled = admin.call("network_set", Map.of("code", networkCode, "way_out", "app",
+                "gateway_app", tunnelCode));
+            assertThat(tunnelled.error()).as("step 4c: " + tunnelled.text()).isFalse();
+            assertThat(restarts).as("step 4c: THE ASSERTION, made again once the change commits; the gate it"
+                + " replaces is no Docker app").containsExactly(InstanceResize.Apply.RESTART + " " + tunnel);
+            DockerInstanceRuntime driver = daemon.sharedBridgeDriver();
+            InstanceSpec tunnelSpec = new DockerContainerKind().specFor(tunnel, InstanceModel.settingsOf(
+                Objects.requireNonNull(Models.get(InstanceModel.class).findById(tunnel))));
+            driver.create(tunnelSpec);
+            Map<?, ?> tunnelOut = (Map<?, ?>) Objects.requireNonNull(daemon.createBodyOf(tunnelSpec.handle()))
+                .get("HostConfig");
+            List<String> withAdmin = new ArrayList<>(DockerContainerKind.HARDENING.capabilities());
+            withAdmin.add("NET_ADMIN");
+            assertThat(Arrays.asList(tunnelOut.get("CapAdd"), tunnelOut.get("Devices"), tunnelOut.get("Sysctls")))
+                .as("step 4c: THE ASSERTION, exactly the role's grants beside its own")
+                .isEqualTo(List.of(withAdmin, List.of(ContainerHardening.deviceEntry("/dev/dri/renderD128"),
+                    ContainerHardening.deviceEntry("/dev/net/tun")), Map.of("net.ipv4.ip_forward", "1",
+                    "net.ipv4.conf.all.src_valid_mark", "1")));
+            assertThat(driver.createdInRole(tunnelSpec)).as("step 4c: made as what it is").isTrue();
+            Map<?, ?> memberHeld = (Map<?, ?>) Objects.requireNonNull(daemon.createBodyOf(webContainer))
+                .get("HostConfig");
+            assertThat(List.of(memberHeld.containsKey("Devices"), memberHeld.containsKey("Sysctls"),
+                    String.valueOf(memberHeld.get("CapAdd")).contains("NET_ADMIN")))
+                .as("step 4c: a member holds none of it").isEqualTo(List.of(false, false, false));
+            Map<String, Map<String, Object>> strayDevices = Map.of(
+                "a device file no row gives", strayDevice(tunnel, "/dev/sda"),
+                "the tunnel device passed by a member", strayDevice(web, "/dev/net/tun"));
+            strayDevices.forEach((what, spec) -> assertThatThrownBy(() -> docker.createContainer(
+                    "own-net-stray-" + tag + "-" + what.length(), spec, DockerContainerKind.HARDENING))
+                .as("step 4c: " + what).isInstanceOf(ContainerHardening.Refused.class)
+                .hasMessageContaining("holds by a device row"));
+            InstanceSpec publishing = new DockerContainerKind().specFor(tunnel, Map.of("image", "alpine", "tag",
+                "3.22", "container_port", 80)).withNetworkCards(List.of(webCard));
+            Throwable ported = catchThrowable(() -> driver.create(publishing));
+            assertThat(List.of(DeployFailure.of(ported), operator.text(DeployFailure.reasonOf(ported))))
+                .as("step 4c: a container port on a member taking the way out is refused in its own words (R4)")
+                .isEqualTo(List.of(DeployFailure.OWN_NETWORK_PORTS, "its connection is a network of one's own, which"
+                    + " nothing outside it reaches, so it publishes no port of its own: take its container port away;"
+                    + " it is reached at " + webCard.address() + " on that network"));
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(tunnel))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED).updateAll();
+            String tunnelRead = admin.call("read", Map.of("codes", List.of(networkCode))).text();
+            assertThat(tunnelRead).as("step 4c: THE ASSERTION, the read says what its way out is given\n" + tunnelRead)
+                .contains("way out app: " + tunnelName + " is given what a way out needs, in its own network"
+                    + " namespace alone and in every container made of it while it is the way out: the capability"
+                    + " NET_ADMIN, the tunnel device /dev/net/tun and the settings net.ipv4.ip_forward=1,"
+                    + " net.ipv4.conf.all.src_valid_mark=1.")
+                .contains("way out app: " + tunnelName + " is not running, so nothing leaves this network until it"
+                    + " runs again");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(tunnel))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            restarts.clear();
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out", "none")).error())
+                .as("step 4c: the way out set back to none").isFalse();
+            assertThat(restarts).as("step 4c: made again once that commits")
+                .containsExactly(InstanceResize.Apply.RESTART + " " + tunnel);
+            assertThat(driver.createdInRole(tunnelSpec)).as("step 4c: THE ASSERTION, its container holds what it no"
+                + " longer is, so its start makes it again").isFalse();
+            driver.create(tunnelSpec);
+            Map<?, ?> tunnelIn = (Map<?, ?>) Objects.requireNonNull(daemon.createBodyOf(tunnelSpec.handle()))
+                .get("HostConfig");
+            assertThat(Arrays.asList(tunnelIn.get("CapAdd"), tunnelIn.get("Devices"), tunnelIn.containsKey("Sysctls")))
+                .as("step 4c: THE ASSERTION, made again without any of it, its own device kept")
+                .isEqualTo(List.of(DockerContainerKind.HARDENING.capabilities(),
+                    List.of(ContainerHardening.deviceEntry("/dev/dri/renderD128")), false));
+            assertThat(driver.createdInRole(tunnelSpec)).as("step 4c: made as what it is now").isTrue();
+            daemon.lacksDevice("/dev/dri/renderD128");
+            Throwable lacking = catchThrowable(() -> driver.create(tunnelSpec));
+            assertThat(List.of(DeployFailure.of(lacking), operator.text(DeployFailure.reasonOf(lacking))))
+                .as("step 4c: a device file its server lacks is said in words, never as unknown")
+                .isEqualTo(List.of(DeployFailure.DEVICE_MISSING, "a device file it is given is not on its server, as"
+                    + " the server's log names it. Check the app's devices; the way out of a network is given the"
+                    + " server's tunnel device too"));
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(tunnel))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED).updateAll();
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out", "app", "gateway_app",
+                gateCode)).error()).as("step 4c: the gate is the way out again").isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 4c: THE ASSERTION, a way out of a kind that cannot pass packets on is said")
+                .contains("way out app: " + OwnNetworks.shownNameOf(Objects.requireNonNull(Models.get(
+                    InstanceModel.class).findById(gate))) + " cannot pass the network's packets on");
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "tunnel", "remove",
+                true)).error()).as("step 4c: the app leaves").isFalse();
 
             times.step("5");
             // 5. A read of the network says its server by code and name and its apps by name and address; a list names
@@ -1478,6 +1597,15 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
         spec.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", card.dockerNetwork(),
             "Dns", List.of(nameServer))));
         spec.put("NetworkingConfig", Map.of("EndpointsConfig", Map.of(card.dockerNetwork(), endpoint)));
+        return spec;
+    }
+
+    /** @return a create body of an app passing one device file of the server itself, as no runtime builds it */
+    private static Map<String, Object> strayDevice(int appId, String path) {
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("Image", "alpine:latest");
+        spec.put("Labels", OwnerLabels.of(InstanceModel.MODEL_ID, appId));
+        spec.put("HostConfig", new LinkedHashMap<>(Map.of("Devices", List.of(ContainerHardening.deviceEntry(path)))));
         return spec;
     }
 

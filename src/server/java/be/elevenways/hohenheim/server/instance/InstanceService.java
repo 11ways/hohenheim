@@ -950,8 +950,9 @@ public final class InstanceService {
 
     /**
      * What an unmoved app's own container was made otherwise than it is declared now, each as the words its remake
-     * tells: its host ports (an older build's {@code "HostPort":""}, R16 B1), and its host folders and groups (a
-     * shared folder given, changed or taken away since it was made, SharedFolders).
+     * tells: its host ports (an older build's {@code "HostPort":""}, R16 B1), its host folders and groups (a
+     * shared folder given, changed or taken away since it was made, SharedFolders), and what a network's way out is
+     * given (it became or stopped being one since, GatewayRole).
      *
      * @return empty when it can be started as it is
      */
@@ -963,6 +964,9 @@ public final class InstanceService {
         }
         if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdWithBinds(spec)) {
             otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again_folders"));
+        }
+        if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdInRole(spec)) {
+            otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again_gateway"));
         }
         return otherwise;
     }

@@ -160,7 +160,7 @@ public final class InstanceResize {
     }
 
     /** @return whether {@code status} means a workload is running the definition it was last given */
-    static boolean isLive(@Nullable String status) {
+    public static boolean isLive(@Nullable String status) {
         return LIVE_STATUSES.contains(status);
     }
 

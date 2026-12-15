@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
@@ -249,6 +250,9 @@ public final class ContainerHardening {
     /**
      * Refusal reasons for capabilities an operator is likely to reach for, so the error
      * teaches instead of only saying no; anything else falls back to naming the allow-list.
+     *
+     * AIDEV-NOTE: NET_ADMIN stays undeclarable and its sentence stays true: the way out of a network of one's own is
+     * GIVEN it by that network's fact ({@link GatewayRole}), stamped in {@link #applyTo}, never by its author.
      */
     private static final Map<String, String> REFUSAL_REASONS = Map.of(
         "SYS_ADMIN", "it is the container escape -- mount, pivot_root and the cgroup"
@@ -414,7 +418,10 @@ public final class ContainerHardening {
             + " connection that network is (checked against the member rows below); every packet it sends there still"
             + " passes the network's own rules.",
         "GroupAdd", "the groups of the shared folders the app may write in, exactly those, read from its use rows"
-            + " below: a group of the shared window, never the docker group or any other group of the host."));
+            + " below: a group of the shared window, never the docker group or any other group of the host.",
+        "Devices", "the device files of the server its app holds by its own device rows (a device file, a shared"
+            + " graphics card's files), exactly those, each at its own path, read from the rows below; the device a"
+            + " network's way out is given is stamped by this policy (GatewayRole), never passed."));
 
     /** {@link #PERMITTED_KEYS} folded once, because Go matches HostConfig fields case-insensitively. */
     private static final Set<String> PERMITTED_FOLDED = PERMITTED_KEYS.keySet().stream()
@@ -558,10 +565,15 @@ public final class ContainerHardening {
         if (confinement != null) {
             refuseUnconfined(containerSpec, hostConfig, tighterPidsLimit);
         }
+        boolean wayOut = confinement == null && GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
 
         hostConfig.put("CapDrop", List.of("ALL"));
-        if (!profile.capabilities().isEmpty()) {
-            hostConfig.put("CapAdd", List.copyOf(profile.capabilities()));
+        List<String> capabilities = new ArrayList<>(profile.capabilities());
+        if (wayOut && !capabilities.contains(GatewayRole.CAPABILITY)) {
+            capabilities.add(GatewayRole.CAPABILITY);
+        }
+        if (!capabilities.isEmpty()) {
+            hostConfig.put("CapAdd", List.copyOf(capabilities));
         }
         // Blocks every setuid/file-capability escalation lane inside the container, which
         // is what makes dropping SETPCAP/SETFCAP stick rather than being re-earned.
@@ -576,8 +588,38 @@ public final class ContainerHardening {
         if (confinement != null) {
             stampConfinement(containerSpec, hostConfig, confinement);
         }
+        if (wayOut) {
+            stampWayOut(hostConfig);
+        }
 
         containerSpec.put("HostConfig", hostConfig);
+    }
+
+    /**
+     * Stamps what a network's way out is given ({@link GatewayRole}): its tunnel device beside the device files of its
+     * own rows, and its network settings; its capability is stamped with the profile's.
+     */
+    private static void stampWayOut(@NonNull Map<String, Object> hostConfig) {
+        List<Object> devices = new ArrayList<>();
+        if (takeFolded(hostConfig, "Devices") instanceof List<?> own) {
+            devices.addAll(own);
+        }
+        Map<String, Object> tunnel = deviceEntry(GatewayRole.TUNNEL);
+        if (devices.stream().noneMatch(each -> each instanceof Map<?, ?> entry
+                && caseFolded(entry).equals(caseFolded(tunnel)))) {
+            devices.add(tunnel);
+        }
+        hostConfig.put("Devices", List.copyOf(devices));
+        hostConfig.put("Sysctls", new LinkedHashMap<>(GatewayRole.SYSCTLS));
+    }
+
+    /** @return the one shape a device file of the server reaches a container in: at its own path, read and written */
+    public static @NonNull Map<String, Object> deviceEntry(@NonNull String path) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("PathOnHost", path);
+        entry.put("PathInContainer", path);
+        entry.put("CgroupPermissions", "rwm");
+        return entry;
     }
 
     /**
@@ -710,6 +752,12 @@ public final class ContainerHardening {
                     + " for the same reason: the policy owns it.");
             }
         }
+        // AIDEV-NOTE: two spellings of one key are one field to the daemon, which keeps whichever its decoder meets
+        // last, while every check here reads one of them: such a HostConfig is refused, never judged by half.
+        if (folded.size() != hostConfig.size()) {
+            throw new Refused("REFUSED to create container: its HostConfig spells one key twice " + hostConfig.keySet()
+                + ", which the daemon reads as one field; no check here can tell which of them it would take.");
+        }
         for (String key : NAMESPACE_KEYS) {
             Object value = folded.get(fold(key));
             if (value instanceof String text && text.equalsIgnoreCase("host")) {
@@ -745,6 +793,33 @@ public final class ContainerHardening {
             }
         }
         requireOwnGroups(folded.get(fold("GroupAdd")), owner);
+        requireOwnDevices(folded.get(fold("Devices")), owner);
+    }
+
+    /**
+     * Device files are exactly those the owner's device rows give it, each in the one shape {@link #deviceEntry}
+     * writes: never a device of the server no row names, and never at another path or with other permissions.
+     */
+    private static void requireOwnDevices(@Nullable Object devices, OwnerLabels.@Nullable Owner owner) {
+        if (devices == null) {
+            return;
+        }
+        Integer instanceId = OwnerLabels.instanceIdOf(owner);
+        List<String> held = instanceId == null ? List.of() : InstanceDevices.deviceFilesOf(instanceId);
+        if (!(devices instanceof List<?> entries)) {
+            throw new Refused("REFUSED to create container: HostConfig.Devices " + devices + " is permitted only as"
+                + " a list of the device files its app's own device rows give it.");
+        }
+        for (Object each : entries) {
+            String path = each instanceof Map<?, ?> entry && entry.size() == 3
+                && caseFolded(entry).get(fold("PathOnHost")) instanceof String onHost
+                && caseFolded(entry).equals(caseFolded(deviceEntry(onHost))) ? onHost : null;
+            if (path == null || !held.contains(path)) {
+                throw new Refused("REFUSED to create container: HostConfig.Devices names " + each + ", which is no"
+                    + " device file its app (" + instanceId + ") holds by a device row " + held + ", at its own path."
+                    + " A device of the server reaches a workload through its app's rows alone.");
+            }
+        }
     }
 
     /**

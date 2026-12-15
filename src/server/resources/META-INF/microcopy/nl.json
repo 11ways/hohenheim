@@ -26429,6 +26429,14 @@
   "pool_join_lost_in_use": {"text": "Ze verdween terwijl {$name} in gebruik was: wat er in haar laatste 30 seconden naar geschreven werd, kan verloren zijn", "scope": "disk_pool"},
   "pool_join_back_opened": {"text": "{$drive} is terug in {$name} sinds {$at :datetime}: de pool ging vanzelf open en haar apps starten opnieuw", "scope": "disk_pool"},
   "shared_folder_pool_drives": {"text": "{$name} bevat de bestanden van de schijven van de pool {$pool}: haal de pool uit elkaar om haar los te laten; de schijven houden hun bestanden", "scope": "violations"},
+  "net_read_gateway": {"text": "app van de weg naar buiten", "scope": "own_network"},
+  "net_gateway_holds": {"text": "{$app} krijgt wat een weg naar buiten nodig heeft, alleen in haar eigen netwerknamespace en in elke container die van haar gemaakt wordt zolang ze de weg naar buiten is: de capability {$capability}, het tunnelapparaat {$device} en de instellingen {$settings}. Daarmee geeft ze de pakketten van het netwerk door met hun eigen adressen, dus is haar eigen adres het adres waaraan de regels van het netwerk haar niet houden", "scope": "own_network"},
+  "net_gateway_cannot_forward": {"text": "{$app} kan de pakketten van het netwerk niet doorgeven: Hohenheim geeft dat alleen aan een Docker-containerapp, een systeemcontainer of een virtuele machine, dus verlaat niets dit netwerk. Maak een andere app de weg naar buiten", "scope": "own_network"},
+  "net_gateway_not_running": {"text": "{$app} draait niet, dus verlaat niets dit netwerk tot ze weer draait", "scope": "own_network"},
+  "container_made_again_gateway": {"text": "Zijn container is opnieuw gemaakt van de image die hij draaide, omdat hij de weg naar buiten van een netwerk werd of niet meer is.", "scope": "instance"},
+  "deploy_failed_own_network_ports": {"text": "haar verbinding is een eigen netwerk, dat niets van buiten bereikt, dus publiceert ze geen eigen poort: verwijder haar containerpoort; ze is bereikbaar op {$address} in dat netwerk", "scope": "violations"},
+  "deploy_failed_device_missing": {"text": "een apparaatbestand dat ze krijgt staat niet op haar server, zoals het log van de server het noemt. Controleer de apparaten van de app; de weg naar buiten van een netwerk krijgt ook het tunnelapparaat van de server", "scope": "violations"},
+  "deploy_failed_catalog_image": {"text": "haar image {$image} is er geen die {$server} aanbiedt. Een systeemcontainer uit de catalogus noemt een image van die server, zoals debian/13", "scope": "violations"},
   "workload_place_closed": [
     {
       "text": "Gestopt: zijn pool sloot",

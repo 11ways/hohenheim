@@ -33,4 +33,12 @@ public interface CreatedBindingSupport {
      * @throws IOException when the workload is absent or the daemon unreachable
      */
     boolean createdWithBinds(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Whether the container holds what a network's way out is given (GatewayRole) exactly when its app is that now:
+     * an app that became or stopped being the way out takes the change only when made again.
+     *
+     * @throws IOException when the workload is absent or the daemon unreachable
+     */
+    boolean createdInRole(@NonNull InstanceSpec spec) throws IOException;
 }

@@ -52,8 +52,8 @@ class ContainerEscapeKeyTest {
      */
     private static final Map<String, Object> REFUSED_PROBES = refusedProbes();
 
-    /** The permitted keys that pass only with records behind them: a network member's Dns, a writer's GroupAdd. */
-    private static final Set<String> ROW_BOUND = Set.of("Dns", "GroupAdd");
+    /** The permitted keys that pass only with rows behind them: a member's Dns, a writer's groups, devices. */
+    private static final Set<String> ROW_BOUND = Set.of("Dns", "GroupAdd", "Devices");
 
     @Test
     void onlyPermittedHostConfigKeysReachTheDaemon() throws Exception {
@@ -130,9 +130,20 @@ class ContainerEscapeKeyTest {
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("HostConfig.GroupAdd");
         assertThat(transport.lastCreateBody).as("step 3: STATE -- it never reached the daemon").isNull();
+        //    Devices is the third: the device files of the server its app's own device rows give it. Without one, any
+        //    device is refused, the tunnel device a way out is given too (the policy stamps that one); its passing is
+        //    OwnNetworksJourneyTest's step 4c.
+        Map<String, Object> withDevice = spec();
+        withDevice.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "hohenheim-wl-1",
+            "Devices", List.of(ContainerHardening.deviceEntry("/dev/net/tun")))));
+        assertThatThrownBy(() -> docker.createContainer("devices-no-row", withDevice, DockerContainerKind.HARDENING))
+            .as("step 3: a device file of no row is refused")
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("HostConfig.Devices");
+        assertThat(transport.lastCreateBody).as("step 3: STATE -- it never reached the daemon").isNull();
         legitimate.put("HostConfig", hostConfig);
         assertThat(hostConfig.keySet())
-            .as("step 3: and this spec really does exercise EVERY permitted key but Dns and GroupAdd")
+            .as("step 3: and this spec really does exercise EVERY permitted key but the row-bound ones")
             .containsExactlyInAnyOrderElementsOf(ContainerHardening.PERMITTED_KEYS.keySet().stream()
                 .filter(key -> !ROW_BOUND.contains(key)).toList());
         transport.lastCreateBody = null;
@@ -205,8 +216,8 @@ class ContainerEscapeKeyTest {
                     .isNull();
             }
         }
-        // Dns and GroupAdd are no fold case here: without rows behind them, they are refused whatever their spelling
-        // (step 3).
+        // Dns, GroupAdd and Devices are no fold case here: without rows behind them, they are refused whatever their
+        // spelling (step 3).
         for (String key : ContainerHardening.PERMITTED_KEYS.keySet().stream().filter(key -> !ROW_BOUND.contains(key))
                 .toList()) {
             Map<String, Object> folded = spec();
@@ -219,6 +230,18 @@ class ContainerEscapeKeyTest {
                     + " daemon, so the fold must recognise it instead of refusing it")
                 .isNotNull();
         }
+        //    Two spellings of one key are one field to the daemon, which takes whichever its decoder meets last, while a
+        //    check reads one of them: refused whole, so no allowed value can stand in front of an unjudged one.
+        Map<String, Object> twice = spec();
+        Map<String, Object> twiceConfig = new LinkedHashMap<>();
+        twiceConfig.put("NetworkMode", "hohenheim-wl-1");
+        twiceConfig.put("networkmode", "host");
+        twice.put("HostConfig", twiceConfig);
+        transport.lastCreateBody = null;
+        assertThatThrownBy(() -> docker.createContainer("escape-twice", twice, DockerContainerKind.HARDENING))
+            .as("step 6: THE ASSERTION, one key spelled twice is refused").isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("spells one key twice");
+        assertThat(transport.lastCreateBody).as("step 6: STATE -- it never reached the daemon").isNull();
 
         // 7. The same fold covers the namespace VALUES on the one namespace key that is
         //    permitted ("HOST" is the same string to the daemon's mode parser), and the
@@ -521,7 +544,6 @@ class ContainerEscapeKeyTest {
         // The documented escapes the deny-list already named.
         values.put("Privileged", Boolean.TRUE);
         values.put("UsernsMode", "host");
-        values.put("Devices", List.of());
         values.put("DeviceCgroupRules", List.of("c *:* rwm"));
         values.put("DeviceRequests", List.of());
         values.put("CgroupParent", "/");

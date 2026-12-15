@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
+import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
@@ -52,6 +53,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -60,10 +63,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Docker app on it reach each other by name and by address, none of them sends as another address, way out None lets
  * nothing leave, way out through an app leaves through it and fails closed when it stops, an app outside the network
  * reaches none of them, an app taken off it reaches none of them at once, and taking it down leaves nothing on the
- * machine.
+ * machine. A Docker app from a maintained WireGuard client image is a way out too: given what the way out is given by
+ * being it, it tunnels the network out to a WireGuard server of the test's own and fails closed while it stops.
  * AIDEV-NOTE: the names are answered by this controller's inside listener, started on the address the machine reaches
- * it on (DESIGN-own-networks section 3); everything made carries the f4- prefix, and teardown removes it all. The
+ * it on (DESIGN-own-networks section 3); everything made carries the f4- prefix (the way out app's test g1-), and
+ * teardown removes it all. The
  * gateway is a plain container that keeps its own way out and forwards: Hohenheim routes to it, the app routes on.
+ * AIDEV-NOTE: the tunnel's provider is one throwaway virtual machine named g1-wg-*, its endpoint a TEST-NET-3 address
+ * the machine routes to it (a workload's network refuses private destinations, never a documentation range) and its
+ * far side a TEST-NET-2 address nothing but the tunnel reaches; the machine's route and a counting nft table
+ * (g1_probe) go with it at the end, also when the test fails.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -314,6 +323,180 @@ class OwnNetworkLiveTest {
         });
     }
 
+    /** The provider's endpoint: TEST-NET-3, which the machine routes to the provider alone. */
+    private static final String ENDPOINT = "203.0.113.71";
+
+    /** The far side, TEST-NET-2: the provider's alone, reached through the tunnel and nothing else. */
+    private static final String FAR_SIDE = "198.51.100.1";
+
+    /** The client's address in the tunnel, which the far side sees a member's connection come from. */
+    private static final String TUNNEL_CLIENT = "10.66.0.2";
+
+    /** A maintained WireGuard client image, pinned; its client reads {@code /config/wg_confs/wg0.conf}. */
+    private static final String WIREGUARD_CLIENT = "lscr.io/linuxserver/wireguard";
+    private static final String WIREGUARD_CLIENT_TAG =
+        "latest@sha256:cec2e8d6ea0502079f8f175e5bfe07f4d89511cd036a3536fe2a5e3d117df4cb";
+
+    @Test
+    void aDockerAppIsTheWayOutThroughItsTunnelAndClosedWhileItStops() {
+        String provider = "g1-wg-" + Long.toString(Math.floorMod(System.nanoTime(), 1_679_616L), 36);
+        try {
+            String client = provider(provider);
+            Db.run(datasource, () -> {
+                InstanceService service = new InstanceService();
+                int incus = Models.get(HostModel.class).findByName(INCUS).get(HostModel.ID);
+                int docker = Models.get(HostModel.class).findByName(DOCKER).get(HostModel.ID);
+                int network = network(incus, "g1-vpn");
+                int gw = app("g1-gw", DockerContainerKind.ID.toString(), docker, Map.of("image", WIREGUARD_CLIENT,
+                    "tag", WIREGUARD_CLIENT_TAG));
+                int member = app("g1-member", DockerContainerKind.ID.toString(), docker, Map.of("image", "alpine",
+                    "tag", "3.22", "command", "sleep infinity"));
+                // Its tunnel configuration is a config file of the app, staged into every container made of it
+                // before it starts: the image removes its default route when it starts without one.
+                Row configuration = Models.get(InstanceFileModel.class).createEmptyRow();
+                configuration.set(InstanceFileModel.INSTANCE_ID, gw);
+                configuration.set(InstanceFileModel.CONTAINER_PATH, "/config/wg_confs/wg0.conf");
+                configuration.set(InstanceFileModel.CONTENT, client);
+                configuration.set(InstanceFileModel.MODE, "0600");
+                Models.get(InstanceFileModel.class).save(configuration);
+                join(network, gw, false);
+                join(network, member, true);
+                Row row = Models.get(NetworkModel.class).findById(network);
+                row.set(NetworkModel.WAY_OUT, NetworkWayOut.APP.token());
+                row.set(NetworkModel.GATEWAY_INSTANCE_ID, gw);
+                Models.get(NetworkModel.class).save(row);
+                for (int each : List.of(gw, member)) service.deploy(each);
+                String gwHandle = handle(gw);
+                String memberHandle = handle(member);
+                OwnNetworkState state = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+
+                // 1. The way out holds exactly what the role gives, from the network's fact alone: NET_ADMIN beside
+                //    the baseline and no NET_RAW, the tunnel device and the two settings; the member holds none.
+                String granted = host("docker inspect -f '{{json .HostConfig.CapAdd}} {{json .HostConfig.Devices}}"
+                    + " {{json .HostConfig.Sysctls}}' " + HostShell.quote(gwHandle));
+                System.out.println("=== g1 gateway HostConfig: " + granted.trim());
+                assertThat(granted).as("step 1: the gateway's create").contains("NET_ADMIN")
+                    .contains("\"PathOnHost\":\"/dev/net/tun\"").contains("\"net.ipv4.conf.all.src_valid_mark\":\"1\"")
+                    .contains("\"net.ipv4.ip_forward\":\"1\"");
+                long gwCaps = effective(gwHandle);
+                long memberCaps = effective(memberHandle);
+                System.out.println("=== g1 CapEff gateway " + Long.toHexString(gwCaps) + ", member "
+                    + Long.toHexString(memberCaps));
+                assertThat(List.of(gwCaps & (1L << 12), gwCaps & (1L << 13), memberCaps & (1L << 12)))
+                    .as("step 1: THE ASSERTION, NET_ADMIN in the gateway alone, NET_RAW in neither")
+                    .isEqualTo(List.of(1L << 12, 0L, 0L));
+                assertThat(dockerExec(gwHandle).run("ls /dev/net/tun; cat /proc/sys/net/ipv4/ip_forward"
+                    + " /proc/sys/net/ipv4/conf/all/src_valid_mark").trim())
+                    .as("step 1: its tunnel device and its settings").isEqualTo("/dev/net/tun\n1\n1");
+                assertThat(dockerExec(memberHandle).run("ls /dev/net/tun 2>&1; true"))
+                    .as("step 1: THE ASSERTION, no tunnel device in the member").contains("No such file");
+                // A bridge is an interface busybox can make with no module to load first (an ipip tunnel answers "No
+                // such device" before any permission is asked, measured on Daystrom).
+                assertThat(dockerExec(memberHandle).run("brctl addbr g1b 2>&1; true"))
+                    .as("step 1: THE ASSERTION, the member cannot make an interface").contains("not permitted");
+
+                // 2. The tunnel comes up from its configuration; a member reaches the far side through it, which
+                //    sees the tunnel's client address, never the member's nor the machine's; the machine itself
+                //    reaches no far side.
+                try {
+                    Poll.until("the member reaches the far side through the tunnel", Duration.ofMinutes(2), STEP,
+                        () -> farSide(memberHandle).contains("seen"));
+                } catch (AssertionError unreached) {
+                    System.out.println("=== g1 not reached; what the machine, the gateway and the provider hold:\n"
+                        + quietlyOn("docker inspect -f '{{.Created}} {{.State.StartedAt}} {{.RestartCount}}' "
+                            + HostShell.quote(gwHandle) + "; docker logs --tail 25 " + HostShell.quote(gwHandle)
+                            + " 2>&1; docker exec " + HostShell.quote(gwHandle) + " sh -c 'ls -l /config/wg_confs;"
+                            + " wg show; ip -4 addr; ip -4 route; ip rule; iptables -t nat -S'; docker exec "
+                            + HostShell.quote(memberHandle) + " ip -4 route; ip route get " + ENDPOINT + "; ip rule"
+                            + " | grep " + state.routeTable() + "; ip route show table " + state.routeTable()
+                            + " 2>&1; true")
+                        + "\n=== provider: " + quietly(provider, "wg show; ip -4 addr"));
+                    throw unreached;
+                }
+                String seen = farSide(memberHandle).trim();
+                System.out.println("=== g1 far side, gateway running: " + seen + " (member "
+                    + addressOf(state, member) + ")");
+                assertThat(seen).as("step 2: THE ASSERTION, through the tunnel").isEqualTo("seen " + TUNNEL_CLIENT);
+                assertThat(host("timeout 4 bash -c 'echo > /dev/tcp/" + FAR_SIDE + "/80' 2>/dev/null && echo REACH"
+                    + " || echo NOPE").trim()).as("step 2: the machine itself reaches no far side").endsWith("NOPE");
+
+                // 3. The gateway stopped: the member reaches nothing, and the machine's own counters show its
+                //    packets arrived on the network's bridge and none left by any other card.
+                host("nft add table inet g1_probe && nft add chain inet g1_probe passing '{ type filter hook forward"
+                    + " priority -300; policy accept; }' && nft add rule inet g1_probe passing iifname "
+                    + HostShell.quote(state.bridge()) + " ip daddr " + FAR_SIDE + " counter && nft add rule inet"
+                    + " g1_probe passing iifname " + HostShell.quote(state.bridge()) + " oifname != "
+                    + HostShell.quote(state.bridge()) + " ip daddr " + FAR_SIDE + " counter");
+                service.stop(gw);
+                String closed = farSide(memberHandle);
+                String counters = host("nft list chain inet g1_probe passing");
+                System.out.println("=== g1 far side, gateway stopped: [" + closed.trim() + "]\n=== g1 counters:\n"
+                    + counters);
+                List<Long> counted = new ArrayList<>();
+                Matcher packets = Pattern.compile("counter packets (\\d+)").matcher(counters);
+                while (packets.find()) counted.add(Long.parseLong(packets.group(1)));
+                assertThat(closed).as("step 3: THE ASSERTION, closed: nothing reaches the far side")
+                    .doesNotContain("seen");
+                assertThat(counted).as("step 3: sent on the bridge, and nothing left by another card").hasSize(2)
+                    .satisfies(each -> assertThat(each.get(0)).isPositive())
+                    .satisfies(each -> assertThat(each.get(1)).isZero());
+
+                // 4. Started again, the tunnel comes back without touching the member.
+                service.start(gw, DeployTrigger.MANUAL);
+                Poll.until("the member reaches the far side again", Duration.ofMinutes(2), STEP,
+                    () -> farSide(memberHandle).contains("seen " + TUNNEL_CLIENT));
+
+                for (int each : List.of(gw, member)) service.destroy(each);
+                made.clear();
+                Models.get(NetworkModel.class).delete(Models.get(NetworkModel.class).findById(network));
+            });
+        } finally {
+            host("nft delete table inet g1_probe 2>/dev/null; ip route del " + ENDPOINT + "/32 2>/dev/null; incus"
+                + " delete -f " + HostShell.quote(provider) + " 2>/dev/null; true");
+        }
+    }
+
+    /**
+     * Makes the tunnel's provider: a throwaway virtual machine serving WireGuard at {@link #ENDPOINT}, which the
+     * machine routes to it, with a listener at {@link #FAR_SIDE} answering the address a connection came from.
+     *
+     * @return the client's configuration, as the gateway's image reads it
+     */
+    private static String provider(String vm) {
+        host("incus launch images:alpine/3.22/cloud " + HostShell.quote(vm) + " --vm -c limits.memory=512MiB"
+            + " -c limits.cpu=1 -c security.secureboot=false");
+        Poll.until("the provider's address", Duration.ofMinutes(3), STEP,
+            () -> quietly(vm, "ip -4 -o addr show eth0").contains("inet "));
+        Poll.until("the provider's packages", Duration.ofMinutes(2), STEP,
+            () -> quietly(vm, "apk add -q --no-cache wireguard-tools socat util-linux-misc >/dev/null 2>&1"
+                + " && echo DONE").contains("DONE"));
+        shell(vm, "cd /root && umask 077 && wg genkey > s.key && wg pubkey < s.key > s.pub && wg genkey > c.key"
+            + " && wg pubkey < c.key > c.pub && ip link add wg0 type wireguard && ip addr add 10.66.0.1/24 dev wg0"
+            + " && wg set wg0 listen-port 51820 private-key s.key peer \"$(cat c.pub)\" allowed-ips " + TUNNEL_CLIENT
+            + "/32 && ip link set wg0 up && ip link add ep type dummy && ip addr add " + ENDPOINT + "/32 dev ep"
+            + " && ip link set ep up && ip link add far type dummy && ip addr add " + FAR_SIDE + "/32 dev far"
+            + " && ip link set far up && setsid -f socat TCP-LISTEN:80,bind=" + FAR_SIDE + ",fork,reuseaddr"
+            + " SYSTEM:'echo seen $SOCAT_PEERADDR' </dev/null >/dev/null 2>&1");
+        String address = quietly(vm, "ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1").trim();
+        host("ip route replace " + ENDPOINT + "/32 via " + address);
+        return "[Interface]\nPrivateKey = " + quietly(vm, "cat /root/c.key").trim() + "\nAddress = " + TUNNEL_CLIENT
+            + "/32\nPostUp = iptables -t nat -A POSTROUTING -o wg0 -j MASQUERADE\n"
+            + "PostDown = iptables -t nat -D POSTROUTING -o wg0 -j MASQUERADE\n[Peer]\nPublicKey = "
+            + quietly(vm, "cat /root/s.pub").trim() + "\nEndpoint = " + ENDPOINT + ":51820\nAllowedIPs = 0.0.0.0/0\n"
+            + "PersistentKeepalive = 25\n";
+    }
+
+    /** @return what the far side answers a member's connection: the address it came from, or nothing */
+    private static String farSide(String member) {
+        return dockerExec(member).run("echo | nc -w 3 " + FAR_SIDE + " 80 2>/dev/null; true");
+    }
+
+    /** @return the effective capabilities of a Docker app's first process */
+    private static long effective(String handle) {
+        String capEff = host("docker exec " + HostShell.quote(handle) + " grep CapEff /proc/1/status");
+        return Long.parseUnsignedLong(capEff.substring(capEff.indexOf(':') + 1).trim(), 16);
+    }
+
     @Test
     void aNameAddedToTheNetworkIsAnsweredOnItAlone() {
         Db.run(datasource, () -> {
@@ -489,6 +672,15 @@ class OwnNetworkLiveTest {
             return remote.hostCommand(command);
         } catch (IOException failed) {
             throw new AssertionError(command, failed);
+        }
+    }
+
+    /** @return a command's output on the machine, or why it could not be read: a diagnostic never fails a test */
+    private static String quietlyOn(String command) {
+        try {
+            return remote.hostCommand(command);
+        } catch (IOException failed) {
+            return "unread: " + failed.getMessage();
         }
     }
 

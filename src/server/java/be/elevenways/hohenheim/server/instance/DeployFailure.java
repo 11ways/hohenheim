@@ -172,6 +172,15 @@ public enum DeployFailure {
      */
     PINNED_BUILD_GONE("deploy_failed_pinned_build", failure -> false),
 
+    /** A container publishing ports has a network of one's own as its connection, which nothing outside reaches. */
+    OWN_NETWORK_PORTS("deploy_failed_own_network_ports", failure -> false),
+
+    /** The daemon found no device file the container is given on its server (a device row's, or a way out's tunnel). */
+    DEVICE_MISSING("deploy_failed_device_missing", daemonSaid("error gathering device information")),
+
+    /** A system container's catalog image is not one the image server offers. */
+    CATALOG_IMAGE_MISSING("deploy_failed_catalog_image", failure -> false),
+
     /** Nothing above: said to be unknown, with where the server log has it. */
     UNKNOWN("deploy_failed_unknown", failure -> false);
 
@@ -416,7 +425,7 @@ public enum DeployFailure {
                  PUBLICATION_MISMATCH, IMPORT_NO_ROOM, IMPORT_UNPACK_FAILED, IMPORT_STORE_FULL, NAME_HELD,
                  VOLUME_CARRY_ROOM, VOLUME_CARRY_DIFFERS, DEPENDENCY_UNKNOWN, DEPENDENCY_UNCHECKED,
                  DEPENDENCY_UNHEALTHY, NOTHING_TO_ROLL_BACK, GUEST_GROUP_TOOLS, GUEST_GROUP_TAKEN,
-                 PINNED_BUILD_GONE -> report.asFinalReport();
+                 PINNED_BUILD_GONE, OWN_NETWORK_PORTS, DEVICE_MISSING, CATALOG_IMAGE_MISSING -> report.asFinalReport();
             case DAEMON_UNREACHABLE, ROOT_DISK_UNCOUNTED, VOLUME_CARRY_FAILED, DEPENDENCY_TIMED_OUT,
                  DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> report;
         };

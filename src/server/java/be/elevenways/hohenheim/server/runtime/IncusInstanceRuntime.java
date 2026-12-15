@@ -424,12 +424,16 @@ public final class IncusInstanceRuntime
 
     /**
      * Creates the workload; a create that had to fetch its pinned build and failed with the build still not in the
-     * store is refused in words naming the build ({@link DeployFailure#PINNED_BUILD_GONE}), never made from another.
+     * store is refused in words naming the build ({@link DeployFailure#PINNED_BUILD_GONE}), never made from another,
+     * and one whose catalog image the image server does not offer in words naming the image
+     * ({@link DeployFailure#CATALOG_IMAGE_MISSING}).
      *
      * AIDEV-NOTE: no daemon call asks a remote image server whether it still offers a build: the create IS that
      * fetch, and the store holding the build afterwards or not tells it, never the daemon's words (measured on Incus
      * 7.3: "Failed getting remote image info: Failed getting image: The requested image couldn't be found"). A
-     * failure after the fetch, which leaves the build stored, stays the daemon's own.
+     * failure after the fetch, which leaves the build stored, stays the daemon's own. An ALIAS has no store to ask:
+     * only those words tell the image server does not offer it (R4 on Daystrom, 2026-12-15, an alias
+     * {@code docker:thrnz/docker-wireguard-pia} given as a catalog image).
      */
     private void createFetching(@NonNull Map<String, Object> definition, @NonNull InstanceSpec spec,
                                 boolean fetchesPin) throws IOException {
@@ -439,9 +443,21 @@ public final class IncusInstanceRuntime
             if (fetchesPin && !this.incus.holdsImage(Objects.requireNonNull(spec.imageFingerprint()))) {
                 throw pinnedBuildGone(spec, failed);
             }
+            if (spec.imageOrigin() == ImageOrigin.CATALOG && spec.imageFingerprint() == null
+                    && String.valueOf(failed.getMessage()).contains(CATALOG_IMAGE_NOT_OFFERED)) {
+                DeployFailure.Named missing = new DeployFailure.Named(DeployFailure.CATALOG_IMAGE_MISSING, "'"
+                    + spec.handle() + "' names the catalog image '" + spec.image() + "', which " + IMAGE_SERVER
+                    + " does not offer: " + failed.getMessage(), Map.of("image", String.valueOf(spec.image()),
+                    "server", IMAGE_SERVER));
+                missing.initCause(failed);
+                throw missing;
+            }
             throw failed;
         }
     }
+
+    /** What the daemon answers when the image server offers no image under an alias (Incus 7.3). */
+    private static final String CATALOG_IMAGE_NOT_OFFERED = "The requested image couldn't be found";
 
     /** @return the refusal of a workload whose pinned build its server no longer holds, its fetch's failure the cause */
     private DeployFailure.@NonNull Named pinnedBuildGone(@NonNull InstanceSpec spec, @Nullable IOException failed) {

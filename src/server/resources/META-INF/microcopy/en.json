@@ -26429,6 +26429,14 @@
   "pool_join_lost_in_use": {"text": "It went away while {$name} was in use: what was written to it in its last 30 seconds may be lost", "scope": "disk_pool"},
   "pool_join_back_opened": {"text": "{$drive} is back in {$name} since {$at :datetime}: the pool opened by itself and its apps start again", "scope": "disk_pool"},
   "shared_folder_pool_drives": {"text": "{$name} holds the files of the drives of the pool {$pool}: take the pool apart to let it go; the drives keep their files", "scope": "violations"},
+  "net_read_gateway": {"text": "way out app", "scope": "own_network"},
+  "net_gateway_holds": {"text": "{$app} is given what a way out needs, in its own network namespace alone and in every container made of it while it is the way out: the capability {$capability}, the tunnel device {$device} and the settings {$settings}. With them it passes the network's packets on with their own addresses, so its own address is the one the network's rules do not hold it to", "scope": "own_network"},
+  "net_gateway_cannot_forward": {"text": "{$app} cannot pass the network's packets on: Hohenheim gives that only to a Docker container app, a system container or a virtual machine, so nothing leaves this network. Make another app its way out", "scope": "own_network"},
+  "net_gateway_not_running": {"text": "{$app} is not running, so nothing leaves this network until it runs again", "scope": "own_network"},
+  "container_made_again_gateway": {"text": "Its container was made again from the image it ran, as it became or stopped being the way out of a network.", "scope": "instance"},
+  "deploy_failed_own_network_ports": {"text": "its connection is a network of one's own, which nothing outside it reaches, so it publishes no port of its own: take its container port away; it is reached at {$address} on that network", "scope": "violations"},
+  "deploy_failed_device_missing": {"text": "a device file it is given is not on its server, as the server's log names it. Check the app's devices; the way out of a network is given the server's tunnel device too", "scope": "violations"},
+  "deploy_failed_catalog_image": {"text": "its image {$image} is not one {$server} offers. A system container from the catalog names an image of that server, such as debian/13", "scope": "violations"},
   "workload_place_closed": [
     {
       "text": "Stopped: its pool closed",

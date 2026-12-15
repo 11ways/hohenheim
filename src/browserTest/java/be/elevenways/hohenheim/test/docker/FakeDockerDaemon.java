@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
 import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
+import be.elevenways.hohenheim.server.docker.GatewayRole;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
@@ -136,6 +137,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @NonNull Map<String, Long> tmpfs = Map.of();
         /** What the create bound and added, as the real driver derives it (DockerInstanceRuntime.ownedBinds). */
         DockerInstanceRuntime.@NonNull OwnedBinds owned = new DockerInstanceRuntime.OwnedBinds(Set.of(), Set.of());
+        /** Whether it was made as a network's way out, as the hardening policy decides it (GatewayRole.holds). */
+        boolean inRole;
         boolean running;
         int hostPort;
         /** The host port the spec asked for (a pre-allocated or remembered number), 0 for the kernel's pick. */
@@ -196,6 +199,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     private final Set<String> stopFails = new LinkedHashSet<>();
     /** Handles whose removal the daemon refuses; see {@link #refuseRemovalOf}. */
     private final Set<String> removalFails = ConcurrentHashMap.newKeySet();
+    /** Device files the host lacks, which a create naming one is refused for; see {@link #lacksDevice}. */
+    private final Set<String> missingDevices = ConcurrentHashMap.newKeySet();
     /** Per container, the port a dead predecessor of its handle still holds (killWorkloadHoldingItsPort). */
     private final Map<String, HttpServer> lingering = new ConcurrentHashMap<>();
     /** Per container, the daemon's refusal of its next start through the API: a host port it cannot bind. */
@@ -494,6 +499,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     }
 
     /**
+     * The production driver over this daemon's API face in the shared bridge posture: its create body is the real one
+     * ({@link #createBodyOf}), the network policy left out, which this fake does not model.
+     */
+    public @NonNull DockerInstanceRuntime sharedBridgeDriver() {
+        return new DockerInstanceRuntime(new DockerClient(this), new WorkloadNetworkPolicy((args, stdin) -> {
+            throw new AssertionError("nft must never run for a shared-bridge workload");
+        }, () -> true), NetworkPosture.SHARED_BRIDGE, Egress.OPEN);
+    }
+
+    /**
      * Place a container under this name with these owner labels, as a crash left a one-shot behind; created through
      * the daemon API's bookkeeping, so a destroy's sweep can find it.
      */
@@ -534,6 +549,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
      */
     public void refuseStopOf(@NonNull String handle) {
         this.stopFails.add(handle);
+    }
+
+    /** The host lacks this device file: a create given it is refused in the daemon's words, as Docker 28.3 says. */
+    public void lacksDevice(@NonNull String path) {
+        this.missingDevices.add(path);
     }
 
     /** Let this handle be stopped again; the refusal is per-daemon and must not leak. */
@@ -1143,6 +1163,13 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             return require(spec.handle()).owned.equals(DockerInstanceRuntime.ownedBinds(spec));
         }
 
+        /** Whether it was made as a network's way out exactly when its app is that now. */
+        @Override
+        public boolean createdInRole(@NonNull InstanceSpec spec) throws IOException {
+            return require(spec.handle()).inRole == GatewayRole.holds(OwnerLabels.instanceIdOf(
+                OwnerLabels.parse(spec.ownerLabels())));
+        }
+
         /** Who the daemon says holds the spec's handle: nobody, the spec's owner, or another record. */
         @Override
         public @NonNull WorkloadClaim claimOf(@NonNull InstanceSpec spec) {
@@ -1170,11 +1197,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                                                              @NonNull Map<String, String> env, long timeoutMs,
                                                              int tailLines, @NonNull BeforeStart beforeStart)
                 throws IOException {
-            return new DockerInstanceRuntime(new DockerClient(FakeDockerDaemon.this),
-                new WorkloadNetworkPolicy((args, stdin) -> {
-                    throw new AssertionError("nft must never run for a shared-bridge one-shot");
-                }, () -> true), NetworkPosture.SHARED_BRIDGE, Egress.OPEN)
-                .runPreDeploy(spec, argv, env, timeoutMs, tailLines, beforeStart);
+            return FakeDockerDaemon.this.sharedBridgeDriver().runPreDeploy(spec, argv, env, timeoutMs, tailLines,
+                beforeStart);
         }
 
         /**
@@ -1257,6 +1281,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.binds = new LinkedHashMap<>(spec.binds());
             created.tmpfs = Map.copyOf(spec.tmpfs());
             created.owned = DockerInstanceRuntime.ownedBinds(spec);
+            created.inRole = GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
             // Made through the runtime face: no daemon-API body of an earlier container under the name is its own.
             FakeDockerDaemon.this.createBodies.remove(spec.handle());
@@ -2184,6 +2209,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 return json(409, Map.of("message", "Conflict: the name " + name + " is in use"));
             }
             Map<String, Object> request = parse(body);
+            if (request.get("HostConfig") instanceof Map<?, ?> asked
+                    && asked.get("Devices") instanceof List<?> devices) {
+                for (Object device : devices) {
+                    Object onHost = device instanceof Map<?, ?> entry ? entry.get("PathOnHost") : null;
+                    if (onHost != null && this.missingDevices.contains(String.valueOf(onHost))) {
+                        return json(500, Map.of("message", "error gathering device information while adding custom"
+                            + " device \"" + onHost + "\": no such file or directory"));
+                    }
+                }
+            }
             Workload created = new Workload(name, stringLabels(request.get("Labels")),
                 String.valueOf(request.get("Image")), 0);
             Map<String, String> env = new LinkedHashMap<>();

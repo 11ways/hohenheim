@@ -596,7 +596,7 @@ class ContainerHardeningTest {
         assertRefused(docker, profile, "hh-inst-userns",
             Map.of("UsernsMode", "host"), "HostConfig.UsernsMode");
         assertRefused(docker, profile, "hh-inst-devices",
-            Map.of("Devices", List.of()), "HostConfig.Devices");
+            Map.of("Devices", List.of(ContainerHardening.deviceEntry("/dev/sda"))), "HostConfig.Devices");
         assertRefused(docker, profile, "hh-inst-sysctls",
             Map.of("Sysctls", Map.of("kernel.shmmax", "1")), "HostConfig.Sysctls");
         assertRefused(docker, profile, "hh-inst-readonlypaths",
