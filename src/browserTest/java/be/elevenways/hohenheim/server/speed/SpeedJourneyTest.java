@@ -111,7 +111,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * be given an option the program refuses. Scores read against the stand-in's reference (500 per workload, so a
  * processor step of 10 units in 10 ms reads 200). Another Hohenheim process is stood in for by an independent lease
  * coordinator (Leases.independent), and a follower that dies by its lease being revoked, which is what production
- * sees when a follower is lost.
+ * sees when a follower is lost. The stand-in's steps take no real time ({@link #machine}): a step that needs a run
+ * still going slows its steps until its stop arrives, or holds its disk part on a file it removes, and a follower
+ * hears its revoked lease at once ({@link #renewNow}), never after a renewal interval.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -131,6 +133,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
         Path mode = work.resolve("mode");
         Files.writeString(control, "");
         Files.writeString(mode, "");
+        Path hold = work.resolve("disk-hold");
         // The tested folder is this run's own and starts empty: a red run before never leaves its program, its lock, a
         // result file or a stand-in still holding that lock where this one measures.
         String dataBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
@@ -204,7 +207,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             //    row holds the machine, the tested folder, the result path and the process the program said, and the
             //    summary the tab reads; the tab shows the five numbers with their sentences, the run, and what the
             //    machine said about itself in seven lines; nothing stays behind.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            machine(control);
             Files.writeString(mode, "noise");
             HostShell.SHELLS.install(SpeedStandIn.withJavaOptions(HostShell.SHELLS.require()));
             OperationRun first;
@@ -258,7 +261,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             // 3. Stop measuring: a slow run is stopped through the operation once its process is stored by the
             //    run's own road; SIGTERM reaches it (exit 4), it ends "Stopped", keeps nothing and leaves nothing.
             //    A process whose command line names another run's result path is never signalled.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "40"));
+            machine(control, "stepMillis", "40");
             long slow = start(localId, false);
             Poll.until("step 3: the slow run's process is stored", WAIT, () -> pidOf(machine) != null);
             assertThat(shown(page)).as("step 3: the tab while it runs").contains("data-hh-speed-running");
@@ -282,7 +285,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             // 4. Too little room (Jelle's ruling): the program leaves the disk part out in its own numbers and
             //    measures the rest (exit 3); the run is stored, the disk numbers keep their earlier values with
             //    their date, and an alert and the run list say why, in the program's numbers.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "freeBytes", "5000000000"));
+            machine(control, "freeBytes", "5000000000");
             OperationRun roomy = measure(localId, false);
             assertThat(words(Objects.requireNonNull(roomy.outcome()))).as("step 4: the rest is measured")
                 .isEqualTo(name + ": Measured in part");
@@ -335,7 +338,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .doesNotContain("Other programs kept the processor busy.");
 
             // 5. Measured without the disk part on purpose: the run says so, and no alert claims a refusal.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            machine(control);
             OperationRun partial = measure(localId, true);
             assertThat(words(Objects.requireNonNull(partial.outcome()))).as("step 5: measured in part")
                 .isEqualTo(name + ": Measured in part");
@@ -346,7 +349,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 6. A disturbed run is kept and marked, its processor numbers quiet in the list, set aside beside the
             //    chart's line; the figure shows the newest value not disturbed, with its date.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "share", "0.5"));
+            machine(control, "share", "0.5");
             measure(localId, true);
             SpeedResults.Speed speed = SpeedResults.of(machine);
             assertThat(speed.runs().getFirst().disturbed(Family.ONE_CORE)).as("step 6: disturbed, kept").isTrue();
@@ -363,10 +366,9 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             // 7. A changed fact and a moved number: the next clean run's kernel is another and its processor numbers
             //    dropped; the alert names both, never a cause, the figure its earlier level until the run before,
             //    the chart marks the run and is picked by its number, one chart at a time.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            machine(control);
             measure(localId, false);
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "fact.system.kernel", "6.12.57",
-                "work", "7"));
+            machine(control, "fact.system.kernel", "6.12.57", "work", "7");
             measure(localId, false);
             String changed = shown(page);
             assertThat(changed).as("step 7: the drop, named").contains("data-hh-speed-changed")
@@ -401,7 +403,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(SpeedRuns.OwnReason.NO_END_SEEN.key());
 
             // 9. Hohenheim's ceiling: a run that outlives it is sent SIGTERM, ends "Stopped" with that reason.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "40"));
+            machine(control, "stepMillis", "40");
             long overlong = start(localId, false);
             Poll.until("step 9: the overlong run's process is stored", WAIT, () -> pidOf(machine) != null);
             Now.setOffset(Duration.ofMinutes(16).plusSeconds(5));
@@ -415,7 +417,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 10. The reads stay flat as runs AND servers grow: one more run, then two more servers whose machines
             //     have runs of their own, the same statements. Read inside a request scope as every read is.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            machine(control);
             int serverA = server("speed-a");
             int serverB = server("speed-b");
             extra.add(serverA);
@@ -491,7 +493,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             // 13. The install-phase window: a run this process follows, its program not started yet, is left alone by
             //     another process's settle step, and a second measurement beside it is refused.
             Leases rival = Leases.independent(Models.get(SpeedRunModel.class).getResolvedDatasource());
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            machine(control);
             int held = SpeedRuns.open(local, SpeedRuns.Trigger.PERSON, "Ada", true);
             assertThat(SpeedRuns.settle(rival)).as("step 13: another process finds no lost follower").isZero();
             assertThatThrownBy(() -> SpeedRuns.open(local, SpeedRuns.Trigger.PERSON, "Ada", true))
@@ -500,8 +502,10 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .as("step 13: its follower measures it to its end").isEqualTo(SpeedOutcome.MEASURED);
 
             // 14. A lost follower whose program still runs: left while it runs, never signalled; once it ended, the
-            //     result it wrote is its outcome, picked up, and its result file removed.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "8"));
+            //     result it wrote is its outcome, picked up, and its result file removed. Its disk part is held until
+            //     the follower has let it go.
+            Files.writeString(hold, "");
+            machine(control, "diskHold", hold.toString());
             long lostOp = start(localId, false);
             Poll.until("step 14: the process is stored", WAIT, () -> pidOf(machine) != null);
             int lost = SpeedRuns.idOf(Objects.requireNonNull(SpeedRuns.running(machine)));
@@ -510,7 +514,9 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(SpeedRuns.settle(rival)).as("step 14: the lost follower is found").isEqualTo(1);
             assertThat(outcomeOf(lost)).as("step 14: its program still runs: left").isEqualTo(SpeedOutcome.RUNNING
                 .key());
+            renewNow(lost);
             ended(lostOp);
+            Files.delete(hold);
             Poll.until("step 14: picked up once it ended", WAIT, () -> {
                 SpeedRuns.settle(rival);
                 return !SpeedOutcome.RUNNING.key().equals(outcomeOf(lost));
@@ -525,15 +531,18 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 15. A lost follower whose program died hard mid-disk: no result, "outcome unknown"; the scratch file it
             //     left is removed by the program's own leftover sweep, run once for that machine.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "15"));
+            Files.writeString(hold, "");
+            machine(control, "diskHold", hold.toString());
             long deadOp = start(localId, false);
             Poll.until("step 15: the disk part's scratch file exists", WAIT, () -> !scratchFiles().isEmpty());
             int dead = SpeedRuns.idOf(Objects.requireNonNull(SpeedRuns.running(machine)));
             long deadPid = Objects.requireNonNull(pidOf(machine));
             RunClaims.of(rival, SpeedRuns.RUN_KEYS).stopElsewhere("", List.of());
+            renewNow(dead);
             ended(deadOp);
             assertThat(HostShell.local().run("kill -KILL " + deadPid).ok()).as("step 15: the program dies hard")
                 .isTrue();
+            Files.delete(hold);
             Poll.until("step 15: the run is judged", WAIT, () -> {
                 SpeedRuns.settle(rival);
                 return !SpeedOutcome.RUNNING.key().equals(outcomeOf(dead));
@@ -546,7 +555,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 16. The machine's lock: a launch another install made holds it, so Measure now is refused there, in
             //     words, and recorded.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "200"));
+            machine(control, "stepMillis", "200");
             SpeedProgram.Installed installed = SpeedProgram.install(Objects.requireNonNull(
                 ServerMachines.shellRecord(ServerMachines.recordsOf(local))));
             String otherPath = installed.resultFile(0, "otherinstall");
@@ -573,7 +582,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 17. Hohenheim stops: its shutdown step asks the run it follows to stop and waits until it is recorded
             //     "stopped", Hohenheim restarted, with nothing left behind.
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "40"));
+            machine(control, "stepMillis", "40");
             long restarted = start(localId, false);
             Poll.until("step 17: the process is stored", WAIT, () -> pidOf(machine) != null);
             assertThat(SpeedRuns.stopFollowed()).as("step 17: the step asked the one run").isEqualTo(1);
@@ -653,6 +662,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
 
             // 20. Following survives its own hiccups: a progress write fails and the caller's listener throws; the
             //     program's lines are read on to its end, every family is still told and the run ends measured.
+            machine(control);
             DatasourceProbe hiccups = DatasourceProbe.on((SqlDatasource) Models.get(SpeedRunModel.class)
                 .getResolvedDatasource());
             int hiccup = SpeedRuns.open(local, SpeedRuns.Trigger.PERSON, "Ada", true);
@@ -878,11 +888,11 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             // and left runs dated after now, which would stand before these two.
             Now.setOffset(Duration.ZERO);
             clear(localId, machine);
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "uneven", "true"));
+            machine(control, "uneven", "true");
             measure(localId, false);
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "share", "0.5"));
+            machine(control, "share", "0.5");
             measure(localId, true);
-            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            machine(control);
             assertThat(SpeedResults.of(machine).runs().getFirst().disturbed(Family.ONE_CORE))
                 .as("step 30: the newest run disturbed one core").isTrue();
             List<SpeedMachines.Machine> side = SpeedMachines.all();
@@ -1125,6 +1135,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(SpeedMachines.of("added-Jelle's laptop")).as("step 34: gone").isNull();
         } finally {
             // A run a red step left followed is stopped the proper way, never left running beside the next run.
+            Files.deleteIfExists(hold);
             SpeedRuns.stopFollowed();
             Now.setOffset(Duration.ZERO);
             SpeedProgram.SOURCE.restoreInstalled(sourceBefore);
@@ -1428,6 +1439,24 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
     private static void clear(int serverId, String machine) {
         Models.get(SpeedRunModel.class).find().where(SpeedRunModel.MACHINE.eq(machine)).delete();
         Models.get(SpeedWeeklyModel.class).find().where(SpeedWeeklyModel.HOST_ID.eq(serverId)).delete();
+    }
+
+    /** Describes the stand-in machine of the next runs: Stand-in Vendor's, its steps taking no real time unless set. */
+    private static void machine(Path control, String... settings) throws IOException {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("fact.runtime.vendor", "Stand-in Vendor");
+        values.put("stepMillis", "0");
+        for (int at = 0; at < settings.length; at += 2) {
+            values.put(settings[at], settings[at + 1]);
+        }
+        control(control, values);
+    }
+
+    /** Runs the run's follower's lease renewal now (Leases.heartbeatHeld), so it hears at once that it was revoked. */
+    private static void renewNow(int runId) {
+        Row run = Objects.requireNonNull(Models.get(SpeedRunModel.class).findById(runId));
+        String token = Objects.requireNonNull(run.get(SpeedRunModel.FOLLOWER));
+        Leases.of(Models.get(SpeedRunModel.class).getResolvedDatasource()).heartbeatHeld(SpeedRuns.RUN_KEYS.key(token));
     }
 
     private static int count(String html, String needle) {
