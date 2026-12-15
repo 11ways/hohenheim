@@ -1997,7 +1997,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=34
+HELPER_VERSION=35
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2047,6 +2047,9 @@ MERGERFS_SAID=""
 # Where the udev rule of a pool's member marks the moment its filesystem left (pool-join lost): one file per member,
 # holding the epoch second; gone at the next boot, as the join itself is.
 POOL_LOST=/run/hohenheim/pool-lost
+# The account a shared folder's files are reached as from outside (volume-files, since 35): no login and no home,
+# made by the helper the first time it is needed, in no group but its own, given a folder's groups only for one verb.
+FILES_USER=hohenheim-files
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -2873,6 +2876,9 @@ usage() {
     printf '       hohenheim-helper remote-kerberos set <realm> <domain> <kdc>[,<kdc>...] [take-over] < base64 keytab | read | clear\n' >&2
     printf '       hohenheim-helper remote-ticket <name> <uid> <principal> [host-user] < base64 keytab\n' >&2
     printf '       hohenheim-helper incus-quota <pool>|<area root> state|rescan|sync | <pool> root <container>\n' >&2
+    printf '       hohenheim-helper volume-files <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode>\n' >&2
+    printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
+    printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     exit 64
 }
 
@@ -3043,6 +3049,100 @@ shared_groups_elsewhere() {
                 || true
         fi
     done <<< "$(printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; pool_roots)"
+}
+
+# Sets FILES_GROUP to the group the shared folder $1 holds in the machine's ledger (the folder must carry it), and
+# FILES_GROUPS to it and, on a pool of drives as they are, the inner groups its top folders carry that no other folder
+# holds and the machine does not name, comma separated: the groups volume-files runs a verb in. The ledger is read as it
+# stands, without its lock: it is only ever replaced whole.
+files_groups() {
+    local folder="$1" group path own taken
+    FILES_GROUP=""
+    if [ -e "$SHARED_GROUPS" ]; then
+        while read -r group path; do
+            [ "$path" != "$folder" ] || FILES_GROUP="$group"
+        done < "$SHARED_GROUPS"
+    fi
+    [ -n "$FILES_GROUP" ] || refuse "'$folder' holds no group on this machine"
+    shared_group "$FILES_GROUP"
+    own="$(stat -c %g -- "$folder")"
+    [ "$own" = "$FILES_GROUP" ] || refuse "'$folder' carries group $own, not its own $FILES_GROUP"
+    FILES_GROUPS="$FILES_GROUP"
+    [ "$(findmnt -n -o FSTYPE --mountpoint "$VOLUME_ROOT" 2>/dev/null || true)" = fuse.mergerfs ] || return 0
+    taken=" $(shared_groups_elsewhere "$folder" | tr '\n' ' ') "
+    while read -r group; do
+        [ -n "$group" ] && [ "$group" != "$FILES_GROUP" ] || continue
+        [ "$group" -ge "$SHARED_GROUP_FIRST" ] && [ "$group" -le "$SHARED_GROUP_LAST" ] || continue
+        case "$taken" in *" $group "*) continue ;; esac
+        ! getent group "$group" >/dev/null 2>&1 || continue
+        FILES_GROUPS="$FILES_GROUPS,$group"
+    done <<< "$(find "$folder" -mindepth 1 -maxdepth 1 -type d -printf '%G\n' 2>/dev/null | sort -un)"
+}
+
+# Sets FILES_UID to the number of FILES_USER, making that account first where the machine has none.
+files_account() {
+    FILES_UID="$(getent passwd "$FILES_USER" | cut -d: -f3)" || FILES_UID=""
+    if [ -z "$FILES_UID" ]; then
+        # Two verbs may make it at once: the one that loses finds it made.
+        useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group \
+            "$FILES_USER" >/dev/null 2>&1 || true
+        FILES_UID="$(getent passwd "$FILES_USER" | cut -d: -f3)" || FILES_UID=""
+    fi
+    [[ "$FILES_UID" =~ ^[1-9][0-9]*$ ]] || refuse "the account $FILES_USER could not be made"
+}
+
+# Sets FILES_PARENT and FILES_LEAF to the parts of the path $1 inside a shared folder: "/" is the folder itself (both
+# empty), "/a/b/c" is "a/b" and "c". Every part plain: not empty, not . or .., no newline.
+files_path() {
+    local path="$1" rel part parts
+    if [ "$path" = / ]; then
+        FILES_PARENT=""
+        FILES_LEAF=""
+        return 0
+    fi
+    case "$path" in
+        /*) ;;
+        *) refuse "'$path' is not a path inside the folder" ;;
+    esac
+    rel="${path#/}"
+    case "$rel" in
+        ''|*/|*//*) refuse "'$path' is not a plain path" ;;
+        *$'\n'*) refuse "a path may not carry a newline" ;;
+    esac
+    IFS=/ read -r -a parts <<< "$rel"
+    for part in "${parts[@]}"; do
+        case "$part" in
+            .|..) refuse "'$path' has an unsafe part '$part'" ;;
+        esac
+    done
+    FILES_LEAF="${rel##*/}"
+    if [ "$FILES_LEAF" = "$rel" ]; then FILES_PARENT=""; else FILES_PARENT="${rel%/*}"; fi
+}
+
+# cd, physically, into ROOT/REL as enter does, refusing a link or a file on the way; returns 1 where a part is absent.
+files_enter() {
+    local root="$1" rel="$2" real part parts
+    cd -P -- "$root" || refuse "cannot enter $root"
+    real="$(pwd -P)"
+    [ -n "$rel" ] || return 0
+    IFS=/ read -r -a parts <<< "$rel"
+    for part in "${parts[@]}"; do
+        [ ! -L "$part" ] || refuse "'$part' is a link"
+        [ -e "$part" ] || return 1
+        [ -d "$part" ] || refuse "'$part' is not a folder"
+        cd -P -- "$part" || refuse "cannot enter '$part'"
+        real="$real/$part"
+        [ "$(pwd -P)" = "$real" ] || refuse "'$part' moved while it was being entered"
+    done
+}
+
+# Runs the bash script $1 with the arguments after it as FILES_UID in FILES_GROUPS alone, with no new privileges and no
+# capability, in place of this helper (its status is the helper's).
+files_as() {
+    local script="$1"
+    shift
+    exec setpriv --reuid="$FILES_UID" --regid="$FILES_GROUP" --groups="$FILES_GROUPS" --no-new-privs \
+        --inh-caps=-all --bounding-set=-all -- bash -c "$script" volume-files "$@"
 }
 
 # Lets the machine's root map group $1 straight into an unprivileged guest: "root:<group>:1" in $SUBGID, only where
@@ -6557,6 +6657,116 @@ case "$verb" in
         printf 'ticket %s %s\n' "${TICKET_END:-0}" "$3"
         [ -z "$renewal" ] || printf 'renewal-failed %s\n' "$renewal"
         ;;
+    volume-files)
+        # One verb on the files of a shared folder of <area>/shared/<name>, as SFTP reaches them (since 35). The path
+        # inside it is the tree's own ("/" the folder, "/videos/x.mkv"), every part plain. The verb runs as FILES_USER
+        # in the folder's group, and on a pool of drives as they are its inner groups too, with no other group, no new
+        # privileges and no capability: what it writes lands in the folder's group as an app's write does, it reads
+        # and writes what those groups may and nothing else. Every directory on the way is entered as root with the
+        # per-component checks (a link is refused, an absent one is "absent", exit 3); the last part is never followed
+        # (dd nofollow, touch -h, a write to a new name renamed over it), so a link raced in reaches nothing more than
+        # those groups do. A rename runs from the folder by both inside paths, checked as root first: a link raced
+        # into a directory on its way between the check and the move is followed, as far as those groups reach.
+        # list <dir> <most>: up to <most>+1 NUL-ended "<type> <size> <seconds> <mode> <owner> <group> <name>" of its
+        # entries; stat <path>: that line of the path itself; read <file>: its bytes on stdout; write <file> <mode>:
+        # stdin to a new file beside it, given the mode, renamed over it; mkdir <dir>; rename <from> <to>; delete
+        # <path> [recursive]; mode <path> <octal>; time <path> <epoch>. Nothing at the path is exit 3, something
+        # already where a verb makes one exit 4.
+        [ $# -ge 3 ] || usage
+        volume "$1"
+        rel="$BELOW"
+        case "$rel" in
+            shared/*) ;;
+            *) refuse "'$1' is not a shared folder" ;;
+        esac
+        folder="$VOLUME_ROOT/$rel"
+        [ -d "$folder" ] && [ ! -L "$folder" ] || refuse "'$1' is not there"
+        action="$2"
+        shift 2
+        case "$action" in
+            list) [ $# -eq 2 ] && [[ "$2" =~ ^[1-9][0-9]{0,6}$ ]] || usage ;;
+            stat|read|mkdir) [ $# -eq 1 ] || usage ;;
+            write) [ $# -eq 2 ] && [[ "$2" =~ ^0[0-7]{3}$ ]] || usage ;;
+            rename) [ $# -eq 2 ] || usage ;;
+            delete) [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = recursive ]; } || usage ;;
+            mode) [ $# -eq 2 ] && [[ "$2" =~ ^0[0-7]{3}$ ]] || usage ;;
+            time) [ $# -eq 2 ] && [[ "$2" =~ ^[0-9]{1,12}$ ]] || usage ;;
+            *) usage ;;
+        esac
+        files_groups "$folder"
+        files_account
+        if [ "$action" = rename ]; then
+            # Both parents are checked from the folder; the move runs from the folder by the two inside paths.
+            files_path "$1"
+            [ -n "$FILES_LEAF" ] || refuse "the folder itself is not renamed"
+            from="${FILES_PARENT:+$FILES_PARENT/}$FILES_LEAF"
+            files_enter "$folder" "$FILES_PARENT" || exit 3
+            files_path "$2"
+            [ -n "$FILES_LEAF" ] || refuse "nothing is renamed to the folder itself"
+            to="${FILES_PARENT:+$FILES_PARENT/}$FILES_LEAF"
+            files_enter "$folder" "$FILES_PARENT" || exit 3
+            cd -P -- "$folder" || refuse "cannot enter '$1'"
+            files_as 'if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 3; fi
+                if [ -e "$2" ] || [ -L "$2" ]; then echo "something is already there" >&2; exit 4; fi
+                exec mv -T -- "$1" "$2"' "./$from" "./$to"
+        fi
+        files_path "$1"
+        files_enter "$folder" "$FILES_PARENT" || exit 3
+        leaf="${FILES_LEAF:-.}"
+        case "$action" in
+            list)
+                # The directory itself is entered too, as root with the checks; listed from inside it.
+                if [ "$leaf" != . ]; then
+                    files_enter "$PWD" "$leaf" || exit 3
+                fi
+                # head ends find early on a folder past <most>: find's broken pipe is no failure.
+                files_as 'find . -mindepth 1 -maxdepth 1 -printf "%y %s %T@ %m %U %G %f\0" | head -z -n "$(( $1 + 1 ))"
+                    found="${PIPESTATUS[0]}"; [ "$found" -eq 0 ] || [ "$found" -eq 141 ]' "$2"
+                ;;
+            stat)
+                [ -e "./$leaf" ] || [ -L "./$leaf" ] || exit 3
+                files_as 'exec find "$1" -maxdepth 0 -printf "%y %s %T@ %m %U %G %f\0"' "./$leaf"
+                ;;
+            read)
+                [ -e "./$leaf" ] || [ -L "./$leaf" ] || exit 3
+                [ -f "./$leaf" ] && [ ! -L "./$leaf" ] || refuse "'$1' is no file"
+                files_as 'exec dd if="$1" iflag=nofollow bs=1M status=none' "./$leaf"
+                ;;
+            write)
+                [ "$leaf" != . ] || refuse "the folder itself is no file"
+                files_as 'part=".hohenheim-upload.$$.part"
+                    if dd of="$part" oflag=nofollow conv=excl bs=1M status=none && chmod "$2" -- "$part" \
+                        && mv -f -T -- "$part" "$1"; then exit 0; fi
+                    rm -f -- "$part"; exit 1' "./$leaf" "$2"
+                ;;
+            mkdir)
+                [ "$leaf" != . ] || refuse "the folder itself is there"
+                [ ! -e "./$leaf" ] && [ ! -L "./$leaf" ] || exit 4
+                files_as 'umask 0002; exec mkdir -- "$1"' "./$leaf"
+                ;;
+            delete)
+                [ "$leaf" != . ] || refuse "the folder itself is not deleted here"
+                [ -e "./$leaf" ] || [ -L "./$leaf" ] || exit 3
+                if [ "${2:-}" = recursive ]; then
+                    files_as 'exec rm -r --one-file-system -- "$1"' "./$leaf"
+                elif [ -d "./$leaf" ] && [ ! -L "./$leaf" ]; then
+                    files_as 'exec rmdir -- "$1"' "./$leaf"
+                else
+                    files_as 'exec rm -f -- "$1"' "./$leaf"
+                fi
+                ;;
+            mode)
+                [ -e "./$leaf" ] || [ -L "./$leaf" ] || exit 3
+                [ ! -L "./$leaf" ] || refuse "a link keeps no mode of its own"
+                files_as 'exec chmod "$2" -- "$1"' "./$leaf" "$2"
+                ;;
+            time)
+                [ -e "./$leaf" ] || [ -L "./$leaf" ] || exit 3
+                files_as 'exec touch -h -m -d "@$2" -- "$1"' "./$leaf" "$2"
+                ;;
+        esac
+        ;;
+
     *)
         usage
         ;;

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -126,6 +127,12 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
             }
         }
         return groups;
+    }
+
+    /** Through the helper alone, as {@link #share}: its arm is what holds a verb to the folder's groups. */
+    @Override
+    public @NonNull InstanceFileSupport folderFiles() {
+        return new FolderFileTree(this.shell, this.helperMinimum);
     }
 
     @Override

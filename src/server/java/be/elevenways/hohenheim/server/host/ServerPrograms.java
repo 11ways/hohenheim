@@ -281,6 +281,9 @@ public final class ServerPrograms {
         // The remote-mount arm's block of /etc/hosts: rewritten only when it changed, read beside the machine's name.
         server("cmp", "diffutils", InstallerStep.DEBIAN);
         server("uname", "coreutils", InstallerStep.DEBIAN);
+        // A shared folder's files as SFTP reaches them (the volume-files arm): a time set on the entry, never through
+        // a link.
+        server("touch", "coreutils", InstallerStep.DEBIAN);
     }
 
     private ServerPrograms() {

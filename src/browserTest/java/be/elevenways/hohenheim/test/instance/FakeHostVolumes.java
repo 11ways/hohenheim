@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
@@ -100,6 +101,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The folder paths whose make the fake host refuses, as a storage that cannot make a subvolume does. */
     public static final Set<String> CREATE_FAILS = ConcurrentHashMap.newKeySet();
 
+    /** The group each file written into a fake host's shared folder landed in, by its path in the fake tree. */
+    public static final Map<String, Integer> FOLDER_FILE_GROUPS = new ConcurrentHashMap<>();
+
     /** What a fake host's volume storage counts, as btrfs's quota accounting does or does not. */
     public enum Accounting {
         /** It counts every folder. */
@@ -139,6 +143,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         ALTER_NEXT_RESTORE.set(false);
         RESTORE_FAILS.clear();
         CREATE_FAILS.clear();
+        FOLDER_FILE_GROUPS.clear();
         return fake;
     }
 
@@ -453,6 +458,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             }
             SHARED_GROUPS.getOrDefault(this.server, new LinkedHashMap<>()).remove(hostPath);
             SEEN.add("release " + hostPath);
+        }
+
+        @Override
+        public @NonNull InstanceFileSupport folderFiles() {
+            return new FakeFolderFiles(FakeHostVolumes.this, this.server);
         }
 
         @Override

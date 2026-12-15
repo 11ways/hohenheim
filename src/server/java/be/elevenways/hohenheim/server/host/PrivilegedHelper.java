@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 34;
+    public static final int VERSION = 35;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -543,7 +543,16 @@ public final class PrivilegedHelper {
          * to it, its power switched on first, read back; a display that cannot be dimmed is refused in words. Asked
          * only once an operator set a brightness, so an older helper leaves the backlight as it is (since 32).
          */
-        SCREEN_BRIGHT("screen-bright", 32, false, true);
+        SCREEN_BRIGHT("screen-bright", 32, false, true),
+
+        /**
+         * {@code <path> list <dir> <most> | stat|read|mkdir <path> | write <path> <mode> | rename <from> <to> | delete
+         * <path> [recursive] | mode <path> <octal> | time <path> <epoch>}: one verb on the files of a shared folder of
+         * {@code <area>/shared/<name>}, its inside path the tree's own, run as the files account in the folder's
+         * group (and its inner groups) alone (since 35). Asked only when a person opens a shared folder over SFTP, so
+         * an older helper refuses that in words.
+         */
+        VOLUME_FILES("volume-files", 35, false, true);
 
         private final String token;
         private final int since;

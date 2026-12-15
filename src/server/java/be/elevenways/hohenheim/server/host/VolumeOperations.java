@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
@@ -169,6 +170,12 @@ public interface VolumeOperations {
 
     /** @return the machine's ledger lines of folders on this helper's own storage: host path to group number */
     @NonNull Map<String, Integer> sharedGroups();
+
+    /**
+     * The files of the shared folders of this area as the file manager's tree, each reached by its place on the server
+     * as the handle: read and written as the folder's group alone ({@link PrivilegedHelper.Verb#VOLUME_FILES}).
+     */
+    @NonNull InstanceFileSupport folderFiles();
 
     /**
      * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
@@ -346,6 +353,7 @@ public interface VolumeOperations {
         @Override public void mapInnerGroup(@NonNull String hostPath, int group) { throw refuse(); }
         @Override public void releaseGroup(@NonNull String hostPath) { throw refuse(); }
         @Override public @NonNull Map<String, Integer> sharedGroups() { throw refuse(); }
+        @Override public @NonNull InstanceFileSupport folderFiles() { throw refuse(); }
 
         @Override public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
             throw refuse();
