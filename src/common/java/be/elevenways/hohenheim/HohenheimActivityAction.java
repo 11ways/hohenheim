@@ -198,7 +198,12 @@ public enum HohenheimActivityAction implements ActivityAction {
      * An in-place restore of a whole guest a restart of Hohenheim cut off and that could not be put back at boot;
      * the detail names its way back and the backup taken before it.
      */
-    WORKLOAD_RESTORE_STRANDED("workload_restore_stranded", ErrorCause.MESSAGE);
+    WORKLOAD_RESTORE_STRANDED("workload_restore_stranded", ErrorCause.MESSAGE),
+    /**
+     * Hohenheim stopped it because a drive of the pool its shared folder is on went away while it ran; the pool's
+     * opening starts it again (JoinedPoolType).
+     */
+    WORKLOAD_PLACE_CLOSED("workload_place_closed", ErrorCause.PLAIN);
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -561,7 +566,7 @@ public enum HohenheimActivityAction implements ActivityAction {
             case WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED, WORKLOAD_ISOLATION_REFUSED,
                  WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED, WORKLOAD_RESTORE_FAILED,
                  WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST, WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED,
-                 WORKLOAD_RESTORE_STRANDED ->
+                 WORKLOAD_RESTORE_STRANDED, WORKLOAD_PLACE_CLOSED ->
                 switch (this.errorCause) {
                     case EXIT_CODE -> FactShape.of(FactShape.optionalKey(EXIT_CODE_KEY, CoreTypes.TEXT));
                     case MESSAGE -> FactShape.of(FactShape.optionalKey(MESSAGE_KEY, CoreTypes.TEXT));
@@ -638,7 +643,8 @@ public enum HohenheimActivityAction implements ActivityAction {
                  SHELL_OPEN, SHELL_CLOSE, WORKLOAD_EXITED, WORKLOAD_CRASH_LOOPED, WORKLOAD_START_FAILED,
                  WORKLOAD_ISOLATION_REFUSED, WORKLOAD_NEVER_READY, WORKLOAD_STOP_FAILED, WORKLOAD_REMOVE_FAILED,
                  WORKLOAD_RESTORE_FAILED, WORKLOAD_RESTORE_INTERRUPTED, WORKLOAD_COPY_LOST,
-                 WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED, RESTORE_UNDONE, WORKLOAD_RESTORE_STRANDED ->
+                 WORKLOAD_RESTART_REFUSED, DESTROY_UNFINISHED, RESTORE_UNDONE, WORKLOAD_RESTORE_STRANDED,
+                 WORKLOAD_PLACE_CLOSED ->
                 List.of(InstanceModel.MODEL_ID);
             // A database moves with its app (DatabaseServerMoves) and records the same line.
             case MIGRATED -> List.of(InstanceModel.MODEL_ID, DatabaseModel.MODEL_ID);

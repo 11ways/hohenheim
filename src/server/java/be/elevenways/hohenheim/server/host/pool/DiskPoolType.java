@@ -63,6 +63,9 @@ public interface DiskPoolType {
     /** @return the works its journals may name; a settle holds a journal naming any other */
     @NonNull List<DiskPoolSteps.Work> works();
 
+    /** @return the work that makes a pool of it, one of {@link #works()}: its stages are a making's steps */
+    DiskPoolSteps.@NonNull Work making();
+
     /**
      * Previews a pool of this type: the request judged against the machine read now, nothing touched.
      *

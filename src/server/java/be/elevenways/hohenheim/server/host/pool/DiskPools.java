@@ -25,6 +25,7 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
@@ -241,8 +242,69 @@ public final class DiskPools {
         /** One stage of the run is done, in words: called once per stage, in their order. */
         void stepDone(@NonNull String stage, @NonNull Microcopy words);
 
+        /** One stage the operation declares is passed over: its pool's type has no such stage. */
+        default void stepSkipped(@NonNull String stage) {
+        }
+
         /** @return whether the caller asked the operation to stop */
         boolean stopRequested();
+    }
+
+    /**
+     * @return a making's stages: every type's making stages in one order that keeps each type's own, so a making
+     *         passes over the stages its type has not ({@link #make})
+     */
+    public static @NonNull List<String> makingStages() {
+        List<String> merged = new ArrayList<>();
+        for (DiskPoolType type : DiskPoolTypes.REGISTRY) {
+            int after = -1;
+            for (String stage : type.making().stages()) {
+                int at = merged.indexOf(stage);
+                if (at < 0) {
+                    at = after + 1;
+                    merged.add(at, stage);
+                }
+                after = at;
+            }
+        }
+        return List.copyOf(merged);
+    }
+
+    /**
+     * A making's progress over {@link #makingStages}: a stage its type has not is said passed over when the run goes
+     * beyond it, and every one left once the making ended.
+     */
+    private static final class Making implements Progress {
+
+        private final @NonNull Progress progress;
+        private final @NonNull List<String> stages = makingStages();
+        private int next;
+
+        Making(@NonNull Progress progress) {
+            this.progress = progress;
+        }
+
+        @Override
+        public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
+            int at = this.stages.indexOf(stage);
+            while (this.next < at) {
+                this.progress.stepSkipped(this.stages.get(this.next++));
+            }
+            this.progress.stepDone(stage, words);
+            this.next = Math.max(this.next, at + 1);
+        }
+
+        @Override
+        public boolean stopRequested() {
+            return this.progress.stopRequested();
+        }
+
+        /** Passes over every stage left. */
+        void ended() {
+            while (this.next < this.stages.size()) {
+                this.progress.stepSkipped(this.stages.get(this.next++));
+            }
+        }
     }
 
     /**
@@ -431,7 +493,10 @@ public final class DiskPools {
             throw Violations.ofForm(words("pool_busy").withArg("name", request.name()));
         }
         try {
-            return type.make(this, server, request, shell, progress);
+            Making making = new Making(progress);
+            Made made = type.make(this, server, request, shell, making);
+            making.ended();
+            return made;
         } finally {
             lease.release();
         }
@@ -597,12 +662,21 @@ public final class DiskPools {
             }
             requirePrograms(server, Objects.requireNonNull(typeOf(pool)).programs(), shell);
             String mount = pool.get(DiskPoolModel.MOUNT_POINT);
+            boolean keeps = !Objects.requireNonNull(typeOf(pool)).erasesDrives();
             for (StorageAreas.Area area : StorageAreas.of(server)) {
-                if (area.root().equals(mount)) {
-                    // Refused naming what uses it, before anything on the machine is touched; the area itself is given
-                    // up only once the machine let go of the mount.
-                    StorageAreas.requireUnused(server, mount);
+                if (!area.root().equals(mount)) {
+                    continue;
                 }
+                if (keeps) {
+                    // Its folders hold the drives' own files and go with it (JoinedPoolType.takeApart): refused while
+                    // an app uses one, and for whatever else uses the area, before anything on the machine is touched.
+                    for (Row folder : SharedFolders.onAreaRows(server, area)) {
+                        SharedFolders.requireUnused(folder);
+                    }
+                }
+                // Refused naming what uses it, before anything on the machine is touched; the area itself is given up
+                // only once the machine let go of the mount.
+                StorageAreas.requireUnused(server, mount, keeps);
             }
             try {
                 this.takeApart(server, pool, null, shell, DiskPoolWorks.TAKE_APART);
@@ -1598,6 +1672,21 @@ public final class DiskPools {
             if (root.equals(pool.get(DiskPoolModel.MOUNT_POINT))
                     && (typeOf(pool) == null || State.ofToken(pool.get(DiskPoolModel.STATE)) != State.READY)) {
                 return words("pool_place_away").withArg("name", pool.get(DiskPoolModel.NAME));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return the pool whose place {@code root} of the server is when its folders hold the drives' own files (its type
+     *         keeps what they hold, or is one this build does not know): such a folder goes only with its pool; null
+     *         for any other root
+     */
+    public static @Nullable Row keepingPoolAt(@NonNull Row server, @NonNull String root) {
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
+            DiskPoolType type = typeOf(pool);
+            if (root.equals(pool.get(DiskPoolModel.MOUNT_POINT)) && (type == null || !type.erasesDrives())) {
+                return pool;
             }
         }
         return null;

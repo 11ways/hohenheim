@@ -607,6 +607,17 @@ public final class StorageAreas {
      * @return the area
      */
     public static @NonNull Area requireUnused(@NonNull Row server, @NonNull String root) {
+        return requireUnused(server, root, false);
+    }
+
+    /**
+     * {@link #requireUnused(Row, String)}, its shared folders left out when they go with the area (a pool of drives
+     * as they are, whose folders hold the drives' own files: their uses are the caller's to refuse).
+     *
+     * @throws Violations as {@link #unregister} does
+     * @return the area
+     */
+    public static @NonNull Area requireUnused(@NonNull Row server, @NonNull String root, boolean foldersGoWithIt) {
         Area area = named(server, root);
         if (area.first()) {
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_first")
@@ -637,7 +648,7 @@ public final class StorageAreas {
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_in_use")
                 .withArg("area", area.words()).withArg("count", folders).withArg("owners", String.join(", ", holders)));
         }
-        List<String> shared = SharedFolders.onArea(server, area);
+        List<String> shared = foldersGoWithIt ? List.of() : SharedFolders.onArea(server, area);
         if (!shared.isEmpty()) {
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_shared_folders")
                 .withArg("area", area.words()).withArg("count", shared.size())

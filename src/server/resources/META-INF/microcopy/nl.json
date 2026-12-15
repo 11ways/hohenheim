@@ -26393,5 +26393,20 @@
   "preview_disk_pool_open_without": [{"text": "Een pool openen zonder een schijf bekijken", "scope": "hohenheim"}, {"text": "{$actor} bekeek het openen van een pool zonder een schijf op {$subject}", "scope": "hohenheim", "target": "happened"}],
   "open_disk_pool_without": [{"text": "Een pool openen zonder een schijf", "scope": "hohenheim"}, {"text": "{$actor} opende een pool zonder een schijf op {$subject}", "scope": "hohenheim", "target": "happened"}],
   "pool_taken_apart_kept": {"text": "{$name} op {$server} is ontmanteld: haar schijven houden elk bestand en blijven toegestaan voor een pool", "scope": "disk_pool"},
-  "pool_join_not_closed": {"text": "{$name} is niet gesloten: ze opent alleen zonder een schijf terwijl ze op een schijf wacht", "scope": "disk_pool"}
+  "pool_join_not_closed": {"text": "{$name} is niet gesloten: ze opent alleen zonder een schijf terwijl ze op een schijf wacht", "scope": "disk_pool"},
+  "pool_join_lost_in_use": {"text": "Ze verdween terwijl {$name} in gebruik was: wat er in haar laatste 30 seconden naar geschreven werd, kan verloren zijn", "scope": "disk_pool"},
+  "pool_join_back_opened": {"text": "{$drive} is terug in {$name} sinds {$at :datetime}: de pool ging vanzelf open en haar apps starten opnieuw", "scope": "disk_pool"},
+  "shared_folder_pool_drives": {"text": "{$name} bevat de bestanden van de schijven van de pool {$pool}: haal de pool uit elkaar om haar los te laten; de schijven houden hun bestanden", "scope": "violations"},
+  "workload_place_closed": [
+    {
+      "text": "Gestopt: zijn pool sloot",
+      "scope": "hohenheim",
+      "target": "history_fact"
+    },
+    {
+      "text": "Hohenheim stopte {$subject}: een schijf van de pool waarop zijn gedeelde map staat, verdween",
+      "scope": "hohenheim",
+      "target": "happened"
+    }
+  ]
 }

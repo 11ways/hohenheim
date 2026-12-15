@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
@@ -36,6 +37,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -849,31 +851,49 @@ public final class RemoteFolders {
     }
 
     /**
-     * Starts again each app using the folder whose start was refused while it was away: one in error since then,
-     * through the background restart every refused start shares (InstanceStatusReconciler), which decides again under
-     * the app's claim and records a new refusal as its cause.
+     * Starts again each app using the folder whose start was refused, or which Hohenheim stopped, while it was away: one
+     * in error since then (an app deploying through releases by its serving release), one after another in its
+     * server's start order, each through the restart every refused start shares (InstanceStatusReconciler), which
+     * decides again under the app's claim and records a new refusal as its cause. One someone stopped stays stopped.
+     *
+     * AIDEV-NOTE: one background job starts them in turn, each once the one before it came up or was refused; a start
+     * order's wait (StartOrder.WAIT) is ServerStarts' after a server's own start and is not held here.
      */
     public static void startWaiting(@NonNull Row folder, @NonNull Row server, @NonNull Instant awaySince) {
-        List<Integer> appIds = new ArrayList<>();
+        List<Row> waiting = new ArrayList<>();
         for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
-            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
-                appIds.add(use.get(SharedFolderUseModel.INSTANCE_ID));
-            }
-        }
-        if (appIds.isEmpty()) {
-            return;
-        }
-        for (Row app : Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.in(appIds)).all()) {
-            Instant stopped = app.get(InstanceModel.STOPPAGE_AT);
-            if (!InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS)) || stopped == null
-                    || stopped.isBefore(awaySince)) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
                 continue;
             }
-            Blast.log("SHARED FOLDER:", isRemote(folder) ? sourceOf(folder) : folder.get(SharedFolderModel.NAME),
-                "is back on", server.get(HostModel.NAME), "- starting",
-                InstanceModel.nameOf(app), "again");
-            InstanceStatusReconciler.redeployInBackground(new InstanceService(), app.get(InstanceModel.ID),
-                server.get(HostModel.ID), InstanceModel.nameOf(app), Set.of(InstanceModel.STATUS_ERROR));
+            Row app = InstanceService.poweredRow(use.get(SharedFolderUseModel.INSTANCE_ID));
+            Instant stopped = app == null ? null : app.get(InstanceModel.STOPPAGE_AT);
+            if (app != null && InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS)) && stopped != null
+                    && !stopped.isBefore(awaySince)) {
+                waiting.add(app);
+            }
         }
+        if (waiting.isEmpty()) {
+            return;
+        }
+        List<StartOrder.Place> places = ServerStarts.placesOf(waiting);
+        List<Integer> turns = new ArrayList<>();
+        for (int turn = 0; turn < waiting.size(); turn++) {
+            turns.add(turn);
+        }
+        turns.sort(Comparator.comparing(places::get, StartOrder.STARTS_FIRST));
+        String what = String.valueOf((Object) (isRemote(folder) ? sourceOf(folder)
+            : folder.get(SharedFolderModel.NAME)));
+        int serverId = server.get(HostModel.ID);
+        String serverName = server.get(HostModel.NAME);
+        HandlerSupport.inBackground(() -> {
+            InstanceService instances = new InstanceService();
+            for (int turn : turns) {
+                Row app = waiting.get(turn);
+                Blast.log("SHARED FOLDER:", what, "is back on", serverName, "- starting", InstanceModel.nameOf(app),
+                    "again");
+                InstanceStatusReconciler.redeployHere(instances, app.get(InstanceModel.ID), serverId,
+                    InstanceModel.nameOf(app), Set.of(InstanceModel.STATUS_ERROR));
+            }
+        });
     }
 }

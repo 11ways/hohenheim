@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.pool;
 
+import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
@@ -7,7 +8,12 @@ import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
@@ -15,9 +21,13 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -27,6 +37,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violation;
 import be.elevenways.zenit.common.validation.Violations;
@@ -34,12 +45,14 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -833,9 +846,34 @@ class DiskPoolJourneyTest {
                     .endsWith("1 file lies beside the folders (key.pub): it stays on its drive; no app sees it.");
                 assertThat(machine.calls).as("step 2: only read").containsExactly("pool-join tardis read D1 D2 D3");
 
-                // 3. Made: joined in the asked order, the area of the join's kind, one shared folder, healthy.
+                // 3. Made: joined in the asked order, the area of the join's kind, one shared folder, healthy; its run
+                //    passes over the stages of a RAID 6 making and does its own.
                 machine.calls.clear();
-                DiskPools.Made made = pools.make(server, tardis, machine, DiskPools.Progress.NONE);
+                List<String> stages = new ArrayList<>();
+                DiskPools.Made made = pools.make(server, tardis, machine, new DiskPools.Progress() {
+                    @Override
+                    public void stepDone(@NonNull String stage, @NonNull Microcopy words) {
+                        stages.add("done " + stage);
+                    }
+
+                    @Override
+                    public void stepSkipped(@NonNull String stage) {
+                        stages.add("skipped " + stage);
+                    }
+
+                    @Override
+                    public boolean stopRequested() {
+                        return false;
+                    }
+                });
+                assertThat(DiskPools.makingStages()).as("step 3: one making's stages hold every type's")
+                    .containsAll(DiskPoolWorks.MAKE.stages()).containsAll(DiskPoolWorks.ADOPT.stages());
+                List<String> expected = new ArrayList<>();
+                for (String stage : DiskPools.makingStages()) {
+                    expected.add((DiskPoolWorks.ADOPT.stages().contains(stage) ? "done " : "skipped ") + stage);
+                }
+                assertThat(stages).as("step 3: every making stage once, in their order, its own done, RAID 6's passed"
+                    + " over").containsExactlyElementsOf(expected);
                 assertThat(said(made.words())).as("step 3: made")
                     .isEqualTo("tardis is made on pool-journey: its drives are joined at /srv/pool/tardis, every file"
                         + " where it was");
@@ -856,6 +894,14 @@ class DiskPoolJourneyTest {
                 assertThat(StorageAreas.of(server).stream().filter(area -> area.root().equals("/srv/pool/tardis"))
                     .map(area -> area.kind().token()).toList()).as("step 3: the area of the join's kind")
                     .containsExactly("hohenheim:joined_drives");
+                assertThatThrownBy(() -> Models.get(SharedFolderModel.class).delete(folder))
+                    .as("step 3: its folder goes only with the pool").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo("tardis holds the files of"
+                        + " the drives of the pool tardis: take the pool apart to let it go; the drives keep their"
+                        + " files"));
+                assertThat(Models.get(SharedGroupReleaseModel.class).find().noCache()
+                    .where(SharedGroupReleaseModel.SERVER_ID.eq(server.get(HostModel.ID))).all())
+                    .as("step 3: and nothing is left pending").isEmpty();
 
                 // 4. A verb its type does not offer, both ways.
                 assertThatThrownBy(() -> pools.reserve(server, "tardis", true, true, machine))
@@ -932,6 +978,193 @@ class DiskPoolJourneyTest {
                 FakeHostVolumes.uninstall();
             }
         });
+    }
+
+    /**
+     * 1. Three apps use the folder of a pool of drives as they are on the server Hohenheim runs on: two run, the one
+     *    whose start order comes first made second, and its operator stopped the third. 2. A drive lost in use: the
+     *    look stops the two that run as their place closes, then closes the pool, and its one alert says what the last
+     *    seconds may have lost; the one stopped is left as it was. 3. A start asked while it is closed is refused in
+     *    the pool's words. 4. Back: the pool opens and Hohenheim starts the two it stopped, one after the other in
+     *    their start order; the one its operator stopped stays stopped. 5. The server restarted with the drive away:
+     *    closed, nothing stopped and nothing said of the last seconds. 6. Taken apart: refused while apps use its
+     *    folder; then released, the folder gone with its pool and nothing left pending.
+     */
+    @Test
+    void aDriveLostInUseStopsTheAppsOnItsPoolAndItsReturnStartsThemInOrder() throws Exception {
+        FakeHostVolumes.install();
+        try (FakeApps apps = FakeApps.install(APP.database())) {
+            Db.run(APP.database(), () -> {
+                HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+                Row server = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+                int serverId = server.get(HostModel.ID);
+                String path = "/srv/pool/tardis/shared/tardis";
+                Set<Object> drivesBefore = new LinkedHashSet<>();
+                Models.get(HostDriveModel.class).findByServerId(serverId)
+                    .forEach(drive -> drivesBefore.add(drive.get(HostDriveModel.ID)));
+                List<Integer> made = new ArrayList<>();
+                FakeHostVolumes.SHARED_GROUPS.put(server.get(HostModel.NAME), new LinkedHashMap<>(Map.of(path, 8002)));
+                DiskPools pools = new DiskPools(SMALL);
+                JoinMachine machine = new JoinMachine();
+                try {
+                    HostDrives.record(server, new HostStorage.Read(Map.of(), HostDrives.parse(INVENTORY.formatted(""),
+                        0)), Now.instant());
+                    pools.make(server, new DiskPools.Request("tardis", List.of("D1", "D2", "D3"), List.of(), "joined"),
+                        machine, DiskPools.Progress.NONE);
+                    Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId,
+                        "tardis"));
+
+                    // 1. Running, running, stopped by its operator.
+                    int late = poolApp(made, folder, "pool-late", 2);
+                    int first = poolApp(made, folder, "pool-first", 1);
+                    int kept = poolApp(made, folder, "pool-kept", null);
+                    for (int app : made) {
+                        ApplicationReleases.converge(app, Map.of());
+                    }
+                    new InstanceService().stop(kept);
+                    String lateHandle = FakeDockerDaemon.handleOf(servingOf(late));
+                    String firstHandle = FakeDockerDaemon.handleOf(servingOf(first));
+                    assertThat(powered(made)).as("step 1: two run, one stopped by its operator")
+                        .containsExactly("running -", "running -", "stopped -");
+
+                    // 2. argon lost in use: both running apps stopped by the look, the pool closed, one alert.
+                    machine.away.add(JoinMachine.U3);
+                    machine.calls.clear();
+                    int calls = apps.daemon().calls().size();
+                    pools.observe(server, machine);
+                    Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis"));
+                    assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                        .as("step 2: closed").isEqualTo("not_mounted faulted");
+                    assertThat(powered(made)).as("step 2: stopped as their place closed; the stopped one as it was")
+                        .containsExactly("error workload_place_closed", "error workload_place_closed", "stopped -");
+                    assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()))
+                        .as("step 2: their workloads stopped, before the join closed").contains("stop:" + lateHandle,
+                            "stop:" + firstHandle);
+                    assertThat(machine.calls).as("step 2: the join closed").contains("pool-join tardis close");
+                    assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 2: one alert, its last seconds")
+                        .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
+                            .startsWith("Closed: argon is not there since ").contains("It went away while tardis was in"
+                                + " use: what was written to it in its last 30 seconds may be lost."));
+
+                    // 3. A start while it is closed: refused in the pool's words, nothing started.
+                    calls = apps.daemon().calls().size();
+                    assertThatThrownBy(() -> new InstanceService().restart(late)).as("step 3: refused")
+                        .isInstanceOfSatisfying(Violations.class, refused -> assertThat(said(refused))
+                            .contains("tardis is closed: one of its drives is not there"));
+                    assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()))
+                        .as("step 3: nothing started").noneMatch(call -> call.startsWith("start:"));
+
+                    // 4. Back: opened, the two it stopped started in their start order, the kept one stays stopped.
+                    machine.away.clear();
+                    calls = apps.daemon().calls().size();
+                    pools.observe(server, machine);
+                    assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20)))
+                        .as("step 4: the starts settled").isTrue();
+                    pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis"));
+                    assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                        .as("step 4: open, healthy").isEqualTo("ready healthy");
+                    assertThat(latchOf(server, "tardis")).as("step 4: its latch moved back once").isEqualTo("healthy");
+                    assertThat(powered(made)).as("step 4: started again; the one its operator stopped stays")
+                        .containsExactly("running -", "running -", "stopped -");
+                    assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()).stream()
+                        .filter(call -> call.startsWith("start:")).toList()).as("step 4: in their start order")
+                        .containsExactly("start:" + firstHandle, "start:" + lateHandle);
+
+                    // 5. The server restarted with argon away: closed as found, nothing stopped, no last seconds.
+                    machine.joined.clear();
+                    machine.away.add(JoinMachine.U3);
+                    calls = apps.daemon().calls().size();
+                    pools.observe(server, machine);
+                    assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()))
+                        .as("step 5: nothing stopped").noneMatch(call -> call.startsWith("stop:"));
+                    assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 5: closed, said without it")
+                        .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
+                            .startsWith("Closed: argon is not there since ").doesNotContain("in use"));
+                    machine.away.clear();
+                    pools.observe(server, machine);
+
+                    // 6. Taken apart: refused while used; then released, its folder gone, nothing pending.
+                    assertThatThrownBy(() -> pools.takeApart(server, "tardis", "tardis", machine))
+                        .as("step 6: refused while apps use its folder")
+                        .isInstanceOfSatisfying(Violations.class, refused -> assertThat(said(refused))
+                            .startsWith("Shared folder tardis is still used by 3 apps"));
+                    HardDeletes.where(Models.get(SharedFolderUseModel.class),
+                        SharedFolderUseModel.FOLDER_ID.eq(folder.get(SharedFolderModel.ID)));
+                    machine.calls.clear();
+                    assertThat(said(pools.takeApart(server, "tardis", "tardis", machine))).as("step 6: taken apart")
+                        .startsWith("tardis on " + server.get(HostModel.NAME) + " is taken apart: its drives keep");
+                    assertThat(machine.calls).as("step 6: released").contains("pool-join tardis release "
+                        + JoinMachine.U1 + " " + JoinMachine.U2 + " " + JoinMachine.U3);
+                    assertThat(Models.get(SharedFolderModel.class).findNamed(serverId, "tardis"))
+                        .as("step 6: the folder went with it").isNull();
+                    assertThat(Models.get(SharedGroupReleaseModel.class).find().noCache()
+                        .where(SharedGroupReleaseModel.HOST_PATH.eq(path)).all()).as("step 6: nothing pending")
+                        .isEmpty();
+                } finally {
+                    for (int app : made) {
+                        ApplicationReleases.destroyFor(app);
+                        HardDeletes.where(Models.get(SharedFolderUseModel.class),
+                            SharedFolderUseModel.INSTANCE_ID.eq(app));
+                        HardDeletes.byId(Models.get(InstanceModel.class), app);
+                    }
+                    Row pool = Models.get(DiskPoolModel.class).findNamed(serverId, "tardis");
+                    if (pool != null) {
+                        HardDeletes.where(Models.get(SharedFolderModel.class), Criteria.and(
+                            SharedFolderModel.SERVER_ID.eq(serverId), SharedFolderModel.NAME.eq("tardis")));
+                        DiskPools.giveUpArea(server, "/srv/pool/tardis");
+                        HardDeletes.row(Models.get(DiskPoolModel.class), pool);
+                    }
+                    HardDeletes.where(Models.get(HostAlertLatchModel.class), Criteria.and(HostAlertLatchModel.SERVER_ID
+                        .eq(serverId), HostAlertLatchModel.SUBJECT.eq(DiskPools.LATCH + "tardis")));
+                    for (Row drive : Models.get(HostDriveModel.class).findByServerId(serverId)) {
+                        if (!drivesBefore.contains(drive.get(HostDriveModel.ID))) {
+                            HardDeletes.row(Models.get(HostDriveModel.class), drive);
+                        }
+                    }
+                    local.restore();
+                }
+            });
+        } finally {
+            FakeHostVolumes.uninstall();
+        }
+    }
+
+    /** @return a new app of the local server writing in {@code folder} at /data, with that start order or none */
+    private static int poolApp(@NonNull List<Integer> made, @NonNull Row folder, @NonNull String name,
+                               @Nullable Integer order) {
+        int id = FakeApps.application(name, "v1");
+        made.add(id);
+        Row app = Models.get(InstanceModel.class).findById(id);
+        Map<String, Object> settings = new LinkedHashMap<>(FakeApps.settingsFor("v1"));
+        if (order != null) {
+            settings.put(StartOrder.ORDER, order);
+        }
+        app.set(InstanceModel.SETTINGS, settings);
+        Models.get(InstanceModel.class).save(app);
+        Row use = Models.get(SharedFolderUseModel.class).createEmptyRow();
+        use.set(SharedFolderUseModel.FOLDER_ID, folder.get(SharedFolderModel.ID));
+        use.set(SharedFolderUseModel.INSTANCE_ID, id);
+        use.set(SharedFolderUseModel.CONTAINER_PATH, "/data");
+        use.set(SharedFolderUseModel.WRITES, true);
+        Models.get(SharedFolderUseModel.class).save(use);
+        return id;
+    }
+
+    /** @return the id of the release an app serves */
+    private static int servingOf(int app) {
+        return Objects.requireNonNull(ApplicationReleases.ownedServing(app), "a serving release").get(InstanceModel.ID);
+    }
+
+    /** @return each app's power status with its stoppage's cause, {@code -} for none */
+    private static @NonNull List<String> powered(@NonNull List<Integer> apps) {
+        List<String> powered = new ArrayList<>();
+        for (int app : apps) {
+            Row row = Objects.requireNonNull(InstanceService.poweredRow(app));
+            String cause = row.get(InstanceModel.STOPPAGE_CAUSE);
+            powered.add(row.get(InstanceModel.STATUS) + " " + (InstanceModel.STATUS_ERROR.equals(
+                row.get(InstanceModel.STATUS)) ? cause : "-"));
+        }
+        return powered;
     }
 
     /** @return each member of a pool as {@code <number> <serial> <partition> <label|-> <state>} */
@@ -1508,6 +1741,10 @@ class DiskPoolJourneyTest {
                     yield new Result(0, "closed");
                 }
                 case "conflicts" -> new Result(0, "@@conflicts " + this.conflicts + "\n");
+                case "release" -> {
+                    this.joined.clear();
+                    yield new Result(0, "released");
+                }
                 default -> new Result(64, "usage");
             };
         }

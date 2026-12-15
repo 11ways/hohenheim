@@ -105,6 +105,13 @@ public class DiskPoolMemberModel extends Model {
     public static final DateTimeField CHECKED_AT = SCHEMA.addField(DateTimeField.builder().name("checked_at")
         .nullable(true).build());
 
+    /**
+     * When it went away while the pool was open (its udev mark, else the look that found it), null while it is there:
+     * what was written to it in its last seconds may be lost (D1 E7: about 30 s accepted, then the kernel's abort).
+     */
+    public static final DateTimeField LOST_AT = SCHEMA.addField(DateTimeField.builder().name("lost_at")
+        .nullable(true).build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

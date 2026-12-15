@@ -2,7 +2,6 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.host.pool.DiskPoolSteps;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolWorks;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -197,7 +196,7 @@ public final class DiskPoolActions {
         .facts(OperationFact.DESTRUCTIVE)
         .command(OperationCommand.perSubject().execution(CommandExecution
             .OUTSIDE_TRANSACTION))
-        .background(stages(DiskPoolWorks.MAKE))
+        .background(steps(DiskPools.makingStages()))
         .register();
 
     /** Previews replacing a drive of a pool: how it runs and what the pool has afterwards; nothing is touched. */
@@ -215,7 +214,7 @@ public final class DiskPoolActions {
             .result(Microcopy.class)
             .facts(OperationFact.DESTRUCTIVE)
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
-            .background(stages(DiskPoolWorks.REPLACE))
+            .background(steps(DiskPoolWorks.REPLACE.stages()))
             .register();
 
     /** Takes a pool apart on request, its name typed again: refused while anything uses it; its drives end empty. */
@@ -225,7 +224,7 @@ public final class DiskPoolActions {
             .result(Microcopy.class)
             .facts(OperationFact.DESTRUCTIVE)
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
-            .background(stages(DiskPoolWorks.TAKE_APART))
+            .background(steps(DiskPoolWorks.TAKE_APART.stages()))
             .register();
 
     /** Previews adding drives to a pool: what it gains now and once grown, and how it grows; nothing is touched. */
@@ -243,7 +242,7 @@ public final class DiskPoolActions {
             .result(Microcopy.class)
             .facts(OperationFact.DESTRUCTIVE)
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
-            .background(stages(DiskPoolWorks.ADD))
+            .background(steps(DiskPoolWorks.ADD.stages()))
             .register();
 
     /** Previews switching a pool's spare reserve: what it keeps aside, what is usable, what is missing; nothing moves. */
@@ -354,16 +353,21 @@ public final class DiskPoolActions {
             }
 
             @Override
+            public void stepSkipped(@NonNull String stage) {
+                call.reportStepSkipped();
+            }
+
+            @Override
             public boolean stopRequested() {
                 return call.stopRequested();
             }
         };
     }
 
-    /** @return the run's steps: one per stage of the work, in their order */
-    private static @NonNull OperationSteps stages(DiskPoolSteps.@NonNull Work work) {
+    /** @return the run's steps: one per stage, in their order */
+    private static @NonNull OperationSteps steps(@NonNull List<String> stages) {
         List<OperationSteps.Step> steps = new ArrayList<>();
-        for (String stage : work.stages()) {
+        for (String stage : stages) {
             steps.add(OperationSteps.step(stage, HohenheimMicrocopy.DISK_POOL.of("pool_stage_" + stage)));
         }
         return OperationSteps.of(steps.toArray(OperationSteps.Step[]::new));

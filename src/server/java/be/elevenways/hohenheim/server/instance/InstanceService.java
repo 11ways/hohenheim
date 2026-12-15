@@ -1016,6 +1016,37 @@ public final class InstanceService {
     }
 
     /**
+     * Stops a running workload because the place of a shared folder it uses is closing under it (a drive of its pool
+     * went away): ERROR with that cause, so the place's opening starts it again ({@link RemoteFolders#startWaiting})
+     * while a workload someone stopped stays stopped. A workload not running is left as it is.
+     *
+     * @return whether it was running and is stopped now
+     * @throws Violations naming why it could not be stopped
+     */
+    public boolean stopAsItsPlaceCloses(int instanceId) {
+        Row powered = poweredRow(instanceId);
+        if (powered == null || !InstanceModel.STATUS_RUNNING.equals(powered.get(InstanceModel.STATUS))) {
+            return false;
+        }
+        int workloadId = powered.get(InstanceModel.ID);
+        return operation(workloadId, () -> {
+            Resolved resolved = resolve(workloadId);
+            if (!InstanceModel.STATUS_RUNNING.equals(resolved.row().get(InstanceModel.STATUS))) {
+                return false;
+            }
+            InstanceOperationGuard.requireOperable(resolved.row());
+            this.leases.requireFence(resolved.serverId());
+            try {
+                halt(resolved, workloadId);
+            } catch (IOException e) {
+                throw stopFailed(resolved, workloadId, e);
+            }
+            stampGuardedError(resolved, HohenheimActivityAction.WORKLOAD_PLACE_CLOSED, null);
+            return true;
+        });
+    }
+
+    /**
      * THE one answer of a power start or stop asked of a record already in that state, an app's and a database
      * engine's alike: nothing runs (no container is made again, nothing restarts) and the caller says it already was.
      * "Already" is the daemon's word: the workload runs (a start) or does not (a stop) AND the record says so; where
@@ -1070,11 +1101,16 @@ public final class InstanceService {
      * @return the status token, empty for a record that is gone or an app that serves no release
      */
     public static @NonNull String poweredStatus(int instanceId) {
-        if (!releaseManaged(instanceId)) {
-            return InstanceOperationHandlers.storedStatus(instanceId);
-        }
-        Row serving = ApplicationReleases.ownedServing(instanceId);
-        return serving == null ? "" : String.valueOf((Object) serving.get(InstanceModel.STATUS));
+        Row powered = poweredRow(instanceId);
+        return powered == null ? "" : String.valueOf((Object) powered.get(InstanceModel.STATUS));
+    }
+
+    /**
+     * @return the record whose status a power verb brings to its state: an app deploying through releases its serving
+     *         release's, every other record itself; null for a record that is gone or an app that serves no release
+     */
+    public static @Nullable Row poweredRow(int instanceId) {
+        return releaseManaged(instanceId) ? ApplicationReleases.ownedServing(instanceId) : liveRow(instanceId);
     }
 
     /** {@link #stop}'s body; the operation lock is the wrapper's job. */

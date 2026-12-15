@@ -93,6 +93,11 @@ public final class Raid6PoolType implements DiskPoolType {
             DiskPoolWorks.ONTO_RESERVE, DiskPoolWorks.AHEAD);
     }
 
+    @Override
+    public DiskPoolSteps.@NonNull Work making() {
+        return DiskPoolWorks.MAKE;
+    }
+
     // -- making ---------------------------------------------------------------------------------------------------
 
     /**

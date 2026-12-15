@@ -26393,5 +26393,20 @@
   "preview_disk_pool_open_without": [{"text": "Preview opening a pool without a drive", "scope": "hohenheim"}, {"text": "{$actor} previewed opening a pool without a drive on {$subject}", "scope": "hohenheim", "target": "happened"}],
   "open_disk_pool_without": [{"text": "Open a pool without a drive", "scope": "hohenheim"}, {"text": "{$actor} opened a pool without a drive on {$subject}", "scope": "hohenheim", "target": "happened"}],
   "pool_taken_apart_kept": {"text": "{$name} on {$server} is taken apart: its drives keep every file and stay allowed for a pool", "scope": "disk_pool"},
-  "pool_join_not_closed": {"text": "{$name} is not closed: it opens without a drive only while it waits for one", "scope": "disk_pool"}
+  "pool_join_not_closed": {"text": "{$name} is not closed: it opens without a drive only while it waits for one", "scope": "disk_pool"},
+  "pool_join_lost_in_use": {"text": "It went away while {$name} was in use: what was written to it in its last 30 seconds may be lost", "scope": "disk_pool"},
+  "pool_join_back_opened": {"text": "{$drive} is back in {$name} since {$at :datetime}: the pool opened by itself and its apps start again", "scope": "disk_pool"},
+  "shared_folder_pool_drives": {"text": "{$name} holds the files of the drives of the pool {$pool}: take the pool apart to let it go; the drives keep their files", "scope": "violations"},
+  "workload_place_closed": [
+    {
+      "text": "Stopped: its pool closed",
+      "scope": "hohenheim",
+      "target": "history_fact"
+    },
+    {
+      "text": "Hohenheim stopped {$subject}: a drive of the pool its shared folder is on went away",
+      "scope": "hohenheim",
+      "target": "happened"
+    }
+  ]
 }

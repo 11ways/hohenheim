@@ -503,15 +503,16 @@ public final class InstanceStatusReconciler {
     }
 
     /**
-     * Redeploys one workload in the background, as its crash policy's automatic restart: a refusal becomes the
-     * record's ERROR cause ({@code WORKLOAD_RESTART_REFUSED}).
+     * Redeploys one workload on the calling thread, as its crash policy's automatic restart, for a caller that starts
+     * several in an order of its own (RemoteFolders.startWaiting): a refusal becomes the record's ERROR cause
+     * ({@code WORKLOAD_RESTART_REFUSED}).
      *
      * @param from the statuses the restart was decided in; a record that left them before the claim came (an operator
      *             stopped or redeployed it meanwhile) is not restarted
      */
-    static void redeployInBackground(@NonNull InstanceService instances, int instanceId, int serverId,
-                                     @NonNull String name, @NonNull Set<String> from) {
-        redeployInBackground(instances, instanceId, name, new CrashRestart(serverId, name, from, false));
+    static void redeployHere(@NonNull InstanceService instances, int instanceId, int serverId, @NonNull String name,
+                             @NonNull Set<String> from) {
+        redeployInBackground(instances, instanceId, name, new CrashRestart(serverId, name, from, false), Runnable::run);
     }
 
     /**

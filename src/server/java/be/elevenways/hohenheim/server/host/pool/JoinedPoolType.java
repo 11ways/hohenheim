@@ -1,12 +1,14 @@
 package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUse;
@@ -14,7 +16,9 @@ import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -101,6 +105,11 @@ public final class JoinedPoolType implements DiskPoolType {
     @Override
     public @NonNull List<DiskPoolSteps.Work> works() {
         return List.of(DiskPoolWorks.ADOPT, DiskPoolWorks.TAKE_APART);
+    }
+
+    @Override
+    public DiskPoolSteps.@NonNull Work making() {
+        return DiskPoolWorks.ADOPT;
     }
 
     // -- what the helper reads ------------------------------------------------------------------------------------
@@ -217,8 +226,10 @@ public final class JoinedPoolType implements DiskPoolType {
      * @param members     each member by its filesystem's UUID
      * @param joined      whether the join is mounted at the pool's place
      * @param passthrough what the mounted join says of FUSE passthrough ({@code rw} when it is on), null when closed
+     * @param lost        each member a udev mark says left while the join was in use, with when, by UUID
      */
-    record State(@NonNull Map<String, Member> members, boolean joined, @Nullable String passthrough) {
+    record State(@NonNull Map<String, Member> members, boolean joined, @Nullable String passthrough,
+                 @NonNull Map<String, Instant> lost) {
     }
 
     /** @return what pool-join's state printed */
@@ -227,6 +238,7 @@ public final class JoinedPoolType implements DiskPoolType {
         Map<String, long[]> spaces = new LinkedHashMap<>();
         boolean joined = false;
         String passthrough = null;
+        Map<String, Instant> lost = new LinkedHashMap<>();
         for (String line : text.split("\n")) {
             String[] word = line.trim().split(" ");
             switch (word[0]) {
@@ -235,13 +247,18 @@ public final class JoinedPoolType implements DiskPoolType {
                 case "@@space" -> spaces.put(word[1], new long[] {Long.parseLong(word[2]), Long.parseLong(word[3])});
                 case "@@join" -> joined = "mounted".equals(word[1]);
                 case "@@passthrough" -> passthrough = word.length > 1 ? word[1] : null;
+                case "@@lost" -> {
+                    if (word.length == 3 && word[2].matches("[0-9]{1,12}")) {
+                        lost.put(word[1], Instant.ofEpochSecond(Long.parseLong(word[2])));
+                    }
+                }
                 default -> {
                 }
             }
         }
         spaces.forEach((uuid, space) -> members.computeIfPresent(uuid,
             (unused, member) -> new Member(member.present(), member.mounted(), space[0], space[1])));
-        return new State(members, joined, passthrough);
+        return new State(members, joined, passthrough, lost);
     }
 
     /** @return the state of the pool's machine now, null when the server did not answer it */
@@ -556,6 +573,11 @@ public final class JoinedPoolType implements DiskPoolType {
         List<String> args = new ArrayList<>(List.of(name, "release"));
         args.addAll(uuids);
         DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new));
+        // The machine let go of the place and its folders' numbers (the release drops their ledger lines): the folders
+        // are forgotten as any is, their files staying on the drives, then the area itself.
+        for (Row folder : foldersOf(server, pool)) {
+            Models.get(SharedFolderModel.class).delete(folder);
+        }
         DiskPools.giveUpArea(server, mount);
     }
 
@@ -582,9 +604,11 @@ public final class JoinedPoolType implements DiskPoolType {
         Instant closedSince = null;
         List<Row> in = new ArrayList<>();
         List<Row> back = new ArrayList<>();
+        List<Row> returned = new ArrayList<>();
         boolean away = false;
         for (Row member : members) {
-            Member read = state.members().get((String) member.get(DiskPoolMemberModel.FS_UUID));
+            String uuid = member.get(DiskPoolMemberModel.FS_UUID);
+            Member read = state.members().get(uuid);
             boolean present = read != null && read.present();
             Instant since = member.get(DiskPoolMemberModel.AWAY_SINCE);
             boolean isIn = DiskPoolMemberModel.STATE_IN.equals(member.get(DiskPoolMemberModel.STATE));
@@ -592,6 +616,15 @@ public final class JoinedPoolType implements DiskPoolType {
                 closedSince = since;
             }
             member.set(DiskPoolMemberModel.AWAY_SINCE, present ? null : since == null ? now : since);
+            // Lost in use: its udev mark says so, or the look found it away with the join still mounted; a drive away
+            // when the pool was closed (at boot, once closed) is not.
+            Instant lost = member.get(DiskPoolMemberModel.LOST_AT);
+            if (present) {
+                lost = null;
+            } else if (isIn && lost == null && (state.joined() || state.lost().containsKey(uuid))) {
+                lost = Objects.requireNonNullElse(state.lost().get(uuid), now);
+            }
+            member.set(DiskPoolMemberModel.LOST_AT, lost);
             if (read != null && read.mounted() && read.size() != null) {
                 member.set(DiskPoolMemberModel.SIZE_BYTES, read.size());
                 member.set(DiskPoolMemberModel.USED_BYTES, read.used());
@@ -600,6 +633,9 @@ public final class JoinedPoolType implements DiskPoolType {
             if (isIn) {
                 in.add(member);
                 away |= !present;
+                if (present && since != null) {
+                    returned.add(member);
+                }
             } else if (present) {
                 back.add(member);
             }
@@ -607,7 +643,10 @@ public final class JoinedPoolType implements DiskPoolType {
         boolean joined = state.joined();
         boolean opened = false;
         if (away && joined) {
-            // A member lost in use: whatever serves the place lets go first, then the join is unmounted.
+            // A member lost in use: its udev rule stopped new files at once; now the apps on the pool's folders are
+            // stopped (a media library would take the drive's files for deleted), what serves the place lets go, and
+            // the join is unmounted.
+            stopUsers(server, pool);
             DiskPoolUnmountHook.runBefore(server, pool, pool.get(DiskPoolModel.MOUNT_POINT));
             DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_JOIN, name, "close");
             joined = false;
@@ -639,8 +678,17 @@ public final class JoinedPoolType implements DiskPoolType {
         pool.set(DiskPoolModel.BUILT_BYTES, size);
         pool.set(DiskPoolModel.READ_AT, now);
         Models.get(DiskPoolModel.class).save(pool);
-        DiskPools.alert(server, name, health, this.health(health, pool, new DiskPools.Recorded(List.of(), after,
-            List.of(), null, DiskPools.driveRows(server.get(HostModel.ID)))));
+        Map<String, Row> drives = DiskPools.driveRows(server.get(HostModel.ID));
+        List<Microcopy> said = new ArrayList<>(List.of(this.health(health, pool, new DiskPools.Recorded(List.of(),
+            after, List.of(), null, drives))));
+        if (opened) {
+            // The drives that closed it are back: said once, with the change of health the latch alerts.
+            for (Row member : returned) {
+                said.add(DiskPools.words("pool_join_back_opened").withArg("drive", driveWords(member, drives))
+                    .withArg("name", name).withArg("at", now));
+            }
+        }
+        DiskPools.alert(server, name, health, DiskPools.sentences(said));
         if (opened && closedSince != null) {
             startWaiting(server, pool, closedSince);
         }
@@ -692,18 +740,50 @@ public final class JoinedPoolType implements DiskPoolType {
         Blast.log("POOLS:", back.size(), "drive(s) joined", name, "again;", reading.conflicts(), "paths on two drives");
     }
 
-    /** Starts the apps whose start was refused while the pool was closed, as a folder that came back starts them. */
+    /**
+     * Starts the apps whose start was refused, or which a drive lost in use stopped, while the pool was closed, as a
+     * folder that came back starts them.
+     */
     private static void startWaiting(@NonNull Row server, @NonNull Row pool, @NonNull Instant since) {
-        for (StorageAreas.Area area : StorageAreas.of(server)) {
-            if (!area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
-                continue;
-            }
-            for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
-                if (Objects.equals(folder.get(SharedFolderModel.AREA_ID), area.id())) {
-                    RemoteFolders.startWaiting(folder, server, since);
+        for (Row folder : foldersOf(server, pool)) {
+            RemoteFolders.startWaiting(folder, server, since);
+        }
+    }
+
+    /**
+     * Stops every running app that uses a shared folder of the pool, as its place closes under it; one that cannot be
+     * stopped is logged and the pool closes all the same (its files are gone from it either way).
+     */
+    private static void stopUsers(@NonNull Row server, @NonNull Row pool) {
+        InstanceService instances = new InstanceService();
+        for (Row folder : foldersOf(server, pool)) {
+            for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
+                if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
+                    continue;
+                }
+                int appId = use.get(SharedFolderUseModel.INSTANCE_ID);
+                try {
+                    if (instances.stopAsItsPlaceCloses(appId)) {
+                        Blast.log("POOLS: stopped app", appId, "on", DiskPools.nameOf(server), "- a drive of",
+                            pool.get(DiskPoolModel.NAME), "went away");
+                    }
+                } catch (RuntimeException failed) {
+                    Blast.log("POOLS: app", appId, "on", DiskPools.nameOf(server), "was not stopped -",
+                        HohenheimViolations.reasonOf(failed));
                 }
             }
         }
+    }
+
+    /** @return the shared folders on the pool's place */
+    private static @NonNull List<Row> foldersOf(@NonNull Row server, @NonNull Row pool) {
+        List<Row> folders = new ArrayList<>();
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            if (area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
+                folders.addAll(SharedFolders.onAreaRows(server, area));
+            }
+        }
+        return folders;
     }
 
     @Override
@@ -846,6 +926,9 @@ public final class JoinedPoolType implements DiskPoolType {
                         said.add(DiskPools.words("pool_join_closed").withArg("drive",
                             driveWords(member, recorded.drives())).withArg("since",
                             member.get(DiskPoolMemberModel.AWAY_SINCE)));
+                        if (member.get(DiskPoolMemberModel.LOST_AT) != null) {
+                            said.add(DiskPools.words("pool_join_lost_in_use").withArg("name", name));
+                        }
                         said.add(putBack(member, recorded.drives()));
                     }
                 }

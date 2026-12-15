@@ -24,7 +24,8 @@ import java.util.List;
  * A pool of drives as they are (lane hh-pool, 2026-12-15, design D1 module 2): disk_pool_members, the drives of such a
  * pool (gone with their pool), a shared kind born here; disk_pools.conflicts, the paths on two of its drives with
  * other content; shared_folders.inner_groups, the further groups a folder made from such a pool's drives keeps. A new
- * table and two nullable columns, so no stored row changes; down() drops them first.
+ * table and two nullable columns, so no stored row changes; down() drops them first. A drive of such a pool lost while
+ * the pool was open (lane hh-pool, 2026-12-15, wave P2b): disk_pool_members.lost_at, in the table this migration makes.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -106,6 +107,7 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("left_out_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("back_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("checked_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("lost_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.timestamps();
             table.unique("disk_pool_members_number", List.of("pool_id", "number"));
         });

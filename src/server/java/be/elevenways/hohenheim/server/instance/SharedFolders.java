@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceStatus;
@@ -228,12 +229,21 @@ public final class SharedFolders {
     /** @return the shared folders living on that area of that server, by name */
     public static @NonNull List<String> onArea(@NonNull Row server, StorageAreas.@NonNull Area area) {
         List<String> names = new ArrayList<>();
-        for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
-            if (!RemoteFolders.isRemote(folder) && areaOf(folder, server).id() == area.id()) {
-                names.add(folder.get(SharedFolderModel.NAME));
-            }
+        for (Row folder : onAreaRows(server, area)) {
+            names.add(folder.get(SharedFolderModel.NAME));
         }
         return names;
+    }
+
+    /** @return the shared folders living on that area of that server */
+    public static @NonNull List<Row> onAreaRows(@NonNull Row server, StorageAreas.@NonNull Area area) {
+        List<Row> folders = new ArrayList<>();
+        for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
+            if (!RemoteFolders.isRemote(folder) && areaOf(folder, server).id() == area.id()) {
+                folders.add(folder);
+            }
+        }
+        return folders;
     }
 
     // -- what an owner app's backup carries ----------------------------------------------
@@ -1187,27 +1197,49 @@ public final class SharedFolders {
             if (id == null) {
                 return;
             }
-            List<String> apps = new ArrayList<>();
-            for (Row use : Models.get(SharedFolderUseModel.class).findOf(id)) {
-                Row app = Models.get(InstanceModel.class).findById(use.get(SharedFolderUseModel.INSTANCE_ID));
-                apps.add(app == null ? String.valueOf((Object) use.get(SharedFolderUseModel.INSTANCE_ID))
-                    : InstanceModel.nameOf(app));
-            }
-            if (!apps.isEmpty()) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_in_use")
-                    .withArg("name", String.valueOf((Object) row.get(SharedFolderModel.NAME)))
-                    .withArg("count", apps.size()).withArg("apps", String.join(", ", apps)));
-            }
+            requireUnused(row);
             Row server = serverOf(row);
             if (server != null) {
                 boolean remote = RemoteFolders.isRemote(row);
                 StorageAreas.Area area = remote ? null : areaOf(row, server);
+                Row pool = area == null ? null : DiskPools.keepingPoolAt(server, area.root());
+                if (pool != null && DiskPools.State.ofToken(pool.get(DiskPoolModel.STATE))
+                        != DiskPools.State.TAKING_APART) {
+                    // Its files are the drives' own: removing it would delete them, and the helper refuses it, so it
+                    // goes only with its pool (whose release gives its numbers back), refused here before anything.
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_pool_drives")
+                        .withArg("name", String.valueOf((Object) row.get(SharedFolderModel.NAME)))
+                        .withArg("pool", String.valueOf((Object) pool.get(DiskPoolModel.NAME))));
+                }
+                if (pool != null) {
+                    // Taken apart: the machine let go of it and its numbers already; only its row goes.
+                    return;
+                }
                 doomed.add(new Gone(server, area, remote ? RemoteFolders.nameOf(row)
                     : pathOn(Objects.requireNonNull(area), row.get(SharedFolderModel.NAME)),
                     row.get(SharedFolderModel.GROUP_ID), id));
             }
         });
         context.setAttribute(DOOMED, List.copyOf(doomed));
+    }
+
+    /**
+     * Refuses taking a folder away while an app uses it, naming the apps.
+     *
+     * @throws Violations {@code shared_folder_in_use}
+     */
+    public static void requireUnused(@NonNull Row folder) {
+        List<String> apps = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
+            Row app = Models.get(InstanceModel.class).findById(use.get(SharedFolderUseModel.INSTANCE_ID));
+            apps.add(app == null ? String.valueOf((Object) use.get(SharedFolderUseModel.INSTANCE_ID))
+                : InstanceModel.nameOf(app));
+        }
+        if (!apps.isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_in_use")
+                .withArg("name", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
+                .withArg("count", apps.size()).withArg("apps", String.join(", ", apps)));
+        }
     }
 
     /** One folder a removal takes, kept from before its statement to after it; no area for one on another machine. */
