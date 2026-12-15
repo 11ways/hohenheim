@@ -1,0 +1,91 @@
+package be.elevenways.hohenheim.server.speed;
+
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.zenit.bench.ReferenceTable;
+import be.elevenways.zenit.bench.StandInBench;
+import be.elevenways.zenit.bench.Workload;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The stand-in measuring program every speed journey measures with: zenit-bench's real command, protocol and result
+ * file over stand-in workloads (StandInBench), packed as the real download, its machine described by a control file.
+ *
+ * AIDEV-NOTE: the launcher runs StandInBench on this test JVM's own classpath and java, so a forked Hohenheim on the
+ * same machine (ForkedHohenheim) measures with the very archive this JVM packed.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class SpeedStandIn {
+
+    private SpeedStandIn() {
+    }
+
+    /**
+     * @return the stand-in download: a launcher running StandInBench on this test's classpath, packed as the real;
+     *         its mode file makes it print a line that is no JSON first (noise), end without a word (silent) or hand
+     *         the program an option it refuses (usage)
+     */
+    public static @NonNull Path pack(@NonNull Path work, @NonNull Path control, @NonNull Path mode) throws Exception {
+        Path folder = Files.createDirectories(work.resolve("pack/zenit-bench"));
+        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
+        Files.writeString(folder.resolve("bench"), "#!/bin/sh\ncase \"$(cat " + HostShell.quote(mode.toString())
+            + " 2>/dev/null)\" in\n  noise) echo 'this line is no JSON' ;;\n  silent) exit 0 ;;\n"
+            + "  usage) set -- \"$@\" --no-such-option ;;\nesac\nexec " + HostShell.quote(java.toString()) + " -D"
+            + StandInBench.CONTROL + "=" + HostShell.quote(control.toString()) + " -cp "
+            + HostShell.quote(System.getProperty("java.class.path")) + " " + StandInBench.class.getName()
+            + " \"$@\"\n");
+        Path archive = work.resolve("stand-in.tar.gz");
+        HostShell.Result packed = HostShell.local().run("chmod 755 " + HostShell.quote(folder.resolve("bench")
+            .toString()) + " && tar -czf " + HostShell.quote(archive.toString()) + " -C "
+            + HostShell.quote(work.resolve("pack").toString()) + " zenit-bench");
+        assertThat(packed.ok()).as("the stand-in download is packed: " + packed.text()).isTrue();
+        return archive;
+    }
+
+    /** @return the download of a packed stand-in, as SpeedProgram.SOURCE hands it: a fresh copy per unpack */
+    public static SpeedProgram.@NonNull Source source(@NonNull Path archive) throws IOException {
+        String sum = SpeedProgram.sha256(archive);
+        return new SpeedProgram.Source() {
+            @Override
+            public String sha256() {
+                return sum;
+            }
+
+            @Override
+            public Path copy() throws IOException {
+                Path copy = Files.createTempFile("stand-in-", ".tar.gz");
+                Files.copy(archive, copy, StandardCopyOption.REPLACE_EXISTING);
+                return copy;
+            }
+        };
+    }
+
+    /** @return the stand-in's reference: 500 for each of its workloads, as StandInBench measures against */
+    public static @NonNull ReferenceTable reference() {
+        Map<String, Double> values = new LinkedHashMap<>();
+        for (Workload workload : List.of(Workload.ONE_CORE_COMPRESS, Workload.ALL_CORES_COMPRESS,
+                Workload.MEMORY_LATENCY_ONE, Workload.DISK_SEQUENTIAL_READ, Workload.SAFE_WRITES_SYNCED)) {
+            values.put(workload.key(), 500.0);
+        }
+        return new ReferenceTable(new ReferenceTable.Identity("stand-in", true), Workload.SET_VERSION,
+            "a stand-in machine", values, List.of(), List.of());
+    }
+
+    /** Describes the stand-in machine of the next runs (StandInBench's control file). */
+    public static void control(@NonNull Path control, @NonNull Map<String, String> values) throws IOException {
+        StringBuilder text = new StringBuilder();
+        values.forEach((key, value) -> text.append(key).append('=').append(value).append('\n'));
+        Files.writeString(control, text.toString());
+    }
+}

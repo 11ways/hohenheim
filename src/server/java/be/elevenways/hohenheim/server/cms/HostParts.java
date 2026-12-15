@@ -50,7 +50,9 @@ import be.elevenways.hohenheim.server.sandbox.Sandboxes;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.DeleteConfirmation;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.ListChrome;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.cms.common.resource.RecordLead;
@@ -86,6 +88,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.peer.KeptRow;
 import be.elevenways.zenit.widget.common.data.UsageData;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -262,6 +265,17 @@ public final class HostParts {
     /** THE glyph of a host: its panel's, and the one a host pick's option wears in its standing's tone. */
     private static final Icon HOST_ICON = Icon.of("server");
 
+    /**
+     * The server records of the servers this one manages, as it keeps them: opened on this page for their Speed tab
+     * alone, its measuring run where that machine lives (SpeedOperations); the Servers list stays this server's own.
+     */
+    private static final HeldRecords<Row> HELD = ClusterLists.declareRows(HohenheimIds.id("server"),
+            access -> List.copyOf(ClusterLists.rows(Models.get(HostModel.class), HostModel.MODEL_ID)),
+            "held_band_servers", "list_server_record_count")
+        .opens((row, request) -> row instanceof KeptRow kept ? CmsRoutes.subpage(request.panelSlug(),
+            HohenheimSlugs.HOSTS, kept.listKey(), HohenheimSlugs.Tab.SPEED) : null)
+        .build();
+
     private HostParts() {}
 
     /**
@@ -317,7 +331,9 @@ public final class HostParts {
                 .forRow((host, request) -> deleteBody(host)))
             .actions(actions)
             .tabs(ResourceTabs.<Row>of(tabs()).withHistory().historyInStrip().withContributions())
-            .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS)).build();
+            .relatedPages(RelatedPage.toPeer(HohenheimSlugs.RECONCILE_FINDINGS))
+            .opensHeld(HELD)
+            .build();
     }
 
     /** @return the server's tabs; its networks of its own are a band on its overview (HostOverviewState) */

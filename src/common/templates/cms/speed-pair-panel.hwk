@@ -1,0 +1,41 @@
+{#- The pair panel of the speed view (SpeedPair, board FO178 screen 2): "<A> beside <B>" with "What differs, besides
+    the numbers" at the end of its line, the facts that differ as "<A's> against <B's>", what is not compared and why,
+    and "The same" in one line last. A plain GET form picks the two by the address, so a reload or a link shows the
+    same two. -#}
+{% declare pair: SpeedPair %}
+{% if pair != null %}
+<pl-card data-hh-speed-pair>
+    <pl-card-header>
+        {% if pair.heading != null %}
+        <pl-section-header>
+            <h3 data-hh-speed-pair-heading>{{ pair.heading }}</h3>
+            <pl-section-header-actions><span class="text-muted" data-hh-speed-pair-lead>{{ pair.lead }}</span></pl-section-header-actions>
+        </pl-section-header>
+        {% else %}
+        <pl-card-title>{{ pair.title }}</pl-card-title>
+        {% /if %}
+    </pl-card-header>
+    <pl-card-content>
+        <form method="get" data-hh-speed-pair-pick>
+            <pl-field><pl-label>{{ pair.firstLabel }}</pl-label>
+                <pl-select name="first" value={% pair.first %}>
+                    {% each pair.options as option %}<pl-select-item value={% option.key %}>{{ option.label }}</pl-select-item>{% /each %}
+                </pl-select>
+            </pl-field>
+            <pl-field><pl-label>{{ pair.secondLabel }}</pl-label>
+                <pl-select name="second" value={% pair.second %}>
+                    {% each pair.options as option %}<pl-select-item value={% option.key %}>{{ option.label }}</pl-select-item>{% /each %}
+                </pl-select>
+            </pl-field>
+            <pl-button type="submit" variant="outline">{{ pair.compare }}</pl-button>
+        </form>
+        {% if pair.heading != null %}
+        <pl-property-list variant="grid">
+            {% each pair.lines as line %}
+            <pl-property label={% line.label %} attr:data-hh-speed-pair-line={% line.kind %}>{% if line.other != null %}{{ line.value }} <span class="text-muted">{{ line.between }}</span> {{ line.other }}{% else %}{{ line.value }}{% /if %}</pl-property>
+            {% /each %}
+        </pl-property-list>
+        {% /if %}
+    </pl-card-content>
+</pl-card>
+{% /if %}

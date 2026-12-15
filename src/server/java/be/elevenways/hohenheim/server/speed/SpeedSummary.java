@@ -277,9 +277,11 @@ public record SpeedSummary(@Nullable Integer workloadSet, @Nullable Double durat
                 Map<?, ?> raw = map(workload);
                 List<Double> passes = new ArrayList<>();
                 for (Object pass : list(raw.get("passes"))) {
-                    passes.add(number(pass));
+                    passes.add(positive(pass));
                 }
-                raws.add(new Scoring.Raw(String.valueOf(raw.get("key")), number(raw.get("median")), passes));
+                // A pass anything divides by that is not above zero makes the workload's passes not known.
+                raws.add(new Scoring.Raw(String.valueOf(raw.get("key")), positive(raw.get("median")),
+                    passes.contains(null) ? List.of() : passes));
             }
             Map<String, Object> numbers = new LinkedHashMap<>();
             map(each.get("numbers")).forEach((name, number) -> numbers.put(String.valueOf(name), number));
@@ -341,10 +343,18 @@ public record SpeedSummary(@Nullable Integer workloadSet, @Nullable Double durat
     }
 
     private static @Nullable Double number(@Nullable Object value) {
-        return value instanceof Number said ? said.doubleValue() : null;
+        return value instanceof Number said && Double.isFinite(said.doubleValue()) ? said.doubleValue() : null;
+    }
+
+    /** @return a number things divide by: above zero, else null ("not known"), as another install may tell any */
+    private static @Nullable Double positive(@Nullable Object value) {
+        Double number = number(value);
+        return number != null && number > 0 ? number : null;
     }
 
     private static @Nullable Integer count(@Nullable Object value) {
-        return value instanceof Number said ? Integer.valueOf(said.intValue()) : null;
+        return value instanceof Number said && said.doubleValue() == Math.rint(said.doubleValue())
+            && said.doubleValue() >= 0 && said.doubleValue() <= Integer.MAX_VALUE
+            ? Integer.valueOf(said.intValue()) : null;
     }
 }

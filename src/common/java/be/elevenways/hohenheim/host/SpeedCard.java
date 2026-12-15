@@ -16,7 +16,8 @@ import java.util.List;
  *
  * @param title      "How fast Merlina is"
  * @param lead       when it was last measured and how that run went, and when the weekly run comes next
- * @param measure    "Measure now"; null for a reader who may not, and while a run goes
+ * @param measure    "Measure now", opening the dialog that states the cost and holds the "without the disk part"
+ *                   choice (screen 3); null for a reader who may not, and while a run goes
  * @param changeWhen "Change when": the weekly time set; null for a reader who may not
  * @param clearWhen  switches the weekly run off; null while it is off
  * @param running    the run going now, null when none
@@ -33,16 +34,18 @@ import java.util.List;
  * @param columns    the run list's number columns
  * @param factsTitle "What Merlina said about itself at the last run"
  * @param facts      what the machine said about itself, in the board's seven lines
+ * @param told       on a master, a managed server's tab drawn from what that server last told because it did not
+ *                   answer now, or why its build cannot answer; null for a tab read now where its machine lives
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
-public record SpeedCard(String title, String lead, @Nullable PageFormState measure,
+public record SpeedCard(String title, String lead, @Nullable InvokeActionState measure,
                         @Nullable InvokeActionState changeWhen, @Nullable InvokeActionState clearWhen,
                         @Nullable Running running, @Nullable Alert refusal, List<Figure> figures, String scale,
                         @Nullable Alert leftOut, @Nullable Alert changed, String pickLabel, List<Chart> charts,
                         String chosen, List<RunLine> runs, List<String> columns, String factsTitle,
-                        List<FactLine> facts) {
+                        List<FactLine> facts, @Nullable Alert told) {
 
     /**
      * One of the five numbers.

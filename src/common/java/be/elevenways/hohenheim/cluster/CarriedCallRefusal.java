@@ -90,4 +90,20 @@ public enum CarriedCallRefusal {
         }
         return REFUSED;
     }
+
+    /**
+     * @return the member whose words these are ({@link #message}), null for words of no carried call's refusal: how a
+     *         carrier's refusal that reached a caller only as its words is told apart (CarriedReads keeps no token)
+     */
+    public static @Nullable CarriedCallRefusal ofWords(@Nullable Microcopy words) {
+        if (words == null) {
+            return null;
+        }
+        for (CarriedCallRefusal refusal : values()) {
+            if (refusal.message("").key().equals(words.key())) {
+                return refusal;
+            }
+        }
+        return null;
+    }
 }

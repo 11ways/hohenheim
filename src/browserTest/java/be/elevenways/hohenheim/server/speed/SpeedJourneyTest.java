@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.speed;
 
+import be.elevenways.domino.server.ServerDominoFile;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
@@ -7,6 +8,7 @@ import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.hohenheim.model.SpeedWeeklyModel;
 import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.hohenheim.server.cms.SpeedOperations;
+import be.elevenways.hohenheim.server.cms.SpeedParts;
 import be.elevenways.hohenheim.server.cms.SpeedTab;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.ServerMachines;
@@ -30,9 +32,7 @@ import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.bench.ReferenceTable;
 import be.elevenways.zenit.bench.Scratch;
-import be.elevenways.zenit.bench.StandInBench;
 import be.elevenways.zenit.bench.Watchdog;
-import be.elevenways.zenit.bench.Workload;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -42,6 +42,8 @@ import be.elevenways.zenit.common.orm.lease.Leases;
 import be.elevenways.zenit.common.orm.lease.RunClaims;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.time.OfficeZone;
+import be.elevenways.zenit.common.validation.Violation;
+import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
@@ -58,6 +60,7 @@ import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -81,13 +84,15 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static be.elevenways.hohenheim.server.speed.SpeedStandIn.control;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * An operator measures the controller's own server with a STAND-IN program (zenit-bench's real command, protocol,
  * result file, scratch file, room rule and stop over stand-in workloads, built from its test fixtures), and the Speed
- * tab, the server's read and the assistant's tool say what it measured, board FO178 screens 1 and 3.
+ * tab, the server's read and the assistant's tool say what it measured, board FO178 screens 1 and 3; the speed view
+ * then puts every machine and the computers added by hand side by side, two of them beside each other (screen 2).
  *
  * AIDEV-NOTE: the stand-in rides a download built here (a {@code zenit-bench/bench} launcher running StandInBench on
  * this test's own classpath), handed to {@link SpeedProgram#SOURCE}; everything after that is the product's own road:
@@ -124,11 +129,11 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
         SpeedProgram.Source sourceBefore = SpeedProgram.SOURCE.installed();
         SpeedResults.Reference referenceBefore = SpeedResults.REFERENCE.installed();
         HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
-        Path archive = standIn(work, control, mode);
+        Path archive = SpeedStandIn.pack(work, control, mode);
         String archiveSum = SpeedProgram.sha256(archive);
         AtomicReference<CountDownLatch> gate = new AtomicReference<>();
         CountDownLatch unpacking = new CountDownLatch(1);
-        SpeedProgram.SOURCE.install(new SpeedProgram.Source() {
+        SpeedProgram.Source standInSource = new SpeedProgram.Source() {
             @Override
             public String sha256() {
                 return archiveSum;
@@ -151,8 +156,9 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 Files.copy(archive, copy, StandardCopyOption.REPLACE_EXISTING);
                 return copy;
             }
-        });
-        SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(standInReference()));
+        };
+        SpeedProgram.SOURCE.install(standInSource);
+        SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(SpeedStandIn.reference()));
         int localId = HostModel.localHostId();
         Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(localId));
         String machine = ServerMachines.keyOf(local);
@@ -168,11 +174,14 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(never).as("step 1: the tab answers").contains("data-hh-speed")
                 .contains("How fast " + name + " is").contains("Not measured in the last six months.")
                 .contains("Measured only when asked: the weekly run is off.").contains("data-hh-speed-measure")
+                .contains("/invoke/hohenheim.measure_server_speed")
+                .as("step 1: Measure now is a button opening its dialog, never a form above the lead")
+                .doesNotContain("name=\"without_disk\"")
                 .doesNotContainPattern(RUN_ROW.pattern());
             assertThat(count(never, "data-hh-speed-figure=\"")).as("step 1: five figures always").isEqualTo(5);
             assertThat(read(localId)).as("step 1: the read says no number")
                 .containsEntry("speed one-core", "Not measured in the last six months.")
-                .containsEntry("speed when", "Not measured in the last six months. Measured only when asked: the"
+                .containsEntry("speed when", "Never measured. Measured only when asked: the"
                     + " weekly run is off.");
             assertThat(runs(machine)).as("step 1: nothing stored").isEmpty();
 
@@ -667,6 +676,22 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(orphaned.get(SpeedRunModel.OUTCOME) + " " + orphaned.get(SpeedRunModel.REASON))
                 .as("step 26: outcome unknown, its server removed").isEqualTo(SpeedOutcome.OUTCOME_UNKNOWN.key() + " "
                     + SpeedRuns.OwnReason.SERVER_REMOVED.key());
+            //     A run whose follower recorded that Hohenheim's own stop reached its program as Hohenheim restarted
+            //     (a machine reached by ssh: systemd ends the local client before the end is seen) ends "stopped",
+            //     Hohenheim restarted, once its program is found gone without a result; one without that record
+            //     ends "outcome unknown".
+            Path home = DataDirectory.path().resolve(SpeedProgram.HOME);
+            int delivered = runningRow(machine, home.resolve("run-0-delivered.json").toString());
+            Models.get(SpeedRunModel.class).find().where(SpeedRunModel.ID.eq(delivered))
+                .assign(SpeedRunModel.REASON, SpeedRuns.OwnReason.RESTARTED.key()).updateAll();
+            int undelivered = runningRow(machine, home.resolve("run-0-undelivered.json").toString());
+            assertThat(SpeedRuns.settle(rival)).as("step 26: both lost runs are found").isEqualTo(2);
+            assertThat(outcomeOf(delivered) + " " + Models.get(SpeedRunModel.class).findById(delivered)
+                .get(SpeedRunModel.REASON)).as("step 26: our stop was delivered")
+                .isEqualTo(SpeedOutcome.STOPPED.key() + " " + SpeedRuns.OwnReason.RESTARTED.key());
+            assertThat(outcomeOf(undelivered) + " " + Models.get(SpeedRunModel.class).findById(undelivered)
+                .get(SpeedRunModel.REASON)).as("step 26: no stop of ours was recorded")
+                .isEqualTo(SpeedOutcome.OUTCOME_UNKNOWN.key() + " " + SpeedRuns.OwnReason.NOT_FOLLOWED.key());
 
             // 27. An install with no run and nothing switched on: a minute costs the settle step's one indexed read,
             //     and once per life of the weekly rows' cache (ten minutes, longer than a minute) one read of them.
@@ -688,6 +713,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             //     and the controller keeps none of it.
             SpeedProgram.SOURCE.restoreInstalled(sourceBefore);
             SpeedProgram.Source shipped = SpeedProgram.SOURCE.require();
+            // The steps after this one measure with the stand-in again, never with the shipped program.
+            SpeedProgram.SOURCE.install(standInSource);
             CompletableFuture<Path> one = CompletableFuture.supplyAsync(() -> copyOf(shipped));
             CompletableFuture<Path> two = CompletableFuture.supplyAsync(() -> copyOf(shipped));
             Path oneCopy = one.join();
@@ -714,6 +741,202 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                     }
                 }
             }
+
+            // 30. Every machine side by side (board FO178 screen 2), from this world's runs: one row per MACHINE (a
+            //     second record of speed-a's machine adds none), a machine never measured says so, and the local
+            //     machine's uneven processor numbers stand as their slowest and fastest pass while the disturbed run
+            //     after them is left out of the row; the view shows it all to an operator.
+            int twin = server("speed-a");
+            int neverMeasured = server("speed-never");
+            extra.add(twin);
+            extra.add(neverMeasured);
+            // The local machine starts this step from its own clean slate, on the real clock: steps above moved time
+            // and left runs dated after now, which would stand before these two.
+            Now.setOffset(Duration.ZERO);
+            clear(localId, machine);
+            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "uneven", "true"));
+            measure(localId, false);
+            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "share", "0.5"));
+            measure(localId, true);
+            control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            assertThat(SpeedResults.of(machine).runs().getFirst().disturbed(Family.ONE_CORE))
+                .as("step 30: the newest run disturbed one core").isTrue();
+            List<SpeedMachines.Machine> side = SpeedMachines.all();
+            assertThat(side.stream().filter(each -> each.key().equals("this-speed-a.invalid")).count())
+                .as("step 30: two records of one machine are one row").isEqualTo(1L);
+            SpeedParts.SpeedRow localRow = SpeedParts.rowOf(machineOf(side, "this-" + machine));
+            assertThat(localRow.measuredAt()).as("step 30: measured at its newest run")
+                .isEqualTo(SpeedResults.of(machine).measured().getFirst().startedAt());
+            assertThat(localRow.numbers()).as("step 30: the disk, whose disturbance the stand-in cannot tell (it reads"
+                + " no drive counters: not known), stays in the row").containsKey(Family.DISK.key());
+            assertThat(words(Objects.requireNonNull(localRow.numbers().get("one-core"))))
+                .as("step 30: the disturbed run left out, the uneven one as its slowest and fastest pass, with its own"
+                    + " date since it is older than the row's Measured date")
+                .matches("\\d+ to \\d+ \\(.+\\)");
+            assertThat(words(Objects.requireNonNull(localRow.numbers().get(Family.DISK.key()))))
+                .as("step 30: the disk number of the run before the one without the disk part, dated so too")
+                .matches("\\d+ \\(.+\\)");
+            assertThat(words(localRow.note())).as("step 30: marked uneven, with its hardware line")
+                .contains("Uneven").contains("Stand-in CPU 9000").contains("4 cores");
+            SpeedParts.SpeedRow neverRow = SpeedParts.rowOf(machineOf(side, "this-speed-never.invalid"));
+            assertThat(words(Objects.requireNonNull(neverRow.measured()))).as("step 30: never measured")
+                .isEqualTo("Never measured");
+            assertThat(neverRow.measuredAt()).as("step 30: no date").isNull();
+            assertThat(adminGet("/admin/" + HohenheimSlugs.SPEED).body()).as("step 30: the view, its marks as badges")
+                .contains("data-hh-speed-mark")
+                .contains("Never measured").contains("Uneven").contains("data-hh-speed-pair");
+
+            // 30b. A machine measured seven months ago is "Not measured in the last six months", never "Never
+            //      measured": one read and one word, in its row and on its tab.
+            int sevenMonths = server("speed-old");
+            extra.add(sevenMonths);
+            copyRuns(machine, "speed-old.invalid");
+            Models.get(SpeedRunModel.class).find().where(SpeedRunModel.MACHINE.eq("speed-old.invalid"))
+                .assign(SpeedRunModel.STARTED_AT, Now.instant().minus(Duration.ofDays(213))).updateAll();
+            SpeedParts.SpeedRow oldRow = SpeedParts.rowOf(machineOf(SpeedMachines.all(), "this-speed-old.invalid"));
+            assertThat(words(Objects.requireNonNull(oldRow.measured()))).as("step 30b: in its row")
+                .isEqualTo("Not measured in the last six months");
+            assertThat(oldRow.numbers()).as("step 30b: no number of it in reach").isEmpty();
+            assertThat(read(sevenMonths).values()).as("step 30b: the tab's own words")
+                .anyMatch(line -> line.contains("Not measured in the last six months."));
+
+            // 31. A computer added by hand: its file read by the program's own reader stands under the name given,
+            //     marked added by hand; a cut-off file, one of another format version and one that is no result are
+            //     refused in words, the same file twice too; a later file of the same machine under that name is its
+            //     next run, one of another machine under it is refused and stands under another name.
+            String text = Objects.requireNonNull(newest(machine).get(SpeedRunModel.RESULT));
+            assertThat(words(addResult("Jelle's laptop", text))).as("step 31: added")
+                .isEqualTo("Jelle's laptop was added.");
+            assertThat(refusal(() -> addResult("Jelle's laptop", text.substring(0, text.length() / 2))))
+                .as("step 31: a cut-off file").isEqualTo("Not a whole file: it was cut off, or it is no JSON.");
+            assertThat(refusal(() -> addResult("Jelle's laptop", text.replace("\"formatVersion\": 1",
+                    "\"formatVersion\": 2"))))
+                .as("step 31: another format version")
+                .isEqualTo("A result file of another format version than this Hohenheim reads.");
+            assertThat(refusal(() -> addResult("Jelle's laptop", "{\"format\": \"something-else\"}")))
+                .as("step 31: no result").isEqualTo("Not a result file of the measuring program.");
+            assertThat(refusal(() -> addResult("Jelle's laptop", text))).as("step 31: the same file twice")
+                .isEqualTo("This file was already added for Jelle's laptop.");
+            // A file a person uploads is untrusted: the program's reader refuses what it does not take, never with an
+            // Error, and Hohenheim refuses a file that does not say which machine it is or is dated ahead.
+            String damaged = "A result file with a part missing or damaged.";
+            assertThat(refusal(() -> addResult("Jelle's laptop", text.replace("\"formatVersion\": 1,",
+                    "\"formatVersion\": 1,\n  \"deep\": " + "[".repeat(100_000) + "]".repeat(100_000) + ","))))
+                .as("step 31: nested a hundred thousand deep").isEqualTo(damaged);
+            assertThat(refusal(() -> addResult("Jelle's laptop", text.replaceFirst("\"durationSeconds\": [0-9.E]+",
+                    "\"durationSeconds\": 1e999")))).as("step 31: a number beyond a double").isEqualTo(damaged);
+            assertThat(refusal(() -> addResult("Jelle's laptop", text.replace("\"formatVersion\": 1,",
+                    "\"formatVersion\": 1,\n  \"formatVersion\": 1,")))).as("step 31: a key twice").isEqualTo(damaged);
+            assertThat(refusal(() -> addResult("Jelle's laptop", text.replace("\"processor.threads\": 4,",
+                    "\"processor.threads\": \"four\",")))).as("step 31: a fact of another kind").isEqualTo(damaged);
+            assertThat(refusal(() -> addResult("Somebody's", text.replace("\"system.architecture\": \"amd64\"",
+                    "\"system.architecture\": null"))))
+                .as("step 31: a file without the facts that say which machine it is")
+                .isEqualTo("This file does not say which machine it comes from (Architecture not known), so it cannot"
+                    + " stand as a computer.");
+            assertThat(refusal(() -> addResult("Somebody's", startedAt(text, Now.instant().plus(Duration.ofDays(1))))))
+                .as("step 31: a file dated ahead of this server's clock").startsWith("This file says it was measured at")
+                .endsWith("the clock of that computer is wrong. Set it right and measure again.");
+            assertThat(refusal(() -> addResult("Somebody's", text + " ".repeat((int) SpeedComputers.FILE_BYTES))))
+                .as("step 31: a file past the size bound, on the operation's own road").startsWith(
+                    "A result file holds at most ");
+            assertThat(SpeedResults.computerNames()).as("step 31: none of them stands").doesNotContainKey(
+                "Somebody's");
+            String later = startedAt(text, Now.instant().plusSeconds(60));
+            assertThat(words(addResult("Jelle's laptop", later))).as("step 31: its next run")
+                .isEqualTo("The file was added as the next run of Jelle's laptop.");
+            String otherMachine = startedAt(text, Now.instant().plusSeconds(120))
+                .replace("Stand-in CPU 9000", "Other CPU 1");
+            assertThat(refusal(() -> addResult("Jelle's laptop", otherMachine)))
+                .as("step 31: another machine, that name")
+                .isEqualTo("This file comes from another machine than the earlier results of Jelle's laptop: give it"
+                    + " another name.");
+            assertThat(words(addResult("Roel's MacBook", otherMachine))).as("step 31: under another name")
+                .isEqualTo("Roel's MacBook was added.");
+            side = SpeedMachines.all();
+            SpeedMachines.Machine laptop = machineOf(side, "added-Jelle's laptop");
+            assertThat(laptop.speed().measured()).as("step 31: two runs of the laptop").hasSize(2);
+            assertThat(words(SpeedParts.rowOf(laptop).note())).as("step 31: marked").contains("added by hand");
+            assertThat(SpeedParts.rowOf(laptop).measuredAt()).as("step 31: with its date").isNotNull();
+            assertThat(SpeedParts.rowOf(laptop).measured()).as("step 31: its numbers its own").isNull();
+
+            // 31b. Two identical uploads at once: one lands, the other does not.
+            String twinFile = startedAt(text, Now.instant().plusSeconds(240));
+            List<CompletableFuture<String>> twins = List.of(
+                CompletableFuture.supplyAsync(() -> attempt("Twins", twinFile)),
+                CompletableFuture.supplyAsync(() -> attempt("Twins", twinFile)));
+            List<String> outcomes = twins.stream().map(CompletableFuture::join).toList();
+            assertThat(outcomes).as("step 31b: one added").containsOnlyOnce("Twins was added.");
+            assertThat(SpeedResults.computerNames().get("Twins")).as("step 31b: one run stored").isEqualTo(1L);
+            removeComputer("Twins");
+
+            // 31c. At most 50 computers are kept, and of each its newest 26 runs.
+            SpeedRunModel runModel = Models.get(SpeedRunModel.class);
+            List<String> fillers = new ArrayList<>();
+            for (int at = SpeedResults.computerNames().size(); at < SpeedComputers.MOST_COMPUTERS; at++) {
+                fillers.add("Filler " + at);
+                plantComputerRun("Filler " + at, Now.instant().minus(Duration.ofDays(1)));
+            }
+            assertThat(refusal(() -> addResult("One too many", startedAt(text, Now.instant().plusSeconds(300)))))
+                .as("step 31c: one computer too many").isEqualTo("At most 50 computers are kept: remove one first.");
+            runModel.find().where(SpeedRunModel.MACHINE.isNull()).and(SpeedRunModel.COMPUTER.in(fillers)).delete();
+            for (int day = 1; day <= SpeedComputers.MOST_RUNS; day++) {
+                plantComputerRun("Jelle's laptop", Now.instant().minus(Duration.ofDays(day)));
+            }
+            assertThat(words(addResult("Jelle's laptop", startedAt(text, Now.instant().plusSeconds(300)))))
+                .as("step 31c: its next run").isEqualTo("The file was added as the next run of Jelle's laptop.");
+            assertThat(SpeedResults.computerNames().get("Jelle's laptop")).as("step 31c: its newest 26 runs stay")
+                .isEqualTo((long) SpeedComputers.MOST_RUNS);
+            assertThat(runModel.find().noCache().where(SpeedRunModel.COMPUTER.eq("Jelle's laptop"))
+                .and(SpeedRunModel.STARTED_AT.lt(Now.instant().minus(Duration.ofDays(SpeedComputers.MOST_RUNS - 3)
+                    .plusHours(12))))
+                .count()).as("step 31c: the oldest went").isZero();
+            assertThat(SpeedMachines.of("added-Jelle's laptop")).as("step 31c: one row's lookup reads its own")
+                .isNotNull();
+
+            // 32. Two machines beside each other by the program's own comparison: the processor differs, the rest is
+            //     the same in one line.
+            String pair = adminGet("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("this-" + machine)
+                + "&second=" + encoded("added-Roel's MacBook")).body();
+            assertThat(pair).as("step 32: the pair panel").contains("data-hh-speed-pair-heading")
+                .contains("data-hh-speed-pair-line=\"differs\"").contains("Other CPU 1")
+                .contains("data-hh-speed-pair-line=\"same\"");
+
+            // 32b. Two results whose sync promise is not known (the stand-in reads none): their disk numbers stand
+            //      side by side, and the panel says beside them that whether the drives were asked the same promise
+            //      is not known (Jelle's ruling: said, not refused).
+            measure(localId, false);
+            String promise = adminGet("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("this-" + machine)
+                + "&second=" + encoded("this-" + machine)).body();
+            assertThat(promise).as("step 32b: the promise not known, said beside the disk numbers")
+                .contains("whether the two drives were asked the same promise is not known");
+
+            // 33. The side-by-side read stays flat as machines, runs and computers grow.
+            DatasourceProbe sideProbe = DatasourceProbe.on((SqlDatasource) Models.get(SpeedRunModel.class)
+                .getResolvedDatasource());
+            List<DatasourceProbe.Statements> sideReads = new ArrayList<>();
+            for (int round = 0; round < 2; round++) {
+                if (round == 1) {
+                    extra.add(server("speed-c"));
+                    copyRuns(machine, "speed-c.invalid");
+                    addResult("Third computer", startedAt(text, Now.instant().plusSeconds(180)));
+                }
+                // The list, and one row's lookup by its key (which reads its own origin alone).
+                Runnable listing = () -> TenantConduits.as(null, () -> {
+                    SpeedMachines.all();
+                    SpeedMachines.of("this-" + machine);
+                });
+                listing.run();
+                try (DatasourceProbe.Armed ignored = sideProbe.measuringOnlyThisThread()) {
+                    sideReads.add(sideProbe.statementsOf(listing));
+                }
+            }
+            sideReads.get(0).requireFlat(sideReads.get(1), "step 33: THE ASSERTION, side by side flat as it grows");
+
+            // 34. A computer is removed with its runs.
+            assertThat(words(removeComputer("Jelle's laptop"))).as("step 34: removed")
+                .isEqualTo("Jelle's laptop and its results were removed.");
+            assertThat(SpeedMachines.of("added-Jelle's laptop")).as("step 34: gone").isNull();
         } finally {
             // A run a red step left followed is stopped the proper way, never left running beside the next run.
             SpeedRuns.stopFollowed();
@@ -724,7 +947,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, dataBefore);
             clear(localId, machine);
             Models.get(SpeedRunModel.class).find().where(SpeedRunModel.MACHINE.in(List.of("speed-a.invalid",
-                "speed-b.invalid", "speed-gone.invalid"))).delete();
+                "speed-b.invalid", "speed-c.invalid", "speed-gone.invalid", "speed-old.invalid"))).delete();
+            Models.get(SpeedRunModel.class).find().where(SpeedRunModel.MACHINE.isNull()).delete();
             for (int id : extra) {
                 Row row = Models.get(HostModel.class).findById(id);
                 if (row != null) {
@@ -734,43 +958,74 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
-    /**
-     * @return the stand-in download: a launcher running StandInBench on this test's classpath, packed as the real;
-     *         its mode file makes it print a line that is no JSON first (noise), end without a word (silent) or hand
-     *         the program an option it refuses (usage)
-     */
-    private static Path standIn(Path work, Path control, Path mode) throws Exception {
-        Path folder = Files.createDirectories(work.resolve("pack/zenit-bench"));
-        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
-        Files.writeString(folder.resolve("bench"), "#!/bin/sh\ncase \"$(cat " + HostShell.quote(mode.toString())
-            + " 2>/dev/null)\" in\n  noise) echo 'this line is no JSON' ;;\n  silent) exit 0 ;;\n"
-            + "  usage) set -- \"$@\" --no-such-option ;;\nesac\nexec " + HostShell.quote(java.toString()) + " -D"
-            + StandInBench.CONTROL + "=" + HostShell.quote(control.toString()) + " -cp "
-            + HostShell.quote(System.getProperty("java.class.path")) + " " + StandInBench.class.getName()
-            + " \"$@\"\n");
-        Path archive = work.resolve("stand-in.tar.gz");
-        HostShell.Result packed = HostShell.local().run("chmod 755 " + HostShell.quote(folder.resolve("bench")
-            .toString()) + " && tar -czf " + HostShell.quote(archive.toString()) + " -C "
-            + HostShell.quote(work.resolve("pack").toString()) + " zenit-bench");
-        assertThat(packed.ok()).as("the stand-in download is packed: " + packed.text()).isTrue();
-        return archive;
+    private static SpeedMachines.Machine machineOf(List<SpeedMachines.Machine> machines, String key) {
+        return machines.stream().filter(each -> each.key().equals(key)).findFirst()
+            .orElseThrow(() -> new AssertionError("no row " + key + " among " + machines.stream()
+                .map(SpeedMachines.Machine::key).toList()));
     }
 
-    /** @return the stand-in's reference: 500 for each of its workloads, as StandInBench measures against */
-    private static ReferenceTable standInReference() {
-        Map<String, Double> values = new LinkedHashMap<>();
-        for (Workload workload : List.of(Workload.ONE_CORE_COMPRESS, Workload.ALL_CORES_COMPRESS,
-                Workload.MEMORY_LATENCY_ONE, Workload.DISK_SEQUENTIAL_READ, Workload.SAFE_WRITES_SYNCED)) {
-            values.put(workload.key(), 500.0);
+    private static Microcopy addResult(String name, String text) {
+        return Objects.requireNonNull(OperationPipeline.invoke(OperationRequest.of(SpeedParts.ADD,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+            .preset(new SpeedParts.AddInput(name, new ServerDominoFile("bench.json", "application/json",
+                text.getBytes(StandardCharsets.UTF_8))))).value());
+    }
+
+    /** @return the words an add answered, or the words it was refused with, or that it failed without landing */
+    private static String attempt(String name, String text) {
+        try {
+            return words(addResult(name, text));
+        } catch (Violations refused) {
+            List<String> said = new ArrayList<>();
+            for (Violation violation : refused) {
+                said.add(words(violation.message()));
+            }
+            return String.join(" / ", said);
+        } catch (RuntimeException failed) {
+            return "failed: " + failed.getClass().getSimpleName();
         }
-        return new ReferenceTable(new ReferenceTable.Identity("stand-in", true), Workload.SET_VERSION,
-            "a stand-in machine", values, List.of(), List.of());
     }
 
-    private static void control(Path control, Map<String, String> values) throws Exception {
-        StringBuilder text = new StringBuilder();
-        values.forEach((key, value) -> text.append(key).append('=').append(value).append('\n'));
-        Files.writeString(control, text.toString());
+    /** Plants one run of a computer added by hand, as an add stores it but without its file. */
+    private static void plantComputerRun(String computer, Instant startedAt) {
+        SpeedRunModel model = Models.get(SpeedRunModel.class);
+        Row row = model.createEmptyRow();
+        row.set(SpeedRunModel.COMPUTER, computer);
+        row.set(SpeedRunModel.TRIGGER, SpeedRuns.Trigger.FILE.key());
+        row.set(SpeedRunModel.WITHOUT_DISK, false);
+        row.set(SpeedRunModel.STARTED_AT, startedAt);
+        row.set(SpeedRunModel.ENDED_AT, startedAt);
+        row.set(SpeedRunModel.OUTCOME, SpeedOutcome.MEASURED.key());
+        model.save(row);
+    }
+
+    private static Microcopy removeComputer(String name) {
+        return Objects.requireNonNull(OperationPipeline.invoke(OperationRequest.of(SpeedParts.REMOVE,
+                CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator())
+            .preset(new SpeedParts.RemoveInput(name))).value());
+    }
+
+    /** @return the words of the refusal a call raised, in English */
+    private static String refusal(Runnable call) {
+        try {
+            call.run();
+        } catch (Violations refused) {
+            List<String> said = new ArrayList<>();
+            for (Violation violation : refused) {
+                said.add(words(violation.message()));
+            }
+            return String.join(" / ", said);
+        }
+        throw new AssertionError("the call was not refused");
+    }
+
+    /** @return a result file's text with another start: another run of the same machine */
+    private static String startedAt(String text, Instant at) {
+        return text.replaceFirst("\"startedAt\": \"[^\"]+\"", "\"startedAt\": \"" + at + "\"");
+    }
+
+    private static String encoded(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     /** @return the measure run, once it ended */

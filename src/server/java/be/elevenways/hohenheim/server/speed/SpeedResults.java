@@ -1,10 +1,13 @@
 package be.elevenways.hohenheim.server.speed;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.bench.Disturbance;
+import be.elevenways.zenit.bench.Fact;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.Json;
 import be.elevenways.zenit.bench.ReferenceTable;
@@ -50,7 +53,22 @@ public final class SpeedResults {
     /** How many runs of one machine are read at most. */
     public static final int RUNS = 200;
 
-    /** How many parsed summaries and fact sets are kept at most; a stored one never changes once written. */
+    /** The longest key another install's run may tell (its start, outcome, trigger, reason). */
+    static final int WIRE_WORD = 64;
+
+    /** The longest text another install's run or facts may tell (a name, a folder, a fact's value). */
+    static final int WIRE_TEXT = 4096;
+
+    /** The most items a told fact's list or map holds. */
+    static final int WIRE_ITEMS = 256;
+
+    /** The largest stored document another install's run may tell (a summary, a refusal, a progress). */
+    static final int WIRE_DOCUMENT = 64 * 1024;
+
+    /**
+     * How many parsed summaries and fact sets are kept at most, each under its run's id AND start (an id SQLite gives
+     * again after the newest row went is never read as the gone run's): a stored one never changes once written.
+     */
     private static final int KEPT = 512;
 
     /** The reference scores are read against: this build's, unless a test hands its stand-in's. */
@@ -62,9 +80,13 @@ public final class SpeedResults {
     public static final PlatformSeam<Reference> REFERENCE = PlatformSeam.withDefault(Reference.class,
         ReferenceTable::shipped);
 
-    private static final Map<Integer, SpeedSummary> SUMMARIES = kept();
+    private static final Map<RunKey, SpeedSummary> SUMMARIES = kept();
 
-    private static final Map<Integer, Map<String, Object>> FACTS = kept();
+    private static final Map<RunKey, Map<String, Object>> FACTS = kept();
+
+    /** A stored run as the bounded caches know it: its id and its start. */
+    private record RunKey(int id, @NonNull Instant startedAt) {
+    }
 
     /**
      * One run as stored.
@@ -112,10 +134,34 @@ public final class SpeedResults {
     /**
      * A machine's runs.
      *
-     * @param runs      its runs of the last six months, newest first
-     * @param reference the reference its scores are read against, or why there is none
+     * @param runs           its runs of the last six months, newest first
+     * @param reference      the reference its scores are read against, or why there is none
+     * @param measuredBefore whether it was measured before those six months: "not measured in the last six months",
+     *                       never "never measured"
      */
-    public record Speed(@NonNull List<Run> runs, ReferenceTable.@NonNull Lookup reference) {
+    public record Speed(@NonNull List<Run> runs, ReferenceTable.@NonNull Lookup reference, boolean measuredBefore) {
+
+        public Speed(@NonNull List<Run> runs, ReferenceTable.@NonNull Lookup reference) {
+            this(runs, reference, false);
+        }
+
+        /**
+         * @return why no number is shown, the one word the list and the tab say it with: "Never measured" only when
+         *         no run measured it at all, else "Not measured in the last six months"
+         */
+        public @NonNull Microcopy unmeasured() {
+            return HohenheimMicrocopy.SPEED.of(this.measuredBefore ? "speed_unmeasured_window"
+                : "speed_unmeasured_never");
+        }
+
+        /**
+         * @return when a shown value was measured, when that is not its newest measured run's start (an older
+         *         value, as the disk numbers after a run without them): the list and the tab both say that date
+         */
+        public @Nullable Instant ownDate(@NonNull Shown shown) {
+            List<Run> measured = this.measured();
+            return !measured.isEmpty() && measured.getFirst() != shown.run() ? shown.run().startedAt() : null;
+        }
 
         /** @return the run going now, or null */
         public @Nullable Run running() {
@@ -156,6 +202,19 @@ public final class SpeedResults {
                 }
             }
             return disturbed == null ? null : this.shownOf(disturbed, family);
+        }
+
+        /**
+         * @return the family's newest value not established disturbed, null when none in reach: what a machine's row
+         *         beside the others shows (a disturbed number says nothing about the machine; "not known" stays in)
+         */
+        public @Nullable Shown clean(@NonNull Family family) {
+            for (Run run : this.measured()) {
+                if (run.measured(family) != null && !run.disturbed(family)) {
+                    return this.shownOf(run, family);
+                }
+            }
+            return null;
         }
 
         /** @return the family's numbers in one run */
@@ -246,17 +305,17 @@ public final class SpeedResults {
         for (Row row : window(SpeedRunModel.MACHINE.eq(machine)).limit(RUNS).all()) {
             runs.add(runOf(row));
         }
-        return new Speed(runs, REFERENCE.require().lookup());
+        return new Speed(runs, REFERENCE.require().lookup(), !measuredBefore(List.of(machine)).isEmpty());
     }
 
     /**
      * @return per machine its runs of the last six months, newest first, at most {@link #RUNS} each: one query
-     *         whatever the number of machines, limited there to RUNS per machine asked, which never reads a result
-     *         file
+     *         whatever the number of machines, which never reads a result file
      *
-     * AIDEV-NOTE: the query's limit is RUNS times the machines (a per-machine limit needs a window function the ORM
-     * does not offer), so here a machine with more than RUNS runs in reach can take another's place; a reader of one
-     * machine, the tab, uses {@link #of(String)}, whose limit is its own.
+     * AIDEV-NOTE: never one row limit shared by the machines (a machine with many runs would take another's place):
+     * the query reads every run of the asked machines in the six-month window, and each machine keeps its own newest
+     * RUNS. The ORM offers no per-machine limit (a window function), so the rows read are what six months hold: a
+     * weekly run is 26 a machine, and runs asked by hand come one at a time per machine (never two at once).
      */
     public static @NonNull Map<String, Speed> of(@NonNull Collection<String> machines) {
         ReferenceTable.Lookup reference = REFERENCE.require().lookup();
@@ -265,17 +324,27 @@ public final class SpeedResults {
             runs.put(machine, new ArrayList<>());
         }
         if (!machines.isEmpty()) {
-            for (Row row : window(SpeedRunModel.MACHINE.in(List.copyOf(runs.keySet()))).limit(RUNS * runs.size())
-                    .all()) {
+            for (Row row : window(SpeedRunModel.MACHINE.in(List.copyOf(runs.keySet()))).all()) {
                 List<Run> own = runs.get(String.valueOf((Object) row.get(SpeedRunModel.MACHINE)));
                 if (own != null && own.size() < RUNS) {
                     own.add(runOf(row));
                 }
             }
         }
+        Map<String, Long> before = measuredBefore(runs.keySet());
         Map<String, Speed> speeds = new LinkedHashMap<>();
-        runs.forEach((machine, own) -> speeds.put(machine, new Speed(own, reference)));
+        runs.forEach((machine, own) -> speeds.put(machine, new Speed(own, reference, before.containsKey(machine))));
         return speeds;
+    }
+
+    /**
+     * @return of these machines, those measured before the six months, each with how many such runs: one grouped
+     *         query, its rows the machines, whatever their history holds
+     */
+    private static @NonNull Map<String, Long> measuredBefore(@NonNull Collection<String> machines) {
+        return machines.isEmpty() ? Map.of() : Models.get(SpeedRunModel.class).find().noCache()
+            .where(SpeedRunModel.STARTED_AT.lt(Now.instant().minus(WINDOW))).and(SpeedRunModel.SUMMARY.isNotNull())
+            .countBy(SpeedRunModel.MACHINE, machines);
     }
 
     /** @return the runs of the last six months the machines' condition picks, newest first, without a result file */
@@ -294,25 +363,203 @@ public final class SpeedResults {
         return row == null ? null : runOf(row);
     }
 
+    /**
+     * @return runs another install answered, read against the reference THIS build carries, newest first, and
+     *         whether that install said it measured the machine before them
+     */
+    public static @NonNull Speed speedOf(@NonNull List<Run> runs, boolean measuredBefore) {
+        return new Speed(List.copyOf(runs), REFERENCE.require().lookup(), measuredBefore);
+    }
+
+    /**
+     * @return a run as plain values, what crosses the link (SpeedHeld, SpeedStates): its stored texts as stored, its
+     *         start as an ISO instant
+     */
+    public static @NonNull Map<String, Object> wireOf(@NonNull Run run) {
+        Map<String, Object> wire = new LinkedHashMap<>();
+        wire.put("id", run.id());
+        wire.put("machine", run.machine());
+        wire.put("startedAt", run.startedAt().toString());
+        wire.put("outcome", run.outcome().key());
+        wire.put("trigger", run.trigger());
+        wire.put("askedBy", run.askedBy());
+        wire.put("withoutDisk", run.withoutDisk());
+        wire.put("reason", run.reason());
+        wire.put("refusal", run.refusal() == null ? null : Json.line(run.refusal()));
+        wire.put("progress", run.progress() == null ? null : Json.line(run.progress()));
+        wire.put("folder", run.folder());
+        wire.put("summary", run.summary() == null ? null : run.summary().json());
+        return wire;
+    }
+
+    /**
+     * @return a run another install answered ({@link #wireOf}), its summary parsed apart from this install's own
+     *         (its id names another install's row); null for values this build cannot read as a run
+     *
+     * AIDEV-NOTE: what another install answers or tells is untrusted data: every value is taken by its kind and range
+     * where it enters (a whole id, a start no later than a day from now, a known outcome, texts of bounded length,
+     * stored documents of bounded size read by the bounded JSON reader); a value that fails is "not known", never an
+     * error of the page.
+     */
+    public static @Nullable Run runOfWire(@NonNull Map<?, ?> wire) {
+        if (!(wire.get("id") instanceof Number id) || id.doubleValue() != Math.rint(id.doubleValue())
+                || id.doubleValue() < 0 || id.doubleValue() > Integer.MAX_VALUE
+                || !(wireText(wire.get("startedAt"), WIRE_WORD) instanceof String started)
+                || !(wireText(wire.get("outcome"), WIRE_WORD) instanceof String outcome)) {
+            return null;
+        }
+        Instant startedAt;
+        try {
+            startedAt = Instant.parse(started);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+        if (startedAt.isAfter(Now.instant().plus(Duration.ofDays(1)))) {
+            return null;
+        }
+        SpeedSummary summary = null;
+        if (wireText(wire.get("summary"), WIRE_DOCUMENT) instanceof String stored) {
+            try {
+                summary = SpeedSummary.parse(stored);
+            } catch (RuntimeException unreadable) {
+                Blast.log("SPEED: a summary another install answered does not read");
+            }
+        }
+        String trigger = wireText(wire.get("trigger"), WIRE_WORD);
+        return new Run(id.intValue(), Objects.requireNonNullElse(wireText(wire.get("machine"), WIRE_TEXT), ""),
+            startedAt, SpeedOutcome.ofKey(outcome), trigger == null ? "" : trigger,
+            wireText(wire.get("askedBy"), WIRE_TEXT), Boolean.TRUE.equals(wire.get("withoutDisk")),
+            wireText(wire.get("reason"), WIRE_WORD), map(wireText(wire.get("refusal"), WIRE_DOCUMENT)),
+            wireText(wire.get("progress"), WIRE_DOCUMENT) instanceof String progress
+                ? SpeedRuns.Progress.read(progress) : null,
+            wireText(wire.get("folder"), WIRE_TEXT), summary);
+    }
+
+    /**
+     * @return what a machine said about itself as another install told it: each fact this build knows whose value is
+     *         of its kind (Fact.Kind), every other one "not known"; an unknown key is left out
+     */
+    public static @NonNull Map<String, Object> factsOfWire(@Nullable Object wire) {
+        Map<String, Object> facts = new LinkedHashMap<>();
+        if (!(wire instanceof Map<?, ?> told)) {
+            return facts;
+        }
+        for (Fact fact : Fact.values()) {
+            Object value = told.get(fact.key());
+            facts.put(fact.key(), fact.holds(value) && bounded(value) ? value : null);
+        }
+        return facts;
+    }
+
+    /** @return whether a told fact's texts stay within {@link #WIRE_TEXT} each and {@link #WIRE_ITEMS} items */
+    private static boolean bounded(@Nullable Object value) {
+        return switch (value) {
+            case null -> true;
+            case String text -> text.length() <= WIRE_TEXT;
+            case List<?> items -> items.size() <= WIRE_ITEMS && items.stream().allMatch(SpeedResults::bounded);
+            case Map<?, ?> pairs -> pairs.size() <= WIRE_ITEMS && pairs.keySet().stream().allMatch(SpeedResults::bounded)
+                && pairs.values().stream().allMatch(SpeedResults::bounded);
+            default -> true;
+        };
+    }
+
+    /** @return a told text within its bound, null ("not known") for any other value */
+    static @Nullable String wireText(@Nullable Object value, int most) {
+        return value instanceof String text && text.length() <= most ? text : null;
+    }
+
+    /**
+     * @return per run, what its machine said about itself: ONE read of the result files not read before, however many
+     *         runs are asked
+     */
+    public static @NonNull Map<Integer, Map<String, Object>> factsOf(@NonNull Collection<Run> runs) {
+        Map<Integer, Map<String, Object>> facts = new LinkedHashMap<>();
+        Map<Integer, Run> unread = new LinkedHashMap<>();
+        for (Run run : runs) {
+            Map<String, Object> known = FACTS.get(new RunKey(run.id(), run.startedAt()));
+            if (known != null) {
+                facts.put(run.id(), known);
+            } else {
+                unread.put(run.id(), run);
+            }
+        }
+        if (!unread.isEmpty()) {
+            for (Row row : Models.get(SpeedRunModel.class).find().noCache()
+                    .where(SpeedRunModel.ID.in(List.copyOf(unread.keySet())))
+                    .only(SpeedRunModel.ID, SpeedRunModel.RESULT).all()) {
+                Run run = unread.get(SpeedRuns.idOf(row));
+                if (run != null) {
+                    facts.put(run.id(), factsOfStored(run, row.get(SpeedRunModel.RESULT)));
+                }
+            }
+        }
+        return facts;
+    }
+
+    /**
+     * @return the newest runs of every computer added by hand, by its name: ONE query, never limited to six months
+     *         (a file says when its computer was measured, which may be long before it was added)
+     */
+    public static @NonNull Map<String, Speed> computers() {
+        return computers(SpeedRunModel.COMPUTER.isNotNull());
+    }
+
+    /** @return the newest runs of one computer added by hand, by its name; one query, empty for a name none holds */
+    public static @NonNull Map<String, Speed> computer(@NonNull String name) {
+        return computers(SpeedRunModel.COMPUTER.eq(name));
+    }
+
+    /** @return per computer added by hand, by name, how many runs it keeps: one grouped query, its rows the names */
+    public static @NonNull Map<String, Long> computerNames() {
+        return Models.get(SpeedRunModel.class).find().noCache().where(SpeedRunModel.MACHINE.isNull())
+            .and(SpeedRunModel.COMPUTER.isNotNull()).countBy(SpeedRunModel.COMPUTER);
+    }
+
+    private static @NonNull Map<String, Speed> computers(@NonNull Criteria which) {
+        Map<String, List<Run>> runs = new LinkedHashMap<>();
+        for (Row row : Models.get(SpeedRunModel.class).find().noCache().where(SpeedRunModel.MACHINE.isNull())
+                .and(which)
+                .orderBy(SpeedRunModel.STARTED_AT, SortOrder.DESC).orderBy(SpeedRunModel.ID, SortOrder.DESC)
+                .only(SpeedRunModel.COMPUTER, SpeedRunModel.STARTED_AT, SpeedRunModel.OUTCOME, SpeedRunModel.TRIGGER,
+                    SpeedRunModel.ASKED_BY, SpeedRunModel.WITHOUT_DISK, SpeedRunModel.REASON, SpeedRunModel.REFUSAL,
+                    SpeedRunModel.PROGRESS, SpeedRunModel.FOLDER, SpeedRunModel.SUMMARY)
+                .limit(SpeedComputers.MOST_COMPUTERS * SpeedComputers.MOST_RUNS).all()) {
+            List<Run> own = runs.computeIfAbsent(String.valueOf((Object) row.get(SpeedRunModel.COMPUTER)),
+                any -> new ArrayList<>());
+            if (own.size() < RUNS) {
+                own.add(runOf(row));
+            }
+        }
+        ReferenceTable.Lookup reference = REFERENCE.require().lookup();
+        Map<String, Speed> speeds = new LinkedHashMap<>();
+        // A file says when its computer was measured, so a computer's runs are never cut at six months.
+        runs.forEach((name, own) -> speeds.put(name, new Speed(own, reference, false)));
+        return speeds;
+    }
+
     /** @return what the machine said about itself in one run: its result file read, the one read that does */
     public static @NonNull Map<String, Object> factsOf(@NonNull Run run) {
-        Map<String, Object> known = FACTS.get(run.id());
+        Map<String, Object> known = FACTS.get(new RunKey(run.id(), run.startedAt()));
         if (known != null) {
             return known;
         }
         Row row = Models.get(SpeedRunModel.class).find().noCache().where(SpeedRunModel.ID.eq(run.id()))
             .only(SpeedRunModel.RESULT).first();
-        String stored = row == null ? null : row.get(SpeedRunModel.RESULT);
+        return factsOfStored(run, row == null ? null : row.get(SpeedRunModel.RESULT));
+    }
+
+    /** @return the facts of a stored result file, kept once read; empty for none or one that does not read */
+    private static @NonNull Map<String, Object> factsOfStored(@NonNull Run run, @Nullable String stored) {
         if (stored == null) {
             return Map.of();
         }
         try {
             Map<String, Object> facts = Collections.unmodifiableMap(new LinkedHashMap<>(
                 ResultFile.fromJson(stored).facts()));
-            FACTS.put(run.id(), facts);
+            FACTS.put(new RunKey(run.id(), run.startedAt()), facts);
             return facts;
         } catch (RuntimeException unreadable) {
-            Blast.log("SPEED: the stored result of run", run.id(), "does not read -", unreadable.getMessage());
+            Blast.log("SPEED: the stored result of run", run.id(), "does not read");
             return Map.of();
         }
     }
@@ -325,26 +572,27 @@ public final class SpeedResults {
             row.get(SpeedRunModel.ASKED_BY), Boolean.TRUE.equals(row.get(SpeedRunModel.WITHOUT_DISK)),
             row.get(SpeedRunModel.REASON), map(row.get(SpeedRunModel.REFUSAL)),
             SpeedRuns.Progress.read(row.get(SpeedRunModel.PROGRESS)), row.get(SpeedRunModel.FOLDER),
-            summaryOf(id, row.get(SpeedRunModel.SUMMARY)));
+            summaryOf(new RunKey(id, Objects.requireNonNull(row.get(SpeedRunModel.STARTED_AT))),
+                row.get(SpeedRunModel.SUMMARY)));
     }
 
-    private static @Nullable SpeedSummary summaryOf(int id, @Nullable String stored) {
+    private static @Nullable SpeedSummary summaryOf(@NonNull RunKey key, @Nullable String stored) {
         if (stored == null) {
             return null;
         }
-        SpeedSummary known = SUMMARIES.get(id);
+        SpeedSummary known = SUMMARIES.get(key);
         if (known != null) {
             return known;
         }
         try {
             SpeedSummary summary = SpeedSummary.parse(stored);
             if (summary != null) {
-                SUMMARIES.put(id, summary);
+                SUMMARIES.put(key, summary);
             }
             return summary;
         } catch (RuntimeException unreadable) {
             // A stored summary this build cannot read: the run keeps its outcome, its numbers stay empty.
-            Blast.log("SPEED: the stored summary of run", id, "does not read -", unreadable.getMessage());
+            Blast.log("SPEED: the stored summary of run", key.id(), "does not read");
             return null;
         }
     }
@@ -360,10 +608,10 @@ public final class SpeedResults {
         }
     }
 
-    private static <V> @NonNull Map<Integer, V> kept() {
+    private static <V> @NonNull Map<RunKey, V> kept() {
         return Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<Integer, V> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<RunKey, V> eldest) {
                 return this.size() > KEPT;
             }
         });

@@ -1,0 +1,10 @@
+{#- A machine of the speed view (SpeedMachineCell, board FO178 screen 2): its name, its quiet hardware line on the
+    same line, then its marks as badges. -#}
+{% declare value: SpeedMachineCell %}
+{% if value != null %}
+<span class="hh-speed-machine" data-hh-speed-machine>
+    <span>{{ value.name }}</span>
+    {% if value.line != null %}<span class="text-muted" data-hh-speed-machine-line>{{ value.line }}</span>{% /if %}
+    {% each value.marks as mark %}<pl-badge variant={% mark.variant %} data-hh-speed-mark>{{ mark.label }}</pl-badge>{% /each %}
+</span>
+{% /if %}

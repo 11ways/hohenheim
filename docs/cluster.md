@@ -477,6 +477,23 @@ them is decided by permission alone today: an app's owners and grants are the li
 who is no administrator sees none of them until grants follow the master. The sidebar badge and the dashboard count
 this server's own apps only.
 
+### How fast a managed server is
+
+Each server tells its master, per machine of its records, the runs a row of the side-by-side Speed view reads and
+what the machine said about itself, as the state kind `hohenheim:speed_state` (`SpeedStates`). A managed server's
+Speed tab on the master is read where its machine lives, through the carried read `hohenheim:server_speed`
+(`SpeedHeld`), while its link is reachable; Measure now, Stop and the weekly time are carried there. What the master
+says of it comes from one vocabulary (`SpeedKnown`), judged by the link's state: reachable shows what it told as it
+is; "Not the server that joined" shows nothing told as that server's; every other state shows what it last told,
+with that state in its own words and when the master took that state (core keeps a told entry's last change, not
+each later sync that found it unchanged). A server whose build does not know the read (a read it does not serve, or
+a build before carried reads, which answers 404 unknown call) or does not tell the kind reads "Not known on this
+build"; one that answers what this build cannot read, or breaks the master's bounds (at most six pages, a cursor
+that moves on, 200 runs, 30 seconds), reads so, never an error page. Every value told or answered is taken by its
+kind and range (a fact by its `Fact.Kind`, a weekly time's weekday 1 to 7, hour 0 to 23, minute 0 to 59), and what
+fails is "not known". An older master does not declare the kind: its sync skips it as not declared here and keeps
+nothing of it.
+
 ## One code per thing
 
 A code (`AP12`, `S14`) names one thing in the whole cluster, the same on every server, with no server letter in it.

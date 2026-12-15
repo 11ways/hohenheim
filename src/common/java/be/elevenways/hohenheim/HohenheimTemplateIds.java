@@ -135,6 +135,10 @@ public final class HohenheimTemplateIds {
     public static final Identifier LOCAL_NETWORK_PAGE = Identifier.of("hohenheim", "cms/local-network-page");
     public static final Identifier CELL_INSIDE_ANSWER = Identifier.of("hohenheim", "cms/cell/inside-answer");
     public static final Identifier SERVER_SPEED = Identifier.of("hohenheim", "cms/server-speed");
+    /** Two machines beside each other under the speed view's list (SpeedParts, board FO178 screen 2). */
+    public static final Identifier SPEED_PAIR = Identifier.of("hohenheim", "cms/speed-pair");
+    /** A machine of the speed view: its name, its quiet hardware line and its marks as badges. */
+    public static final Identifier CELL_SPEED_MACHINE = Identifier.of("hohenheim", "cms/cell/speed-machine");
 
     private HohenheimTemplateIds() {
     }

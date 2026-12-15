@@ -42,12 +42,22 @@ import be.elevenways.hohenheim.server.cms.PutOnline;
 import be.elevenways.hohenheim.server.cms.SiteKindWrites;
 import be.elevenways.hohenheim.server.cms.SiteParts;
 import be.elevenways.hohenheim.server.cms.SiteWrites;
+import be.elevenways.hohenheim.server.cms.SpeedOperations;
+import be.elevenways.hohenheim.server.cms.SpeedParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.files.SiteFiles;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.notification.Alerts;
+import be.elevenways.hohenheim.server.speed.SpeedHeld;
+import be.elevenways.hohenheim.server.speed.SpeedKnown;
+import be.elevenways.hohenheim.server.speed.SpeedMachines;
+import be.elevenways.hohenheim.server.speed.SpeedOutcome;
+import be.elevenways.hohenheim.server.speed.SpeedResults;
+import be.elevenways.hohenheim.server.speed.SpeedStandIn;
+import be.elevenways.hohenheim.server.speed.SpeedStates;
+import be.elevenways.hohenheim.server.speed.SpeedSummary;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -77,6 +87,12 @@ import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.SshKeys;
 import be.elevenways.zenit.auth.test.TestAccounts;
+import be.elevenways.zenit.bench.Disturbance;
+import be.elevenways.zenit.bench.Fact;
+import be.elevenways.zenit.bench.Family;
+import be.elevenways.zenit.bench.Json;
+import be.elevenways.zenit.bench.ReferenceTable;
+import be.elevenways.zenit.bench.Workload;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
@@ -147,6 +163,7 @@ import be.elevenways.zenit.server.peer.PeerRecords;
 import be.elevenways.zenit.server.peer.RelayedChannels;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRowsPage;
+import be.elevenways.zenit.server.peer.SharedStates;
 import be.elevenways.zenit.server.security.SecureTokens;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.sftp.server.SftpVoucher;
@@ -170,6 +187,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.reflect.Field;
@@ -189,7 +207,9 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -2068,6 +2088,353 @@ class LinkedServersJourneyTest {
     }
 
     /**
+     * A managed server's speed on its master (board FO178): Kuifje measures itself and keeps its runs, and the
+     * master's operator, who works on the master, opens Kuifje's Speed tab there, measures Kuifje with the stand-in
+     * program, sees the run and its numbers, stops one, and reads Kuifje's row beside the others from what Kuifje told;
+     * a Kuifje on a build without speed reads "not known on this build", a silent one its last told numbers with their
+     * date; the assistant measures Kuifje by its server's code; and a page that does not show speed asks Kuifje
+     * nothing. Every number is scored against the master's reference, the stand-in's here.
+     */
+    @Test
+    void aManagedServersSpeedIsMeasuredThereAndShownOnItsMaster(@TempDir Path directory, TestReporter reporter)
+            throws Exception {
+        Path work = Files.createDirectories(directory.resolve("speed"));
+        Path control = work.resolve("control.properties");
+        Path mode = work.resolve("mode");
+        Files.writeString(mode, "");
+        SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+        Path archive = SpeedStandIn.pack(work, control, mode);
+        SpeedResults.Reference referenceBefore = SpeedResults.REFERENCE.installed();
+        SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(SpeedStandIn.reference()));
+        ForkedHohenheim kuifje = boot(directory, directory.resolve("kuifje.db"), true, reporter);
+        relay.retarget(kuifje.port());
+        try {
+            // 1. Kuifje runs a build before carried reads when it is linked (no zenit:read surface: the read answers
+            //    404 unknown call, as such a build really does): its row beside the master's machines reads "not
+            //    known on this build", and its Speed tab on the master says so from that real answer, never an error
+            //    page and never "did not answer", offering nothing to press.
+            String kuifjeHost = after("host ", kuifje.ask("speed-stand-in " + archive + " "
+                + Files.createDirectories(work.resolve("kuifje-data"))));
+            assertThat(kuifje.ask("speed-older surface")).isEqualTo("ok");
+            add(codeOf(kuifje.ask("offer")));
+            awaitSyncs();
+            String peer = ClusterRecords.peerKey(only());
+            String listKey = peer + "-" + kuifjeHost;
+            String tab = "/admin/" + HohenheimSlugs.HOSTS + "/" + listKey + "/page/" + HohenheimSlugs.Tab.SPEED;
+            SpeedMachines.Machine older = kuifjeMachine();
+            assertThat(older.known().known()).as("step 1: a build without speed")
+                .isEqualTo(SpeedKnown.NOT_KNOWN_ON_BUILD);
+            assertThat(english(Objects.requireNonNull(SpeedParts.rowOf(older).measured()))).as("step 1: in words")
+                .isEqualTo("Not known on this build of Kuifje");
+            HttpResponse<String> olderTab = asAdministrator(tab);
+            assertThat(olderTab.statusCode()).as("step 1: the tab answers").isEqualTo(200);
+            assertThat(olderTab.body()).as("step 1: saying why, nothing to press").contains("data-hh-speed-told")
+                .contains("Not known on this build of Kuifje").contains("runs a build that does not know this question")
+                .doesNotContain("Kuifje did not answer").doesNotContain("data-hh-speed-measure");
+            //    The build after carried reads and before this read (5cfbf710c) answers the read with CarriedReads'
+            //    refusal of a read it does not serve: the same words.
+            assertThat(kuifje.ask("speed-older read")).isEqualTo("ok");
+            assertThat(asAdministrator(tab).body()).as("step 1: a build with carried reads, without this one")
+                .contains("Not known on this build of Kuifje").doesNotContain("Kuifje did not answer")
+                .doesNotContain("data-hh-speed-measure");
+
+            // 1b. Kuifje under an older master: a master that does not declare the speed state kind skips it as not
+            //     declared there, keeps nothing of it and stays in step with everything else.
+            assertThat(kuifje.ask("speed-older off")).isEqualTo("ok");
+            SharedStates.withdraw(SpeedStates.KIND);
+            try {
+                LinkedServers.sweep();
+                awaitSyncs();
+                assertThat(stateOf(only())).as("step 1b: Kuifje reachable").isEqualTo(LinkState.REACHABLE);
+                assertThat((String) only().get(LinkedServerModel.SKIPPED)).as("step 1b: the kind named as skipped")
+                    .contains(SpeedStates.KIND.toString());
+                assertThat(PeerRecords.everyPeer(SpeedStates.KIND)).as("step 1b: nothing of it kept").isEmpty();
+            } finally {
+                SpeedStates.declare();
+            }
+
+            // 2. Kuifje's build knows speed now: its tab on the master is read where Kuifje's machine lives, never
+            //    measured, with Measure now offered; its row beside the others says "Never measured".
+            LinkedServers.sweep();
+            awaitSyncs();
+            SpeedMachines.Machine never = kuifjeMachine();
+            assertThat(never.known().known()).as("step 2: live").isEqualTo(SpeedKnown.LIVE);
+            assertThat(english(Objects.requireNonNull(SpeedParts.rowOf(never).measured())))
+                .as("step 2: never measured").isEqualTo("Never measured");
+            assertThat(asAdministrator(tab).body()).as("step 2: Kuifje's tab on the master")
+                .contains("Never measured.").contains("data-hh-speed-measure")
+                .doesNotContain("data-hh-speed-told");
+
+            // 3. The master's operator measures Kuifje from the master: the run is the master's own, carried to
+            //    Kuifje, which measures itself and keeps the run; Kuifje's tab and row on the master then show that
+            //    run and its numbers (one core 200 on the stand-in's scale), the disk part left out staying empty.
+            Long measuring = OperationPipeline.invoke(OperationRequest.of(SpeedOperations.MEASURE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(listKey))
+                .invocation(Uuids.v7()).form(Map.of("without_disk", "true"))).run();
+            assertThat(measuring).as("step 3: a run of the master's own").isNotNull();
+            assertThat(english(Objects.requireNonNull(endedRun(measuring).outcome()))).as("step 3: measured")
+                .contains("Measured");
+            assertThat(kuifje.ask("speed-runs")).as("step 3: Kuifje keeps the run").startsWith("runs measured");
+            settle(kuifje);
+            SpeedParts.SpeedRow told = SpeedParts.rowOf(kuifjeMachine());
+            assertThat(english(Objects.requireNonNull(told.numbers().get(Family.ONE_CORE.key()))))
+                .as("step 3: its row, from what Kuifje told").isEqualTo("200");
+            assertThat(told.numbers()).as("step 3: the disk part left out stays empty")
+                .doesNotContainKey(Family.DISK.key());
+            assertThat(told.host()).as("step 3: the row opens Kuifje's tab").isEqualTo(listKey);
+            assertThat(asAdministrator(tab).body()).as("step 3: the run and its numbers on the master")
+                .containsPattern("data-hh-speed-run-number[^>]*>200<");
+
+            // 4. A measurement started from the master is stopped from the master: the stop reaches Kuifje's run,
+            //    which keeps nothing, and the master's run ends stopped.
+            SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "40"));
+            Long stopping = OperationPipeline.invoke(OperationRequest.of(SpeedOperations.MEASURE,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(listKey))
+                .invocation(Uuids.v7()).form(Map.of("without_disk", "true"))).run();
+            Poll.until("step 4: Kuifje's program said its process", Duration.ofSeconds(60),
+                () -> !speedAsk(kuifje, "speed-pid").equals("pid none"));
+            assertThat(OperationPipeline.invoke(OperationRequest.of(SpeedOperations.STOP,
+                    CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).subjectKeys(List.of(listKey))
+                .invocation(Uuids.v7())).value()).as("step 4: the stop is said").isNotNull();
+            assertThat(english(Objects.requireNonNull(endedRun(Objects.requireNonNull(stopping)).outcome())))
+                .as("step 4: the master's run ends stopped").endsWith(": Stopped");
+            assertThat(kuifje.ask("speed-runs")).as("step 4: Kuifje's run stopped").startsWith("runs stopped/");
+            SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+
+            // 5. The assistant measures Kuifje through the master by Kuifje's server's code: it runs there.
+            KeptRow kuifjeServer = PeerRecords.rowsOf(peer, Models.get(HostModel.class)).stream()
+                .filter(kept -> kept.key().equals(kuifjeHost)).findFirst().orElseThrow();
+            String serverCode = kuifjeServer.code();
+            assertThat(serverCode).as("step 5: Kuifje's server has a code").isNotNull();
+            UUID operatorId = TenantConduits.operatorUser().get(UserModel.ID);
+            McpHostServer server = McpHostServers.routed(HohenheimMcpModule.SERVER_NAME);
+            CredentialPresets.Preset preset = Objects.requireNonNull(server.credentialPreset(TenantConduits.operator()));
+            McpHttpSession assistant = McpHttpSession.open(McpHttpSession.endpoint(APP.port(),
+                HohenheimMcpModule.SERVER_NAME), bearer(ApiKeyService.create(TenantConduits.operator(), operatorId,
+                "cluster-speed", ApiKeyService.presetScopes(TenantConduits.operator(), preset), null).plaintext()));
+            McpHttpSession.Answer measured = assistant.call("server_speed_set", Map.of("code",
+                Objects.requireNonNull(serverCode), "action", "measure", "without_disk", true));
+            assertThat(measured.error()).as("step 5: measure " + measured.text()).isFalse();
+            Poll.until("step 5: Kuifje measured a third time", Duration.ofSeconds(60), () -> {
+                String runs = speedAsk(kuifje, "speed-runs");
+                return runs.startsWith("runs measured") && runs.split(",").length == 3;
+            });
+
+            // 5b. Kuifje answers its master's speed read as a broken or hostile build might: the master holds the
+            //     bounds (pages, a cursor that moves on, rows, time) and takes every value by its kind and range, so
+            //     the tab answers, says it could not read the answer, and never hangs.
+            for (String lie : List.of("more", "stuck", "huge")) {
+                assertThat(kuifje.ask("speed-lie " + lie)).isEqualTo("ok");
+                Now.Stopwatch took = Now.stopwatch();
+                HttpResponse<String> lied = asAdministrator(tab);
+                assertThat(lied.statusCode()).as("step 5b: %s, the tab answers", lie).isEqualTo(200);
+                assertThat(lied.body()).as("step 5b: %s, said in words", lie)
+                    .contains("Kuifje answered something this Hohenheim cannot read")
+                    .doesNotContain("data-hh-speed-measure");
+                assertThat(Duration.ofNanos(took.elapsedNanos())).as("step 5b: %s, within the read's bound", lie)
+                    .isLessThan(Duration.ofSeconds(40));
+            }
+            assertThat(kuifje.ask("speed-lie weekly")).isEqualTo("ok");
+            HttpResponse<String> weekly = asAdministrator(tab);
+            assertThat(weekly.statusCode()).as("step 5b: a weekday of 9 and an hour of 40").isEqualTo(200);
+            assertThat(weekly.body()).as("step 5b: that weekly time is not known")
+                .contains("Whether it is measured every week is not known.");
+            assertThat(kuifje.ask("speed-lie facts")).isEqualTo("ok");
+            SpeedHeld.Answered lying = SpeedHeld.of(kuifjeServer, TenantConduits.operator());
+            assertThat(lying.known()).as("step 5b: it answered").isEqualTo(SpeedKnown.LIVE);
+            assertThat(lying.facts().get(Fact.PROCESSOR_MODEL.key())).as("step 5b: a fact of its kind")
+                .isEqualTo("Lying CPU");
+            assertThat(lying.facts().get(Fact.PROCESSOR_THREADS.key())).as("step 5b: a fact of another kind")
+                .isNull();
+            assertThat(lying.facts()).as("step 5b: an unknown fact is left out").doesNotContainKey("no.such.fact");
+            assertThat(lying.speed().runs()).extracting(SpeedResults.Run::outcome)
+                .as("step 5b: an unknown outcome, told twice, reads as not known")
+                .containsExactly(SpeedOutcome.OUTCOME_UNKNOWN, SpeedOutcome.OUTCOME_UNKNOWN);
+            assertThat(asAdministrator(tab).statusCode()).as("step 5b: the tab answers").isEqualTo(200);
+            assertThat(kuifje.ask("speed-older off")).isEqualTo("ok");
+
+            // 6. A page that does not show speed asks Kuifje nothing about it, and neither does the side-by-side
+            //    view, which reads what Kuifje told. Kuifje silent: its row keeps its last told numbers with their
+            //    date, and its tab says it did not answer, drawn from what it told, offering nothing to press.
+            settle(kuifje);
+            int asked = relay.accepted();
+            assertThat(asAdministrator("/admin/" + HohenheimSlugs.HOSTS).statusCode()).as("step 6: the Servers list")
+                .isEqualTo(200);
+            assertThat(asAdministrator("/admin/" + HohenheimSlugs.SPEED).body()).as("step 6: Kuifje's row in the view")
+                .contains("data-hh-speed-machine");
+            assertThat(relay.accepted()).as("step 6: Kuifje was asked nothing").isEqualTo(asked);
+            relay.retarget(closedPort());
+            LinkedServers.sweep();
+            assertThat(stateOf(only())).as("step 6: Kuifje does not answer").isEqualTo(LinkState.NOT_ANSWERING);
+            SpeedMachines.Machine silent = kuifjeMachine();
+            assertThat(silent.known().known()).as("step 6: what it last told").isEqualTo(SpeedKnown.LAST_TOLD);
+            SpeedParts.SpeedRow silentRow = SpeedParts.rowOf(silent);
+            assertThat(english(Objects.requireNonNull(silentRow.measured())))
+                .as("step 6: the link's state in its words, and when its state was taken")
+                .startsWith("Does not answer since ").contains("; shown as it last told it, taken at ");
+            assertThat(silentRow.measuredAt()).as("step 6: the date of its last told run").isNotNull();
+            assertThat(english(Objects.requireNonNull(silentRow.numbers().get(Family.ONE_CORE.key()))))
+                .as("step 6: its last told number").isEqualTo("200");
+            assertThat(asAdministrator(tab).body()).as("step 6: the tab from what Kuifje told")
+                .contains("data-hh-speed-told").contains("Does not answer since")
+                .containsPattern("data-hh-speed-run-number[^>]*>200<").doesNotContain("data-hh-speed-measure");
+            relay.retarget(kuifje.port());
+            LinkedServers.sweep();
+            awaitSyncs();
+            assertThat(remove(only())).isEqualTo(LinkedServers.Removal.LEFT.token());
+        } finally {
+            SpeedResults.REFERENCE.restoreInstalled(referenceBefore);
+            try {
+                kuifje.close();
+            } finally {
+                forgetLinks();
+            }
+        }
+    }
+
+    /** @return the one machine the master shows of Kuifje beside its own */
+    private static SpeedMachines.Machine kuifjeMachine() {
+        List<SpeedMachines.Machine> told = SpeedMachines.all().stream()
+            .filter(each -> each.origin() == SpeedMachines.Origin.MANAGED).toList();
+        assertThat(told).as("one machine of Kuifje beside the master's").hasSize(1);
+        return told.getFirst();
+    }
+
+    /**
+     * What a master knows of a managed server's speed is worded from that server's link state, one vocabulary
+     * (SpeedKnown) for its row beside the others and for its Speed tab: every LinkState is a row. Only a reachable link
+     * shows what it told as it is; another server at its address shows nothing told as Gaston's; every other state
+     * shows what Gaston last told, dated by when the master took it, with the link's state in its own words.
+     */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(LinkState.class)
+    void aManagedServersSpeedIsSaidByItsLinkState(LinkState state) {
+        SpeedResults.Reference referenceBefore = SpeedResults.REFERENCE.installed();
+        SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(SpeedStandIn.reference()));
+        UUID planted = plant("gaston", "https://gaston.cluster.test");
+        String peer = String.valueOf(planted);
+        Instant measured = Now.instant().minus(Duration.ofDays(2)).truncatedTo(ChronoUnit.SECONDS);
+        try {
+            // 1. Gaston told one machine, measured two days ago, its tab opening on Gaston's server record 7; its
+            //    link stands in this row's state.
+            keepTold(peer, "gaston.example", told(measured));
+            LinkedServerModel links = Models.get(LinkedServerModel.class);
+            switch (state) {
+                case REACHABLE -> links.find().where(LinkedServerModel.ID.eq(planted))
+                    .assign(LinkedServerModel.LAST_SEEN_AT, Now.instant()).updateAll();
+                case JOINING -> links.find().where(LinkedServerModel.ID.eq(planted))
+                    .assign(LinkedServerModel.CONFIRMED_AT, null).updateAll();
+                case NOT_CHECKED -> {
+                }
+                case RESTORED -> links.find().where(LinkedServerModel.ID.eq(planted))
+                    .assign(LinkedServerModel.LAST_SEEN_AT, Now.instant())
+                    .assign(LinkedServerModel.WENT_BACK, SpeedStates.KIND.toString()).updateAll();
+                case NOT_ANSWERING, REFUSING, OTHER_SERVER, OLDER_PROTOCOL, NEWER_PROTOCOL -> {
+                    LinkFailure failure = Arrays.stream(LinkFailure.values())
+                        .filter(each -> LinkState.ofFailure(each) == state).findFirst().orElseThrow();
+                    links.find().where(LinkedServerModel.ID.eq(planted))
+                        .assign(LinkedServerModel.LAST_SEEN_AT, Now.instant().minus(Duration.ofMinutes(5)))
+                        .assign(LinkedServerModel.FAILING_SINCE, Now.instant())
+                        .assign(LinkedServerModel.LAST_FAILURE, failure.token()).updateAll();
+                }
+            }
+            Row link = links.find().noCache().where(LinkedServerModel.ID.eq(planted)).first();
+            assertThat(stateOf(Objects.requireNonNull(link))).as("step 1: the link's state").isEqualTo(state);
+
+            // 2. Its row beside the others says what the master knows, as SpeedKnown judges this state.
+            SpeedKnown expected = switch (state) {
+                case REACHABLE -> SpeedKnown.LIVE;
+                case OTHER_SERVER -> SpeedKnown.NOT_THE_SERVER;
+                case JOINING, NOT_CHECKED, NOT_ANSWERING, REFUSING, OLDER_PROTOCOL, NEWER_PROTOCOL, RESTORED ->
+                    SpeedKnown.LAST_TOLD;
+            };
+            SpeedMachines.Machine machine = SpeedMachines.all().stream()
+                .filter(each -> each.origin() == SpeedMachines.Origin.MANAGED).findFirst().orElseThrow();
+            assertThat(machine.known().known()).as("step 2: what is known").isEqualTo(expected);
+            SpeedParts.SpeedRow row = SpeedParts.rowOf(machine);
+            switch (expected) {
+                case LIVE -> {
+                    assertThat(row.measured()).as("step 2: shown as it is").isNull();
+                    assertThat(row.measuredAt()).as("step 2: its run's date").isEqualTo(measured);
+                    assertThat(row.numbers()).as("step 2: its number").containsKey(Family.ONE_CORE.key());
+                }
+                case NOT_THE_SERVER -> {
+                    assertThat(english(Objects.requireNonNull(row.measured()))).as("step 2: nothing of it shown")
+                        .isEqualTo("Not the server that joined: nothing it told is shown as gaston's");
+                    assertThat(row.measuredAt()).as("step 2: no date of it").isNull();
+                    assertThat(row.numbers()).as("step 2: no number of it").isEmpty();
+                }
+                case LAST_TOLD -> {
+                    assertThat(english(Objects.requireNonNull(row.measured())))
+                        .as("step 2: the link's state in its words, then when its state was taken")
+                        .startsWith(english(state.label(LinkState.silentSince(link))) + "; shown as it last told it,"
+                            + " taken at ");
+                    assertThat(row.measuredAt()).as("step 2: its last told run's date").isEqualTo(measured);
+                    assertThat(row.numbers()).as("step 2: its last told number").containsKey(Family.ONE_CORE.key());
+                }
+                case OWN, NOT_KNOWN_ON_BUILD, DID_NOT_ANSWER, NEVER_TOLD, UNREADABLE ->
+                    throw new AssertionError("no link state judges a told machine " + expected);
+            }
+
+            // 3. Its Speed tab reads the same knowledge, worded by the same words (a reachable one is read live).
+            SpeedMachines.Held held = Objects.requireNonNull(SpeedMachines.heldFor(peer + "-7"));
+            assertThat(held.known()).as("step 3: the tab's knowledge is the row's").isEqualTo(machine.known());
+        } finally {
+            Models.get(PeerRecordModel.class).find().where(PeerRecordModel.PEER.eq(peer)).delete();
+            Models.get(LinkedServerModel.class).find().where(LinkedServerModel.ID.eq(planted)).delete();
+            SpeedResults.REFERENCE.restoreInstalled(referenceBefore);
+        }
+    }
+
+    /** @return a machine's told state entry: one clean run measured at {@code measured}, on server record 7 */
+    private static String told(Instant measured) {
+        Map<String, Object> workload = Map.of("key", Workload.ONE_CORE_COMPRESS.key(), "median", 1000.0, "passes",
+            List.of(1000.0, 1000.0));
+        Map<String, Object> family = Map.of("state", Disturbance.Judgement.State.CLEAN.key(), "uneven", false,
+            "threads", 1, "marks", List.of(), "numbers", Map.of(), "workloads", List.of(workload));
+        String summary = Json.line(Map.of("workloadSet", 1, "durationSeconds", 10.0, "verdict",
+            Disturbance.Judgement.State.CLEAN.key(), "families", Map.of(Family.ONE_CORE.key(), family)));
+        SpeedResults.Run run = new SpeedResults.Run(1, "gaston.example", measured, SpeedOutcome.MEASURED, "person",
+            null, false, null, null, null, null, SpeedSummary.parse(summary));
+        return Zenit.DRY.toJson(Map.of("host", 7, "runs", List.of(SpeedResults.wireOf(run)), "measuredBefore", false,
+            "facts", Map.of(Fact.PROCESSOR_MODEL.key(), "Gaston CPU")));
+    }
+
+    /** Keeps a machine's speed state as a linked server's told one, as the master's sync keeps it. */
+    private static void keepTold(String peer, String key, String document) {
+        Row row = Models.get(PeerRecordModel.class).createEmptyRow();
+        row.set(PeerRecordModel.ID, Uuids.v7());
+        row.set(PeerRecordModel.PEER, peer);
+        row.set(PeerRecordModel.MODEL, SpeedStates.KIND.toString());
+        row.set(PeerRecordModel.RECORD_KEY, key);
+        row.set(PeerRecordModel.TITLE, "Gaston");
+        row.set(PeerRecordModel.DOCUMENT, document);
+        row.set(PeerRecordModel.DIGEST, "planted");
+        row.set(PeerRecordModel.FIRST_SEEN, Now.instant());
+        row.set(PeerRecordModel.LAST_CHANGED, Now.instant());
+        Models.get(PeerRecordModel.class).insert(row, Change.PLAIN);
+    }
+
+    /** @return the master's run, once it ended */
+    private static OperationRun endedRun(long run) throws InterruptedException {
+        OperationRun ended = CommittedWrites.awaitValue(OperationRunModel.MODEL_ID, Duration.ofSeconds(60), () -> {
+            OperationRun now = OperationRuns.of(run, TenantConduits.operator());
+            return now != null && now.status().isTerminal() ? now : null;
+        });
+        assertThat(ended).as("the master's run ended").isNotNull();
+        return ended;
+    }
+
+    /** @return Kuifje's answer, for a poll's condition */
+    private static String speedAsk(ForkedHohenheim kuifje, String command) {
+        try {
+            return kuifje.ask(command);
+        } catch (Exception failed) {
+            throw new IllegalStateException(command + " was not answered", failed);
+        }
+    }
+
+    /**
      * A person of the master puts a large file online on Kuifje: the master's assistant makes the address there,
      * naming Kuifje's host as every create names its server, and the person signs in to Kuifje's own SFTP as
      * themselves, by their key or an API key of theirs on the master, which the master vouches for; Kuifje holds no
@@ -3217,6 +3584,8 @@ class LinkedServersJourneyTest {
         shapes.add("carried call " + keys(ClusterCalls.carriedBody("person", "name", MasterWord.of(
             TestAccessContexts.allAllowed(), List.of()).withOrder("order"), McpCarriedCalls.SURFACE, Map.of())));
         shapes.addAll(ClusterSftp.shapes());
+        shapes.addAll(SpeedHeld.shapes());
+        shapes.addAll(SpeedStates.shapes());
         shapes.add("shared row " + components(SharedRow.class));
         shapes.add("shared rows page " + components(SharedRowsPage.class));
         shapes.add("move plan " + String.join(" ", AppMoveOrders.FROM_SOURCE.stream().sorted().toList()));

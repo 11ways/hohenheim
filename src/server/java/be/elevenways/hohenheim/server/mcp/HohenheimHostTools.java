@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.cms.HostingRecordWrites;
 import be.elevenways.hohenheim.server.cms.ProjectAllowanceParts;
 import be.elevenways.hohenheim.server.cms.ServerScreenActions;
 import be.elevenways.hohenheim.server.cms.SpeedOperations;
+import be.elevenways.hohenheim.server.cms.SpeedParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
@@ -66,6 +67,8 @@ final class HohenheimHostTools {
     private static final String STOP = "stop";
     private static final String WEEKLY = "weekly";
     private static final String WEEKLY_CLEAR = "weekly_clear";
+    private static final String ADD_COMPUTER = "add_computer";
+    private static final String REMOVE_COMPUTER = "remove_computer";
 
     private HohenheimHostTools() {
     }
@@ -250,20 +253,36 @@ final class HohenheimHostTools {
             .build();
         // How fast its machine is (board FO178): measure now (without_disk leaves the disk part out; the run answers
         // at once and its steps are the five numbers), stop the run going, or the weekly hour set by weekday and hour
-        // of the office clock or cleared. The server's read says its numbers, its weekly hour and its newest runs.
+        // of the office clock or cleared; a managed server's code is carried to it. Without a code: a computer's
+        // result file added under a name (add_computer) or removed with its runs (remove_computer). The server's read
+        // says its numbers, its weekly hour and its newest runs.
         McpHostTool speedSet = McpCodeTool.builder("server_speed_set",
                 HohenheimTools.words("mcp_tool_host_speed_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_host"))
-            .choice(ACTION, HohenheimTools.words("mcp_speed_action"), List.of(MEASURE, STOP, WEEKLY, WEEKLY_CLEAR),
-                null)
+            .choice(ACTION, HohenheimTools.words("mcp_speed_action"), List.of(MEASURE, STOP, WEEKLY, WEEKLY_CLEAR,
+                ADD_COMPUTER, REMOVE_COMPUTER), null)
             .route(SpeedOperations.MEASURE, null, ACTION, MEASURE)
             .route(SpeedOperations.STOP, HohenheimMcpAnswers::said, ACTION, STOP)
             .route(SpeedOperations.SET_WEEKLY, HohenheimMcpAnswers::said, ACTION, WEEKLY)
             .route(SpeedOperations.CLEAR_WEEKLY, HohenheimMcpAnswers::said, ACTION, WEEKLY_CLEAR)
+            .routeWithoutRecord(SpeedParts.ADD, HohenheimMcpAnswers::said, ACTION, ADD_COMPUTER)
+            .routeWithoutRecord(SpeedParts.REMOVE, HohenheimMcpAnswers::said, ACTION, REMOVE_COMPUTER)
             .build();
+        // Every machine side by side (board FO178 screen 2), and two of them beside each other when named.
+        McpHostTool speedRead = McpCodeTool.single("speed_read", HohenheimTools.words("mcp_tool_speed_read"),
+            McpHostTool.Annotations.ofReadOnly(), SpeedParts.READ_ALL, HohenheimHostTools::sideBySide);
         return List.of(hostSet, admission, trust, keyReset, areaSet, kerberosSet, poolSet, leftovers, programs, images,
             media, projectSet, personSet, addressSet, lookSet, allowanceSet, environmentSet, stackSet, serviceSet,
-            purge, screenSet, brightnessSet, speedSet);
+            purge, screenSet, brightnessSet, speedSet, speedRead);
+    }
+
+    /** The side-by-side list as the read words it, one line per machine. */
+    private static @NonNull McpResponse sideBySide(@NonNull McpToolContext context, @Nullable String read) {
+        McpResponse response = McpResponse.create();
+        for (String line : (read == null ? "" : read).split("\n")) {
+            response.line(line);
+        }
+        return response;
     }
 
     /** A purge is queued on the stack's worker; its history records it once it settled. */

@@ -1,7 +1,9 @@
 {% tag HhServerSpeed {
-    /* A server's Speed tab as its live part (SpeedTab.PART, board FO178 screens 1 and 3): the lead line with Change
-       when and Measure now, the run going now with its five steps and Stop measuring, why the newest run did not
-       measure, the five numbers with their sentence and their line of the last runs, the scale sentence, the disk
+    /* A server's Speed tab as its live part (SpeedTab.PART, board FO178 screens 1 and 3): the heading and its lead
+       on the left with Change when and Measure now as buttons on the right (Measure now opens the dialog that states
+       the cost and holds the "without the disk part" choice), the run going now with its five steps and Stop
+       measuring, why the newest run did not measure, the five numbers with their sentence and their line of the last
+       runs, the scale sentence, the disk
        part left out, the newest drop, ONE number over six months with the picker that chooses it, every run, and
        what the machine said about itself. A run's progress line, its end and a changed weekly time re-read this part
        alone for the reader; the picked number is the address's (chosen), so it stays across those re-reads. */
@@ -24,13 +26,20 @@
         {% if shown != null %}
         <pl-section-header>
             <h2>{{ shown.title }}</h2>
+            <pl-section-header-lead data-hh-speed-lead>{{ shown.lead }}</pl-section-header-lead>
             <pl-section-header-actions data-hh-speed-actions>
                 {% if shown.clearWhen != null %}<span data-hh-speed-clear>{% render "zenitcms:action/invoke" var:action=shown.clearWhen %}</span>{% /if %}
                 {% if shown.changeWhen != null %}<span data-hh-speed-change>{% render "zenitcms:action/invoke" var:action=shown.changeWhen %}</span>{% /if %}
-                {% if shown.measure != null %}<span data-hh-speed-measure>{% render "zenitcms:form/page-action" var:page=shown.measure %}</span>{% /if %}
+                {% if shown.measure != null %}<span data-hh-speed-measure>{% render "zenitcms:action/invoke" var:action=shown.measure %}</span>{% /if %}
             </pl-section-header-actions>
         </pl-section-header>
-        <p class="text-muted" data-hh-speed-lead>{{ shown.lead }}</p>
+
+        {% if shown.told != null %}
+        <pl-alert variant="warning" data-hh-speed-told>
+            <pl-alert-title>{{ shown.told.title }}</pl-alert-title>
+            <pl-alert-description>{{ shown.told.description }}</pl-alert-description>
+        </pl-alert>
+        {% /if %}
 
         {% if shown.running != null %}
         <section data-hh-speed-running>

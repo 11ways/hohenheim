@@ -182,6 +182,8 @@ public final class HohenheimPanel extends Panel {
         addIf(peers, ReconcileFindingParts.admin(), HohenheimRoles.hostWorkloads());
         // The Hohenheims this one is linked to, this server first: installation-wide, on every node.
         peers.add(LinkedServerParts.admin());
+        // How fast every machine is, side by side (board FO178 screen 2): a view beside the Servers list.
+        peers.add(SpeedParts.admin());
         addIf(peers, DnsZoneParts.admin(), Role.DNS);
         addIf(peers, DnsRecordParts.admin(), Role.DNS);
         addIf(peers, DnsPeerParts.admin(), Role.DNS);
@@ -240,9 +242,10 @@ public final class HohenheimPanel extends Panel {
         peers.add(AppParts.admin(present(peers, HohenheimSlugs.SITES, HohenheimSlugs.INSTANCES, HohenheimSlugs.STACKS,
                 HohenheimSlugs.PROJECTS), present(peers, AppDirectory.sourceEntrySlugs()),
             present(peers, HohenheimSlugs.PUT_ONLINE).isEmpty() ? null : HohenheimSlugs.PUT_ONLINE));
-        // In tab order: the linked Hohenheim servers, then this server's hosts (only where host workloads run).
+        // In tab order: the linked Hohenheim servers, this server's hosts (only where host workloads run), and how fast
+        // every machine is.
         addCluster(peers, cluster("servers", HohenheimSlugs.Cluster.CLUSTER, "server", 40),
-            HohenheimSlugs.SERVERS, HohenheimSlugs.HOSTS);
+            HohenheimSlugs.SERVERS, HohenheimSlugs.HOSTS, HohenheimSlugs.SPEED);
         // In tab order: addresses, certificates, DNS zones, released addresses.
         addCluster(peers, cluster("domain_names", HohenheimSlugs.Cluster.DOMAIN_NAMES, "globe", 50),
             HohenheimSlugs.DOMAINS,

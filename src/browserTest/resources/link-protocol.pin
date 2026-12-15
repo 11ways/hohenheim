@@ -7,7 +7,9 @@
 # carried-call envelope, the shared rows, the move plan, ticket answer, settle and repoint bodies, the archive
 # formats, every op of the move, settle, connection, renew and challenge calls and of the move surface, and the
 # tokens of join refusals, carried-call refusals, link failures and call errors, every shared kind's fields, and the SFTP ask's body,
-# credential and answer keys (ClusterSftp.shapes; the word inside its answer is MasterWord's, as a carried call's).
+# credential and answer keys (ClusterSftp.shapes; the word inside its answer is MasterWord's, as a carried call's),
+# and the speed read's rows and the speed state kind's entry (SpeedHeld.shapes, SpeedStates.shapes; other carried
+# reads and state kinds are not rendered).
 # NOT rendered, so a change there is decided by hand: the join answer; the bodies and answers of codes, generations,
 # run, frames, ask (outside checks), challenge, the hand-over calls (bring, renew, holders,
 # hand) and the move transfer steps (open, part, land, landing, abort); the settle and repoint answers; the keys
@@ -19,6 +21,7 @@ decided b0df018e0edf081e ignores a new call, sftp: a managed server asks its mas
 decided a8e382f2f4a9d4b4 ignores a new op receive_address of the move surface (an older target answers it 404 unknown call, which refuses that one move in words: update it), a new plan of an address of its own, a plan key access_lists sent only when protected paths move (an older target ignores it), and the ticket answer's carries and access_lists_lacking (an older source ignores them)
 decided 1b3330c21f3d71c7 ignores a plan key auth_providers sent only when a moving site or access rule signs visitors in with a provider (an older target ignores it; an older master does not pass it on, so the ticket answers no providers and the move is refused before anything stops), the ticket answer's auth_providers_lacking (an older source ignores it), and access_lists in the ticket answer's carries (an older source ignores a part it does not know; to a target that does not name it, a newer source sends no access list and refuses a site guarded by its own)
 decided b3c28ad9b01bb34a ignores a plan key access_lists_moving naming the access lists that move along, bound there by key (an older target ignores it; an older master does not pass it on, so a newer target judges every named list a namesake and may refuse, in words before anything stops, a moving list whose name it holds twice)
+decided a91d6a8ed3ce0a6b ignores a new carried read hohenheim:server_speed and a new state kind hohenheim:speed_state: an older managed server answers the read as one it does not serve (CarriedReads' not_found refusal) or, before carried reads, 404 unknown call, and offers no such kind, which this master reads as not known on that build; an older master does not declare the kind, so its sync skips it as not declared here (named among the link's skipped kinds) and keeps nothing of it, and it never asks the read
 shape call /api/cluster/ask
 shape call /api/cluster/call
 shape call /api/cluster/challenge
@@ -56,6 +59,9 @@ shape carried call refusal not_known
 shape carried call refusal older_protocol
 shape carried call refusal read_not_answering
 shape carried call refusal refused
+shape carried read hohenheim:server_speed kind=machine facts kind measuredBefore name weekly
+shape carried read hohenheim:server_speed kind=run askedBy folder id machine outcome progress reason refusal startedAt summary trigger withoutDisk
+shape carried read hohenheim:server_speed weekly hour minute weekday
 shape join body base_url build code key name protocol ticket token
 shape join refusal busy
 shape join refusal codes
@@ -158,4 +164,5 @@ shape shared kind hohenheim:vpn_connection access_token:StringField address:Stri
 shape shared kind hohenheim:watched_thing address:StringField asked_from:StringField created_at:DateTimeField enabled:BooleanField expected_address:StringField expected_status:IntegerField header_name:StringField header_value:StringField id:UuidField kind:StringField method:StringField name:StringField port:IntegerField report_digest:StringField rhythm_minutes:IntegerField slow_millis:IntegerField updated_at:DateTimeField word:StringField
 shape shared row key code title document
 shape shared rows page generationBefore generationAfter rows next
+shape state kind hohenheim:speed_state facts host measuredBefore runs; each run as carried read hohenheim:server_speed kind=run
 shape status answer apps build name protocol sites time token vpn_dns

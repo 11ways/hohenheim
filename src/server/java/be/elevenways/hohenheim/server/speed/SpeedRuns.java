@@ -22,6 +22,7 @@ import be.elevenways.zenit.bench.RunResult;
 import be.elevenways.zenit.bench.Scratch;
 import be.elevenways.zenit.bench.Watchdog;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
+import be.elevenways.zenit.common.orm.datasource.Datasource;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.Lease;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
@@ -32,6 +33,8 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.server.ServerZenitRuntime;
 import be.elevenways.zenit.server.live.LiveServer;
+import be.elevenways.zenit.server.operation.CarriedOperations;
+import be.elevenways.zenit.server.peer.SharedStates;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -55,6 +58,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * THE home of measuring a machine (board FO178): one run of the program at a time per machine, started by an operator
@@ -89,8 +93,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Hohenheim's own machine at the same moment; the program ends within {@link #PROGRAM_STOP} (25 s) of any stop, the
  * follower waits {@link #STOP_GRACE} (30 s) and the shutdown step waits at most that, well inside the 60 s. On a
  * machine reached by ssh the follower's identity-checked SIGTERM is the only request, with the same bound; there
- * systemd's SIGTERM ends the local ssh client at once, so the follower sees no end and the row is picked up by the
- * settle step after the next start. The followed process is left out of the JVM's subprocess reaper so it is not
+ * systemd's SIGTERM ends the local ssh client at once, so the follower sees no end. A delivered stop is therefore
+ * written on the running row the moment it lands (Followed.deliveredForRestart), and whoever then finds the program
+ * gone without a result, the follower or the settle step after the next start, ends it "stopped", Hohenheim restarted;
+ * an undelivered one leaves "outcome unknown". On Hohenheim's own machine systemd's SIGTERM can stop the program
+ * before the shutdown step marks the run: a stop nobody here asked, seen while this Hohenheim stops, is that restart.
+ * The followed process is left out of the JVM's subprocess reaper so it is not
  * killed before that (HostShell.startFollowed). A crash or a power cut is what {@link #settle} is for.
  *
  * @author Jelle De Loecker
@@ -137,6 +145,9 @@ public final class SpeedRuns {
 
     /** The runs this process follows, by run id: whoever follows a run here holds its lease. */
     private static final Map<Integer, Followed> FOLLOWING = new ConcurrentHashMap<>();
+
+    /** How many times runs or weekly times changed in this process: what SpeedStates reads its documents again by. */
+    private static final AtomicLong CHANGES = new AtomicLong();
 
     /** Drains a program this process stopped following, so its lines never block it; it signals nothing. */
     private static final JobRunner LET_GO = JobRunner.createProcessGlobal("speed-let-go");
@@ -216,8 +227,10 @@ public final class SpeedRuns {
         PICKED_UP("picked-up"),
         /** Hohenheim's own ceiling passed and it asked the program to stop. */
         CEILING("hohenheim-ceiling"),
-        /** Hohenheim stopped, and asked the program to stop first. */
-        RESTARTED("hohenheim-restarted");
+        /** Hohenheim stopped, and its own stop request reached the program first. */
+        RESTARTED("hohenheim-restarted"),
+        /** Hohenheim saw the program end "stopped" while it was stopping itself, its own stop not known to reach it. */
+        STOPPING("hohenheim-stopping");
 
         private final String key;
 
@@ -311,8 +324,26 @@ public final class SpeedRuns {
             boolean delivered = this.mine() && SpeedProgram.ask(on, path, true, false) == SpeedProgram.Seen.STOPPED;
             if (!delivered) {
                 this.signalled.set(false);
+            } else if (this.restart) {
+                this.deliveredForRestart();
             }
             return delivered;
+        }
+
+        /**
+         * Records on the running row that Hohenheim's own stop reached the program because Hohenheim stops: whoever
+         * finds the program gone without a result then knows it was stopped, Hohenheim restarted (on a machine reached
+         * by ssh, systemd ends the local client before the follower sees the end).
+         */
+        private void deliveredForRestart() {
+            try {
+                own(this.runId, this.token).and(SpeedRunModel.OUTCOME.eq(SpeedOutcome.RUNNING.key()))
+                    .assign(SpeedRunModel.REASON, OwnReason.RESTARTED.key()).updateAll();
+            } catch (RuntimeException failed) {
+                // Not recorded, its pick-up reads "outcome unknown": nothing claims a stop it cannot show.
+                Blast.log("SPEED: a delivered stop of a measurement of", this.machine, "was not recorded -",
+                    failed.getMessage());
+            }
         }
 
         /** Asks for SIGTERM on its own thread, one ask at a time, an undelivered one again after a back-off. */
@@ -718,7 +749,7 @@ public final class SpeedRuns {
             process.close();
             return switch (SpeedProgram.ask(installed.shell(), resultFile, false, false)) {
                 case GONE -> pickUp(runId, followed.token, ids, installed.shell(), resultFile, null,
-                    OwnReason.NO_END_SEEN);
+                    OwnReason.NO_END_SEEN, followed.restart && followed.signalled());
                 case ALIVE, STOPPED, NOT_ANSWERED -> SpeedOutcome.RUNNING;
             };
         }
@@ -740,8 +771,14 @@ public final class SpeedRuns {
             result = null;
         } else if (said == SpeedOutcome.STOPPED && ownCeiling) {
             failure = OwnReason.CEILING.key();
-        } else if (said == SpeedOutcome.STOPPED && followed.restart) {
+        } else if (said == SpeedOutcome.STOPPED && followed.restart && followed.signalled.get()) {
+            // This Hohenheim's own stop, asked because it stops, reached the program: Hohenheim was restarted.
             failure = OwnReason.RESTARTED.key();
+        } else if (said == SpeedOutcome.STOPPED && (followed.restart
+                || !followed.stopAsked && !ServerZenitRuntime.isReady())) {
+            // Seen ending "stopped" while this Hohenheim stops, no stop of its own known to have reached it: on its
+            // own machine systemd's SIGTERM reaches the program with Hohenheim's, often before the shutdown step.
+            failure = OwnReason.STOPPING.key();
         }
         if (!write(runId, followed.token, ids, said, failure, null, result, summary)) {
             return notMine(runId);
@@ -772,18 +809,21 @@ public final class SpeedRuns {
 
     /**
      * Takes in a run whose program is gone: the result file it wrote, read and parsed, is its outcome whatever it is
-     * (also stopped or could not run, which keep nothing); without one, or one that does not read, the run ends
-     * outcome unknown. Only when that end was written is the run's result file removed by its path.
+     * (also stopped or could not run, which keep nothing); without one, a run Hohenheim's own stop reached as it
+     * restarted ended "stopped", Hohenheim restarted (a stopped run writes no result), and any other ends outcome
+     * unknown, as does one whose result does not read. Only when that end was written is the run's result file
+     * removed by its path.
      *
-     * @param found why, when a result was read; null for the program's own word alone
-     * @param none  why, when none was
+     * @param found   why, when a result was read; null for the program's own word alone
+     * @param none    why, when none was
+     * @param ourStop whether Hohenheim's own stop was delivered to it because Hohenheim restarted
      */
     private static @NonNull SpeedOutcome pickUp(int runId, @Nullable String token, @NonNull List<Object> ids,
                                                 @NonNull HostShell shell, @NonNull String resultFile,
-                                                @Nullable OwnReason found, @NonNull OwnReason none) {
+                                                @Nullable OwnReason found, @NonNull OwnReason none, boolean ourStop) {
         String result = SpeedProgram.fetch(shell, resultFile);
-        SpeedOutcome outcome = SpeedOutcome.OUTCOME_UNKNOWN;
-        String reason = none.key();
+        SpeedOutcome outcome = result == null && ourStop ? SpeedOutcome.STOPPED : SpeedOutcome.OUTCOME_UNKNOWN;
+        String reason = result == null && ourStop ? OwnReason.RESTARTED.key() : none.key();
         String kept = null;
         SpeedSummary summary = null;
         if (result != null) {
@@ -942,7 +982,7 @@ public final class SpeedRuns {
             String token = found.get(SpeedRunModel.FOLLOWER);
             // Read again under the lease: what was read before it may have ended or moved on since.
             Row row = own(runId, token).noCache().only(SpeedRunModel.MACHINE, SpeedRunModel.FOLDER,
-                SpeedRunModel.RESULT_PATH, SpeedRunModel.ARCHIVE).first();
+                SpeedRunModel.RESULT_PATH, SpeedRunModel.ARCHIVE, SpeedRunModel.REASON).first();
             if (row == null) {
                 return Judged.ENDED;
             }
@@ -969,7 +1009,8 @@ public final class SpeedRuns {
                 case ALIVE, STOPPED -> Judged.ALIVE;
                 case NOT_ANSWERED -> Judged.NOT_ANSWERED;
                 case GONE -> {
-                    pickUp(runId, token, ids, shell, resultPath, OwnReason.PICKED_UP, OwnReason.NOT_FOLLOWED);
+                    pickUp(runId, token, ids, shell, resultPath, OwnReason.PICKED_UP, OwnReason.NOT_FOLLOWED,
+                        OwnReason.RESTARTED.key().equals(row.get(SpeedRunModel.REASON)));
                     String folder = row.get(SpeedRunModel.FOLDER);
                     String archive = row.get(SpeedRunModel.ARCHIVE);
                     if (folder != null && archive != null && cleared.add(machine)) {
@@ -1075,7 +1116,7 @@ public final class SpeedRuns {
         if (own(runId, token).assign(SpeedRunModel.PROGRESS, progress.json()).updateAll() == 0) {
             return false;
         }
-        announce(ids);
+        redraw(ids);
         return true;
     }
 
@@ -1097,8 +1138,30 @@ public final class SpeedRuns {
         return ids;
     }
 
-    /** Tells the open Speed tabs; a failure here is logged and never fails the write it follows. */
+    /** @return how many times runs or weekly times changed in this process, so a reader knows when to read again */
+    static long changes() {
+        return CHANGES.get();
+    }
+
+    /**
+     * Tells the open Speed tabs, and this server's master that its speed state and what its servers offer may have
+     * moved (a measurement running is why Measure now is not offered); a failure here never fails the write it
+     * follows. A progress line only redraws ({@link #redraw}): the master hears a run open and end.
+     */
     private static void announce(@NonNull List<Object> ids) {
+        CHANGES.incrementAndGet();
+        redraw(ids);
+        try {
+            Datasource datasource = Models.get(SpeedRunModel.class).getResolvedDatasource();
+            SharedStates.changed(SpeedStates.KIND, datasource);
+            SharedStates.changed(CarriedOperations.OFFERS, datasource);
+        } catch (RuntimeException failed) {
+            Blast.log("SPEED: the master was not told of a change -", failed.getMessage());
+        }
+    }
+
+    /** Tells the open Speed tabs; a failure here is logged and never fails the write it follows. */
+    private static void redraw(@NonNull List<Object> ids) {
         if (ids.isEmpty()) {
             return;
         }

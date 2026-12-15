@@ -46,6 +46,7 @@ import be.elevenways.hohenheim.model.ProtectedPathModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.SpeedRunModel;
 import be.elevenways.hohenheim.model.StackDeploymentModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.ports.PublishedPort;
@@ -73,6 +74,12 @@ import be.elevenways.hohenheim.server.task.CleanOrphanCertificates;
 import be.elevenways.hohenheim.server.proxy.ProxyReloadHooks;
 import be.elevenways.hohenheim.server.proxy.ProxyServer;
 import be.elevenways.hohenheim.server.proxy.SiteDispatcher;
+import be.elevenways.hohenheim.server.speed.SpeedHeld;
+import be.elevenways.hohenheim.server.speed.SpeedProgram;
+import be.elevenways.hohenheim.server.speed.SpeedResults;
+import be.elevenways.hohenheim.server.speed.SpeedRuns;
+import be.elevenways.hohenheim.server.speed.SpeedStandIn;
+import be.elevenways.hohenheim.server.speed.SpeedStates;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.server.vpn.VpnDeviceNames;
 import be.elevenways.hohenheim.server.vpn.VpnDnsListener;
@@ -95,6 +102,7 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.identity.IdentityProviderRegistry;
 import be.elevenways.zenit.auth.test.TestSessions;
+import be.elevenways.zenit.bench.ReferenceTable;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -118,6 +126,7 @@ import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.peer.SharedModels;
 import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalRef;
@@ -134,8 +143,10 @@ import be.elevenways.zenit.server.operation.CarriedOperations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.peer.CarriedReads;
 import be.elevenways.zenit.server.peer.SharedRow;
 import be.elevenways.zenit.server.peer.SharedRows;
+import be.elevenways.zenit.server.peer.SharedStates;
 import be.elevenways.zenit.server.security.SecurityEvents;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import be.elevenways.zenit.server.task.TaskRuntime;
@@ -1846,6 +1857,105 @@ public final class ForkedHohenheim implements AutoCloseable {
                     yield "renewed " + ServerMain.getProxyServer().getAcmeService().renewCertificate(
                         Objects.requireNonNull(certificate, "a certificate of " + words[1]),
                         Models.get(CertificateModel.class));
+                }
+                // "speed-stand-in ARCHIVE DATA": this server measures with the stand-in program packed at ARCHIVE
+                // (SpeedStandIn), scored against its reference, in the data folder DATA: "host <its own record's id>".
+                case "speed-stand-in" -> {
+                    try {
+                        SpeedProgram.SOURCE.install(SpeedStandIn.source(Path.of(words[1])));
+                    } catch (IOException unread) {
+                        throw new UncheckedIOException(unread);
+                    }
+                    SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(SpeedStandIn.reference()));
+                    Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, words[2]);
+                    yield "host " + HostModel.localHostId();
+                }
+                // "speed-runs": its own machine's runs, newest first: "runs <outcome>/<reason>,...".
+                case "speed-runs" -> {
+                    Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+                    List<String> runs = new ArrayList<>();
+                    for (Row run : SpeedRuns.runsOf(SpeedRuns.machineOf(local), 100)) {
+                        runs.add(run.get(SpeedRunModel.OUTCOME) + "/" + run.get(SpeedRunModel.REASON));
+                    }
+                    yield "runs " + String.join(",", runs);
+                }
+                // "speed-pid": "pid <id>" once the running program of its own machine said its process, else "pid
+                // none".
+                case "speed-pid" -> {
+                    Row local = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+                    Row running = SpeedRuns.running(SpeedRuns.machineOf(local));
+                    Row whole = running == null ? null
+                        : Models.get(SpeedRunModel.class).findById(running.get(SpeedRunModel.ID));
+                    yield "pid " + (whole == null || whole.get(SpeedRunModel.PID) == null ? "none"
+                        : whole.get(SpeedRunModel.PID));
+                }
+                // "speed-older read|surface|off": from "read", this server tells and answers nothing of speed as the
+                // build before speed's read did (5cfbf710c: carried reads served, this read declared nowhere, so its
+                // carried read answers CarriedReads' own refusal of an undeclared read); from "surface", as a build
+                // before carried reads did (no zenit:read surface: the call answers 404 unknown call); its state kind
+                // is not declared in either: "ok".
+                case "speed-older" -> {
+                    ClusterCalls.WITHHELD.remove(CarriedReads.SURFACE);
+                    if ("off".equals(words[1])) {
+                        SpeedStates.declare();
+                        SpeedHeld.init();
+                    } else {
+                        SharedStates.withdraw(SpeedStates.KIND);
+                        if ("surface".equals(words[1])) {
+                            ClusterCalls.WITHHELD.add(CarriedReads.SURFACE);
+                        } else {
+                            CarriedReads.declare(SpeedHeld.READ, HostModel.class, (subject, asked, after, limit,
+                                                                                   person) -> {
+                                throw new DomainRefusal(ZenitRefusalReason.NOT_FOUND,
+                                    "This read is not served for another install");
+                            });
+                        }
+                    }
+                    yield "ok";
+                }
+                // "speed-lie more|stuck|huge|weekly|facts": from now on this server answers its master's speed read
+                // as a broken or hostile build might: "more" says there is more for ever with no rows, "stuck" gives
+                // the same cursor again, "huge" one page of 10000 runs, "weekly" a weekday of 9 and an hour of 40,
+                // "facts" a fact of the wrong kind, an unknown fact and two runs of an unknown outcome; "speed-older
+                // off" ends it: "ok".
+                case "speed-lie" -> {
+                    String mode = words[1];
+                    AtomicInteger pages = new AtomicInteger();
+                    CarriedReads.declare(SpeedHeld.READ, HostModel.class, (subject, asked, after, limit, person) -> {
+                        Map<String, Object> machine = new LinkedHashMap<>();
+                        machine.put("kind", "machine");
+                        machine.put("name", "Kuifje");
+                        machine.put("weekly", null);
+                        machine.put("facts", Map.of());
+                        List<Map<String, Object>> rows = new ArrayList<>();
+                        String next = null;
+                        switch (mode) {
+                            case "more" -> next = String.valueOf(pages.incrementAndGet());
+                            case "stuck" -> next = "1";
+                            case "huge" -> {
+                                for (int at = 0; at < 10_000; at++) {
+                                    rows.add(Map.of("kind", "run", "id", at, "startedAt", Now.instant().toString(),
+                                        "outcome", "measured"));
+                                }
+                            }
+                            case "weekly" -> {
+                                machine.put("weekly", Map.of("weekday", 9, "hour", 40, "minute", 0));
+                                rows.add(machine);
+                            }
+                            case "facts" -> {
+                                machine.put("facts", Map.of("processor.model", "Lying CPU", "processor.threads", "four",
+                                    "no.such.fact", "anything"));
+                                rows.add(machine);
+                                for (int at = 1; at <= 2; at++) {
+                                    rows.add(Map.of("kind", "run", "id", at, "startedAt", Now.instant().toString(),
+                                        "outcome", "no-such-outcome", "trigger", "person"));
+                                }
+                            }
+                            default -> throw new IllegalArgumentException("no lie " + mode);
+                        }
+                        return new CarriedReads.Page(rows, next);
+                    });
+                    yield "ok";
                 }
                 default -> "unknown " + command;
             };

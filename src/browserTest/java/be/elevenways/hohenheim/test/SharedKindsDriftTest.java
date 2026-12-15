@@ -49,6 +49,7 @@ import be.elevenways.hohenheim.server.cms.DatabaseEngineStates;
 import be.elevenways.hohenheim.server.cms.DatabaseStates;
 import be.elevenways.hohenheim.server.cms.GitConnectionHolds;
 import be.elevenways.hohenheim.server.cms.SiteStates;
+import be.elevenways.hohenheim.server.speed.SpeedStates;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.StoredDocumentValues;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -171,7 +172,8 @@ class SharedKindsDriftTest {
     private static final Map<Identifier, Schema> DESCRIBED_STATES = Map.of(
         DatabaseEngineStates.KIND, DatabaseEngineModel.SCHEMA,
         DatabaseStates.KIND, DatabaseModel.SCHEMA,
-        CertificateStates.KIND, CertificateModel.SCHEMA);
+        CertificateStates.KIND, CertificateModel.SCHEMA,
+        SpeedStates.KIND, SpeedRunModel.SCHEMA);
 
     @Test
     void everyModelIsSharedOrNamedAsNotSharedWithItsReason() throws Exception {

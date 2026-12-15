@@ -1,0 +1,4 @@
+{#- Two machines beside each other under the speed view's list (SpeedParts, ResourceList.belowCompanion, board FO178
+    screen 2): two picks, and once both are picked what differs besides the numbers. -#}
+{% declare companion: ListCompanionState %}
+{% render "hohenheim:cms/speed-pair-panel" var:pair=companion.params["pair"] %}

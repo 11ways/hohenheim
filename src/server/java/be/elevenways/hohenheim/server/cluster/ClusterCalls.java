@@ -44,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -86,6 +87,14 @@ final class ClusterCalls implements PeerCalls.Carrier {
 
     /** The latest state of each relayed run not sent yet, by the invocation the master carried it under. */
     private static final Map<UUID, Map<String, Object>> PENDING = new ConcurrentHashMap<>();
+
+    /**
+     * The surfaces this server answers as a build without them does (404, an unknown call): none in production.
+     *
+     * AIDEV-NOTE: a forked test server plays a build before a surface with it (ForkedHohenheim's "speed-older
+     * surface"), so its master meets the REAL older answer on the wire; nothing in production adds to it.
+     */
+    static final Set<Identifier> WITHHELD = ConcurrentHashMap.newKeySet();
 
     private ClusterCalls() {
     }
@@ -416,7 +425,7 @@ final class ClusterCalls implements PeerCalls.Carrier {
     static @Nullable Map<String, Object> runHere(@NonNull Row master, @NonNull LinkedInstallPrincipal speaker,
                                                  @NonNull SharedRowsReader reader, @NonNull Asked asked,
                                                  @NonNull Conduit conduit) {
-        if (!PeerCalls.serves(asked.surface())) {
+        if (!PeerCalls.serves(asked.surface()) || WITHHELD.contains(asked.surface())) {
             return null;
         }
         // The person is kept as a record of the master, so history names them by the master's name for them.

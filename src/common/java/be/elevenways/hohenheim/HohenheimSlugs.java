@@ -90,6 +90,8 @@ public final class HohenheimSlugs {
     public static final String SPAMSERVICE = "spamservice";
     /** Where the spam service operations stand; never in the menu, it stands under the settings page. */
     public static final String SPAMSERVICE_CHOICE = "spamservice-choice";
+    /** How fast every machine is, side by side (board FO178 screen 2): a view beside the Servers list. */
+    public static final String SPEED = "speed";
     public static final String SPAMSERVICE_CLIENTS = "spamservice-clients";
     public static final String SPAMSERVICE_KEYS = "spamservice-keys";
     public static final String SPAMSERVICE_REPUTATION = "spamservice-reputation";

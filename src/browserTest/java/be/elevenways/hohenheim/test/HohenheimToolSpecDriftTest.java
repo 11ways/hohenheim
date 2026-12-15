@@ -35,10 +35,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * and argument the board's words renamed (FO137) answers by its new name and by its old one, which says once what it is
  * called now, a retired name being refused with the name it has now.
  *
- * AIDEV-NOTE: the specification itself is the ignored scratch/2026-11-24-hohenheim-tools/spec/*.yaml of the
- * workspace (designs are never committed); its check.py reads {@link #SPECIFIED} and {@link #NOT_BUILT} from this file
- * and fails when the YAML names another set, so a tool added, renamed or removed is one edit here and one entry there,
- * or a red. Every tool counts, the ones a key's scope admits alone (own-account tools) included.
+ * AIDEV-NOTE: {@link #SPECIFIED} IS the specification: the YAML it was once checked against
+ * (scratch/2026-11-24-hohenheim-tools/spec, with its check.py) is no longer in the workspace (looked for 2026-12-15),
+ * so a tool added, renamed or removed is one edit here, or a red. Every tool counts, the ones a key's scope admits
+ * alone (own-account tools) included.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -81,7 +81,7 @@ class HohenheimToolSpecDriftTest extends HohenheimHttpTestBase {
         "settings_spam_set", "share_read", "share_set", "shared_folder_app_set", "shared_folder_set",
         "sign_in_provider_set", "snapshot_restore", "snapshot_set",
         "spam_client_set", "spam_key_set", "spam_reputation_read", "spam_sample_set", "spam_service_set",
-        "spam_service_test", "spam_word_set", "ssh_key_set", "stack_service_set", "stack_set",
+        "spam_service_test", "spam_word_set", "speed_read", "ssh_key_set", "stack_service_set", "stack_set",
         "stack_volumes_purge", "task_run_end", "task_run_pause", "template_database_set", "template_export",
         "template_import", "template_set", "template_variable_set", "template_volume_set", "test", "traffic_read",
         "tv_link_end", "tv_link_set", "undo", "usage_read", "variable_set", "volume_move", "volume_set",

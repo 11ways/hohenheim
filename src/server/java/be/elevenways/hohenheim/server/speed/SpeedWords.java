@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.speed;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.bench.Comparison;
 import be.elevenways.zenit.bench.Disturbance;
 import be.elevenways.zenit.bench.DriveMark;
 import be.elevenways.zenit.bench.Fact;
@@ -12,6 +13,7 @@ import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.Keyed;
 import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.bench.ProgressListener;
+import be.elevenways.zenit.bench.ResultFile;
 import be.elevenways.protoblast.common.value.Percent;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -33,8 +35,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * AIDEV-NOTE: the keys are DERIVED from the members, so a member the program adds has no words until both catalogs
  * carry its key, which SpeedJourneyTest's catalog row fails on ({@link #everyKey}); where a fact belongs on the tab
  * is a classification of every {@code Fact} ({@link #lineOf}), so a new fact does not compile until it is placed. A
- * key read back that this build does not know is never printed: it reads "not known" and is logged once
- * ({@link #member}). Localized content: the numbers and the facts' values are what the machine measured and said about
+ * carry its key, which SpeedJourneyTest's catalog row fails on ({@link #everyKey}); where a fact belongs on the tab
+ * is a classification of every {@code Fact} ({@link #lineOf}), so a new fact does not compile until it is placed. A
+ * key read back that this build does not know is never printed: it reads "not known", and the first one per
+ * vocabulary is logged by its vocabulary alone, never by its value, which another install or a file chose
+ * ({@link #member}); a fact's value of another kind than its {@code Fact.Kind} reads "not known" too.
  * itself (a processor's model, a kernel's version), never translated; only these labels and the value sets that are
  * words (real or virtual, a drive's kind) are.
  *
@@ -43,10 +48,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class SpeedWords {
 
-    /** The word a limit fact holds when nothing limits it. */
-    private static final String UNLIMITED = "unlimited";
-
-    /** The unknown keys already logged, by vocabulary. */
+    /** The vocabularies an unknown key was already logged for: at most one entry per vocabulary. */
     private static final Set<String> LOGGED = ConcurrentHashMap.newKeySet();
 
     /** The lines of "What a server said about itself" (board FO178 screen 1), in the board's order. */
@@ -141,6 +143,16 @@ public final class SpeedWords {
         return of("speed_stage_", stage).withArg("step", step).withArg("steps", steps);
     }
 
+    /** @return why a file is no result the program reads: "Not a whole file: it was cut off or is no JSON" */
+    public static @NonNull Microcopy unreadable(ResultFile.Unreadable.@NonNull Why why) {
+        return of("speed_unreadable_", why);
+    }
+
+    /** @return why two machines' numbers of a family do not stand side by side (the NOW members name the first) */
+    public static @NonNull Microcopy beside(Comparison.@NonNull NotCompared why) {
+        return of("speed_beside_", why);
+    }
+
     /** @return "not known", the words of anything not established */
     public static @NonNull Microcopy notKnown() {
         return HohenheimMicrocopy.SPEED.of("speed_not_known");
@@ -163,10 +175,11 @@ public final class SpeedWords {
         return found;
     }
 
-    /** Logs once that a stored key names no member this build knows of a vocabulary. */
+    /** Logs that a stored key names no member this build knows of a vocabulary: once per vocabulary, never its value. */
     static void unknownMember(@NonNull Class<?> set, @Nullable String key) {
-        if (LOGGED.add(set.getSimpleName() + ":" + key)) {
-            Blast.log("SPEED: this build knows no", set.getSimpleName(), "member", key, "- it reads as not known");
+        if (LOGGED.add(set.getName())) {
+            Blast.log("SPEED: this build knows no member of", set.getSimpleName(), "that it was told - it reads as "
+                + "not known; further unknown members of it are not logged");
         }
     }
 
@@ -189,17 +202,18 @@ public final class SpeedWords {
      *         known" for a value it could not read
      */
     public static @NonNull Microcopy factValue(@NonNull Fact fact, @Nullable Object value) {
-        if (value == null) {
+        if (value == null || !fact.holds(value)) {
             return notKnown();
         }
+        if (fact.kind() == Fact.Kind.LIMIT && Fact.Kind.UNLIMITED.equals(value)) {
+            return HohenheimMicrocopy.SPEED.of("speed_unlimited");
+        }
+        if (fact.kind() == Fact.Kind.FLAG) {
+            return HohenheimMicrocopy.SPEED.of(Boolean.TRUE.equals(value) ? "speed_yes" : "speed_no");
+        }
         return switch (fact) {
-            case MEMORY_BYTES, FOLDER_TOTAL_BYTES, FOLDER_FREE_BYTES -> bytes(value);
-            case LIMIT_MEMORY -> UNLIMITED.equals(value) ? HohenheimMicrocopy.SPEED.of("speed_unlimited")
-                : bytes(value);
-            case LIMIT_PROCESSORS -> UNLIMITED.equals(value) ? HohenheimMicrocopy.SPEED.of("speed_unlimited")
-                : asSaid(value);
-            case FOLDER_ENCRYPTED, RUNTIME_PINNED -> value instanceof Boolean yes
-                ? HohenheimMicrocopy.SPEED.of(yes ? "speed_yes" : "speed_no") : asSaid(value);
+            case MEMORY_BYTES, FOLDER_TOTAL_BYTES, FOLDER_FREE_BYTES, LIMIT_MEMORY -> bytes(value);
+            case LIMIT_PROCESSORS, FOLDER_ENCRYPTED, RUNTIME_PINNED -> asSaid(value);
             case MACHINE_KIND -> keyed(FactValues.MachineKind.class, value);
             case MACHINE_CONTAINER -> keyed(FactValues.ContainerKind.class, value);
             case MACHINE_HYPERVISOR -> keyed(FactValues.Hypervisor.class, value);
@@ -243,14 +257,19 @@ public final class SpeedWords {
                 continue;
             }
             Object value = facts.get(fact.key());
-            if (value == null) {
+            if (value == null || !fact.holds(value)) {
                 unknown.add(fact(fact));
             } else if (fact == Fact.FOLDER_FREE_BYTES && facts.get(Fact.FOLDER_TOTAL_BYTES.key())
                     instanceof Number total && total.doubleValue() > 0 && value instanceof Number free) {
                 said.add(HohenheimMicrocopy.SPEED.of("speed_phrase_folder_full").withArg("full",
                     Percent.of(Math.round(100 * (1 - free.doubleValue() / total.doubleValue())))));
+            } else if (fact.kind() == Fact.Kind.LIMIT && Fact.Kind.UNLIMITED.equals(value)) {
+                // "no processor limit", never "processor limit unlimited".
+                said.add(of("speed_phrase_none_", fact));
             } else {
-                said.add(of("speed_phrase_", fact).withArg("value", factValue(fact, value)));
+                // A count's phrase agrees with it ("1 core", "4 cores"): it reads the count beside the value.
+                said.add(of("speed_phrase_", fact).withArg("value", factValue(fact, value))
+                    .withArg("count", value instanceof Number count ? count.longValue() : 0L));
             }
         }
         if (said.isEmpty()) {
@@ -323,6 +342,9 @@ public final class SpeedWords {
         for (Fact member : Fact.values()) {
             words.put("Fact." + member, fact(member));
             words.put("Phrase." + member, of("speed_phrase_", member));
+            if (member.kind() == Fact.Kind.LIMIT) {
+                words.put("PhraseNone." + member, of("speed_phrase_none_", member));
+            }
         }
         for (FactLine member : FactLine.values()) words.put("FactLine." + member, member.words());
         for (Disturbance.Reason member : Disturbance.Reason.values()) words.put("Reason." + member, reason(member));
@@ -349,6 +371,12 @@ public final class SpeedWords {
             valueWords(member));
         for (FactValues.FileSystemKind member : FactValues.FileSystemKind.values()) {
             words.put("FileSystemKind." + member, valueWords(member));
+        }
+        for (ResultFile.Unreadable.Why member : ResultFile.Unreadable.Why.values()) {
+            words.put("Unreadable." + member, unreadable(member));
+        }
+        for (Comparison.NotCompared member : Comparison.NotCompared.values()) {
+            words.put("NotCompared." + member, beside(member));
         }
         for (SpeedOutcome member : SpeedOutcome.values()) words.put("SpeedOutcome." + member, member.words());
         for (SpeedRuns.Skip member : SpeedRuns.Skip.values()) words.put("Skip." + member, member.words());

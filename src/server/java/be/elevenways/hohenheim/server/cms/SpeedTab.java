@@ -7,10 +7,14 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.cluster.LinkState;
 import be.elevenways.hohenheim.host.SpeedCard;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SpeedWeeklyModel;
 import be.elevenways.hohenheim.server.host.ServerMachines;
+import be.elevenways.hohenheim.server.speed.SpeedHeld;
+import be.elevenways.hohenheim.server.speed.SpeedKnown;
+import be.elevenways.hohenheim.server.speed.SpeedMachines;
 import be.elevenways.hohenheim.server.speed.SpeedProgram;
 import be.elevenways.hohenheim.server.speed.SpeedResults;
 import be.elevenways.hohenheim.server.speed.SpeedRuns;
@@ -36,14 +40,14 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
-import be.elevenways.zenit.cms.common.render.action.PageFormState;
+import be.elevenways.zenit.cms.common.resource.HeldRecords;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
-import be.elevenways.zenit.cms.server.page.PageActions;
 import be.elevenways.zenit.cms.server.page.RecordTabPart;
 import be.elevenways.zenit.common.live.LiveFeed;
 import be.elevenways.zenit.common.live.LiveRead;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.peer.HeldRow;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.result.ActionResult;
@@ -55,10 +59,12 @@ import be.elevenways.zenit.common.ui.BadgeVariant;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.live.LiveReads;
 import be.elevenways.zenit.server.operation.RecordReadLines;
+import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -68,6 +74,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * A server's Speed tab (board FO178 screens 1 and 3): how fast its machine is, as one live part re-read whenever a run
@@ -108,17 +115,23 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     private static final RecordTabPart TAB_PART = new RecordTabPart(HohenheimSlugs.HOSTS, HohenheimSlugs.Tab.SPEED);
 
     /**
-     * Measure now (screen 3): its dialog says the cost in the program's numbers, the disk part's as the part that
-     * writes, with the folder it writes to; it lands back on this tab.
+     * Measure now (screen 3): a button on the tab's heading line opening its dialog, which says the cost in the
+     * program's numbers with the folder it measures in and holds the "without the disk part" choice, whose help is the
+     * disk part's cost; it lands back on this tab.
+     *
+     * AIDEV-NOTE: a ROW action drawn on the tab (CmsSupport.tabAction), as Change when is: its dialog is the
+     * confirmation, worded per record (dynamicConfirmation), over the operation's input. A carried operation's input
+     * travels as posted values and takes no Computed entry, so the disk cost is the choice's static help, never a
+     * sentence that comes and goes with it.
      */
     private static final PanelAction<Row> MEASURE = PanelAction.<Row, Microcopy>placesRun(SpeedOperations.MEASURE,
-            ActionPlacement.PAGE)
+            ActionPlacement.ROW)
         .startedRunOpens(Row.class, SpeedTab::tabOf)
         .finishedRunOpens(Row.class, SpeedTab::tabOf)
         .label(HohenheimMicrocopy.SPEED.of("speed_measure_now"))
+        .style(ActionStyle.PRIMARY)
         .confirmation(measureDialog(HohenheimMicrocopy.SPEED.of("speed_this_server"), null, null))
         .dynamicConfirmation(SpeedTab::measureDialog)
-        .selectedByRoute(server -> String.valueOf((Object) server.get(HostModel.ID)))
         .build();
 
     private static final PanelAction<Row> STOP = PanelAction.<Row, Microcopy>placesToasting(SpeedOperations.STOP,
@@ -131,6 +144,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     private static final PanelAction<Row> CHANGE_WHEN = PanelAction.<Row, Microcopy>placesToasting(
             SpeedOperations.SET_WEEKLY, ActionPlacement.ROW, said -> said)
         .label(HohenheimMicrocopy.SPEED.of("speed_change_when"))
+        .style(ActionStyle.OUTLINE)
         .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SPEED.of("speed_change_when"))
             .body(HohenheimMicrocopy.SPEED.of("speed_change_when_lead"))
             .confirmLabel(HohenheimMicrocopy.SPEED.of("speed_change_when_confirm")).build())
@@ -144,12 +158,15 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             HohenheimMicrocopy.SPEED.of("speed_weekly_off_lead"), ActionStyle.DEFAULT))
         .build();
 
-    /** The tab its own page forms are opened over (PageActions reads its actions and slug). */
-    private static final SpeedTab OWN = new SpeedTab();
-
-    /** What a figure's or the run list's reader needs of the machine, beside its runs. */
+    /**
+     * What a figure's or the run list's reader needs of the machine, beside its runs.
+     *
+     * @param weeklyKnown whether its weekly time is known: false for what a managed server told, which holds none,
+     *                    and for one it answered that this build cannot read
+     */
     private record Seen(@NonNull AccessContext reader, @NonNull Microcopy named, SpeedResults.@NonNull Speed speed,
-                        @Nullable Row weekly) {
+                        @Nullable Row weekly, boolean weeklyKnown,
+                        @NonNull Function<SpeedResults.Run, Map<String, Object>> facts) {
     }
 
     /** Serve {@link #PART}; called once by HohenheimHandlers. */
@@ -171,6 +188,21 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     @Override public @NonNull String slug() { return HohenheimSlugs.Tab.SPEED; }
     @Override public @NonNull Icon icon() { return Icon.of("gauge-high"); }
 
+    /**
+     * A managed server's record opens it on its master: read where its machine lives (SpeedHeld), its buttons carried
+     * there, as what that server last told when it does not answer now (SpeedMachines).
+     */
+    @Override
+    public boolean servesHeld() {
+        return true;
+    }
+
+    /** A managed server that does not answer keeps its tab: drawn from what it last told, with when that was. */
+    @Override
+    public boolean servesSilentHeld() {
+        return true;
+    }
+
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
         return List.of(MEASURE, STOP, CHANGE_WHEN, CLEAR_WHEN);
@@ -185,9 +217,10 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row server) {
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", CmsSupport.pageTitle(request.conduit(), HohenheimMicrocopy.SPEED,
-            SpeedProgram.nameOf(server)));
+            server instanceof KeptRow held ? held.title() : SpeedProgram.nameOf(server)));
         vars.put("head", recordHead(request.conduit()));
-        vars.put("part", LiveReads.at(PART, TAB_PART.parameter(request.panelSlug(), server.get(HostModel.ID), 1),
+        // A held record's key names no record here: its part is never re-read, so it never reads this server's.
+        vars.put("part", LiveReads.at(PART, TAB_PART.parameter(request.panelSlug(), keyOf(server), 1),
             () -> read(request, server)));
         // A record tab's route declares no query of its own: the address is read as written.
         String asked = request.address().queryParam(NUMBER.getName());
@@ -196,14 +229,61 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         return new RenderTemplateResult(HohenheimTemplateIds.SERVER_SPEED, vars);
     }
 
+    /** @return the key the panel names a server record by: its id here, a held record's list key */
+    private static @NonNull Object keyOf(@NonNull Row server) {
+        return server instanceof HeldRow held ? held.listKey() : Objects.requireNonNull(server.get(HostModel.ID));
+    }
+
     /** The tab for the request's reader: one read of the machine's runs, its weekly row, and the offered actions. */
     static @NonNull SpeedCard read(@NonNull PanelRequest request, @NonNull Row server) {
         AccessContext reader = request.access();
+        if (server instanceof KeptRow held) {
+            return heldRead(request, held);
+        }
         String machine = SpeedRuns.machineOf(server);
-        Seen seen = new Seen(reader, Microcopy.literal(SpeedProgram.nameOf(server)), SpeedResults.of(machine),
-            SpeedWeekly.of(server));
+        return card(request, server, new Seen(reader, Microcopy.literal(SpeedProgram.nameOf(server)),
+            SpeedResults.of(machine), SpeedWeekly.of(server), true, SpeedResults::factsOf), null);
+    }
+
+    /**
+     * A managed server's tab on its master: what that server answers now while its link is reachable, read where its
+     * machine lives; otherwise, or when it does not answer, answers that its build does not know the read, or answers
+     * what this build cannot read, what it last told, worded by SpeedKnown with when that was taken.
+     */
+    private static @NonNull SpeedCard heldRead(@NonNull PanelRequest request, @NonNull KeptRow server) {
+        AccessContext reader = request.access();
+        HeldRecords.Holder holder = ClusterLists.holderOf(server);
+        String serverName = holder == null ? server.peer() : holder.name();
+        SpeedMachines.Held held = SpeedMachines.heldFor(server.listKey());
+        SpeedKnown.Knowledge known = held == null
+            ? new SpeedKnown.Knowledge(SpeedKnown.DID_NOT_ANSWER, serverName, null, null, null) : held.known();
+        SpeedMachines.Machine told = held == null ? null : held.machine();
+        if (known.link() == LinkState.REACHABLE) {
+            SpeedHeld.Answered answered = SpeedHeld.of(server, reader);
+            if (answered.known() == SpeedKnown.LIVE) {
+                Map<String, Object> facts = answered.facts();
+                return card(request, server, new Seen(reader, Microcopy.literal(answered.name() == null
+                    ? server.title() : answered.name()), answered.speed(), answered.weekly(), answered.weeklyKnown(),
+                    run -> facts), null);
+            }
+            known = new SpeedKnown.Knowledge(answered.known(), serverName, known.link(), known.since(),
+                known.toldAt());
+        }
+        SpeedMachines.Machine shown = known.known().showsNumbers() ? told : null;
+        Microcopy remedy = known.remedy();
+        SpeedCard.Alert said = new SpeedCard.Alert(reader.text(Objects.requireNonNull(known.words(),
+            "a managed server's tab drawn without its answer says why")), remedy == null ? "" : reader.text(remedy),
+            null);
+        Map<String, Object> facts = shown == null ? Map.of() : shown.facts();
+        return card(request, server, new Seen(reader, Microcopy.literal(shown == null ? server.title() : shown.name()),
+            shown == null ? SpeedResults.speedOf(List.of(), false) : shown.speed(), null, false, run -> facts), said);
+    }
+
+    private static @NonNull SpeedCard card(@NonNull PanelRequest request, @NonNull Row server, @NonNull Seen seen,
+                                           SpeedCard.@Nullable Alert told) {
+        AccessContext reader = request.access();
         SpeedResults.Speed speed = seen.speed();
-        BoundEndpoint<?> page = CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, server.get(HostModel.ID),
+        BoundEndpoint<?> page = CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, keyOf(server),
             HohenheimSlugs.Tab.SPEED);
         String pageUrl = page.toUrl();
         SpeedResults.Run running = speed.running();
@@ -218,12 +298,13 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         SpeedResults.Run dropped = droppedRun(speed);
         return new SpeedCard(
             reader.text(HohenheimMicrocopy.SPEED.of("speed_title").withArg("server", seen.named())),
-            sentences(reader, lead(speed, seen.weekly())),
-            running != null ? null : measureForm(request, server),
-            CmsSupport.tabAction(request, CHANGE_WHEN, HohenheimSlugs.HOSTS, server, HohenheimSlugs.Tab.SPEED,
-                pageUrl),
-            seen.weekly() == null ? null : CmsSupport.tabAction(request, CLEAR_WHEN, HohenheimSlugs.HOSTS, server,
+            sentences(reader, lead(seen)),
+            running != null || told != null ? null : CmsSupport.tabAction(request, MEASURE, HohenheimSlugs.HOSTS,
+                server, HohenheimSlugs.Tab.SPEED, pageUrl),
+            told != null ? null : CmsSupport.tabAction(request, CHANGE_WHEN, HohenheimSlugs.HOSTS, server,
                 HohenheimSlugs.Tab.SPEED, pageUrl),
+            seen.weekly() == null || told != null ? null : CmsSupport.tabAction(request, CLEAR_WHEN,
+                HohenheimSlugs.HOSTS, server, HohenheimSlugs.Tab.SPEED, pageUrl),
             running == null ? null : running(request, server, seen.named(), running, pageUrl),
             running != null ? null : refusal(seen),
             figures,
@@ -236,14 +317,23 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             runs(seen, LISTED),
             columns,
             reader.text(HohenheimMicrocopy.SPEED.of("speed_facts_title").withArg("server", seen.named())),
-            facts(seen));
+            facts(seen),
+            told);
     }
 
     /**
-     * @return the Measure now dialog: how long the last run took when one is in reach, what it costs, and the disk
-     *         part's cost with the folder it writes to, as the part the operator may leave out
+     * @return the Measure now dialog: how long the last run took when one is in reach, what it costs, and the folder
+     *         it measures in; on a master, a managed server's as that server last told its newest run
      */
     private static @NonNull ConfirmationSpec measureDialog(@NonNull Row server) {
+        if (server instanceof KeptRow held) {
+            SpeedMachines.Held known = SpeedMachines.heldFor(held.listKey());
+            SpeedMachines.Machine told = known == null ? null : known.machine();
+            List<SpeedResults.Run> measured = told == null ? List.of() : told.speed().measured();
+            SpeedResults.Run last = measured.isEmpty() ? null : measured.getFirst();
+            return measureDialog(Microcopy.literal(told == null ? held.title() : told.name()), last,
+                last == null ? null : last.folder());
+        }
         SpeedResults.Run last = SpeedResults.lastMeasured(SpeedRuns.machineOf(server));
         String folder = last != null && last.folder() != null ? last.folder() : null;
         if (folder == null) {
@@ -270,18 +360,8 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             .build();
     }
 
-    /** @return the Measure now form as this reader is offered it, or null */
-    private static @Nullable PageFormState measureForm(@NonNull PanelRequest request, @NonNull Row server) {
-        try {
-            return PageActions.open(request, OWN, server, MEASURE.id(), Map.of()) instanceof PageActions.Form form
-                ? form.state() : null;
-        } catch (DomainRefusal withheld) {
-            return null;
-        }
-    }
-
     private static @NonNull Map<String, Object> weeklyValues(@NonNull Row server) {
-        Row weekly = SpeedWeekly.of(server);
+        Row weekly = server instanceof HeldRow ? null : SpeedWeekly.of(server);
         Map<String, Object> values = new LinkedHashMap<>();
         if (weekly != null) {
             values.put(SpeedOperations.WEEKDAY, String.valueOf((Object) weekly.get(SpeedWeeklyModel.WEEKDAY)));
@@ -291,11 +371,13 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     }
 
     /** @return "Measured 13 December, 03:00, a clean run of 2 minutes 10 seconds. Measured every Sunday at ..." */
-    private static @NonNull List<Microcopy> lead(SpeedResults.@NonNull Speed speed, @Nullable Row weekly) {
+    private static @NonNull List<Microcopy> lead(@NonNull Seen seen) {
         List<Microcopy> said = new ArrayList<>();
+        SpeedResults.Speed speed = seen.speed();
         List<SpeedResults.Run> measured = speed.measured();
         if (measured.isEmpty()) {
-            said.add(HohenheimMicrocopy.SPEED.of("speed_lead_never"));
+            // The one word the side-by-side list says it with: never measured, or not in the last six months.
+            said.add(HohenheimMicrocopy.SPEED.of("speed_lead_unmeasured").withArg("unmeasured", speed.unmeasured()));
         } else {
             SpeedResults.Run last = measured.getFirst();
             SpeedSummary summary = Objects.requireNonNull(last.summary());
@@ -305,7 +387,10 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 .withArg("at", last.startedAt()) : lead.withArg("at", last.startedAt())
                 .withArg("took", Duration.ofSeconds(Math.round(seconds))));
         }
-        if (weekly == null) {
+        Row weekly = seen.weekly();
+        if (!seen.weeklyKnown()) {
+            said.add(HohenheimMicrocopy.SPEED.of("speed_lead_weekly_not_known"));
+        } else if (weekly == null) {
             said.add(HohenheimMicrocopy.SPEED.of("speed_lead_asked"));
         } else {
             said.add(HohenheimMicrocopy.SPEED.of("speed_lead_weekly").withArg("when", SpeedWeekly.words(weekly))
@@ -483,7 +568,9 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         }
         Disturbance.Judgement.State state = Objects.requireNonNull(run.summary()).state(family);
         switch (state) {
-            case DISTURBED -> said.add(HohenheimMicrocopy.SPEED.of("speed_figure_disturbed"));
+            // A family measured once has no other value to miss: its first run says only that it was disturbed.
+            case DISTURBED -> said.add(HohenheimMicrocopy.SPEED.of(measuredOnce(speed, family)
+                ? "speed_figure_disturbed_only" : "speed_figure_disturbed"));
             case NOT_KNOWN -> said.add(HohenheimMicrocopy.SPEED.of("speed_figure_not_known"));
             case CLEAN -> {
             }
@@ -492,10 +579,10 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             DriveMark mark = SpeedWords.member(DriveMark.class, key, null);
             said.add(mark == null ? SpeedWords.notKnown() : SpeedWords.mark(mark));
         }
-        List<SpeedResults.Run> measured = speed.measured();
-        if (measured.getFirst() != run) {
-            // An older value, the disk numbers after a run without them, says when it was measured.
-            said.add(HohenheimMicrocopy.SPEED.of("speed_measured_on").withArg("at", run.startedAt()));
+        Instant own = speed.ownDate(shown);
+        if (own != null) {
+            // An older value, the disk numbers after a run without them, says when it was measured (as its list cell).
+            said.add(HohenheimMicrocopy.SPEED.of("speed_measured_on").withArg("at", own));
         }
         boolean low = false;
         SpeedResults.Run moved = speed.lastMove(family);
@@ -512,6 +599,17 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         List<Double> line = speed.line(family, LINE);
         return new SpeedCard.Figure(family.key(), label, score == null ? "" : reader.text(score(score)),
             sentences(reader, said), line.size() < 2 ? List.of() : line, low);
+    }
+
+    /** @return whether the family was measured in one run alone within reach */
+    private static boolean measuredOnce(SpeedResults.@NonNull Speed speed, @NonNull Family family) {
+        int runs = 0;
+        for (SpeedResults.Run run : speed.measured()) {
+            if (run.measured(family) != null && ++runs > 1) {
+                return false;
+            }
+        }
+        return runs == 1;
     }
 
     /** @return "1.4 times the reference", "Just under the reference", "71% of the reference" */
@@ -728,7 +826,9 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                     case CANNOT_MEASURE, NOT_STARTED -> run.refusal() != null
                         && run.refusal().get("words") instanceof String key
                         ? SpeedProgram.wordsOf(key, stringArgs(run.refusal())) : null;
-                    case RUNNING, MEASURED, MEASURED_IN_PART, STOPPED, COULD_NOT_RUN, OUTCOME_UNKNOWN ->
+                    // A running run's reason is a stop of Hohenheim's on its way, said once the run ended.
+                    case RUNNING -> null;
+                    case MEASURED, MEASURED_IN_PART, STOPPED, COULD_NOT_RUN, OUTCOME_UNKNOWN ->
                         SpeedWords.failureOf(run.reason());
                 };
                 if (why != null) {
@@ -775,7 +875,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             return List.of();
         }
         SpeedResults.Run last = measured.getFirst();
-        Map<String, Object> facts = SpeedResults.factsOf(last);
+        Map<String, Object> facts = seen.facts().apply(last);
         List<SpeedCard.FactLine> lines = new ArrayList<>();
         for (SpeedWords.FactLine line : SpeedWords.FactLine.values()) {
             Microcopy said = SpeedWords.line(line, facts);
@@ -846,7 +946,8 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             int id = ((Number) Objects.requireNonNull(server.get(HostModel.ID))).intValue();
             Seen seen = new Seen(access, Microcopy.literal(ServerMachines.nameOf(ServerMachines.recordsOf(server, all),
                     controllerId)),
-                Objects.requireNonNull(speeds.get(SpeedRuns.machineOf(server))), weeklies.get(id));
+                Objects.requireNonNull(speeds.get(SpeedRuns.machineOf(server))), weeklies.get(id), true,
+                SpeedResults::factsOf);
             List<RecordReadLines.Line> said = new ArrayList<>();
             for (Family family : Family.values()) {
                 SpeedCard.Figure figure = figure(seen, family);
@@ -855,8 +956,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                     .withArg("score", figure.number())
                     .withArg("sentence", figure.sentence()))));
             }
-            said.add(new RecordReadLines.Line(READ_LINE + " when", sentences(access, lead(seen.speed(),
-                seen.weekly()))));
+            said.add(new RecordReadLines.Line(READ_LINE + " when", sentences(access, lead(seen))));
             SpeedResults.Run dropped = droppedRun(seen.speed());
             if (dropped != null) {
                 SpeedCard.Alert moved = changed(seen, dropped);
