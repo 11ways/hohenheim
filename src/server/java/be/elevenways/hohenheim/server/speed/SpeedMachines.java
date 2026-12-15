@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.zenit.bench.Comparison;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.common.Zenit;
@@ -99,13 +100,13 @@ public final class SpeedMachines {
          */
         public Comparison.@Nullable Kept kept() {
             List<SpeedResults.Run> measured = this.speed.measured();
-            SpeedSummary summary = measured.isEmpty() ? null : measured.getFirst().summary();
+            RunSummary summary = measured.isEmpty() ? null : measured.getFirst().summary();
             if (summary == null || summary.workloadSet() == null) {
                 return null;
             }
             Map<Family, Comparison.KeptFamily> families = new EnumMap<>(Family.class);
             for (Family family : Family.values()) {
-                SpeedSummary.FamilySummary planned = summary.family(family);
+                RunSummary.FamilySummary planned = summary.family(family);
                 if (planned != null) {
                     families.put(family, new Comparison.KeptFamily(planned.measured(), summary.state(family)));
                 }

@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.speed;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.bench.words.BenchWords;
 import be.elevenways.zenit.bench.Outcome;
 import be.elevenways.zenit.common.ui.BadgeVariant;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -67,7 +68,7 @@ public enum SpeedOutcome {
     }
 
     public @NonNull Microcopy words() {
-        return HohenheimMicrocopy.SPEED.of("speed_outcome_" + SpeedWords.token(this.key));
+        return HohenheimMicrocopy.SPEED.of("speed_outcome_" + BenchWords.token(this.key));
     }
 
     /** @return the outcome the program's own one is */
@@ -87,7 +88,7 @@ public enum SpeedOutcome {
                 return outcome;
             }
         }
-        SpeedWords.unknownMember(SpeedOutcome.class, key);
+        BenchWords.unknownMember(SpeedOutcome.class, key);
         return OUTCOME_UNKNOWN;
     }
 }

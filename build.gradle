@@ -182,6 +182,8 @@ dependencies {
     spamserviceDistribution libs.spamservice.server
     // The measuring program: its library (the result format, its comparison and vocabularies) and its download.
     serverImplementation libs.zenitbench
+    // The words for the program's vocabularies, shared with every other consumer of a result file.
+    serverImplementation libs.benchwords
     benchDistribution(libs.zenitbench) {
         artifact {
             classifier = 'linux-x64'

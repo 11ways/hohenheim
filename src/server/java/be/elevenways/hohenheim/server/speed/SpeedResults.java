@@ -6,6 +6,7 @@ import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.zenit.bench.Disturbance;
 import be.elevenways.zenit.bench.Fact;
 import be.elevenways.zenit.bench.Family;
@@ -34,7 +35,7 @@ import java.util.Objects;
  * What machines' runs say (board FO178 screen 1): their runs of the last six months with each one's summary, read in
  * ONE query for any number of machines, and per number the newest value the tab shows.
  *
- * AIDEV-NOTE: a read never parses a result file: each run's row carries its summary (SpeedSummary), and scores are
+ * AIDEV-NOTE: a read never parses a result file: each run's row carries its summary (RunSummary), and scores are
  * derived from its raw values against the reference this build carries. The whole result file is read only for the
  * machine's facts ({@link #factsOf}). The tab, its chart, its list and the read lines all reach back six months
  * ({@link #WINDOW}), so a number measured only before that reads "not measured in the last six months", which is true
@@ -80,7 +81,7 @@ public final class SpeedResults {
     public static final PlatformSeam<Reference> REFERENCE = PlatformSeam.withDefault(Reference.class,
         ReferenceTable::shipped);
 
-    private static final Map<RunKey, SpeedSummary> SUMMARIES = kept();
+    private static final Map<RunKey, RunSummary> SUMMARIES = kept();
 
     private static final Map<RunKey, Map<String, Object>> FACTS = kept();
 
@@ -107,11 +108,11 @@ public final class SpeedResults {
     public record Run(int id, @NonNull String machine, @NonNull Instant startedAt, @NonNull SpeedOutcome outcome,
                       @NonNull String trigger, @Nullable String askedBy, boolean withoutDisk, @Nullable String reason,
                       @Nullable Map<?, ?> refusal, @Nullable Map<?, ?> progress, @Nullable String folder,
-                      @Nullable SpeedSummary summary) {
+                      @Nullable RunSummary summary) {
 
         /** @return this run's family summary, or null when it did not measure it */
-        public SpeedSummary.@Nullable FamilySummary measured(@NonNull Family family) {
-            SpeedSummary.FamilySummary found = this.summary == null ? null : this.summary.family(family);
+        public RunSummary.@Nullable FamilySummary measured(@NonNull Family family) {
+            RunSummary.FamilySummary found = this.summary == null ? null : this.summary.family(family);
             return found != null && found.measured() ? found : null;
         }
 
@@ -128,7 +129,7 @@ public final class SpeedResults {
      * @param run    the run that measured it
      * @param scored its numbers against the reference
      */
-    public record Shown(@NonNull Run run, SpeedSummary.@NonNull Scored scored) {
+    public record Shown(@NonNull Run run, RunSummary.@NonNull Scored scored) {
     }
 
     /**
@@ -218,7 +219,7 @@ public final class SpeedResults {
         }
 
         /** @return the family's numbers in one run */
-        public SpeedSummary.@NonNull Scored scored(@NonNull Run run, @NonNull Family family) {
+        public RunSummary.@NonNull Scored scored(@NonNull Run run, @NonNull Family family) {
             return Objects.requireNonNull(run.summary()).scored(family, this.reference);
         }
 
@@ -247,7 +248,7 @@ public final class SpeedResults {
         /** @return the newest run in which the family moved by more than its usual variation, or null */
         public @Nullable Run lastMove(@NonNull Family family) {
             for (Run run : this.measured()) {
-                SpeedSummary.Move move = Objects.requireNonNull(run.summary()).moved(family);
+                RunSummary.Move move = Objects.requireNonNull(run.summary()).moved(family);
                 if (move != null && move.moved()) {
                     return run;
                 }
@@ -259,7 +260,7 @@ public final class SpeedResults {
         public @Nullable Run lastMoveOfAny() {
             for (Run run : this.measured()) {
                 for (Family family : Family.values()) {
-                    SpeedSummary.Move move = Objects.requireNonNull(run.summary()).moved(family);
+                    RunSummary.Move move = Objects.requireNonNull(run.summary()).moved(family);
                     if (move != null && move.moved()) {
                         return run;
                     }
@@ -417,10 +418,10 @@ public final class SpeedResults {
         if (startedAt.isAfter(Now.instant().plus(Duration.ofDays(1)))) {
             return null;
         }
-        SpeedSummary summary = null;
+        RunSummary summary = null;
         if (wireText(wire.get("summary"), WIRE_DOCUMENT) instanceof String stored) {
             try {
-                summary = SpeedSummary.parse(stored);
+                summary = RunSummary.parse(stored);
             } catch (RuntimeException unreadable) {
                 Blast.log("SPEED: a summary another install answered does not read");
             }
@@ -585,16 +586,16 @@ public final class SpeedResults {
                 row.get(SpeedRunModel.SUMMARY)));
     }
 
-    private static @Nullable SpeedSummary summaryOf(@NonNull RunKey key, @Nullable String stored) {
+    private static @Nullable RunSummary summaryOf(@NonNull RunKey key, @Nullable String stored) {
         if (stored == null) {
             return null;
         }
-        SpeedSummary known = SUMMARIES.get(key);
+        RunSummary known = SUMMARIES.get(key);
         if (known != null) {
             return known;
         }
         try {
-            SpeedSummary summary = SpeedSummary.parse(stored);
+            RunSummary summary = RunSummary.parse(stored);
             if (summary != null) {
                 SUMMARIES.put(key, summary);
             }

@@ -12,6 +12,8 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.server.process.RunningProcess;
+import be.elevenways.zenit.bench.RunSummary;
+import be.elevenways.zenit.bench.words.BenchWords;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.Json;
 import be.elevenways.zenit.bench.JsonProgress;
@@ -194,7 +196,7 @@ public final class SpeedRuns {
         }
 
         public @NonNull Microcopy words() {
-            return HohenheimMicrocopy.SPEED.of("speed_skip_" + SpeedWords.token(this.key));
+            return HohenheimMicrocopy.SPEED.of("speed_skip_" + BenchWords.token(this.key));
         }
 
         /** @return the skip a stored key names; one this build does not know is null, logged once */
@@ -204,7 +206,7 @@ public final class SpeedRuns {
                     return skip;
                 }
             }
-            SpeedWords.unknownMember(Skip.class, key);
+            BenchWords.unknownMember(Skip.class, key);
             return null;
         }
     }
@@ -244,7 +246,7 @@ public final class SpeedRuns {
 
         /** @return its words; the ceiling's say how long Hohenheim let the program run (CEILING) */
         public @NonNull Microcopy words() {
-            return HohenheimMicrocopy.SPEED.of("speed_reason_" + SpeedWords.token(this.key))
+            return HohenheimMicrocopy.SPEED.of("speed_reason_" + BenchWords.token(this.key))
                 .withArg("after", SpeedRuns.CEILING);
         }
     }
@@ -486,7 +488,7 @@ public final class SpeedRuns {
     }
 
     private static SpeedProgram.@NonNull Refused refusedBy(@NonNull Skip skip) {
-        return new SpeedProgram.Refused("speed_skip_" + SpeedWords.token(skip.key()), Map.of(), false);
+        return new SpeedProgram.Refused("speed_skip_" + BenchWords.token(skip.key()), Map.of(), false);
     }
 
     /** @return the run of this machine that is running, or null */
@@ -754,12 +756,12 @@ public final class SpeedRuns {
             };
         }
         process.close();
-        Outcome outcome = SpeedWords.member(Outcome.class, String.valueOf(finished.get("outcome")), null);
+        Outcome outcome = BenchWords.member(Outcome.class, String.valueOf(finished.get("outcome")), null);
         String failure = finished.get("failure") instanceof String said ? said : null;
         boolean resultWritten = Boolean.TRUE.equals(finished.get("resultWritten"));
         SpeedOutcome said = outcome == null ? SpeedOutcome.OUTCOME_UNKNOWN : SpeedOutcome.of(outcome);
         String result = null;
-        SpeedSummary summary = null;
+        RunSummary summary = null;
         if (said.measuredSomething() && resultWritten) {
             result = SpeedProgram.fetch(installed.shell(), resultFile);
             summary = result == null ? null : summaryOf(runId, followed.machine, result);
@@ -825,7 +827,7 @@ public final class SpeedRuns {
         SpeedOutcome outcome = result == null && ourStop ? SpeedOutcome.STOPPED : SpeedOutcome.OUTCOME_UNKNOWN;
         String reason = result == null && ourStop ? OwnReason.RESTARTED.key() : none.key();
         String kept = null;
-        SpeedSummary summary = null;
+        RunSummary summary = null;
         if (result != null) {
             outcome = SpeedOutcome.of(ResultFile.fromJson(result).outcome());
             reason = found == null ? null : found.key();
@@ -850,7 +852,7 @@ public final class SpeedRuns {
     }
 
     /** @return the result's summary, compared with the machine's newest earlier result; null when it does not read */
-    private static @Nullable SpeedSummary summaryOf(int runId, @NonNull String machine, @NonNull String result) {
+    private static @Nullable RunSummary summaryOf(int runId, @NonNull String machine, @NonNull String result) {
         RunResult now;
         try {
             now = ResultFile.fromJson(result);
@@ -870,7 +872,7 @@ public final class SpeedRuns {
                     unreadable.getMessage());
             }
         }
-        return SpeedSummary.of(now, earlier == null ? null : Long.valueOf(idOf(Objects.requireNonNull(before))),
+        return RunSummary.of(now, earlier == null ? null : Long.valueOf(idOf(Objects.requireNonNull(before))),
             earlier);
     }
 
@@ -1070,7 +1072,7 @@ public final class SpeedRuns {
     /** @return the skip a refusal of {@link #open} names, or null for another refusal */
     public static @Nullable Skip skipOf(SpeedProgram.@NonNull Refused refused) {
         for (Skip skip : Skip.values()) {
-            if (refused.key().equals("speed_skip_" + SpeedWords.token(skip.key()))) {
+            if (refused.key().equals("speed_skip_" + BenchWords.token(skip.key()))) {
                 return skip;
             }
         }
@@ -1104,7 +1106,7 @@ public final class SpeedRuns {
      */
     private static boolean write(int runId, @Nullable String token, @NonNull List<Object> ids,
                                  @NonNull SpeedOutcome outcome, @Nullable String reason, @Nullable String refusal,
-                                 @Nullable String result, @Nullable SpeedSummary summary) {
+                                 @Nullable String result, @Nullable RunSummary summary) {
         int written = own(runId, token)
             .assign(SpeedRunModel.OUTCOME, outcome.key())
             .assign(SpeedRunModel.REASON, reason)
@@ -1280,7 +1282,7 @@ public final class SpeedRuns {
                     return state;
                 }
             }
-            SpeedWords.unknownMember(FamilyState.class, String.valueOf(key));
+            BenchWords.unknownMember(FamilyState.class, String.valueOf(key));
             return WAITING;
         }
     }
@@ -1310,9 +1312,9 @@ public final class SpeedRuns {
          * @return whether a family ended with this line
          */
         boolean hear(@NonNull Map<String, Object> event, @NonNull Listener listener) {
-            Family family = event.get("family") instanceof String key ? SpeedWords.member(Family.class, key, null)
+            Family family = event.get("family") instanceof String key ? BenchWords.member(Family.class, key, null)
                 : null;
-            JsonProgress.Event said = SpeedWords.member(JsonProgress.Event.class, String.valueOf(event.get("event")),
+            JsonProgress.Event said = BenchWords.member(JsonProgress.Event.class, String.valueOf(event.get("event")),
                 null);
             if (said == null) {
                 return false;
@@ -1378,7 +1380,7 @@ public final class SpeedRuns {
                         yield true;
                     }
                     case LEFT_OUT -> {
-                        listener.familyEnded(next, null, SpeedWords.member(LeftOutReason.class,
+                        listener.familyEnded(next, null, BenchWords.member(LeftOutReason.class,
                             String.valueOf(state.get("reason")), null));
                         yield true;
                     }

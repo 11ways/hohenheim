@@ -57,14 +57,14 @@ import be.elevenways.hohenheim.server.speed.SpeedOutcome;
 import be.elevenways.hohenheim.server.speed.SpeedResults;
 import be.elevenways.hohenheim.server.speed.SpeedStandIn;
 import be.elevenways.hohenheim.server.speed.SpeedStates;
-import be.elevenways.hohenheim.server.speed.SpeedSummary;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.ProxyTestSupport;
 import be.elevenways.hohenheim.test.SftpTestClient;
-import be.elevenways.hohenheim.test.ShownText;
+import be.elevenways.hohenheim.test.HohenheimShown;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.instance.FakeNativeDaemons;
@@ -94,6 +94,7 @@ import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.Json;
 import be.elevenways.zenit.bench.ReferenceTable;
 import be.elevenways.zenit.bench.Workload;
+import be.elevenways.zenit.browsertest.ShownText;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.render.action.CmsConfirmation;
 import be.elevenways.zenit.cms.test.support.PanelResourceCalls;
@@ -2129,7 +2130,7 @@ class LinkedServersJourneyTest {
                 .isEqualTo("Not known on this build of Kuifje");
             HttpResponse<String> olderTab = asAdministrator(tab);
             assertThat(olderTab.statusCode()).as("step 1: the tab answers").isEqualTo(200);
-            ShownText.assertNothingBroken("step 1: the older build's tab", ShownText.of(olderTab.body()));
+            HohenheimShown.TEXT.assertNothingBroken("step 1: the older build's tab", ShownText.of(olderTab.body()));
             assertThat(olderTab.body()).as("step 1: saying why, nothing to press").contains("data-hh-speed-told")
                 .contains("Not known on this build of Kuifje").contains("runs a build that does not know this question")
                 .doesNotContain("Kuifje did not answer").doesNotContain("data-hh-speed-measure");
@@ -2238,7 +2239,7 @@ class LinkedServersJourneyTest {
                 Now.Stopwatch took = Now.stopwatch();
                 HttpResponse<String> lied = asAdministrator(tab);
                 assertThat(lied.statusCode()).as("step 5b: %s, the tab answers", lie).isEqualTo(200);
-                ShownText.assertNothingBroken("step 5b: " + lie, ShownText.of(lied.body()));
+                HohenheimShown.TEXT.assertNothingBroken("step 5b: " + lie, ShownText.of(lied.body()));
                 assertThat(lied.body()).as("step 5b: %s, said in words", lie)
                     .contains("Kuifje answered something this Hohenheim cannot read")
                     .doesNotContain("data-hh-speed-measure");
@@ -2247,7 +2248,7 @@ class LinkedServersJourneyTest {
             }
             assertThat(kuifje.ask("speed-lie weekly")).isEqualTo("ok");
             HttpResponse<String> weekly = asAdministrator(tab);
-            ShownText.assertNothingBroken("step 5b: a told weekly time out of range", ShownText.of(weekly.body()));
+            HohenheimShown.TEXT.assertNothingBroken("step 5b: a told weekly time out of range", ShownText.of(weekly.body()));
             assertThat(weekly.statusCode()).as("step 5b: a weekday of 9 and an hour of 40").isEqualTo(200);
             assertThat(weekly.body()).as("step 5b: that weekly time is not known")
                 .contains("Whether it is measured every week is not known.");
@@ -2317,7 +2318,7 @@ class LinkedServersJourneyTest {
     private static String shown(String path) {
         HttpResponse<String> page = asAdministrator(path);
         assertThat(page.statusCode()).as(path + " answers").isEqualTo(200);
-        ShownText.assertNothingBroken(path, ShownText.of(page.body()));
+        HohenheimShown.TEXT.assertNothingBroken(path, ShownText.of(page.body()));
         return page.body();
     }
 
@@ -2416,7 +2417,7 @@ class LinkedServersJourneyTest {
         String summary = Json.line(Map.of("workloadSet", 1, "durationSeconds", 10.0, "verdict",
             Disturbance.Judgement.State.CLEAN.key(), "families", Map.of(Family.ONE_CORE.key(), family)));
         SpeedResults.Run run = new SpeedResults.Run(1, "gaston.example", measured, SpeedOutcome.MEASURED, "person",
-            null, false, null, null, null, null, SpeedSummary.parse(summary));
+            null, false, null, null, null, null, RunSummary.parse(summary));
         return Zenit.DRY.toJson(Map.of("host", 7, "runs", List.of(SpeedResults.wireOf(run)), "measuredBefore", false,
             "facts", Map.of(Fact.PROCESSOR_MODEL.key(), "Gaston CPU")));
     }

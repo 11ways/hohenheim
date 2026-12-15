@@ -8,6 +8,8 @@ import be.elevenways.zenit.bench.Comparison;
 import be.elevenways.zenit.bench.Fact;
 import be.elevenways.zenit.bench.ResultFile;
 import be.elevenways.zenit.bench.RunResult;
+import be.elevenways.zenit.bench.RunSummary;
+import be.elevenways.zenit.bench.words.BenchWords;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.lease.LeaseKeys;
 import be.elevenways.zenit.common.orm.lease.Leases;
@@ -34,7 +36,7 @@ import java.util.List;
  * than {@link #CLOCK_AHEAD} ahead is refused (its computer's clock is wrong), so it never stays the newest for good.
  * At most {@link #MOST_COMPUTERS} computers are kept, each with its newest {@link #MOST_RUNS} runs (older ones go at
  * the add that passes the number): the side-by-side list reads them all in one query. The file is bounded by
- * {@link #FILE_BYTES} on every road. The text is the run's result as a measured run keeps its own
+ * {@link ResultFile#MOST_BYTES} on every road. The text is the run's result as a measured run keeps its own
  * (SpeedRunModel.RESULT), its summary compared with that computer's newest earlier file; nothing is kept as a file.
  * Only a server no other manages keeps computers: they are its master's data.
  *
@@ -45,9 +47,6 @@ public final class SpeedComputers {
 
     /** The most a computer's name holds (its column's width). */
     public static final int NAME_LENGTH = 100;
-
-    /** The largest result file taken: a whole run's file is about 50 KiB. */
-    public static final long FILE_BYTES = 4L << 20;
 
     /** The most computers kept: an operator's own laptops and a few rented machines, with room to spare. */
     public static final int MOST_COMPUTERS = 50;
@@ -84,7 +83,8 @@ public final class SpeedComputers {
             throw Violations.ofField(NAME, name, HohenheimMicrocopy.SPEED.of("speed_add_name_refused")
                 .withArg("most", NAME_LENGTH));
         }
-        refuseTooLarge(text.length() > FILE_BYTES ? FILE_BYTES + 1 : text.getBytes(StandardCharsets.UTF_8).length);
+        refuseTooLarge(text.length() > ResultFile.MOST_BYTES ? ResultFile.MOST_BYTES + 1L
+            : text.getBytes(StandardCharsets.UTF_8).length);
         RunResult result;
         try {
             result = ResultFile.fromJson(text);
@@ -99,7 +99,7 @@ public final class SpeedComputers {
         }
         if (!missing.isEmpty()) {
             throw Violations.ofField(FILE, null, HohenheimMicrocopy.SPEED.of("speed_add_no_identity")
-                .withArg("facts", missing.stream().map(SpeedWords::fact).toList()));
+                .withArg("facts", missing.stream().map(BenchWords::fact).toList()));
         }
         if (result.startedAt().isAfter(Now.instant().plus(CLOCK_AHEAD))) {
             throw Violations.ofField(FILE, null, HohenheimMicrocopy.SPEED.of("speed_add_ahead")
@@ -147,18 +147,18 @@ public final class SpeedComputers {
         row.set(SpeedRunModel.ENDED_AT, Now.instant());
         row.set(SpeedRunModel.OUTCOME, SpeedOutcome.of(result.outcome()).key());
         row.set(SpeedRunModel.RESULT, text);
-        row.set(SpeedRunModel.SUMMARY, SpeedSummary.of(result, before == null || earlier == null ? null
+        row.set(SpeedRunModel.SUMMARY, RunSummary.of(result, before == null || earlier == null ? null
             : Long.valueOf(SpeedRuns.idOf(earlier)), before).json());
         model.save(row);
         keepNewest(computer);
         return earlier != null;
     }
 
-    /** @throws Violations when a file of that many bytes is past {@link #FILE_BYTES} */
+    /** @throws Violations when a file of that many bytes is past {@link ResultFile#MOST_BYTES} */
     public static void refuseTooLarge(long bytes) {
-        if (bytes > FILE_BYTES) {
+        if (bytes > ResultFile.MOST_BYTES) {
             throw Violations.ofField(FILE, null, HohenheimMicrocopy.SPEED.of("speed_add_too_large")
-                .withArg("most", FILE_BYTES));
+                .withArg("most", (long) ResultFile.MOST_BYTES));
         }
     }
 

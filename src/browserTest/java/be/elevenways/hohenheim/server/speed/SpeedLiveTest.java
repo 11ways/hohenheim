@@ -18,6 +18,7 @@ import be.elevenways.protoblast.server.process.ProcessOutcome;
 import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.protoblast.server.process.Subprocess;
 import be.elevenways.protoblast.server.process.Termination;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.bench.Scratch;
@@ -97,17 +98,17 @@ class SpeedLiveTest extends HohenheimHttpTestBase {
                 .isIn(SpeedOutcome.MEASURED, SpeedOutcome.MEASURED_IN_PART);
             assertThat(heard).as("step 1: the five families were heard in the program's order").hasSize(5);
             SpeedResults.Run run = SpeedResults.of(machine).runs().getFirst();
-            SpeedSummary summary = Objects.requireNonNull(run.summary(), "step 1: the result was read back");
+            RunSummary summary = Objects.requireNonNull(run.summary(), "step 1: the result was read back");
             assertThat(run.folder()).as("step 1: the row holds the tested folder as the machine resolved it")
                 .isNotNull();
             if (outcome == SpeedOutcome.MEASURED_IN_PART) {
-                SpeedSummary.FamilySummary disk = Objects.requireNonNull(summary.family(Family.DISK));
+                RunSummary.FamilySummary disk = Objects.requireNonNull(summary.family(Family.DISK));
                 assertThat(disk.leftOut()).as("step 1: the disk part was left out for room")
                     .isEqualTo(LeftOutReason.TOO_LITTLE_ROOM.key());
                 assertThat(disk.numbers()).as("step 1: in the program's own numbers")
                     .containsKeys("freeBytes", "scratchBytes", "leftBytes", "minimumLeftBytes");
                 assertThat(summary.family(Family.ONE_CORE)).as("step 1: the rest measured").isNotNull()
-                    .matches(SpeedSummary.FamilySummary::measured);
+                    .matches(RunSummary.FamilySummary::measured);
             }
             assertThat(SpeedResults.factsOf(run).get("system.architecture")).as("step 1: that machine's own facts")
                 .isNotNull();

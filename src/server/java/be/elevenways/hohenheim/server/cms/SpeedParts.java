@@ -15,8 +15,8 @@ import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.speed.SpeedComputers;
 import be.elevenways.hohenheim.server.speed.SpeedMachines;
 import be.elevenways.hohenheim.server.speed.SpeedResults;
-import be.elevenways.hohenheim.server.speed.SpeedSummary;
-import be.elevenways.hohenheim.server.speed.SpeedWords;
+import be.elevenways.zenit.bench.words.BenchWords;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.key.IdentifierKey;
@@ -154,7 +154,7 @@ public final class SpeedParts {
         .add(Upload.of(StringField.builder(SpeedComputers.FILE).required()
                 .label(HohenheimMicrocopy.SPEED.of("speed_add_file"))
                 .help(HohenheimMicrocopy.SPEED.of("speed_add_file_help")).build())
-            .clearable(false).maxSizeBytes(SpeedComputers.FILE_BYTES).build())
+            .clearable(false).maxSizeBytes(ResultFile.MOST_BYTES).build())
         .build();
 
     /** Adds a computer's result file, or that computer's next run. */
@@ -271,7 +271,7 @@ public final class SpeedParts {
             .column(ColumnSpec.virtual(KNOWN, HohenheimMicrocopy.SPEED.of("speed_side_known"))
                 .renderer(HohenheimTemplateIds.CELL_SPEED_KNOWN).hidden().build());
         for (Family family : Family.values()) {
-            table.column(ColumnSpec.virtual(family.key(), SpeedWords.family(family))
+            table.column(ColumnSpec.virtual(family.key(), BenchWords.family(family))
                 .alignment(ColumnSpec.Alignment.RIGHT).build());
         }
         TableSpec<SpeedRow> spec = table.build();
@@ -386,8 +386,8 @@ public final class SpeedParts {
                 if (shown == null) {
                     continue;
                 }
-                SpeedSummary.FamilySummary measured = shown.run().measured(family);
-                SpeedSummary.Scored scored = shown.scored();
+                RunSummary.FamilySummary measured = shown.run().measured(family);
+                RunSummary.Scored scored = shown.scored();
                 Microcopy number = null;
                 if (measured != null && measured.uneven() && scored.slowest() != null && scored.fastest() != null) {
                     uneven = true;
@@ -444,17 +444,17 @@ public final class SpeedParts {
     /**
      * @return "AMD Ryzen 9 5950X", "16 cores", "a real machine": the parts of its hardware line it said about itself,
      *         each left out when not said (never "0 cores", never "not known" in the line); the cores worded as its
-     *         Speed tab words them (SpeedWords.cores)
+     *         Speed tab words them (BenchWords.cores)
      */
     private static @NonNull List<Microcopy> hardware(@NonNull Map<String, Object> facts) {
         List<Microcopy> parts = new ArrayList<>();
         for (Fact fact : List.of(Fact.PROCESSOR_MODEL, Fact.MACHINE_KIND)) {
             Object value = fact.known(facts.get(fact.key()));
             if (value != null) {
-                parts.add(SpeedWords.factValue(fact, value));
+                parts.add(BenchWords.factValue(fact, value));
             }
             if (fact == Fact.PROCESSOR_MODEL) {
-                Microcopy cores = SpeedWords.cores(facts);
+                Microcopy cores = BenchWords.cores(facts);
                 if (cores != null) {
                     parts.add(cores);
                 }
@@ -532,12 +532,12 @@ public final class SpeedParts {
         for (Comparison.FactChange change : beside.differ()) {
             // A fact of texts by name (the kernel's protections) says which of its names differ; the tab's facts
             // hold the whole values one step away. Every other fact stands as its two compared values.
-            Microcopy names = SpeedWords.namesDiffer(change.fact(), change.from(), change.to());
-            lines.add(names != null ? new SpeedPair.Line("differs", reader.text(SpeedWords.fact(change.fact())),
+            Microcopy names = BenchWords.namesDiffer(change.fact(), change.from(), change.to());
+            lines.add(names != null ? new SpeedPair.Line("differs", reader.text(BenchWords.fact(change.fact())),
                 reader.text(names), null, null)
-                : new SpeedPair.Line("differs", reader.text(SpeedWords.fact(change.fact())),
-                    reader.text(SpeedWords.comparedValue(change.fact(), change.from())),
-                    reader.text(SpeedWords.comparedValue(change.fact(), change.to())), against));
+                : new SpeedPair.Line("differs", reader.text(BenchWords.fact(change.fact())),
+                    reader.text(BenchWords.comparedValue(change.fact(), change.from())),
+                    reader.text(BenchWords.comparedValue(change.fact(), change.to())), against));
         }
         List<Microcopy> otherOptions = new ArrayList<>();
         for (String option : Comparison.otherOptions(first.facts(), second.facts())) {
@@ -546,13 +546,13 @@ public final class SpeedParts {
         boolean promiseSaid = false;
         for (Comparison.FamilyBeside family : beside.families()) {
             if (family.notBeside() != null) {
-                lines.add(new SpeedPair.Line("apart", reader.text(SpeedWords.family(family.family())),
-                    reader.text(SpeedWords.beside(family.notBeside()).withArg("first", one.name())
+                lines.add(new SpeedPair.Line("apart", reader.text(BenchWords.family(family.family())),
+                    reader.text(BenchWords.beside(family.notBeside()).withArg("first", one.name())
                         .withArg("second", two.name()).withArg("options", Microcopy.list(otherOptions))), null,
                     null));
             } else if (family.family().onDisk() && beside.promiseNotKnown()) {
                 // Jelle's ruling: an unknown promise is said beside the numbers it stands next to, never refused.
-                lines.add(new SpeedPair.Line("apart", reader.text(SpeedWords.family(family.family())),
+                lines.add(new SpeedPair.Line("apart", reader.text(BenchWords.family(family.family())),
                     reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_promise_not_known")), null, null));
                 promiseSaid = true;
             }
@@ -562,7 +562,7 @@ public final class SpeedParts {
                 continue;
             }
             boolean firstKnows = Comparison.comparable(fact, first.facts()) != null;
-            lines.add(new SpeedPair.Line("apart", reader.text(SpeedWords.fact(fact)),
+            lines.add(new SpeedPair.Line("apart", reader.text(BenchWords.fact(fact)),
                 reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_not_known").withArg("machine",
                     firstKnows ? two.name() : one.name())), null, null));
         }
@@ -571,7 +571,7 @@ public final class SpeedParts {
             // say it ("Linux", "4 threads", "70% full"), never as a label and a raw value.
             List<Microcopy> same = new ArrayList<>();
             for (Fact fact : beside.same()) {
-                same.add(SpeedWords.said(fact, first.facts()));
+                same.add(BenchWords.said(fact, first.facts()));
             }
             lines.add(new SpeedPair.Line("same", reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_same")),
                 reader.text(Microcopy.list(same)), null, null));
@@ -590,7 +590,7 @@ public final class SpeedParts {
                 Microcopy number = row.numbers().get(family.key());
                 if (number != null) {
                     numbers.add(HohenheimMicrocopy.SPEED.of("speed_read_run_number")
-                        .withArg("family", SpeedWords.family(family)).withArg("score", reader.text(number)));
+                        .withArg("family", BenchWords.family(family)).withArg("score", reader.text(number)));
                 }
             }
             // The same date and words the list's Measured cell shows, from the same row; a line is built from the

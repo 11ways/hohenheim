@@ -18,7 +18,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
-import be.elevenways.hohenheim.test.ShownText;
+import be.elevenways.hohenheim.test.HohenheimShown;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -36,8 +36,11 @@ import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.bench.PinnedRuntime;
 import be.elevenways.zenit.bench.ReferenceTable;
 import be.elevenways.zenit.bench.ResultFile;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.zenit.bench.Scratch;
 import be.elevenways.zenit.bench.Watchdog;
+import be.elevenways.zenit.bench.words.BenchWords;
+import be.elevenways.zenit.browsertest.ShownText;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.OperationRunModel;
@@ -303,8 +306,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             int cleanServer = server("speed-clean");
             extra.add(cleanServer);
             Row roomRun = newest(machine);
-            SpeedSummary roomSummary = Objects.requireNonNull(SpeedSummary.parse(roomRun.get(SpeedRunModel.SUMMARY)));
-            SpeedSummary cleanSummary = new SpeedSummary(roomSummary.workloadSet(), roomSummary.durationSeconds(),
+            RunSummary roomSummary = Objects.requireNonNull(RunSummary.parse(roomRun.get(SpeedRunModel.SUMMARY)));
+            RunSummary cleanSummary = new RunSummary(roomSummary.workloadSet(), roomSummary.durationSeconds(),
                 Disturbance.Judgement.State.CLEAN.key(), List.of(Disturbance.Reason.CPU_CONTENDED.key()),
                 roomSummary.families(), null, Map.of(), List.of(), List.of());
             SpeedRunModel cleanRuns = Models.get(SpeedRunModel.class);
@@ -805,7 +808,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             }
             assertThat(controllerCopies()).as("step 28: no copy beside the data").isEmpty();
 
-            // 29. Every member of the program's vocabularies and Hohenheim's own has its words in both catalogs.
+            // 29. Every member of the program's vocabularies and Hohenheim's own has its words in both catalogs: the
+            //     program's in bench-words' catalogs on the classpath, Hohenheim's own in its own resources.
             Path resources = Path.of("src/server/resources");
             try (URLClassLoader own29 = new URLClassLoader(new URL[] {resources.toUri().toURL()}, null)) {
                 ShippedCatalogs catalogs = new ShippedCatalogs("META-INF/microcopy/", own29);
@@ -813,6 +817,18 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                     Set<String> keys = catalogs.keysFor(LocaleChain.ofTags(tag));
                     for (Map.Entry<String, Microcopy> member : SpeedWords.everyKey().entrySet()) {
                         assertThat(keys).as("step 29: " + tag + " words for " + member.getKey())
+                            .contains(member.getValue().key());
+                    }
+                }
+            }
+            // bench-words' own catalogs alone: the jar (or folder) BenchWords loads from, no other module's beside it.
+            URL benchWords = BenchWords.class.getProtectionDomain().getCodeSource().getLocation();
+            try (URLClassLoader words29 = new URLClassLoader(new URL[] {benchWords}, null)) {
+                ShippedCatalogs shipped29 = new ShippedCatalogs("META-INF/microcopy/", words29);
+                for (String tag : List.of("en", "nl")) {
+                    Set<String> keys = shipped29.keysFor(LocaleChain.ofTags(tag));
+                    for (Map.Entry<String, Microcopy> member : BenchWords.everyKey().entrySet()) {
+                        assertThat(keys).as("step 29: " + tag + " bench words for " + member.getKey())
                             .contains(member.getValue().key());
                     }
                 }
@@ -871,7 +887,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             String tool = Objects.requireNonNull(OperationPipeline.invoke(OperationRequest.of(SpeedParts.READ_ALL,
                     CmsPlacementSurface.ADMIN_ACTION).caller(TenantConduits.operator()).invocation(Uuids.v7())
                 .form(Map.of())).value());
-            ShownText.assertNothingBroken("step 30: the assistant's side-by-side read", tool);
+            HohenheimShown.TEXT.assertNothingBroken("step 30: the assistant's side-by-side read", tool);
             assertThat(tool).as("step 30: the assistant's read builds a line from the parts that exist")
                 .containsPattern("(?m)^" + Pattern.quote(machineOf(side, "this-speed-never.invalid").name())
                     + ": Never measured\\.$");
@@ -927,7 +943,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
             assertThat(refusal(() -> addResult("Somebody's", startedAt(text, Now.instant().plus(Duration.ofDays(1))))))
                 .as("step 31: a file dated ahead of this server's clock").startsWith("This file says it was measured at")
                 .endsWith("the clock of that computer is wrong. Set it right and measure again.");
-            assertThat(refusal(() -> addResult("Somebody's", text + " ".repeat((int) SpeedComputers.FILE_BYTES))))
+            assertThat(refusal(() -> addResult("Somebody's", text + " ".repeat(ResultFile.MOST_BYTES))))
                 .as("step 31: a file past the size bound, on the operation's own road").startsWith(
                     "A result file holds at most ");
             assertThat(SpeedResults.computerNames()).as("step 31: none of them stands").doesNotContainKey(
@@ -1043,8 +1059,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 .doesNotContain("System Product Name")
                 .as("step 32c: the same facts worded as the tab's facts word them")
                 .containsPattern("(?m)^The same\nLinux, .*\\b4 threads\\b").doesNotContain("System kind");
-            assertThat(ShownText.flaws(String.join("\n", "How full the tested folder is", "70 B", "against", "20 B",
-                    "Machine model", "KVM", "against", "System Product Name", "Protections",
+            assertThat(HohenheimShown.TEXT.flaws(String.join("\n", "How full the tested folder is", "70 B", "against",
+                    "20 B", "Machine model", "KVM", "against", "System Product Name", "Protections",
                     ("gather_data_sampling: Not affected, indirect_target_selection: Mitigation: Aligned"
                         + " branch/return thunks, ").repeat(8))))
                 .as("step 32c: the words seen live are each caught").hasSize(3);
@@ -1338,7 +1354,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 TenantConduits.operator()).getOrDefault(String.valueOf(serverId), List.of())) {
             said.put(line.name(), line.value());
         }
-        ShownText.assertNothingBroken("the read of server " + serverId, String.join("\n", said.values()));
+        HohenheimShown.TEXT.assertNothingBroken("the read of server " + serverId, String.join("\n", said.values()));
         return said;
     }
 
@@ -1346,7 +1362,7 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
     private String shown(String path) throws Exception {
         HttpResponse<String> page = adminGet(path);
         assertThat(page.statusCode()).as(path + " answers").isEqualTo(200);
-        ShownText.assertNothingBroken(path, ShownText.of(page.body()));
+        HohenheimShown.TEXT.assertNothingBroken(path, ShownText.of(page.body()));
         return page.body();
     }
 

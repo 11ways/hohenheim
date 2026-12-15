@@ -117,7 +117,7 @@ public class SpeedRunModel extends Model {
 
     /**
      * What the tab, the chart, the list and the read lines need of the result, written once when the run ends
-     * (SpeedSummary); null when it holds no result.
+     * (RunSummary); null when it holds no result.
      */
     public static final TextField SUMMARY = SCHEMA.addField(TextField.builder().name("summary").nullable(true)
         .build());

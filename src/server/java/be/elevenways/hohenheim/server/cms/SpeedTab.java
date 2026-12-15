@@ -18,7 +18,8 @@ import be.elevenways.hohenheim.server.speed.SpeedMachines;
 import be.elevenways.hohenheim.server.speed.SpeedProgram;
 import be.elevenways.hohenheim.server.speed.SpeedResults;
 import be.elevenways.hohenheim.server.speed.SpeedRuns;
-import be.elevenways.hohenheim.server.speed.SpeedSummary;
+import be.elevenways.zenit.bench.words.BenchWords;
+import be.elevenways.zenit.bench.RunSummary;
 import be.elevenways.hohenheim.server.speed.SpeedWeekly;
 import be.elevenways.hohenheim.server.speed.SpeedWords;
 import be.elevenways.plumage.chart.ChartMarker;
@@ -224,7 +225,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             () -> read(request, server)));
         // A record tab's route declares no query of its own: the address is read as written.
         String asked = request.address().queryParam(NUMBER.getName());
-        Family picked = asked == null ? null : SpeedWords.member(Family.class, asked, null);
+        Family picked = asked == null ? null : BenchWords.member(Family.class, asked, null);
         vars.put("chosen", picked == null ? null : picked.key());
         return new RenderTemplateResult(HohenheimTemplateIds.SERVER_SPEED, vars);
     }
@@ -293,7 +294,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         }
         List<String> columns = new ArrayList<>();
         for (Family family : Family.values()) {
-            columns.add(reader.text(SpeedWords.family(family)));
+            columns.add(reader.text(BenchWords.family(family)));
         }
         SpeedResults.Run dropped = droppedRun(speed);
         return new SpeedCard(
@@ -345,7 +346,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
 
     private static @NonNull ConfirmationSpec measureDialog(@NonNull Microcopy server,
                                                            SpeedResults.@Nullable Run last, @Nullable String folder) {
-        SpeedSummary summary = last == null ? null : last.summary();
+        RunSummary summary = last == null ? null : last.summary();
         Double seconds = summary == null ? null : summary.durationSeconds();
         // The disk part's cost is the form's own notice, shown only while the disk part is chosen (SpeedOperations).
         Microcopy body = (seconds == null ? HohenheimMicrocopy.SPEED.of("speed_measure_cost")
@@ -380,7 +381,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             said.add(HohenheimMicrocopy.SPEED.of("speed_lead_unmeasured").withArg("unmeasured", speed.unmeasured()));
         } else {
             SpeedResults.Run last = measured.getFirst();
-            SpeedSummary summary = Objects.requireNonNull(last.summary());
+            RunSummary summary = Objects.requireNonNull(last.summary());
             Double seconds = summary.durationSeconds();
             Microcopy lead = leadOf(summary.verdictState());
             said.add(seconds == null ? HohenheimMicrocopy.SPEED.of(lead.key() + "_untimed")
@@ -435,21 +436,21 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 case MEASURED -> state.get("score") instanceof Number score ? score(score.doubleValue())
                     : HohenheimMicrocopy.SPEED.of("speed_no_score");
                 case LEFT_OUT -> {
-                    LeftOutReason why = SpeedWords.member(LeftOutReason.class, String.valueOf(state.get("reason")),
+                    LeftOutReason why = BenchWords.member(LeftOutReason.class, String.valueOf(state.get("reason")),
                         null);
-                    yield why == null ? SpeedWords.notKnown() : SpeedWords.leftOut(why);
+                    yield why == null ? BenchWords.notKnown() : BenchWords.leftOut(why);
                 }
                 case RUNNING -> {
-                    ProgressListener.Stage stage = SpeedWords.member(ProgressListener.Stage.class,
+                    ProgressListener.Stage stage = BenchWords.member(ProgressListener.Stage.class,
                         String.valueOf(state.get("stage")), null);
                     int step = state.get("step") instanceof Number number ? number.intValue() : 0;
                     int stepsOf = state.get("steps") instanceof Number number ? number.intValue() : 0;
                     yield stage == null ? HohenheimMicrocopy.SPEED.of("speed_measuring")
-                        : SpeedWords.stage(stage, step, stepsOf);
+                        : BenchWords.stage(stage, step, stepsOf);
                 }
                 case WAITING -> HohenheimMicrocopy.SPEED.of("speed_waiting");
             };
-            steps.add(new SpeedCard.Step(reader.text(SpeedWords.family(family)), reader.text(value), kind.key()));
+            steps.add(new SpeedCard.Step(reader.text(BenchWords.family(family)), reader.text(value), kind.key()));
         }
         return new SpeedCard.Running(
             reader.text(HohenheimMicrocopy.SPEED.of("speed_measuring_title").withArg("server", named)),
@@ -500,7 +501,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             return null;
         }
         SpeedResults.Run last = measured.getFirst();
-        SpeedSummary summary = Objects.requireNonNull(last.summary());
+        RunSummary summary = Objects.requireNonNull(last.summary());
         for (Family family : Family.values()) {
             if (!family.onDisk()) {
                 continue;
@@ -509,7 +510,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             if (why == null || why == LeftOutReason.ASKED) {
                 continue;
             }
-            SpeedSummary.FamilySummary left = Objects.requireNonNull(summary.family(family));
+            RunSummary.FamilySummary left = Objects.requireNonNull(summary.family(family));
             Map<String, Object> numbers = left.numbers();
             Microcopy description = why == LeftOutReason.TOO_LITTLE_ROOM
                 ? HohenheimMicrocopy.SPEED.of("speed_left_out_room").withArg("server", seen.named())
@@ -519,7 +520,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                     .withArg("minimum", number(numbers.get("minimumLeftBytes")))
                     .withArg("free", number(numbers.get("freeBytes")))
                     .withArg("left", number(numbers.get("leftBytes")))
-                : HohenheimMicrocopy.SPEED.of("speed_left_out_why").withArg("why", SpeedWords.leftOut(why));
+                : HohenheimMicrocopy.SPEED.of("speed_left_out_why").withArg("why", BenchWords.leftOut(why));
             return new SpeedCard.Alert(
                 seen.reader().text(HohenheimMicrocopy.SPEED.of("speed_disk_not_measured")
                     .withArg("server", seen.named())),
@@ -539,21 +540,21 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     private static SpeedCard.@NonNull Figure figure(@NonNull Seen seen, @NonNull Family family) {
         AccessContext reader = seen.reader();
         SpeedResults.Speed speed = seen.speed();
-        String label = reader.text(SpeedWords.family(family));
+        String label = reader.text(BenchWords.family(family));
         SpeedResults.Shown shown = speed.shown(family);
         if (shown == null) {
             return new SpeedCard.Figure(family.key(), label, "", reader.text(unmeasured(speed, family)), List.of(),
                 false);
         }
         SpeedResults.Run run = shown.run();
-        SpeedSummary.FamilySummary result = Objects.requireNonNull(run.measured(family));
+        RunSummary.FamilySummary result = Objects.requireNonNull(run.measured(family));
         Double score = shown.scored().score();
         List<Microcopy> said = new ArrayList<>();
         Microcopy first = switch (SpeedWords.sentenceOf(family)) {
             case AGAINST_REFERENCE -> score == null ? null : againstReference(score);
             case CORES -> result.threads() == null || result.threads() <= 0 ? null
                 : HohenheimMicrocopy.SPEED.of("speed_cores").withArg("cores", result.threads());
-            case ABOUT -> SpeedWords.about(family);
+            case ABOUT -> BenchWords.about(family);
         };
         if (first != null) {
             said.add(first);
@@ -576,8 +577,8 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             }
         }
         for (String key : result.marks()) {
-            DriveMark mark = SpeedWords.member(DriveMark.class, key, null);
-            said.add(mark == null ? SpeedWords.notKnown() : SpeedWords.mark(mark));
+            DriveMark mark = BenchWords.member(DriveMark.class, key, null);
+            said.add(mark == null ? BenchWords.notKnown() : BenchWords.mark(mark));
         }
         Instant own = speed.ownDate(shown);
         if (own != null) {
@@ -588,7 +589,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         SpeedResults.Run moved = speed.lastMove(family);
         if (moved != null && !run.startedAt().isBefore(moved.startedAt())) {
             SpeedResults.Run before = speed.before(moved);
-            SpeedSummary.Move move = Objects.requireNonNull(Objects.requireNonNull(moved.summary()).moved(family));
+            RunSummary.Move move = Objects.requireNonNull(Objects.requireNonNull(moved.summary()).moved(family));
             Double then = before == null ? null : speed.scored(before, family).score();
             if (before != null && then != null) {
                 said.add(HohenheimMicrocopy.SPEED.of("speed_was").withArg("score", Math.round(then))
@@ -644,9 +645,9 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
     /** @return the newest run in which a number dropped by more than its usual variation, or null */
     private static SpeedResults.@Nullable Run droppedRun(SpeedResults.@NonNull Speed speed) {
         for (SpeedResults.Run run : speed.measured()) {
-            SpeedSummary summary = Objects.requireNonNull(run.summary());
+            RunSummary summary = Objects.requireNonNull(run.summary());
             for (Family family : Family.values()) {
-                SpeedSummary.Move move = summary.moved(family);
+                RunSummary.Move move = summary.moved(family);
                 if (move != null && move.moved() && move.high() != null && move.high() < 0) {
                     return run;
                 }
@@ -660,17 +661,17 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
      *         the machine said changed between the two; never a cause
      */
     private static SpeedCard.@NonNull Alert changed(@NonNull Seen seen, SpeedResults.@NonNull Run run) {
-        SpeedSummary summary = Objects.requireNonNull(run.summary());
+        RunSummary summary = Objects.requireNonNull(run.summary());
         List<Microcopy> moves = new ArrayList<>();
         for (Family family : Family.values()) {
-            SpeedSummary.Move move = summary.moved(family);
+            RunSummary.Move move = summary.moved(family);
             if (move == null || !move.moved() || move.low() == null || move.high() == null || move.high() >= 0) {
                 continue;
             }
             double least = Math.min(Math.abs(move.low()), Math.abs(move.high()));
             double most = Math.max(Math.abs(move.low()), Math.abs(move.high()));
             moves.add(HohenheimMicrocopy.SPEED.of(move.ranged() ? "speed_moved_down_range" : "speed_moved_down")
-                .withArg("family", SpeedWords.family(family))
+                .withArg("family", BenchWords.family(family))
                 .withArg("least", Percent.of(Math.round(least * 100)))
                 .withArg("most", Percent.of(Math.round(most * 100))));
         }
@@ -679,7 +680,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             ? HohenheimMicrocopy.SPEED.of("speed_moved_at").withArg("moves", moves).withArg("now", run.startedAt())
             : HohenheimMicrocopy.SPEED.of("speed_moved").withArg("moves", moves)
                 .withArg("then", before.startedAt()).withArg("now", run.startedAt());
-        List<Microcopy> facts = factChanges(summary);
+        List<Microcopy> facts = BenchWords.factChanges(summary);
         List<Microcopy> description = new ArrayList<>();
         description.add(facts.isEmpty()
             ? HohenheimMicrocopy.SPEED.of("speed_nothing_changed").withArg("server", seen.named())
@@ -687,8 +688,8 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 .withArg("facts", facts));
         List<Microcopy> unknown = new ArrayList<>();
         for (String key : summary.notKnown()) {
-            Fact fact = SpeedWords.member(Fact.class, key, null);
-            unknown.add(fact == null ? SpeedWords.notKnown() : SpeedWords.fact(fact));
+            Fact fact = BenchWords.member(Fact.class, key, null);
+            unknown.add(fact == null ? BenchWords.notKnown() : BenchWords.fact(fact));
         }
         if (!unknown.isEmpty()) {
             description.add(HohenheimMicrocopy.SPEED.of("speed_facts_not_known").withArg("facts", unknown));
@@ -696,20 +697,12 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         return new SpeedCard.Alert(seen.reader().text(title), sentences(seen.reader(), description), null);
     }
 
-    /** @return each fact that changed: "the kernel from 6.12.48 to 6.12.57", "the disk from 61% to 78% full" */
-    private static @NonNull List<Microcopy> factChanges(@NonNull SpeedSummary summary) {
-        List<Microcopy> facts = new ArrayList<>();
-        summary.changedFacts().forEach((fact, change) ->
-            facts.add(SpeedWords.factChange(fact, change.from(), change.to())));
-        return facts;
-    }
-
     /** @return the family charted when the address picks none: the first that dropped in the alert's run */
     private static @NonNull String chosen(SpeedResults.@Nullable Run dropped) {
         if (dropped != null) {
-            SpeedSummary summary = Objects.requireNonNull(dropped.summary());
+            RunSummary summary = Objects.requireNonNull(dropped.summary());
             for (Family family : Family.values()) {
-                SpeedSummary.Move move = summary.moved(family);
+                RunSummary.Move move = summary.moved(family);
                 if (move != null && move.moved() && move.high() != null && move.high() < 0) {
                     return family.key();
                 }
@@ -738,7 +731,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 x = reader.text(HohenheimMicrocopy.SPEED.of("speed_chart_x_time").withArg("at", run.startedAt()));
             }
             xs.put(run.id(), x);
-            List<Microcopy> facts = factChanges(Objects.requireNonNull(run.summary()));
+            List<Microcopy> facts = BenchWords.factChanges(Objects.requireNonNull(run.summary()));
             if (!facts.isEmpty() && seen.speed().before(run) != null) {
                 markers.add(new ChartMarker(x, HohenheimMicrocopy.SPEED.of("speed_marker").withArg("facts", facts)));
             }
@@ -761,7 +754,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 }
                 points.add(point);
             }
-            Microcopy label = SpeedWords.family(family);
+            Microcopy label = BenchWords.family(family);
             charts.add(new SpeedCard.Chart(family.key(), reader.text(label),
                 page.with(NUMBER, family.key()).toUrl(),
                 reader.text(HohenheimMicrocopy.SPEED.of("speed_chart_title").withArg("family", label)),
@@ -779,7 +772,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             if (lines.size() == limit) {
                 break;
             }
-            SpeedSummary summary = run.summary();
+            RunSummary summary = run.summary();
             List<Microcopy> note = new ArrayList<>();
             note.add(run.askedBy() != null
                 ? HohenheimMicrocopy.SPEED.of("speed_asked_by").withArg("who", run.askedBy())
@@ -792,32 +785,23 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
             BadgeVariant variant;
             if (summary != null) {
                 Disturbance.Judgement.State verdict = summary.verdictState();
-                state = SpeedWords.state(verdict);
+                state = BenchWords.state(verdict);
                 variant = switch (verdict) {
                     case CLEAN -> BadgeVariant.SUCCESS;
                     case DISTURBED -> BadgeVariant.WARNING;
                     case NOT_KNOWN -> BadgeVariant.OUTLINE;
                 };
-                // A clean run's verdict stands: the few passes that were disturbed are too few to set its numbers,
-                // and naming what disturbed them would contradict it (one wording for the list, the tab and the read).
-                if (verdict != Disturbance.Judgement.State.CLEAN) {
-                    for (String key : summary.reasons()) {
-                        Disturbance.Reason reason = SpeedWords.member(Disturbance.Reason.class, key, null);
-                        note.add(reason == null ? SpeedWords.notKnown() : SpeedWords.reason(reason));
-                    }
-                }
+                // A clean run's verdict stands (BenchWords.disturbedBy): one wording for the list, the tab and the
+                // benchmark site.
+                note.addAll(BenchWords.disturbedBy(summary));
                 LeftOutReason diskOut = summary.leftOut(Family.DISK);
                 if (diskOut != null && diskOut != LeftOutReason.ASKED) {
                     note.add(HohenheimMicrocopy.SPEED.of("speed_disk_left_out").withArg("why",
-                        SpeedWords.leftOut(diskOut)));
+                        BenchWords.leftOut(diskOut)));
                 }
-                Map<Fact, SpeedSummary.FactChange> changed = summary.changedFacts();
-                if (!changed.isEmpty()) {
-                    List<Microcopy> facts = new ArrayList<>();
-                    for (Fact fact : changed.keySet()) {
-                        facts.add(SpeedWords.fact(fact));
-                    }
-                    note.add(HohenheimMicrocopy.SPEED.of("speed_changed_since").withArg("facts", facts));
+                Microcopy changed = BenchWords.changedSince(summary);
+                if (changed != null) {
+                    note.add(changed);
                 }
             } else {
                 state = run.outcome().words();
@@ -825,7 +809,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 Microcopy why = switch (run.outcome()) {
                     case SKIPPED -> {
                         SpeedRuns.Skip skip = SpeedRuns.Skip.ofKey(run.reason());
-                        yield skip == null ? SpeedWords.notKnown() : skip.words();
+                        yield skip == null ? BenchWords.notKnown() : skip.words();
                     }
                     case CANNOT_MEASURE, NOT_STARTED -> run.refusal() != null
                         && run.refusal().get("words") instanceof String key
@@ -862,14 +846,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
 
     /** @return sentences said one after the other, each in the reader's language; one that says nothing is left out */
     static @NonNull String sentences(@NonNull AccessContext reader, @NonNull List<Microcopy> said) {
-        List<String> words = new ArrayList<>();
-        for (Microcopy sentence : said) {
-            String text = reader.text(sentence).strip();
-            if (!text.isEmpty()) {
-                words.add(text);
-            }
-        }
-        return String.join(" ", words);
+        return BenchWords.sentences(said, reader::text);
     }
 
     /**
@@ -879,12 +856,12 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
      */
     private static @NonNull Microcopy unmeasured(SpeedResults.@NonNull Speed speed, @NonNull Family family) {
         List<SpeedResults.Run> measured = speed.measured();
-        SpeedSummary summary = measured.isEmpty() ? null : measured.getFirst().summary();
+        RunSummary summary = measured.isEmpty() ? null : measured.getFirst().summary();
         LeftOutReason why = summary == null ? null : summary.leftOut(family);
         return why == null
             ? HohenheimMicrocopy.SPEED.of("speed_figure_unmeasured").withArg("unmeasured", speed.unmeasured())
             : HohenheimMicrocopy.SPEED.of("speed_figure_unmeasured_why").withArg("unmeasured", speed.unmeasured())
-                .withArg("why", SpeedWords.leftOut(why));
+                .withArg("why", BenchWords.leftOut(why));
     }
 
     /**
@@ -899,11 +876,11 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
         SpeedResults.Run last = measured.getFirst();
         Map<String, Object> facts = seen.facts().apply(last);
         List<SpeedCard.FactLine> lines = new ArrayList<>();
-        for (SpeedWords.FactLine line : SpeedWords.FactLine.values()) {
-            Microcopy said = SpeedWords.line(line, facts);
+        for (BenchWords.FactLine line : BenchWords.FactLine.values()) {
+            Microcopy said = BenchWords.line(line, facts);
             Microcopy value = switch (line) {
                 case TESTED_FOLDER -> HohenheimMicrocopy.SPEED.of("speed_line_folder_value")
-                    .withArg("folder", last.folder() == null ? SpeedWords.notKnown() : Microcopy.literal(last.folder()))
+                    .withArg("folder", last.folder() == null ? BenchWords.notKnown() : Microcopy.literal(last.folder()))
                     .withArg("facts", said);
                 case BENCHMARK -> {
                     Integer version = Objects.requireNonNull(last.summary()).workloadSet();
@@ -915,7 +892,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 case PROCESSOR, MEMORY, SYSTEM, SPEED_POLICY, PROTECTIONS -> said;
             };
             List<String> details = new ArrayList<>();
-            for (Microcopy detail : SpeedWords.details(line, facts)) {
+            for (Microcopy detail : BenchWords.details(line, facts)) {
                 details.add(seen.reader().text(detail));
             }
             lines.add(new SpeedCard.FactLine(seen.reader().text(line.words()), seen.reader().text(value), details));
@@ -1007,7 +984,7 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 for (int at = 0; at < run.numbers().size(); at++) {
                     if (!run.numbers().get(at).text().isEmpty()) {
                         numbers.add(HohenheimMicrocopy.SPEED.of("speed_read_run_number")
-                            .withArg("family", SpeedWords.family(Family.values()[at]))
+                            .withArg("family", BenchWords.family(Family.values()[at]))
                             .withArg("score", run.numbers().get(at).text()));
                     }
                 }

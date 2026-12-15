@@ -8,9 +8,9 @@ import be.elevenways.hohenheim.server.speed.SpeedOutcome;
 import be.elevenways.hohenheim.server.speed.SpeedProgram;
 import be.elevenways.hohenheim.server.speed.SpeedRuns;
 import be.elevenways.hohenheim.server.speed.SpeedWeekly;
-import be.elevenways.hohenheim.server.speed.SpeedWords;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.bench.words.BenchWords;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -187,7 +187,7 @@ public final class SpeedOperations {
     private static @NonNull List<OperationSteps.Step> steps() {
         List<OperationSteps.Step> steps = new ArrayList<>();
         for (Family family : Family.values()) {
-            steps.add(OperationSteps.step(family.key().replace('-', '_'), SpeedWords.family(family)));
+            steps.add(OperationSteps.step(family.key().replace('-', '_'), BenchWords.family(family)));
         }
         return steps;
     }
@@ -206,7 +206,7 @@ public final class SpeedOperations {
             @Override
             public void familyEnded(@NonNull Family family, @Nullable Double score, @Nullable LeftOutReason leftOut) {
                 if (leftOut != null) {
-                    call.reportStepUndone(SpeedWords.leftOut(leftOut));
+                    call.reportStepUndone(BenchWords.leftOut(leftOut));
                 } else {
                     call.reportStepDone(score == null ? HohenheimMicrocopy.SPEED.of("speed_no_score")
                         : HohenheimMicrocopy.SPEED.of("speed_score").withArg("score", Math.round(score)));
