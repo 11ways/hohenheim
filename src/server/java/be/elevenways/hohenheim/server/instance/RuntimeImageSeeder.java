@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.orm.seed.SeedContext;
@@ -10,7 +11,11 @@ import be.elevenways.zenit.server.orm.seed.Seeder;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * The built-in runtime images ("yolks"), re-asserted on every boot.
@@ -34,6 +39,10 @@ import java.util.List;
  * images share one id sequence, so an id picked here for a built-in added later is one some
  * server's own image already holds, and a sync under it would rewrite that image and switch
  * every app on it (Feeny, 2026-12-04: its own images held 9 to 13 when node-18 arrived).
+ *
+ * AIDEV-NOTE: a boot over built-ins already as declared writes nothing: one read of the rows their names hold, then a
+ * sync only for a built-in that is missing or differs ({@link #holds}). Every server restart used to rewrite all of
+ * them (a transaction, an update and a change record each), and the model is shared with linked servers.
  *
  * @author  Jelle De Loecker
  * @since  0.1.0
@@ -163,9 +172,15 @@ public final class RuntimeImageSeeder implements Seeder {
     public void seed(@NonNull SeedContext ctx) {
 
         RuntimeImageModel images = Models.get(RuntimeImageModel.class);
+        Map<String, Row> held = new HashMap<>();
+        List<String> names = BUILTINS.stream().map(Builtin::name).toList();
+        for (Row row : images.find().withTrashed().noCache().where(RuntimeImageModel.NAME.in(names))
+                .orderBy(RuntimeImageModel.ID, SortOrder.ASC).all()) {
+            held.putIfAbsent(row.get(RuntimeImageModel.NAME), row);
+        }
 
         for (Builtin declared : BUILTINS) {
-            builtin(ctx, images, declared);
+            builtin(ctx, images, held.get(declared.name()), declared);
         }
     }
 
@@ -186,18 +201,24 @@ public final class RuntimeImageSeeder implements Seeder {
     }
 
     /**
-     * Re-asserts one built-in under the built-in row of its name, or a new row when the server has none yet.
+     * Re-asserts one built-in under the built-in row of its name, or a new row when the server has none yet; a row
+     * already as declared is left alone.
      *
      * AIDEV-NOTE: a built-in's name is code-owned (an edit reverts here, the panel refuses one), so the built-in row of
      * a name is that built-in on every server, whatever id it got there. An image of the server's own that holds the
      * name keeps it and its apps: the built-in is then not offered on that server, and the log says so.
+     *
+     * @param held the first row by id holding the built-in's name, trashed or not; null when none does
      */
-    private static void builtin(SeedContext ctx, RuntimeImageModel images, Builtin declared) {
+    private static void builtin(SeedContext ctx, RuntimeImageModel images, @Nullable Row held, Builtin declared) {
         String name = declared.name();
-        Row held = images.find().withTrashed().noCache().where(RuntimeImageModel.NAME.eq(name)).first();
         if (held != null && !Boolean.TRUE.equals(held.get(RuntimeImageModel.BUILTIN))) {
             Blast.log("RUNTIME IMAGE: the built-in", name, "is not offered here: an image of this server's own"
                 + " holds its name");
+            return;
+        }
+        Map<Field<?, ?>, Object> columns = columns(declared);
+        if (held != null && holds(held, columns)) {
             return;
         }
         Integer id = held == null ? null : held.get(RuntimeImageModel.ID);
@@ -206,7 +227,17 @@ public final class RuntimeImageSeeder implements Seeder {
             Integer last = newest == null ? null : newest.get(RuntimeImageModel.ID);
             id = last == null ? 1 : last + 1;
         }
-        ctx.sync(images, id, row -> image(row, declared));
+        ctx.sync(images, id, row -> columns.forEach((field, value) -> row.set(field.getName(), value)));
+    }
+
+    /** @return whether the stored row already holds every column as declared */
+    private static boolean holds(@NonNull Row stored, @NonNull Map<Field<?, ?>, Object> columns) {
+        for (Map.Entry<Field<?, ?>, Object> column : columns.entrySet()) {
+            if (!Objects.equals(column.getKey().getValue(stored), column.getValue())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The Incus image store alias a converted runtime image is imported under. */
@@ -214,20 +245,23 @@ public final class RuntimeImageSeeder implements Seeder {
         return "hohenheim/" + name;
     }
 
-    private static void image(Row row, Builtin declared) {
-        row.set(RuntimeImageModel.NAME, declared.name());
-        row.set(RuntimeImageModel.DESCRIPTION, declared.description());
-        row.set(RuntimeImageModel.ICON, declared.icon());
-        row.set(RuntimeImageModel.DOCKER_IMAGE, declared.dockerImage());
-        row.set(RuntimeImageModel.INCUS_IMAGE, incusAlias(declared.name()));
-        row.set(RuntimeImageModel.BUILD_CONTEXT, declared.buildContext());
-        row.set(RuntimeImageModel.DEFAULT_COMMAND, declared.defaultCommand());
-        row.set(RuntimeImageModel.DEFAULT_PORT, declared.defaultPort());
-        row.set(RuntimeImageModel.DEFAULT_BUILD_COMMAND, declared.defaultBuildCommand());
-        row.set(RuntimeImageModel.WORKDIR, "/home/site");
-        row.set(RuntimeImageModel.SHELL, "/bin/bash");
-        row.set(RuntimeImageModel.UID_MODE, RuntimeImageModel.UID_MAPPED);
-        row.set(RuntimeImageModel.BUILTIN, true);
-        row.set(RuntimeImageModel.ENABLED, true);
+    /** @return every column a built-in's row holds, as this code declares it, in a map that keeps a null value */
+    private static @NonNull Map<Field<?, ?>, Object> columns(@NonNull Builtin declared) {
+        Map<Field<?, ?>, Object> columns = new LinkedHashMap<>();
+        columns.put(RuntimeImageModel.NAME, declared.name());
+        columns.put(RuntimeImageModel.DESCRIPTION, declared.description());
+        columns.put(RuntimeImageModel.ICON, declared.icon());
+        columns.put(RuntimeImageModel.DOCKER_IMAGE, declared.dockerImage());
+        columns.put(RuntimeImageModel.INCUS_IMAGE, incusAlias(declared.name()));
+        columns.put(RuntimeImageModel.BUILD_CONTEXT, declared.buildContext());
+        columns.put(RuntimeImageModel.DEFAULT_COMMAND, declared.defaultCommand());
+        columns.put(RuntimeImageModel.DEFAULT_PORT, declared.defaultPort());
+        columns.put(RuntimeImageModel.DEFAULT_BUILD_COMMAND, declared.defaultBuildCommand());
+        columns.put(RuntimeImageModel.WORKDIR, "/home/site");
+        columns.put(RuntimeImageModel.SHELL, "/bin/bash");
+        columns.put(RuntimeImageModel.UID_MODE, RuntimeImageModel.UID_MAPPED);
+        columns.put(RuntimeImageModel.BUILTIN, true);
+        columns.put(RuntimeImageModel.ENABLED, true);
+        return columns;
     }
 }

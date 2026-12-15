@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.instance.RuntimeImages;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.orm.seed.Seeds;
@@ -24,6 +26,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -143,6 +146,18 @@ class RuntimeImageSeedTest {
         Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
         assertThat(images.findByName("node-22").get(RuntimeImageModel.DOCKER_IMAGE))
             .as("step 2: the built-in reverts").isEqualTo(original);
+
+        // 3. A boot over built-ins already as declared, every server restart, reads them in one statement and writes
+        //    none of them: no update, no change record, nothing a linked server pulls again.
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) images.getResolvedDatasource());
+        DatasourceProbe.Statements restart;
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            restart = probe.statementsOf(() -> Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder()));
+        }
+        assertThat(restart.executed().stream().filter(sql -> sql.matches("(?s).*\\b" + images.getTableName()
+                + "\\b.*")).map(sql -> sql.trim().substring(0, 6).toLowerCase(Locale.ROOT)).toList())
+            .as("step 3: THE ASSERTION, one read of the built-ins and no write")
+            .containsExactly("select");
     }
 
     /**
