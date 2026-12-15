@@ -2114,7 +2114,8 @@ class LinkedServersJourneyTest {
         Path control = work.resolve("control.properties");
         Path mode = work.resolve("mode");
         Files.writeString(mode, "");
-        SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+        // The stand-in's steps take no real time: its scores come from its units, never from the clock.
+        SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "0"));
         Path archive = SpeedStandIn.pack(work, control, mode);
         SpeedResults.Reference referenceBefore = SpeedResults.REFERENCE.installed();
         SpeedResults.REFERENCE.install(() -> ReferenceTable.Lookup.of(SpeedStandIn.reference()));
@@ -2220,7 +2221,7 @@ class LinkedServersJourneyTest {
             assertThat(english(Objects.requireNonNull(endedRun(Objects.requireNonNull(stopping)).outcome())))
                 .as("step 4: the master's run ends stopped").endsWith(": Stopped");
             assertThat(kuifje.ask("speed-runs")).as("step 4: Kuifje's run stopped").startsWith("runs stopped/");
-            SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
+            SpeedStandIn.control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor", "stepMillis", "0"));
 
             // 5. The assistant measures Kuifje through the master by Kuifje's server's code: it runs there.
             KeptRow kuifjeServer = PeerRecords.rowsOf(peer, Models.get(HostModel.class)).stream()
@@ -3122,10 +3123,11 @@ class LinkedServersJourneyTest {
             // 4. Check now asks at once.
             assertThat(check(only())).as("step 4: Check now answers the state").isEqualTo(LinkState.REACHABLE.token());
 
-            // 5. Kuifje stops: the master says at once that it does not answer since then, and asks it every minute,
-            //    but alerts nobody and raises no item inside the grace a site outage waits too; past it, one alert
-            //    and one item, and a further failing check alerts no more.
-            kuifje.close();
+            // 5. Kuifje stops answering (its address refuses every call, as a stopped server's does): the master says
+            //    at once that it does not answer since then, and asks it every minute, but alerts nobody and raises
+            //    no item inside the grace a site outage waits too; past it, one alert and one item, and a further
+            //    failing check alerts no more.
+            relay.retarget(closedPort());
             int downBefore = count("linked_server_down_subject");
             assertThat(LinkedServers.sweep()).as("step 5: the sweep asks a failing server too").isEqualTo(1);
             Row silent = only();
@@ -3151,9 +3153,8 @@ class LinkedServersJourneyTest {
                 .startsWith("Kuifje does not answer since").isEqualTo(english(HohenheimMicrocopy.ATTENTION_TITLE
                     .of("linked_server_not_answering").withArg("name", "Kuifje").withArg("since", lastAnswered)));
 
-            // 6. Kuifje is back: the next sweep reads it, the recovery alerts once, and the item is gone. A failure
-            //    that ends inside the grace (the address answers nothing for one check) alerts neither way.
-            kuifje = boot(directory, kuifjeDb, false, reporter);
+            // 6. Kuifje answers again: the next sweep reads it, the recovery alerts once, and the item is gone. A
+            //    failure that ends inside the grace (the address answers nothing for one check) alerts neither way.
             relay.retarget(kuifje.port());
             int recoveredBefore = count("linked_server_recovered_subject");
             assertThat(LinkedServers.sweep()).as("step 6: asked at the next sweep").isEqualTo(1);
@@ -3360,16 +3361,16 @@ class LinkedServersJourneyTest {
                 .isEqualTo(LinkedServers.Removal.LEFT.token());
             assertThat(kuifje.ask("rows")).as("step 8: Kuifje forgot it too").isEqualTo("rows -");
             livesOn(removedCodes, null, "step 8: removed");
-            // And with Kuifje down: the master forgets it and says Kuifje still holds it until removed there.
+            // And with Kuifje not answering: the master forgets it and says Kuifje still holds it until removed
+            // there.
             add(codeOf(kuifje.ask("offer")));
             List<String> downCodes = codesOf(kuifje);
             livesOn(downCodes, ClusterRecords.peerKey(only()), "step 8: before removing a silent server");
-            kuifje.close();
+            relay.retarget(closedPort());
             assertThat(remove(only())).as("step 8: removed here only")
                 .isEqualTo(LinkedServers.Removal.KEPT_THERE.token());
             assertThat(LinkedServers.all()).isEmpty();
             livesOn(downCodes, null, "step 8: a silent server removed");
-            kuifje = boot(directory, copyDb, false, reporter);
             relay.retarget(kuifje.port());
             assertThat(kuifje.ask("rows")).as("step 8: Kuifje still holds the link")
                 .startsWith("rows Robbedoes|managed_by|");
@@ -3705,6 +3706,9 @@ class LinkedServersJourneyTest {
                 }
                 return null;
             });
+            // Each call waits two seconds, not the ten a production call may take: the rule is the sweep's, not the
+            // deadline's length (LinkCalls' test seam).
+            LinkCalls.overrideDeadlineForTest(Duration.ofSeconds(2));
             try {
                 for (String name : List.of("gaston", "lagaffe", "prunelle")) {
                     String host = name + ".cluster.test";
@@ -3732,6 +3736,7 @@ class LinkedServersJourneyTest {
                         .isEqualTo(LinkState.NOT_ANSWERING);
                 }
             } finally {
+                LinkCalls.overrideDeadlineForTest(null);
                 // The planted rows go first: a later close failing must not leave them for the other journey.
                 Models.get(LinkedServerModel.class).find().delete();
                 for (int at = routes.size() - 1; at >= 0; at--) {

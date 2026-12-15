@@ -477,11 +477,20 @@ public final class ForkedHohenheim implements AutoCloseable {
             while ((command = commands.readLine()) != null) {
                 answer(answerHere(command));
             }
-            ServerZenitRuntime.stop();
-            http.stop();
-            stub.close();
-            relay.close();
-            System.exit(0);
+            // AIDEV-NOTE: the network fixtures this process opened (its master's route above and the routes its
+            // commands added after it) end with the process, never closed here: closing the first while later ones
+            // stand threw (OutboundFixture's close order), main ended before its exit, and a running proxy's
+            // non-daemon threads kept the JVM up until close() gave up a minute later (AppMoveJourneyTest's 61 s
+            // teardown, 2026-12-15). A failed stop is printed and exits 1, never left to keep the process alive.
+            int status = 0;
+            try {
+                ServerZenitRuntime.stop();
+                http.stop();
+            } catch (RuntimeException | Error failed) {
+                failed.printStackTrace(System.out);
+                status = 1;
+            }
+            System.exit(status);
         }
 
         /**

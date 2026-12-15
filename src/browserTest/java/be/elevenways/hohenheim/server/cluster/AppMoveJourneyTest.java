@@ -155,6 +155,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -289,12 +292,20 @@ class AppMoveJourneyTest {
         haddockRelay = TlsRelay.open();
         haddockStub = OutboundFixture.routeTls(HADDOCK_HOST, haddockRelay.port());
         haddockRelay.start(haddockStub.serverContext(), closedPort());
-        kuifje = ForkedHohenheim.start(directory, directory.resolve("kuifje.db"), "Kuifje", MASTER_HOST,
-            APP.port(), true);
-        relay.retarget(kuifje.port());
+        // The two forks boot at once, each a JVM of its own: neither needs the other before they are routed below.
         Path haddockHome = Files.createDirectories(directory.resolve("haddock"));
-        haddock = ForkedHohenheim.start(haddockHome, haddockHome.resolve("haddock.db"), "Haddock", MASTER_HOST,
-            APP.port(), true);
+        try (ExecutorService boots = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<ForkedHohenheim> haddockBoot = boots.submit(() -> ForkedHohenheim.start(haddockHome,
+                haddockHome.resolve("haddock.db"), "Haddock", MASTER_HOST, APP.port(), true));
+            try {
+                kuifje = ForkedHohenheim.start(directory, directory.resolve("kuifje.db"), "Kuifje", MASTER_HOST,
+                    APP.port(), true);
+            } finally {
+                // Taken whether Kuifje booted or not, so the class's teardown ends a Haddock that did.
+                haddock = haddockBoot.get();
+            }
+        }
+        relay.retarget(kuifje.port());
         haddockRelay.retarget(haddock.port());
         for (Server server : List.of(ROBBEDOES, KUIFJE, HADDOCK)) {
             assertThat(place(server).ask("hosting " + server.host() + " " + server.ip() + " " + server.uid()))

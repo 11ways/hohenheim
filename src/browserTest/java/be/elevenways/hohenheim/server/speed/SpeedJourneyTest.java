@@ -62,6 +62,7 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.CommittedWrites;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -127,8 +128,8 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
     private static final Pattern RUN_ROW = Pattern.compile("data-hh-speed-run(?![-\\w])");
 
     @Test
-    void anOperatorMeasuresAServerSeesItStopsItAndTheTabClaimsOnlyWhatWasEstablished() throws Exception {
-        Path work = Files.createTempDirectory("speed-journey");
+    void anOperatorMeasuresAServerSeesItStopsItAndTheTabClaimsOnlyWhatWasEstablished(@TempDir Path work)
+            throws Exception {
         Path control = work.resolve("control.properties");
         Path mode = work.resolve("mode");
         Files.writeString(control, "");

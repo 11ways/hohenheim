@@ -64,7 +64,21 @@ final class LinkCalls {
 
     private static volatile @Nullable PinnedFetcher moveFetcher;
 
+    /** The deadline the one fetcher is built with: {@link #DEADLINE} unless a test set another. */
+    private static volatile @NonNull Duration deadline = DEADLINE;
+
     private LinkCalls() {
+    }
+
+    /**
+     * Test seam: builds the one fetcher with this deadline from its next call on, so a journey of silent servers waits
+     * a short call instead of ten seconds per wait; null restores {@link #DEADLINE}.
+     */
+    static void overrideDeadlineForTest(@Nullable Duration override) {
+        synchronized (LinkCalls.class) {
+            deadline = override != null ? override : DEADLINE;
+            fetcher = null;
+        }
     }
 
     /** What one call came back with. */
@@ -332,7 +346,7 @@ final class LinkCalls {
             synchronized (LinkCalls.class) {
                 current = fetcher;
                 if (current == null) {
-                    current = built(DEADLINE);
+                    current = built(deadline);
                     fetcher = current;
                 }
             }
