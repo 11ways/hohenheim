@@ -1,0 +1,4 @@
+{#- What is known of a machine of the speed view in words, the Measured column's second line ("Never measured"): its
+    own class, so its words wrap between words only (app.scss, .hh-speed-known). -#}
+{% declare value: Microcopy %}
+{% if value != null %}<span class="hh-speed-known" data-hh-speed-known>{{ value }}</span>{% /if %}

@@ -30,9 +30,12 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.bench.Disturbance;
+import be.elevenways.zenit.bench.Fact;
 import be.elevenways.zenit.bench.Family;
 import be.elevenways.zenit.bench.LeftOutReason;
+import be.elevenways.zenit.bench.PinnedRuntime;
 import be.elevenways.zenit.bench.ReferenceTable;
+import be.elevenways.zenit.bench.ResultFile;
 import be.elevenways.zenit.bench.Scratch;
 import be.elevenways.zenit.bench.Watchdog;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
@@ -191,14 +194,25 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                     + " weekly run is off.");
             assertThat(runs(machine)).as("step 1: nothing stored").isEmpty();
 
-            // 2. Measure now, the launcher printing a line that is no JSON first: one run, its five steps the five
-            //    numbers, its outcome in words; the row holds the machine, the tested folder, the result path and the
-            //    process the program said, and the summary the tab reads; the tab shows the five numbers with their
-            //    sentences, the run, and what the machine said about itself in seven lines; nothing stays behind.
+            // 2. Measure now, the launcher printing a line that is no JSON first, from an environment that sets every
+            //    variable the Java runtime reads (a service unit's JAVA_TOOL_OPTIONS, seen live): one run, its five
+            //    steps the five numbers, its outcome in words; the program ran with the launcher's flags alone; the
+            //    row holds the machine, the tested folder, the result path and the process the program said, and the
+            //    summary the tab reads; the tab shows the five numbers with their sentences, the run, and what the
+            //    machine said about itself in seven lines; nothing stays behind.
             control(control, Map.of("fact.runtime.vendor", "Stand-in Vendor"));
             Files.writeString(mode, "noise");
-            OperationRun first = measure(localId, false);
+            HostShell.SHELLS.install(SpeedStandIn.withJavaOptions(HostShell.SHELLS.require()));
+            OperationRun first;
+            try {
+                first = measure(localId, false);
+            } finally {
+                HostShell.SHELLS.restoreInstalled(shellsBefore);
+            }
             Files.writeString(mode, "");
+            assertThat(ResultFile.fromJson(Objects.requireNonNull(newest(machine).get(SpeedRunModel.RESULT))).facts()
+                .get(Fact.RUNTIME_FLAGS.key())).as("step 2: the flags the result reports are the launcher's alone")
+                .isEqualTo(PinnedRuntime.FLAGS);
             assertThat(words(Objects.requireNonNull(first.outcome()))).as("step 2: the run says how it ended")
                 .isEqualTo(name + ": Measured");
             assertThat(first.stepsDone()).as("step 2: five numbers, five steps").isEqualTo(5L);
@@ -986,6 +1000,54 @@ class SpeedJourneyTest extends HohenheimHttpTestBase {
                 + "&second=" + encoded("this-" + machine));
             assertThat(promise).as("step 32b: the promise not known, said beside the disk numbers")
                 .contains("whether the two drives were asked the same promise is not known");
+
+            // 32c. A server measured through a service that set Java options as well, beside a workstation (seen live
+            //      on Starfleet): every family says it was started with other Java options and names them, never the
+            //      generic refusal; how full the tested folder is reads as a percent, the protections as how many of
+            //      them differ and which, a model the firmware left as a placeholder as not known, and the same facts
+            //      as the tab's facts word them. The words seen live are what the page check catches.
+            String server = Objects.requireNonNull(newest(machine).get(SpeedRunModel.RESULT))
+                .replaceFirst("\"runtime\\.flags\": \\[[^\\]]*\\]", "\"runtime.flags\": [\"-Xms128m\", \"-Xmx768m\","
+                    + " \"-XX:MaxMetaspaceSize=256m\", \"-XX:+UseSerialGC\", \"-XX:+UseSerialGC\", \"-Xmx1g\","
+                    + " \"-XX:-UsePerfData\"]")
+                .replace("\"machine.model\": null", "\"machine.model\": \"System Product Name\"")
+                .replace("\"kernel.protections\": null", "\"kernel.protections\": {\"mds\": \"Not affected\","
+                    + " \"retbleed\": \"Mitigation: IBRS\", \"spectre_v2\": \"Mitigation: Retpolines\"}")
+                .replace("\"folder.total-bytes\": null", "\"folder.total-bytes\": 100000000000")
+                .replace("\"folder.free-bytes\": null", "\"folder.free-bytes\": 30000000000");
+            String workstation = Objects.requireNonNull(newest(machine).get(SpeedRunModel.RESULT))
+                .replace("\"machine.model\": null", "\"machine.model\": \"KVM\"")
+                .replace("\"kernel.protections\": null", "\"kernel.protections\": {\"mds\": \"Vulnerable\","
+                    + " \"retbleed\": \"Mitigation: IBRS\", \"spectre_v2\": \"Mitigation: Enhanced IBRS\"}")
+                .replace("\"folder.total-bytes\": null", "\"folder.total-bytes\": 100000000000")
+                .replace("\"folder.free-bytes\": null", "\"folder.free-bytes\": 80000000000");
+            assertThat(words(addResult("Pair server", server))).as("step 32c: the server's file").isEqualTo(
+                "Pair server was added.");
+            assertThat(words(addResult("Pair workstation", workstation))).as("step 32c: the workstation's file")
+                .isEqualTo("Pair workstation was added.");
+            String optioned = shown("/admin/" + HohenheimSlugs.SPEED + "?first=" + encoded("added-Pair server")
+                + "&second=" + encoded("added-Pair workstation"));
+            String optionedText = ShownText.of(optioned);
+            // A property's label stands on the line above its value (ShownText).
+            assertThat(optionedText).as("step 32c: every family names the other options")
+                .containsPattern("(?m)^All cores\nNot compared: started with other Java options: -Xms128m, -Xmx768m,?"
+                    + " and -XX:MaxMetaspaceSize=256m$")
+                .containsPattern("(?m)^Safe writes\nNot compared: started with other Java options: -Xms128m")
+                .doesNotContain("another Java runtime")
+                .as("step 32c: a percent is a percent")
+                .contains("How full the tested folder is\n70% full\nagainst\n20% full")
+                .as("step 32c: the protections as how many differ and which, never one run-on line")
+                .containsPattern("(?m)^Protections\n2 of 3 differ: mds,? and spectre_v2$")
+                .doesNotContain("Mitigation: Retpolines")
+                .as("step 32c: a placeholder is no model").contains("Machine model\nNot known on Pair server")
+                .doesNotContain("System Product Name")
+                .as("step 32c: the same facts worded as the tab's facts word them")
+                .containsPattern("(?m)^The same\nLinux, .*\\b4 threads\\b").doesNotContain("System kind");
+            assertThat(ShownText.flaws(String.join("\n", "How full the tested folder is", "70 B", "against", "20 B",
+                    "Machine model", "KVM", "against", "System Product Name", "Protections",
+                    ("gather_data_sampling: Not affected, indirect_target_selection: Mitigation: Aligned"
+                        + " branch/return thunks, ").repeat(8))))
+                .as("step 32c: the words seen live are each caught").hasSize(3);
 
             // 33. The side-by-side read stays flat as machines, runs and computers grow.
             DatasourceProbe sideProbe = DatasourceProbe.on((SqlDatasource) Models.get(SpeedRunModel.class)

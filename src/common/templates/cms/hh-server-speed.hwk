@@ -149,7 +149,7 @@
             <h3>{{ shown.factsTitle }}</h3>
             <pl-property-list variant="grid">
                 {% each shown.facts as fact %}
-                <pl-property label={% fact.label %} attr:data-hh-speed-fact={% fact.label %}>{{ fact.value }}</pl-property>
+                <pl-property label={% fact.label %} attr:data-hh-speed-fact={% fact.label %}>{{ fact.value }}{% each fact.details as detail %}<div data-hh-speed-fact-detail>{{ detail }}</div>{% /each %}</pl-property>
                 {% /each %}
             </pl-property-list>
         </section>

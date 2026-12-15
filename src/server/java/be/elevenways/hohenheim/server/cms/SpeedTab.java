@@ -914,7 +914,11 @@ public final class SpeedTab implements RecordTab.Rendered<Row> {
                 }
                 case PROCESSOR, MEMORY, SYSTEM, SPEED_POLICY, PROTECTIONS -> said;
             };
-            lines.add(new SpeedCard.FactLine(seen.reader().text(line.words()), seen.reader().text(value)));
+            List<String> details = new ArrayList<>();
+            for (Microcopy detail : SpeedWords.details(line, facts)) {
+                details.add(seen.reader().text(detail));
+            }
+            lines.add(new SpeedCard.FactLine(seen.reader().text(line.words()), seen.reader().text(value), details));
         }
         return lines;
     }

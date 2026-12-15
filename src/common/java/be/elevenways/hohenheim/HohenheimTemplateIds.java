@@ -139,6 +139,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier SPEED_PAIR = Identifier.of("hohenheim", "cms/speed-pair");
     /** A machine of the speed view: its name, its quiet hardware line and its marks as badges. */
     public static final Identifier CELL_SPEED_MACHINE = Identifier.of("hohenheim", "cms/cell/speed-machine");
+    /** What is known of a machine of the speed view in words, the Measured column's second line. */
+    public static final Identifier CELL_SPEED_KNOWN = Identifier.of("hohenheim", "cms/cell/speed-known");
 
     private HohenheimTemplateIds() {
     }

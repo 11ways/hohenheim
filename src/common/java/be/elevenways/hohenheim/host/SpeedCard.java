@@ -135,10 +135,11 @@ public record SpeedCard(String title, String lead, @Nullable InvokeActionState m
     }
 
     /**
-     * @param label "Processor"
-     * @param value what the machine said, "not known" where it could not
+     * @param label   "Processor"
+     * @param value   what the machine said, "not known" where it could not
+     * @param details the values one step below it, each on its own line ("mds: Not affected"), never one run-on line
      */
     @HawkeyeClass
-    public record FactLine(String label, String value) {
+    public record FactLine(String label, String value, List<String> details) {
     }
 }

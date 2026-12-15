@@ -268,7 +268,8 @@ public final class SpeedParts {
                 .renderer(HohenheimTemplateIds.CELL_SPEED_MACHINE).fills().wraps().build())
             .column(ColumnSpec.virtual(MEASURED, HohenheimMicrocopy.SPEED.of("speed_side_measured")).dateTime()
                 .dateStyle(ColumnSpec.DateStyle.RECENT).subtext(KNOWN).build())
-            .column(ColumnSpec.virtual(KNOWN, HohenheimMicrocopy.SPEED.of("speed_side_known")).hidden().build());
+            .column(ColumnSpec.virtual(KNOWN, HohenheimMicrocopy.SPEED.of("speed_side_known"))
+                .renderer(HohenheimTemplateIds.CELL_SPEED_KNOWN).hidden().build());
         for (Family family : Family.values()) {
             table.column(ColumnSpec.virtual(family.key(), SpeedWords.family(family))
                 .alignment(ColumnSpec.Alignment.RIGHT).build());
@@ -448,8 +449,8 @@ public final class SpeedParts {
     private static @NonNull List<Microcopy> hardware(@NonNull Map<String, Object> facts) {
         List<Microcopy> parts = new ArrayList<>();
         for (Fact fact : List.of(Fact.PROCESSOR_MODEL, Fact.MACHINE_KIND)) {
-            Object value = facts.get(fact.key());
-            if (value != null && fact.holds(value)) {
+            Object value = fact.known(facts.get(fact.key()));
+            if (value != null) {
                 parts.add(SpeedWords.factValue(fact, value));
             }
             if (fact == Fact.PROCESSOR_MODEL) {
@@ -529,16 +530,26 @@ public final class SpeedParts {
         Comparison.Beside beside = Comparison.beside(first, second);
         String against = reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_against"));
         for (Comparison.FactChange change : beside.differ()) {
-            lines.add(new SpeedPair.Line("differs", reader.text(SpeedWords.fact(change.fact())),
-                reader.text(SpeedWords.factValue(change.fact(), change.from())),
-                reader.text(SpeedWords.factValue(change.fact(), change.to())), against));
+            // A fact of texts by name (the kernel's protections) says which of its names differ; the tab's facts
+            // hold the whole values one step away. Every other fact stands as its two compared values.
+            Microcopy names = SpeedWords.namesDiffer(change.fact(), change.from(), change.to());
+            lines.add(names != null ? new SpeedPair.Line("differs", reader.text(SpeedWords.fact(change.fact())),
+                reader.text(names), null, null)
+                : new SpeedPair.Line("differs", reader.text(SpeedWords.fact(change.fact())),
+                    reader.text(SpeedWords.comparedValue(change.fact(), change.from())),
+                    reader.text(SpeedWords.comparedValue(change.fact(), change.to())), against));
+        }
+        List<Microcopy> otherOptions = new ArrayList<>();
+        for (String option : Comparison.otherOptions(first.facts(), second.facts())) {
+            otherOptions.add(Microcopy.literal(option));
         }
         boolean promiseSaid = false;
         for (Comparison.FamilyBeside family : beside.families()) {
             if (family.notBeside() != null) {
                 lines.add(new SpeedPair.Line("apart", reader.text(SpeedWords.family(family.family())),
                     reader.text(SpeedWords.beside(family.notBeside()).withArg("first", one.name())
-                        .withArg("second", two.name())), null, null));
+                        .withArg("second", two.name()).withArg("options", Microcopy.list(otherOptions))), null,
+                    null));
             } else if (family.family().onDisk() && beside.promiseNotKnown()) {
                 // Jelle's ruling: an unknown promise is said beside the numbers it stands next to, never refused.
                 lines.add(new SpeedPair.Line("apart", reader.text(SpeedWords.family(family.family())),
@@ -550,17 +561,17 @@ public final class SpeedParts {
             if (promiseSaid && fact == Fact.FOLDER_SYNC_PROMISE) {
                 continue;
             }
-            boolean firstKnows = first.facts().get(fact.key()) != null;
+            boolean firstKnows = Comparison.comparable(fact, first.facts()) != null;
             lines.add(new SpeedPair.Line("apart", reader.text(SpeedWords.fact(fact)),
                 reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_not_known").withArg("machine",
                     firstKnows ? two.name() : one.name())), null, null));
         }
         if (!beside.same().isEmpty()) {
-            // Board FO178 screen 2: what is the same stands last, in one line.
+            // Board FO178 screen 2: what is the same stands last, in one line, each fact worded as the tab's facts
+            // say it ("Linux", "4 threads", "70% full"), never as a label and a raw value.
             List<Microcopy> same = new ArrayList<>();
             for (Fact fact : beside.same()) {
-                same.add(HohenheimMicrocopy.SPEED.of("speed_pair_same_fact").withArg("fact", SpeedWords.fact(fact))
-                    .withArg("value", SpeedWords.factValue(fact, first.facts().get(fact.key()))));
+                same.add(SpeedWords.said(fact, first.facts()));
             }
             lines.add(new SpeedPair.Line("same", reader.text(HohenheimMicrocopy.SPEED.of("speed_pair_same")),
                 reader.text(Microcopy.list(same)), null, null));

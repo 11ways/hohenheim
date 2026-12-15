@@ -691,6 +691,24 @@
         min-width: 10rem;
     }
 
+    // The speed view's machine words and the Measured column's words wrap between words, never inside one: the
+    // cells' clamp and a stacked card's line break anywhere ("a virtual mac / hine"). A word longer than its line is
+    // still broken rather than cut. The Measured words are a short phrase ("Never measured") kept on one line in the
+    // table, whose second line is one line anyway; a stacked card wraps them between words only.
+    .hh-speed-machine,
+    .hh-speed-known {
+        word-break: normal;
+        overflow-wrap: break-word;
+    }
+
+    .cms-resource-list-table .hh-speed-known {
+        white-space: nowrap;
+    }
+
+    .cms-table-scroll[data-pl-fit-stack] .hh-speed-known {
+        white-space: normal;
+    }
+
     pl-table-row.hh-site-disabled {
         opacity: 0.55;
     }

@@ -14,6 +14,7 @@ import be.elevenways.zenit.bench.Keyed;
 import be.elevenways.zenit.bench.LeftOutReason;
 import be.elevenways.zenit.bench.ProgressListener;
 import be.elevenways.zenit.bench.ResultFile;
+import be.elevenways.zenit.bench.SystemKind;
 import be.elevenways.protoblast.common.value.Percent;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -23,7 +24,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -35,13 +38,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * AIDEV-NOTE: the keys are DERIVED from the members, so a member the program adds has no words until both catalogs
  * carry its key, which SpeedJourneyTest's catalog row fails on ({@link #everyKey}); where a fact belongs on the tab
  * is a classification of every {@code Fact} ({@link #lineOf}), so a new fact does not compile until it is placed. A
- * carry its key, which SpeedJourneyTest's catalog row fails on ({@link #everyKey}); where a fact belongs on the tab
- * is a classification of every {@code Fact} ({@link #lineOf}), so a new fact does not compile until it is placed. A
  * key read back that this build does not know is never printed: it reads "not known", and the first one per
  * vocabulary is logged by its vocabulary alone, never by its value, which another install or a file chose
- * ({@link #member}); a fact's value of another kind than its {@code Fact.Kind} reads "not known" too.
- * itself (a processor's model, a kernel's version), never translated; only these labels and the value sets that are
- * words (real or virtual, a drive's kind) are.
+ * ({@link #member}); a fact's value the program would not take ({@code Fact.known}: another kind, a placeholder the
+ * firmware left) reads "not known" too. A value is worded by its fact's declared {@code Fact.Kind} (bytes as bytes,
+ * a compared free room as how full); a text the machine said is shown as it said it (a processor's model, a
+ * kernel's version), never translated; only these labels and the value sets that are words (real or virtual, a
+ * drive's kind) are.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -198,51 +201,84 @@ public final class SpeedWords {
     }
 
     /**
-     * @return a fact's value as the machine said it, the value sets that are words worded, bytes as bytes, and "not
-     *         known" for a value it could not read
+     * @return a fact's value as the machine said it, the value sets that are words worded, every other value by its
+     *         fact's kind, and "not known" for a value it could not read
      */
     public static @NonNull Microcopy factValue(@NonNull Fact fact, @Nullable Object value) {
-        if (value == null || !fact.holds(value)) {
+        Object known = fact.known(value);
+        if (known == null) {
             return notKnown();
         }
-        if (fact.kind() == Fact.Kind.LIMIT && Fact.Kind.UNLIMITED.equals(value)) {
-            return HohenheimMicrocopy.SPEED.of("speed_unlimited");
-        }
-        if (fact.kind() == Fact.Kind.FLAG) {
-            return HohenheimMicrocopy.SPEED.of(Boolean.TRUE.equals(value) ? "speed_yes" : "speed_no");
-        }
         return switch (fact) {
-            case MEMORY_BYTES, FOLDER_TOTAL_BYTES, FOLDER_FREE_BYTES, LIMIT_MEMORY -> bytes(value);
-            case LIMIT_PROCESSORS, FOLDER_ENCRYPTED, RUNTIME_PINNED -> asSaid(value);
-            case MACHINE_KIND -> keyed(FactValues.MachineKind.class, value);
-            case MACHINE_CONTAINER -> keyed(FactValues.ContainerKind.class, value);
-            case MACHINE_HYPERVISOR -> keyed(FactValues.Hypervisor.class, value);
-            case POWER_SOURCE -> keyed(FactValues.PowerSource.class, value);
-            case FOLDER_DRIVE_KINDS -> keyed(FactValues.DriveKind.class, value);
-            case FOLDER_LAYOUT -> keyed(FactValues.Layout.class, value);
-            case FOLDER_FILE_SYSTEM -> keyed(FactValues.FileSystemKind.class, value);
-            case SYSTEM_KIND, SYSTEM_NAME, SYSTEM_VERSION, KERNEL, ARCHITECTURE, PROCESSOR_MODEL, PROCESSOR_CORES,
+            case SYSTEM_KIND -> keyed(SystemKind.class, known);
+            case MACHINE_KIND -> keyed(FactValues.MachineKind.class, known);
+            case MACHINE_CONTAINER -> keyed(FactValues.ContainerKind.class, known);
+            case MACHINE_HYPERVISOR -> keyed(FactValues.Hypervisor.class, known);
+            case POWER_SOURCE -> keyed(FactValues.PowerSource.class, known);
+            case FOLDER_DRIVE_KINDS -> keyed(FactValues.DriveKind.class, known);
+            case FOLDER_LAYOUT -> keyed(FactValues.Layout.class, known);
+            case FOLDER_FILE_SYSTEM -> keyed(FactValues.FileSystemKind.class, known);
+            case SYSTEM_NAME, SYSTEM_VERSION, KERNEL, ARCHITECTURE, PROCESSOR_MODEL, PROCESSOR_CORES,
                 PROCESSOR_THREADS, PROCESSOR_AVAILABLE, PROCESSOR_SPEED_POLICY, PROCESSOR_ENERGY_PREFERENCE,
-                MEMORY_MODULES, MEMORY_SPEED, MACHINE_MODEL, KERNEL_PROTECTIONS, KERNEL_MITIGATIONS, POWER_PROFILE,
-                FOLDER_MOUNT_OPTIONS, FOLDER_DRIVES, FOLDER_DRIVE_MODELS, FOLDER_IO_SCHEDULERS, FOLDER_SYNC_PROMISE,
-                RUNTIME_VERSION, RUNTIME_VENDOR, RUNTIME_FLAGS, RUNTIME_DOWNLOAD -> asSaid(value);
+                MEMORY_BYTES, MEMORY_MODULES, MEMORY_SPEED, MACHINE_MODEL, LIMIT_PROCESSORS, LIMIT_MEMORY,
+                KERNEL_PROTECTIONS, KERNEL_MITIGATIONS, POWER_PROFILE, FOLDER_MOUNT_OPTIONS, FOLDER_ENCRYPTED,
+                FOLDER_DRIVES, FOLDER_DRIVE_MODELS, FOLDER_IO_SCHEDULERS, FOLDER_TOTAL_BYTES, FOLDER_FREE_BYTES,
+                FOLDER_SYNC_PROMISE, RUNTIME_VERSION, RUNTIME_VENDOR, RUNTIME_PINNED, RUNTIME_FLAGS,
+                RUNTIME_DOWNLOAD -> kindValue(fact.kind(), known);
+        };
+    }
+
+    /**
+     * @return a fact's value as a comparison compares it (Comparison.FactChange): "70% full" for the folder's free
+     *         room, else as {@link #factValue} words it
+     */
+    public static @NonNull Microcopy comparedValue(@NonNull Fact fact, @Nullable Object value) {
+        if (fact.comparedKind() == fact.kind()) {
+            return factValue(fact, value);
+        }
+        return value == null || !fact.comparedKind().holds(value) ? notKnown() : kindValue(fact.comparedKind(), value);
+    }
+
+    /**
+     * @return for a fact of texts by name, which of its names differ between two values ("3 of 19 differ: mds,
+     *         retbleed, spectre_v2"), the values themselves one step away; null for a fact whose two values are
+     *         put side by side whole
+     */
+    public static @Nullable Microcopy namesDiffer(@NonNull Fact fact, @NonNull Object from, @NonNull Object to) {
+        return switch (fact.comparedKind()) {
+            case TEXT_MAP -> {
+                List<String> names = Comparison.differing(from, to);
+                List<Microcopy> named = new ArrayList<>();
+                for (String name : names) {
+                    named.add(Microcopy.literal(name));
+                }
+                yield HohenheimMicrocopy.SPEED.of("speed_names_differ").withArg("count", (long) names.size())
+                    .withArg("total", (long) Comparison.names(from, to)).withArg("names", Microcopy.list(named));
+            }
+            case TEXT, COUNT, BYTES, MEGATRANSFERS, LIMIT, BYTES_LIMIT, PERCENT_FULL, FLAG, TEXTS -> null;
         };
     }
 
     /**
      * @return a fact's change as the comparison gave it: "Kernel from 6.12.48 to 6.12.57", "Disk use from 61% to 78%
-     *         full" (the folder's room compares as whole percent full, Fact.Sameness.PERCENT_FULL)
+     *         full" (the folder's room compares as whole percent full), "Protections: 3 of 19 differ (mds, ...)"
      */
     public static @NonNull Microcopy factChange(@NonNull Fact fact, @NonNull Object from, @NonNull Object to) {
-        boolean full = switch (fact.sameness()) {
-            case PERCENT_FULL -> from instanceof Number && to instanceof Number;
-            case EXACT, CLOSE -> false;
+        Microcopy names = namesDiffer(fact, from, to);
+        if (names != null) {
+            return HohenheimMicrocopy.SPEED.of("speed_fact_change_names").withArg("fact", fact(fact))
+                .withArg("names", names);
+        }
+        return switch (fact.comparedKind()) {
+            case PERCENT_FULL -> from instanceof Number then && to instanceof Number now
+                ? HohenheimMicrocopy.SPEED.of("speed_fact_change_full").withArg("from", Percent.of(then.longValue()))
+                    .withArg("to", Percent.of(now.longValue()))
+                : HohenheimMicrocopy.SPEED.of("speed_fact_change").withArg("fact", fact(fact))
+                    .withArg("from", notKnown()).withArg("to", notKnown());
+            case TEXT, COUNT, BYTES, MEGATRANSFERS, LIMIT, BYTES_LIMIT, FLAG, TEXTS, TEXT_MAP ->
+                HohenheimMicrocopy.SPEED.of("speed_fact_change").withArg("fact", fact(fact))
+                    .withArg("from", comparedValue(fact, from)).withArg("to", comparedValue(fact, to));
         };
-        return full ? HohenheimMicrocopy.SPEED.of("speed_fact_change_full")
-                .withArg("from", Percent.of(((Number) from).longValue()))
-                .withArg("to", Percent.of(((Number) to).longValue()))
-            : HohenheimMicrocopy.SPEED.of("speed_fact_change").withArg("fact", fact(fact))
-                .withArg("from", factValue(fact, from)).withArg("to", factValue(fact, to));
     }
 
     /**
@@ -256,11 +292,11 @@ public final class SpeedWords {
             if (lineOf(fact) != line) {
                 continue;
             }
-            Object value = facts.get(fact.key());
-            if (value == null || !fact.holds(value)) {
+            Object value = fact.known(facts.get(fact.key()));
+            if (value == null) {
                 unknown.add(fact(fact));
             } else {
-                said.add(phrase(fact, value, facts));
+                said.add(said(fact, facts));
             }
         }
         if (said.isEmpty()) {
@@ -272,39 +308,81 @@ public final class SpeedWords {
     }
 
     /**
+     * @return the values a line of "What a server said about itself" holds one step below its phrase, each on its
+     *         own line: every name of a fact of texts by name with its text ("mds: Not affected"), never one run-on
+     *         line
+     */
+    public static @NonNull List<Microcopy> details(@NonNull FactLine line, @NonNull Map<String, Object> facts) {
+        List<Microcopy> details = new ArrayList<>();
+        for (Fact fact : Fact.values()) {
+            Object value = lineOf(fact) == line ? fact.known(facts.get(fact.key())) : null;
+            if (value == null) {
+                continue;
+            }
+            switch (fact.kind()) {
+                case TEXT_MAP -> {
+                    for (Map.Entry<?, ?> pair : new TreeMap<>((Map<?, ?>) value).entrySet()) {
+                        details.add(HohenheimMicrocopy.SPEED.of("speed_value_pair").withArg("name",
+                            String.valueOf(pair.getKey())).withArg("value", String.valueOf(pair.getValue())));
+                    }
+                }
+                case TEXT, COUNT, BYTES, MEGATRANSFERS, LIMIT, BYTES_LIMIT, PERCENT_FULL, FLAG, TEXTS -> {
+                    // Said whole in the line's phrase.
+                }
+            }
+        }
+        return details;
+    }
+
+    /**
      * @return how many cores a machine said it has, as its "said about itself" line words it: its cores ("6 cores"),
      *         else its threads ("4 threads"), null when it said neither; never "0 cores"
      */
     public static @Nullable Microcopy cores(@NonNull Map<String, Object> facts) {
         for (Fact fact : List.of(Fact.PROCESSOR_CORES, Fact.PROCESSOR_THREADS)) {
-            Object value = facts.get(fact.key());
-            if (value != null && fact.holds(value)) {
-                return phrase(fact, value, facts);
+            if (fact.known(facts.get(fact.key())) != null) {
+                return said(fact, facts);
             }
         }
         return null;
     }
 
-    /** @return one known fact in its phrase: "1 core", "78% full", "no processor limit" */
-    private static @NonNull Microcopy phrase(@NonNull Fact fact, @NonNull Object value,
-                                             @NonNull Map<String, Object> facts) {
-        if (fact == Fact.FOLDER_FREE_BYTES && facts.get(Fact.FOLDER_TOTAL_BYTES.key()) instanceof Number total
-                && total.doubleValue() > 0 && value instanceof Number free) {
+    /**
+     * @return one known fact of a machine in its phrase, as its "said about itself" line says it: "1 core", "78%
+     *         full", "no processor limit", "19 protections"
+     */
+    public static @NonNull Microcopy said(@NonNull Fact fact, @NonNull Map<String, Object> facts) {
+        Object value = Objects.requireNonNull(fact.known(facts.get(fact.key())), "a known fact");
+        Object full = Comparison.comparable(fact, facts);
+        if (fact.comparedKind() == Fact.Kind.PERCENT_FULL && full != null) {
             return HohenheimMicrocopy.SPEED.of("speed_phrase_folder_full").withArg("full",
-                Percent.of(Math.round(100 * (1 - free.doubleValue() / total.doubleValue()))));
+                Percent.of(((Number) full).longValue()));
         }
-        if (fact.kind() == Fact.Kind.LIMIT && Fact.Kind.UNLIMITED.equals(value)) {
+        if (fact.kind().limit() && Fact.Kind.UNLIMITED.equals(value)) {
             // "no processor limit", never "processor limit unlimited".
             return of("speed_phrase_none_", fact);
         }
-        // A count's phrase agrees with it ("1 core", "4 cores"): it reads the count beside the value.
-        return of("speed_phrase_", fact).withArg("value", factValue(fact, value))
-            .withArg("count", value instanceof Number count ? count.longValue() : 0L);
+        // A count's phrase agrees with it ("1 core", "4 cores"), a map's with how many names it holds.
+        long count = value instanceof Number number ? number.longValue() : value instanceof Map<?, ?> map
+            ? map.size() : 0L;
+        return of("speed_phrase_", fact).withArg("value", factValue(fact, value)).withArg("count", count);
     }
 
-    private static @NonNull Microcopy bytes(@NonNull Object value) {
-        return value instanceof Number number ? HohenheimMicrocopy.SPEED.of("speed_value_bytes")
-            .withArg("bytes", number) : asSaid(value);
+    /** @return a known value worded by its kind */
+    private static @NonNull Microcopy kindValue(Fact.@NonNull Kind kind, @NonNull Object value) {
+        if (kind.limit() && Fact.Kind.UNLIMITED.equals(value)) {
+            return HohenheimMicrocopy.SPEED.of("speed_unlimited");
+        }
+        return switch (kind) {
+            case TEXT, TEXTS, TEXT_MAP -> asSaid(value);
+            case COUNT, LIMIT -> HohenheimMicrocopy.SPEED.of("speed_value_number").withArg("number", (Number) value);
+            case BYTES, BYTES_LIMIT -> HohenheimMicrocopy.SPEED.of("speed_value_bytes").withArg("bytes", (Number) value);
+            case MEGATRANSFERS -> HohenheimMicrocopy.SPEED.of("speed_value_megatransfers").withArg("rate",
+                (Number) value);
+            case PERCENT_FULL -> HohenheimMicrocopy.SPEED.of("speed_value_full").withArg("full",
+                Percent.of(((Number) value).longValue()));
+            case FLAG -> HohenheimMicrocopy.SPEED.of(Boolean.TRUE.equals(value) ? "speed_yes" : "speed_no");
+        };
     }
 
     /** @return a value as the machine said it: a list joined, a map as its pairs, a number in the reader's symbols */
@@ -364,7 +442,7 @@ public final class SpeedWords {
         for (Fact member : Fact.values()) {
             words.put("Fact." + member, fact(member));
             words.put("Phrase." + member, of("speed_phrase_", member));
-            if (member.kind() == Fact.Kind.LIMIT) {
+            if (member.kind().limit()) {
                 words.put("PhraseNone." + member, of("speed_phrase_none_", member));
             }
         }
@@ -379,6 +457,7 @@ public final class SpeedWords {
         for (ProgressListener.Stage member : ProgressListener.Stage.values()) {
             words.put("Stage." + member, stage(member, 1, 1));
         }
+        for (SystemKind member : SystemKind.values()) words.put("SystemKind." + member, valueWords(member));
         for (FactValues.MachineKind member : FactValues.MachineKind.values()) words.put("MachineKind." + member,
             valueWords(member));
         for (FactValues.ContainerKind member : FactValues.ContainerKind.values()) words.put("ContainerKind." + member,
