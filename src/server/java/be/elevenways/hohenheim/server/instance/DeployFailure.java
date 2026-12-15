@@ -20,6 +20,7 @@ import be.elevenways.protoblast.common.util.BlastString;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.RefusalReports;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
@@ -413,7 +414,14 @@ public enum DeployFailure {
         }
     }
 
-    /** A recognised explanation alone does not establish what a daemon did. */
+    /**
+     * A recognised explanation alone does not establish what a daemon did: such a member, and a failure nobody
+     * recognised, end the run as an unknown outcome in its words, never as a refusal.
+     *
+     * AIDEV-NOTE: zenit ends a run REFUSED for every refusal but an OUTCOME_UNKNOWN one (OperationRuns). Until zenit
+     * 31b3fa2b8 (2026-12-13) its command layer turned a refusal that was no final report into that outcome itself
+     * (RefusalReports.interrupted), which these members relied on; they say it themselves now.
+     */
     private @NonNull DomainRefusal reportInRun(@NonNull OperationCall<?, ?> call, @NonNull Row app,
                                                 @NonNull Throwable failure, @Nullable Violations refused) {
         if (this == UNKNOWN) return unknownInRun(call, app, failure);
@@ -427,7 +435,7 @@ public enum DeployFailure {
                  DEPENDENCY_UNHEALTHY, NOTHING_TO_ROLL_BACK, GUEST_GROUP_TOOLS, GUEST_GROUP_TAKEN,
                  PINNED_BUILD_GONE, OWN_NETWORK_PORTS, DEVICE_MISSING, CATALOG_IMAGE_MISSING -> report.asFinalReport();
             case DAEMON_UNREACHABLE, ROOT_DISK_UNCOUNTED, VOLUME_CARRY_FAILED, DEPENDENCY_TIMED_OUT,
-                 DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> report;
+                 DEPENDENCY_WAIT_ENDED, INTERRUPTED, GUEST_GROUP_FAILED, UNKNOWN -> outcomeUnknown(report);
         };
     }
 
@@ -440,7 +448,13 @@ public enum DeployFailure {
             ConsoleRedaction.reasonOf(InstanceModel.MODEL_ID, appId, failure));
         Microcopy reason = run == null ? HohenheimMicrocopy.VIOLATIONS.of(UNKNOWN.key)
             : HohenheimMicrocopy.VIOLATIONS.of("deploy_failed_unknown_run").withArg("run", run);
-        return HohenheimViolations.runRefusal("deploy", Violations.ofForm(failed(app.get(InstanceModel.NAME), reason)));
+        return outcomeUnknown(HohenheimViolations.runRefusal("deploy", Violations.ofForm(failed(
+            app.get(InstanceModel.NAME), reason))));
+    }
+
+    /** @return the refusal said as an outcome nobody established, its words kept beside zenit's own for that */
+    private static @NonNull DomainRefusal outcomeUnknown(@NonNull DomainRefusal report) {
+        return RefusalReports.interrupted("deploy", report);
     }
 
     /** @return {@code instance_deploy_failed} naming the app and the reason */
