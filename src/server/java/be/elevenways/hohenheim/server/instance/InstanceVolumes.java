@@ -208,6 +208,24 @@ public final class InstanceVolumes {
     }
 
     /**
+     * The container paths of those binds whose folder's declaration names who it is given to: that owner's, which a
+     * files sibling never gives to the image's own user.
+     *
+     * @param binds host path to container path, as a spec carries them
+     */
+    public static @NonNull Set<String> mountsWithDeclaredOwner(@NonNull Map<String, String> binds) {
+        Set<String> owned = new LinkedHashSet<>();
+        binds.forEach((hostPath, containerPath) -> {
+            Integer instanceId = instanceOfHostPath(hostPath);
+            Row volume = instanceId == null ? null : declaredNamed(instanceId, PosixPaths.nameOf(hostPath));
+            if (volume != null && Owner.of(volume) != null) {
+                owned.add(containerPath);
+            }
+        });
+        return owned;
+    }
+
+    /**
      * THE containment refusal both container drivers apply to a bind source: a host path
      * must be a volume directory the mounting instance may mount.
      *
@@ -339,17 +357,22 @@ public final class InstanceVolumes {
                                        @NonNull String containerPath, @Nullable Long quotaBytes,
                                        boolean exclusive, @Nullable Boolean inPlace,
                                        @Nullable Long reviewedVersion) {
-        return declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, null);
+        return declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, null, false,
+            null);
     }
 
     /**
      * {@link #declare(int, String, String, Long, boolean, Boolean, Long)}, a NEW volume on the area given, or placed
      * ({@link #placementFor}) when none is; a declared volume keeps its area, which only the move changes.
+     *
+     * @param ownerGiven whether {@code owner} is the declaration's (null then leaves the folder as made); false keeps
+     *                   the stored one
      */
     private static @NonNull Row declare(int instanceId, @NonNull String name,
                                         @NonNull String containerPath, @Nullable Long quotaBytes,
                                         boolean exclusive, @Nullable Boolean inPlace,
-                                        @Nullable Long reviewedVersion, StorageAreas.@Nullable Area area) {
+                                        @Nullable Long reviewedVersion, StorageAreas.@Nullable Area area,
+                                        boolean ownerGiven, @Nullable Owner owner) {
         requirePlainName(name);
         InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
         Row volume = declaredNamed(instanceId, name);
@@ -368,6 +391,10 @@ public final class InstanceVolumes {
         volume.set(InstanceVolumeModel.QUOTA_BYTES, quotaBytes);
         volume.set(InstanceVolumeModel.EXCLUSIVE, exclusive);
         volume.set(InstanceVolumeModel.IN_PLACE, inPlaceOf(name, volume, inPlace));
+        if (ownerGiven) {
+            volume.set(InstanceVolumeModel.OWNER_UID, owner == null ? null : owner.uid());
+            volume.set(InstanceVolumeModel.OWNER_GID, owner == null ? null : owner.gid());
+        }
         volume.set(InstanceVolumeModel.HOST_PATH, server == null ? hostPathFor(instanceId, name)
             : locate(volume, server).hostPath());
         if (reviewedVersion != null) {
@@ -402,23 +429,63 @@ public final class InstanceVolumes {
 
     /**
      * {@link #declareOnHost(int, String, String, Long, boolean, Boolean)} of a reviewed declaration: its folder takes a
-     * changed size limit at once, a limit taken away included, once the row took it.
+     * changed size limit at once, a limit taken away included, once the row took it; a declared volume keeps the owner
+     * its folder is given to.
      *
      * @param reviewedVersion the version the change was reviewed at, null for a new volume
      */
     public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
+        return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, false,
+            null);
+    }
+
+    /**
+     * {@link #declareOnHost(int, String, String, Long, boolean, Boolean, Long)} naming who the folder itself is given
+     * to: a new folder is made given to it, and a declared one is given to a changed owner at once.
+     *
+     * AIDEV-NOTE: the folder ITSELF only, never what it holds: a recursive change on a folder of millions of files is
+     * minutes of host I/O and would overwrite owners the app set on purpose. An owner taken away leaves the folder as
+     * it is: who made it is not known any more. A kind that gives its folders to its own user (a workspace, an
+     * application running as its own user) refuses an owner by hand.
+     *
+     * @param owner who the folder is given to, null for a folder left as made
+     * @throws Violations {@code volume_owner_by_kind} for an owner on a folder its kind gives to its own user
+     */
+    public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                             @Nullable Long quotaBytes, boolean exclusive,
+                                             @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
+                                             @Nullable Owner owner) {
+        return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
+            owner);
+    }
+
+    /**
+     * @param ownerGiven whether {@code owner} is the declaration's; false keeps the stored one, which a folder made
+     *                   anew is given to
+     */
+    private static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                              @Nullable Long quotaBytes, boolean exclusive,
+                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
+                                              boolean ownerGiven, @Nullable Owner asked) {
         requirePlainName(name);
-        Row owner = Models.get(InstanceModel.class).findById(instanceId);
-        String serverName = HostModel.canonicalNameOf(owner == null ? null : owner.get(InstanceModel.HOST_ID));
-        InstanceKindHandler handler = owner == null ? null : InstanceKinds.handlerOf(owner);
-        Microcopy refused = handler == null ? null : handler.foldersRefusal(owner);
+        Row ownerRow = Models.get(InstanceModel.class).findById(instanceId);
+        String serverName = HostModel.canonicalNameOf(ownerRow == null ? null : ownerRow.get(InstanceModel.HOST_ID));
+        InstanceKindHandler handler = ownerRow == null ? null : InstanceKinds.handlerOf(ownerRow);
+        Microcopy refused = handler == null ? null : handler.foldersRefusal(ownerRow);
         if (refused != null) {
             throw Violations.ofForm(refused);
         }
         Integer ownerUid = handler == null ? null : handler.volumeOwnerUid(instanceId, serverName);
+        if (ownerGiven && asked != null && ownerUid != null) {
+            throw Violations.ofField(InstanceVolumeModel.OWNER_UID.getName(), asked.uid(),
+                HohenheimMicrocopy.VIOLATIONS.of("volume_owner_by_kind").withArg("name", name)
+                    .withArg("uid", String.valueOf(ownerUid)));
+        }
         Row stored = declaredNamed(instanceId, name);
+        Owner had = stored == null ? null : Owner.of(stored);
+        Owner owner = ownerGiven ? asked : had;
         boolean marked = inPlaceOf(name, stored, inPlace);
         Row server = requireHost(serverName);
         // A new folder is placed by what its owner's kind asks; a declared one stays on its area, which only the move
@@ -433,20 +500,69 @@ public final class InstanceVolumes {
         VolumeOperations operations = StorageAreas.operations(server, area);
         boolean written = overwrittenInPlace(marked, prefers, area.kind());
         if (stored == null && reviewedVersion == null) {
-            materialize(operations, hostPath, quotaBytes, true, ownerUid, written, name, server);
-            return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null, area);
+            boolean made = materialize(operations, hostPath, quotaBytes, true, ownerUid, owner, written, name, server);
+            if (owner != null && !made) {
+                // A folder found standing at the path (one a removal left) is given to the owner all the same.
+                owner.give(operations, hostPath);
+            }
+            return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null, area, ownerGiven,
+                owner);
         }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
         if (stored != null) {
             requireLimitAboveUsed(operations, hostPath, name, quotaBytes, held);
         }
-        Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion);
-        materialize(operations, hostPath, quotaBytes, !Objects.equals(limitOf(quotaBytes), limitOf(held)), ownerUid,
-            written, name, server);
+        Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion, null,
+            ownerGiven, owner);
+        boolean made = materialize(operations, hostPath, quotaBytes,
+            !Objects.equals(limitOf(quotaBytes), limitOf(held)), ownerUid, owner, written, name, server);
         if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
             operations.setQuota(hostPath, null);
         }
+        if (owner != null && !made && !owner.equals(had)) {
+            owner.give(operations, hostPath);
+        }
         return saved;
+    }
+
+    /**
+     * Who a declared folder itself is given to: a user number and a group number, each above 0, as the app's image
+     * runs its program.
+     */
+    public record Owner(int uid, int gid) {
+
+        /**
+         * @param uid the user number asked, null for none
+         * @param gid the group number asked, null for the user's own number
+         * @return the owner, null when neither is asked
+         * @throws Violations {@code volume_owner_invalid} for a number not above 0, or a group asked without a user
+         */
+        public static @Nullable Owner declared(@Nullable Integer uid, @Nullable Integer gid) {
+            if (uid == null && gid == null) {
+                return null;
+            }
+            if (uid == null || uid <= 0) {
+                throw Violations.ofField(InstanceVolumeModel.OWNER_UID.getName(), uid,
+                    HohenheimMicrocopy.VIOLATIONS.of("volume_owner_invalid"));
+            }
+            if (gid != null && gid <= 0) {
+                throw Violations.ofField(InstanceVolumeModel.OWNER_GID.getName(), gid,
+                    HohenheimMicrocopy.VIOLATIONS.of("volume_owner_invalid"));
+            }
+            return new Owner(uid, gid == null ? uid : gid);
+        }
+
+        /** @return the owner a declared volume's folder is given to, null for one left as made */
+        public static @Nullable Owner of(@NonNull Row volume) {
+            Integer uid = volume.get(InstanceVolumeModel.OWNER_UID);
+            Integer gid = volume.get(InstanceVolumeModel.OWNER_GID);
+            return uid == null ? null : new Owner(uid, gid == null ? uid : gid);
+        }
+
+        /** Gives the folder itself, never what it holds, to this owner. */
+        void give(@NonNull VolumeOperations operations, @NonNull String hostPath) {
+            operations.ownAs(hostPath, this.uid, this.gid);
+        }
     }
 
     /**
@@ -572,6 +688,12 @@ public final class InstanceVolumes {
             said = HohenheimMicrocopy.STORAGE_AREA.of("volume_read_on").withArg("read", said)
                 .withArg("where", StorageAreas.words(area, server,
                     needOf(volume.get(InstanceVolumeModel.INSTANCE_ID))));
+        }
+        // Who its folder itself is given to, where its declaration names one; a folder left as made says nothing.
+        Owner owner = Owner.of(volume);
+        if (owner != null) {
+            said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_owner").withArg("read", said)
+                .withArg("uid", String.valueOf(owner.uid())).withArg("gid", String.valueOf(owner.gid()));
         }
         return new RecordReadLines.Line("volume " + volume.get(InstanceVolumeModel.NAME),
             (code == null ? "" : code + ", ") + access.text(said));
@@ -791,7 +913,8 @@ public final class InstanceVolumes {
                 Located located = mounted.getValue();
                 Row volume = located.volume();
                 if (materialize(operations.of(located), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES), false,
-                        ownerUid, overwrittenInPlace(Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
+                        ownerUid, Owner.of(volume), overwrittenInPlace(
+                            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
                             prefers, located.area().kind()), located.name(), server)) {
                     made.put(located.name(), mounts.get(hostPath));
                     madeAt.put(located.name(), located);
@@ -1699,12 +1822,15 @@ public final class InstanceVolumes {
      * would leave copy-on-write: that refusal names the volume and what to do. A folder made here whose mark the host
      * refused goes again, so the next attempt makes it anew instead of finding a copy-on-write folder and keeping it.
      *
+     * @param declared the owner its declaration gives the folder itself to, applied to a folder made just now; null
+     *                 for none
      * @return whether the directory was made just now
      * @throws Violations {@code volume_in_place_lost} for a folder found holding files without its mark
      */
     private static boolean materialize(@NonNull VolumeOperations operations, @NonNull String hostPath,
                                        @Nullable Long quotaBytes, boolean limitNew, @Nullable Integer ownerUid,
-                                       boolean inPlace, @NonNull String name, @NonNull Row server) {
+                                       @Nullable Owner declared, boolean inPlace, @NonNull String name,
+                                       @NonNull Row server) {
         boolean made = operations.create(hostPath);
         if (inPlace) {
             try {
@@ -1734,6 +1860,19 @@ public final class InstanceVolumes {
         if (ownerUid != null) {
             operations.own(hostPath, ownerUid);
         }
+        if (declared != null && made) {
+            try {
+                declared.give(operations, hostPath);
+            } catch (RuntimeException refused) {
+                // A folder made just now holds nothing: it goes, so no declaration is left without the owner it asked.
+                try {
+                    operations.destroy(hostPath);
+                } catch (RuntimeException kept) {
+                    refused.addSuppressed(kept);
+                }
+                throw refused;
+            }
+        }
         return made;
     }
 
@@ -1756,8 +1895,31 @@ public final class InstanceVolumes {
         Integer ownerUid = handler == null ? null
             : handler.volumeOwnerUid(ownerId, String.valueOf((Object) server.get(HostModel.NAME)));
         return materialize(StorageAreas.operations(server, area), hostPath, volume.get(InstanceVolumeModel.QUOTA_BYTES),
-            true, ownerUid, overwrittenInPlace(marked, prefers, area.kind()), volume.get(InstanceVolumeModel.NAME),
+            true, ownerUid, Owner.of(volume), overwrittenInPlace(marked, prefers, area.kind()),
+            volume.get(InstanceVolumeModel.NAME),
             server);
+    }
+
+    /**
+     * Gives each named folder of the owner that declares an owner back to it: a first use laid the image's own
+     * directory there, its owner and mode included, as Docker fills a new named volume.
+     *
+     * @param names the volumes whose folders were filled just now
+     */
+    static void ownDeclaredAfterFill(int ownerInstanceId, @NonNull String serverName,
+                                     @NonNull Collection<String> names) {
+        if (names.isEmpty()) {
+            return;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        for (Row volume : declaredFor(ownerInstanceId)) {
+            Owner owner = Owner.of(volume);
+            if (owner != null && names.contains(volume.get(InstanceVolumeModel.NAME))) {
+                Located located = locate(volume, server);
+                owner.give(operations.of(located), located.hostPath());
+            }
+        }
     }
 
     /** Records that a declared volume's folder lives on another area now, at that path: a move's switch. */

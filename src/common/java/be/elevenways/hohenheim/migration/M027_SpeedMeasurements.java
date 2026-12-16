@@ -42,6 +42,8 @@ import java.util.List;
  * changes; down() drops it first.
  * A shared folder's Repair access (lane hh-gw, 2026-12-16, wave RA1): shared_folders.access_repair, the last repair's
  * state, and access_repaired_at, when it ended; two nullable columns only, so down() drops them first.
+ * Who an app's folder is given to (lane hh-pool, 2026-12-16, wave I1a): instance_volumes.owner_uid and owner_gid, null
+ * for a folder left as made; two added nullable columns, so no stored row changes; down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -171,10 +173,20 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("access_repair", ColumnType.TEXT, column -> column.nullable(true));
             table.addColumn("access_repaired_at", ColumnType.DATETIME, column -> column.nullable(true));
         });
+        // Who an app's folder is given to (lane hh-pool, 2026-12-16, wave I1a).
+        builder.alterTable("instance_volumes", table -> {
+            table.addColumn("owner_uid", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("owner_gid", ColumnType.INTEGER, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Who an app's folder is given to (lane hh-pool, 2026-12-16, wave I1a).
+        builder.alterTable("instance_volumes", table -> {
+            table.dropColumn("owner_gid");
+            table.dropColumn("owner_uid");
+        });
         // A shared folder's Repair access (lane hh-gw, 2026-12-16).
         builder.alterTable("shared_folders", table -> {
             table.dropColumn("access_repaired_at");

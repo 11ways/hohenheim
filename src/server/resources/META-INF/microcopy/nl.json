@@ -26717,5 +26717,17 @@
   "fp_for_whom": {"text": "Voor {$who}, op een computer", "scope": "shared_folder"},
   "sf_read_smb_address": {"text": "smb://{$address}/{$folder}", "scope": "shared_folder"},
   "sf_read_smb_unknown": {"text": "Het adres op het lokale netwerk is nog niet bekend.", "scope": "shared_folder"},
-  "sf_from_by_address": {"text": ", of via het adres", "scope": "shared_folder"}
+  "sf_from_by_address": {"text": ", of via het adres", "scope": "shared_folder"},
+  "volume_owner_uid": [
+    {"text": "Gebruiker van de map", "scope": "hohenheim_field"},
+    {"text": "Het gebruikersnummer dat de map zelf krijgt, zoals het image van de app zijn programma draait (de PUID van een linuxserver.io-image). Leeg laat haar zoals ze gemaakt is: van root, of van de eigen gebruiker van het image waar die niet root is. Alleen de map zelf verandert, nooit wat ze bevat; ze krijgt die eigenaar meteen en opnieuw telkens die verandert. Nooit root, en nooit een account van de server zelf.", "scope": "help"}
+  ],
+  "volume_owner_gid": [
+    {"text": "Groep van de map", "scope": "hohenheim_field"},
+    {"text": "Het groepsnummer dat de map zelf krijgt naast haar gebruiker (de PGID van een linuxserver.io-image); leeg voor het eigen nummer van de gebruiker. De gebruiker en de groep mogen erin schrijven, verder niemand.", "scope": "help"}
+  ],
+  "volume_owner_invalid": {"text": "De eigenaar van een map is een gebruikersnummer boven 0, met een groepsnummer boven 0 of zonder; een groep alleen noemt geen eigenaar", "scope": "violations"},
+  "volume_owner_by_kind": {"text": "Map '{$name}' is van het eigen gebruikersnummer {$uid} van haar app, waarmee die app draait: haar eigenaar stelt u niet met de hand in", "scope": "violations"},
+  "volume_read_owner": {"text": "{$read}; de map is van gebruiker {$uid}, groep {$gid}", "scope": "instance_volume"},
+  "pool_join_numbers_owning": {"text": "Nummers die al eigenaar zijn van de bovenste mappen, en die geen nieuwe map erop als groep krijgt: {$numbers}", "scope": "disk_pool"}
 }

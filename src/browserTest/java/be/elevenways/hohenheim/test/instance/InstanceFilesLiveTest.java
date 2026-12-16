@@ -286,6 +286,20 @@ class InstanceFilesLiveTest {
                     .isEqualTo("rewritten\n");
                 Models.get(InstanceFileModel.class).delete(managed);
 
+                // 8. (I1a) A folder declared while the app runs is no mount of its container (Docker gives a container
+                //    its mounts at its create only), and its path there is the image's own directory: a write through
+                //    the files lands in the folder all the same, never in the container's own layer, and the next
+                //    deploy mounts the folder with what was written. Red before: the write landed in the layer.
+                inContainer(docker, handle, "mkdir -p /late");
+                InstanceVolumes.declareOnHost(id, "late", "/late", null, false, null);
+                files.write(FileRoot.app(id), "/late/note.txt", "kept\n".getBytes(StandardCharsets.UTF_8));
+                assertThat(inContainer(docker, handle, "test -e /late/note.txt && echo yes || echo no"))
+                    .as("step 8: THE ASSERTION, nothing landed in the running container's own layer")
+                    .isEqualTo("no\n");
+                new InstanceService().deploy(id);
+                assertThat(inContainer(docker, handle, "cat /late/note.txt"))
+                    .as("step 8: the next deploy mounts the folder with what was written").isEqualTo("kept\n");
+
                 // ---- COUNTERFACTUAL 3 and 5: capabilities and cross-tenant ----
                 capabilityAndTenancyMatrix(id, files);
 

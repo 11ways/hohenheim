@@ -310,9 +310,11 @@ public final class JoinedPoolType implements DiskPoolType {
      * @param conflicts the paths on two of them with other content
      * @param group     the folder's own group: the lowest of the shared window its top folders carry, null for none
      * @param inner     the other numbers of the window they carry
+     * @param owning    every number of the shared window owning a top folder, as its user or its group: the machine's
+     *                  helper never hands one of them out to a folder on the pool (volume-group, since 41)
      */
     record Judged(@NonNull List<Microcopy> refusals, @NonNull List<Drive> drives, int conflicts,
-                  @Nullable Integer group, @NonNull List<Integer> inner) {
+                  @Nullable Integer group, @NonNull List<Integer> inner, @NonNull List<Integer> owning) {
     }
 
     /** @return the making judged from the server's rows and what pool-join read of its drives now, nothing touched */
@@ -360,6 +362,7 @@ public final class JoinedPoolType implements DiskPoolType {
             }
         }
         Set<Integer> window = new TreeSet<>();
+        Set<Integer> owning = new TreeSet<>();
         for (Drive drive : reading.drives()) {
             if (!"btrfs".equals(drive.type)) {
                 refusals.add(DiskPools.words("-".equals(drive.type) ? "pool_join_no_filesystem"
@@ -378,9 +381,12 @@ public final class JoinedPoolType implements DiskPoolType {
                 if (top.name().equals("shared")) {
                     refusals.add(DiskPools.words("pool_join_shared_top").withArg("serial", drive.serial));
                 }
-                if (top.gid() >= PrivilegedHelper.SHARED_GROUP_FIRST
-                        && top.gid() <= PrivilegedHelper.SHARED_GROUP_LAST) {
+                if (inWindow(top.gid())) {
                     window.add(top.gid());
+                    owning.add(top.gid());
+                }
+                if (inWindow(top.uid())) {
+                    owning.add(top.uid());
                 }
             }
         }
@@ -398,7 +404,13 @@ public final class JoinedPoolType implements DiskPoolType {
         }
         List<Integer> inner = new ArrayList<>(window);
         Integer group = inner.isEmpty() ? null : inner.removeFirst();
-        return new Judged(List.copyOf(refusals), reading.drives(), reading.conflicts(), group, List.copyOf(inner));
+        return new Judged(List.copyOf(refusals), reading.drives(), reading.conflicts(), group, List.copyOf(inner),
+            List.copyOf(owning));
+    }
+
+    /** @return whether a number lies in the shared window, the numbers a shared folder's group is one of */
+    private static boolean inWindow(int number) {
+        return number >= PrivilegedHelper.SHARED_GROUP_FIRST && number <= PrivilegedHelper.SHARED_GROUP_LAST;
     }
 
     /** @return why pool-join could not answer: a helper too old for it, or its own words */
@@ -459,6 +471,9 @@ public final class JoinedPoolType implements DiskPoolType {
                 .withArg("group", String.valueOf(judged.group()))
             : DiskPools.words("pool_join_becomes_inner").withArg("name", request.name())
                 .withArg("group", String.valueOf(judged.group())).withArg("inner", numbers(judged.inner())));
+        if (!judged.owning().isEmpty()) {
+            more.add(DiskPools.words("pool_join_numbers_owning").withArg("numbers", numbers(judged.owning())));
+        }
         if (judged.conflicts() > 0) {
             more.add(DiskPools.words("pool_join_conflicts").withArg("count", judged.conflicts()));
         }

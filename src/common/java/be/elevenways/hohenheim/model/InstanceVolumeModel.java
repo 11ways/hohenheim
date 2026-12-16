@@ -120,6 +120,23 @@ public class InstanceVolumeModel extends Model {
     }
 
     /**
+     * The user number the folder itself is given to, as the app's image runs its program (a linuxserver.io image's
+     * PUID); null leaves it as made: root's, or the image's own user's where that is not root.
+     *
+     * AIDEV-NOTE: the top folder only, never what it holds, applied when the folder is made, when the owner changes and
+     * after a first use laid the image's own directory there. Hohenheim never guesses it from the image: PUID is an
+     * image convention, not ours.
+     */
+    public static final IntegerField OWNER_UID = SCHEMA.addField(IntegerField.builder().name("owner_uid")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_owner_uid"))
+        .help(HohenheimMicrocopy.HELP.of("volume_owner_uid")).build());
+
+    /** The group number the folder itself is given to beside {@link #OWNER_UID}; null for the user's own number. */
+    public static final IntegerField OWNER_GID = SCHEMA.addField(IntegerField.builder().name("owner_gid")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_owner_gid"))
+        .help(HohenheimMicrocopy.HELP.of("volume_owner_gid")).build());
+
+    /**
      * THE declaration of the overwritten-in-place fact, a volume's and a template volume's field alike.
      *
      * AIDEV-NOTE: fixed once the folder is made: the filesystem applies it to files made after it, so a folder that

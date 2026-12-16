@@ -26717,5 +26717,17 @@
   "fp_for_whom": {"text": "For {$who}, on one computer", "scope": "shared_folder"},
   "sf_read_smb_address": {"text": "smb://{$address}/{$folder}", "scope": "shared_folder"},
   "sf_read_smb_unknown": {"text": "Its address on the local network is not known yet.", "scope": "shared_folder"},
-  "sf_from_by_address": {"text": ", or by its address", "scope": "shared_folder"}
+  "sf_from_by_address": {"text": ", or by its address", "scope": "shared_folder"},
+  "volume_owner_uid": [
+    {"text": "Folder's user", "scope": "hohenheim_field"},
+    {"text": "The user number the folder itself is given to, as the app's image runs its program (a linuxserver.io image's PUID). Empty leaves it as made: root's, or the image's own user's where that is not root. Only the folder itself changes, never what it holds; it is given at once and again whenever its owner changes. Never root, nor an account of the server itself.", "scope": "help"}
+  ],
+  "volume_owner_gid": [
+    {"text": "Folder's group", "scope": "hohenheim_field"},
+    {"text": "The group number the folder itself is given to beside its user (a linuxserver.io image's PGID); empty for the user's own number. The user and the group may write in it, no one else.", "scope": "help"}
+  ],
+  "volume_owner_invalid": {"text": "A folder's owner is a user number above 0, with a group number above 0 or none; a group alone names no owner", "scope": "violations"},
+  "volume_owner_by_kind": {"text": "Folder '{$name}' belongs to its app's own user number {$uid}, which its app runs as: its owner is not set by hand", "scope": "violations"},
+  "volume_read_owner": {"text": "{$read}; the folder belongs to user {$uid}, group {$gid}", "scope": "instance_volume"},
+  "pool_join_numbers_owning": {"text": "Numbers already owning its top folders, which no new folder on it is given as its group: {$numbers}", "scope": "disk_pool"}
 }

@@ -1028,8 +1028,9 @@ public final class InstanceFiles {
      * the first left every WORKSPACE with an empty root set, which is the one kind whose
      * whole point is browsing its own files.
      *
-     * AIDEV-NOTE: the handle is the driver's {@code browsableHandle}: the workload itself while it runs, else its
-     * files sibling on the same volumes as the same user, so a stopped app, or one made but never started, is
+     * AIDEV-NOTE: the handle is the driver's {@code browsableHandle}: the workload itself while it runs with every
+     * folder its spec mounts (a folder declared since its create is none of its mounts), else its files sibling on
+     * the same volumes as the same user, so a stopped app, or one made but never started, is
      * browsed and filled (an import before the first start) with files owned as the workload owns them. An
      * application nothing serves has no workload to stand beside and still refuses {@code app_not_serving}.
      *

@@ -131,6 +131,18 @@ public interface VolumeOperations {
     void own(@NonNull String hostPath, int uid);
 
     /**
+     * Give the volume directory itself to the owner its declaration names (an app image's own user and group), mode
+     * 0770; never what it holds.
+     *
+     * AIDEV-NOTE: below the uid floor {@link #own} keeps, as such images run: the folder is bound into a container
+     * whose root could give it to anyone anyway. An unprivileged controller asks the helper (since
+     * {@link PrivilegedHelper#DECLARED_OWNER_SINCE}), which refuses root and every number the machine's own accounts
+     * and groups hold, so a compromised service user cannot hand a folder to one of them; a controller running as root
+     * is root already and gives it with its own commands, as {@link #own} does there.
+     */
+    void ownAs(@NonNull String hostPath, int uid, int gid);
+
+    /**
      * Give a shared folder its group: the group and the setgid bit on the folder itself, and a default ACL giving the
      * group read and write, so what one writer makes inside it the next may change.
      */
@@ -358,6 +370,7 @@ public interface VolumeOperations {
         @Override public void pruneOwner(@NonNull String ownerPath) { throw refuse(); }
 
         @Override public void own(@NonNull String hostPath, int uid) { throw refuse(); }
+        @Override public void ownAs(@NonNull String hostPath, int uid, int gid) { throw refuse(); }
         @Override public void share(@NonNull String hostPath, int group) { throw refuse(); }
         @Override public int claimGroup(@NonNull String hostPath, @Nullable Integer own) { throw refuse(); }
         @Override public void mapGroup(@NonNull String hostPath) { throw refuse(); }

@@ -71,7 +71,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
     /**
      * What the hosts did to volumes, in order: {@code snapshot <path>}, {@code archive <snapshot path>},
-     * {@code revert <path>} and {@code quota <path> <bytes or none>}.
+     * {@code revert <path>}, {@code quota <path> <bytes or none>} and {@code own <path> <uid>:<gid>}.
      */
     public static final List<String> SEEN = new CopyOnWriteArrayList<>();
 
@@ -385,6 +385,12 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         @Override
         public void own(@NonNull String hostPath, int uid) {
+        }
+
+        /** Notes the owner a folder's declaration gave it to, as {@code own <path> <uid>:<gid>}. */
+        @Override
+        public void ownAs(@NonNull String hostPath, int uid, int gid) {
+            SEEN.add("own " + hostPath + " " + uid + ":" + gid);
         }
 
         @Override

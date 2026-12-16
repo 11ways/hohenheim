@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 40;
+    public static final int VERSION = 41;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -149,6 +149,13 @@ public final class PrivilegedHelper {
      * one 19 answered, so an older helper still takes away what it wrote.
      */
     public static final int NETWORK_ROUTE_AWAY_SINCE = 19;
+
+    /**
+     * The lowest helper whose {@link Verb#VOLUME_OWN} gives a folder to the owner its declaration names
+     * ({@code <path> <uid> <gid>}), and whose {@link Verb#VOLUME_GROUP} claim never hands out a number already owning
+     * a top folder of the place the folder is made on.
+     */
+    public static final int DECLARED_OWNER_SINCE = 41;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -318,7 +325,11 @@ public final class PrivilegedHelper {
         /** {@code <instance folder>}: remove it, and its snapshot-tree mirror, when they hold nothing. */
         VOLUME_PRUNE("volume-prune", 1),
 
-        /** {@code <path> <uid>}: give the volume directory itself to the uid, mode 0700. */
+        /**
+         * {@code <path> <uid>}: give the volume directory itself to the uid, mode 0700; {@code <path> <uid> <gid>}
+         * (since {@link #DECLARED_OWNER_SINCE}): to the owner its declaration names, mode 0770, never root nor a
+         * number the machine's own accounts or groups hold.
+         */
         VOLUME_OWN("volume-own", 1),
 
         /** {@code <snapshot>}: write a tar of one snapshot-tree copy to stdout, numeric owners kept. */

@@ -186,13 +186,23 @@ public final class ContainerHardening {
      * blocked an ordinary connect() to a neighbour, which is what the network policy is
      * for -- a service that genuinely needs it declares it, see {@link #DECLARABLE}),
      * SETPCAP, SETFCAP, MKNOD,
-     * SYS_CHROOT, AUDIT_WRITE, KILL and NET_BIND_SERVICE are all gone from this baseline.
+     * SYS_CHROOT, AUDIT_WRITE and NET_BIND_SERVICE are all gone from this baseline.
      * NET_BIND_SERVICE is gone for a reason of its own: it grants no bind here (Docker sets
      * {@code net.ipv4.ip_unprivileged_port_start=0}), so a workload needs it only when its
      * binary carries it as a FILE capability, and that workload declares it.
+     *
+     * AIDEV-NOTE: KILL is IN this set since 2026-12-16, and it belongs to the same image shape: an init that stays
+     * root and supervises a program it dropped to another user (s6-overlay in every linuxserver.io image,
+     * supervisord) cannot signal that program without it, so every stop and every {@code s6-rc -d} waited out the
+     * whole grace time and ended in a hard kill (Jellyfin with its database open, Gobelijn). Measured on daystrom
+     * 2026-12-16 with lscr.io/linuxserver/syslog-ng (syslog-ng as uid 911 under a root s6): this set without KILL
+     * stopped in 30.2 s with exit 137 on a 30 s grace, with it in 3.3 s with exit 0. It widens nothing beyond the
+     * container: every container hohenheim creates has a pid namespace of its own ({@code PidMode} is refused
+     * outright, see {@link #PERMITTED_KEYS}), so a signal reaches only the workload's own processes, which its root
+     * already owns. It is in Docker's own default set.
      */
     public static final Profile SERVICE = new Profile("service",
-        List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"));
+        List.of("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "KILL"));
 
     /**
      * THE closed set of capabilities a container workload's author (a stack service, a

@@ -456,6 +456,25 @@ class InstanceVolumesTest {
                     Models.get(HostModel.class).findById(HostModel.localHostId())))
                 .as("step 11: THE ASSERTION, in_place reads true beside \"Overwritten in place\"").isTrue();
             volumes.find().where(InstanceVolumeModel.INSTANCE_ID.eq(engineId)).delete();
+
+            // 12. (I1a) A folder whose declaration names an owner is made given to it (its group the user's own when
+            //     none is named), is not given again while it stands, and is given again when a deploy's materialise
+            //     makes it anew: the folder itself only, never what it holds.
+            OperationPipeline.invoke(OperationRequest.of(VolumeOperations.CREATE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(operator).form(Map.of("instance_id", ownerId, "name", "media", "container_path", "/media",
+                    "owner_uid", 911)));
+            String media = InstanceVolumes.hostPathFor(ownerId, "media");
+            String given = "own " + media + " 911:911";
+            assertThat(FakeHostVolumes.SEEN.stream().filter(given::equals).count())
+                .as("step 12: made given to its user, its group the user's own").isEqualTo(1L);
+            InstanceVolumes.materializeAll(ownerId, local, null);
+            assertThat(FakeHostVolumes.SEEN.stream().filter(given::equals).count())
+                .as("step 12: a folder standing is not given again").isEqualTo(1L);
+            storage.forHost(Models.get(HostModel.class).findById(HostModel.localHostId())).destroy(media);
+            assertThat(InstanceVolumes.materializeAll(ownerId, local, null).made()).as("step 12: made anew")
+                .containsKey("media");
+            assertThat(FakeHostVolumes.SEEN.stream().filter(given::equals).count())
+                .as("step 12: THE ASSERTION, given again as it is made anew").isEqualTo(2L);
             setBackend(VolumeBackend.NONE);
 
             volumes.find().where(InstanceVolumeModel.INSTANCE_ID.eq(ownerId)).delete();

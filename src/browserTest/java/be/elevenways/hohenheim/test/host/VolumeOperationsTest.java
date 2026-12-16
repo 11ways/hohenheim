@@ -466,6 +466,21 @@ class VolumeOperationsTest {
         VolumeOperations.forBackend(HostFixtures.btrfs(), root).restore(folder, Path.of("/tmp/folder.tar"), null, true);
         assertThat(root.last()).as("step 4: a root shell's through the helper as well")
             .isEqualTo(confined + helper + refusals);
+
+        // 5. (I1a) The owner a folder's declaration names (an app image's user and group, below the uid floor): through
+        //    the helper alone, asked at the version that judges those numbers, refused in words where it is older or
+        //    missing; a root shell gives it with its own commands.
+        btrfs.ownAs(volume, 911, 8002);
+        assertThat(shell.acted()).as("step 5: THE ASSERTION, through helper 39 or later alone")
+            .isEqualTo("if [ -x " + helper + " ]; then if grep -qxF '    volume-own)' " + helper
+                + " && [ \"$(sed -n 's/^HELPER_VERSION=\\([0-9]*\\)$/\\1/p' " + helper + ")\" -ge "
+                + PrivilegedHelper.DECLARED_OWNER_SINCE + " ] 2>/dev/null; then sudo -n " + helper
+                + " volume-own '" + volume + "' '911' '8002'; else { printf '%s\\n' "
+                + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi; else { printf '%s\\n' "
+                + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi");
+        VolumeOperations.forBackend(HostFixtures.btrfs(), root).ownAs(volume, 911, 8002);
+        assertThat(root.last()).as("step 5: a root shell gives the folder itself, never what it holds")
+            .isEqualTo("chown 911:8002 '" + volume + "' && chmod 0770 '" + volume + "'");
     }
 
     /** Usage is parsed off the qgroup report, and an unreadable answer is -1, never 0. */

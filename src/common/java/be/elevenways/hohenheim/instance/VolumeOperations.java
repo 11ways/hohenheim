@@ -45,17 +45,24 @@ public final class VolumeOperations {
     public static final FormSpec FORM = FormSpec.builder()
         .add(RelationPick.of(InstanceVolumeModel.INSTANCE_ID, InstanceModel.MODEL_ID).build())
         .add(InstanceVolumeModel.NAME).add(InstanceVolumeModel.CONTAINER_PATH)
-        .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE).build();
+        .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE)
+        .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).build();
 
-    /** @param in_place whether its files are overwritten in place; fixed once the volume is declared */
+    /**
+     * @param in_place  whether its files are overwritten in place; fixed once the volume is declared
+     * @param owner_uid the user number its folder itself is given to, null to leave it as made
+     * @param owner_gid the group number beside it, null for the user's own number
+     */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
-                              @Nullable Boolean exclusive, @Nullable Boolean in_place) {}
+                              @Nullable Boolean exclusive, @Nullable Boolean in_place,
+                              @Nullable Integer owner_uid, @Nullable Integer owner_gid) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
             values.get(InstanceVolumeModel.CONTAINER_PATH), values.get(QUOTA_MB),
-            values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE)));
+            values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE),
+            values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID)));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))

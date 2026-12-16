@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=40
+HELPER_VERSION=41
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2857,7 +2857,7 @@ usage() {
     printf '       hohenheim-helper volume-quota <path> <bytes|none>\n' >&2
     printf '       hohenheim-helper volume-snapshot <path> <target>\n' >&2
     printf '       hohenheim-helper volume-revert <path> <snapshot>\n' >&2
-    printf '       hohenheim-helper volume-own <path> <uid>\n' >&2
+    printf '       hohenheim-helper volume-own <path> <uid> [<gid>]\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep> [confined]\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
@@ -3080,6 +3080,15 @@ shared_groups_elsewhere() {
                 || true
         fi
     done <<< "$(printf '%s\n' "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; pool_roots)"
+}
+
+# Prints, one per line, the owner and the group of every folder directly inside a shared folder of the storage area this
+# verb is confined to ($VOLUME_ROOT): the numbers already owning files on the place a folder is made on (a pool of drives
+# as they are holds its drives' top folders there, with the owners they came with), which no folder is ever handed as
+# its group. Only that one level is read, never what the top folders hold.
+shared_numbers_owning() {
+    [ -d "$VOLUME_ROOT/shared" ] && [ ! -L "$VOLUME_ROOT/shared" ] || return 0
+    find "$VOLUME_ROOT/shared" -mindepth 2 -maxdepth 2 -type d -printf '%U\n%G\n' 2>/dev/null | sort -un || true
 }
 
 # Sets FILES_GROUP to the group the shared folder $1 holds in the machine's ledger (the folder must carry it), and
@@ -5353,9 +5362,28 @@ case "$verb" in
         fi
         ;;
     volume-own)
-        [ $# -eq 2 ] || usage
+        [ $# -eq 2 ] || [ $# -eq 3 ] || usage
         volume "$1"
         rel="$BELOW"
+        if [ $# -eq 3 ]; then
+            # (since 41) The owner an operator declared on an app's folder, as the app's image runs its program (a
+            # linuxserver.io image's PUID and PGID): below the uid floor, as such images run, but never root, nor a
+            # number the machine's own accounts or groups hold (a served folder's group, which files-serve names,
+            # aside): a folder given to one of them would be a path into that account's files. The folder itself only,
+            # mode 0770, never what it holds.
+            for number in "$2" "$3"; do
+                [[ "$number" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$number" -le "$MAX_OWNER_UID" ] \
+                    || refuse "'$number' is not a plain number above 0"
+            done
+            [ -z "$(getent passwd "$2" 2>/dev/null || true)" ] || refuse "uid $2 is one of this machine's own accounts"
+            named="$(getent group "$3" 2>/dev/null | cut -d: -f1)" || true
+            [ -z "$named" ] || [ "$named" = "$SERVE_GROUP_PREFIX$3" ] \
+                || refuse "group $3 is one of this machine's own groups"
+            enter "$VOLUME_ROOT" "$rel"
+            chown "$2:$3" .
+            chmod 0770 .
+            exit 0
+        fi
         case "$2" in
             ''|*[!0-9]*) refuse "'$2' is not a numeric uid" ;;
         esac
@@ -7002,8 +7030,9 @@ case "$verb" in
         # A shared folder's group number, from the machine's ledger whichever installation asks. claim prints the
         # number the folder holds there; a folder on disk that has none yet (a helper older than 23 made it) is entered
         # with the group it carries; else the lowest of the shared window that no other folder holds (the ledger, the
-        # folders on the storage areas) nor the machine's own groups, entered first; before a folder is entered, every
-        # root mapping of the window no folder holds is dropped (subgid_heal) and one that stays is never handed out.
+        # folders on the storage areas) nor the machine's own groups nor a number owning a top folder of the place
+        # (since 41), entered first; before a folder is entered, every root mapping of the window no folder holds is
+        # dropped (subgid_heal) and one that stays is never handed out.
         # claim <group> enters the folder
         # with exactly that number, refused where the ledger or the folder itself says another or another folder holds
         # it. claim asks a folder that is there. map lets an unprivileged guest map the folder's group (subgid_add),
@@ -7085,10 +7114,12 @@ case "$verb" in
                 GROUP_OF="$own"
             else
                 # A mapping of the window no folder holds (an older helper's release left it) goes before a number is
-                # handed out, so no new folder inherits it; a number whose mapping stays is passed by.
+                # handed out, so no new folder inherits it; a number whose mapping stays is passed by, and so is one
+                # already owning a top folder of the place (shared_numbers_owning).
                 subgid_heal "$taken$own "
+                owning=" $(shared_numbers_owning | tr '\n' ' ') "
                 for ((group = SHARED_GROUP_FIRST; group <= SHARED_GROUP_LAST; group++)); do
-                    case "$taken$UNHEALED" in *" $group "*) continue ;; esac
+                    case "$taken$UNHEALED$owning" in *" $group "*) continue ;; esac
                     ! getent group "$group" >/dev/null 2>&1 || continue
                     GROUP_OF="$group"
                     break

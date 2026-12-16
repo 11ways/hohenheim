@@ -2431,9 +2431,9 @@ public final class DockerInstanceRuntime
     private static final Map<String, Object> FILES_SIBLING_LOCKS = new ConcurrentHashMap<>();
 
     /**
-     * The workload's own handle while it runs; otherwise its files sibling, started when none runs: the workload's
-     * own image and identity (its declared run user, else the image's), its volumes and binds, no network, no port,
-     * no environment, the image's entrypoint replaced by a sleep.
+     * The workload's own handle while it runs with every folder and volume its spec mounts; otherwise its files
+     * sibling, started when none runs: the workload's own image and identity (its declared run user, else the image's),
+     * its volumes and binds, no network, no port, no environment, the image's entrypoint replaced by a sleep.
      *
      * AIDEV-NOTE: the image and user are the workload's so a directory made and a file written land owned as the
      * workload itself would own them, and so an EMPTY named volume first mounted here is filled from the image as the
@@ -2442,10 +2442,17 @@ public final class DockerInstanceRuntime
      * every request of an SFTP session reuses it; it sleeps out by itself ({@link #FILES_SIBLING_SECONDS}), an exited
      * one is replaced by the next verb, and {@link #destroy} and a volume restore remove it. An image without a shell
      * or sleep refuses by name through the file scripts, as a running workload without one does.
+     *
+     * AIDEV-NOTE: a folder declared after the running workload was made is no mount of it (Docker gives a container
+     * its mounts at its create only), and its path inside it is the image's own directory, or nothing: a write there
+     * would land in the container's layer and be gone at the next deploy, or be refused naming that very folder among
+     * the app's (Gobelijn, 2026-12-16). Its folder is there from its declaration on, so such a workload's files are
+     * reached through the sibling, made with the spec's mounts, until a deploy remakes the workload with it.
      */
     @Override
     public @NonNull String browsableHandle(@NonNull InstanceSpec spec) throws IOException {
-        if (this.status(spec.handle()).state() == ContainerState.RUNNING) {
+        if (this.status(spec.handle()).state() == ContainerState.RUNNING
+                && mountsEvery(this.docker.inspectContainer(spec.handle()), spec)) {
             return spec.handle();
         }
         OwnerLabels.Owner owner = OwnerLabels.parse(spec.ownerLabels());
@@ -2472,7 +2479,8 @@ public final class DockerInstanceRuntime
             Map<String, Object> config = RawValues.map(inspect.get("Config"));
             if (spec.image().equals(config.get("Image"))
                     && (spec.runUser() == null || String.valueOf(spec.runUser()).equals(config.get("User")))
-                    && volumeMountsOf(inspect).entrySet().containsAll(imageVolumes.entrySet())) {
+                    && volumeMountsOf(inspect).entrySet().containsAll(imageVolumes.entrySet())
+                    && mountsEvery(inspect, spec)) {
                 return sibling;
             }
         }
@@ -2502,8 +2510,27 @@ public final class DockerInstanceRuntime
         }
         this.docker.startContainer(sibling);
         this.adoptEmptyVolumeRoots(sibling, spec);
-        this.giveRoots(sibling, spec, spec.binds().values(), FOLDER_ROOT_SCRIPT);
+        this.giveRoots(sibling, spec, imageOwnedRoots(spec, spec.binds().values()), FOLDER_ROOT_SCRIPT);
         return sibling;
+    }
+
+    /**
+     * @return whether the inspected container was made with every folder and named volume the spec mounts, each at
+     *         its path (as its create asked: HostConfig.Mounts)
+     */
+    private static boolean mountsEvery(@NonNull Map<String, Object> inspect, @NonNull InstanceSpec spec) {
+        Set<String> targets = new HashSet<>();
+        if (RawValues.map(inspect.get("HostConfig")).get("Mounts") instanceof List<?> mounts) {
+            for (Object mount : mounts) {
+                if (mount instanceof Map<?, ?> each && each.get("Target") != null) {
+                    targets.add(String.valueOf(each.get("Target")));
+                }
+            }
+        }
+        List<String> asked = new ArrayList<>(spec.binds().values());
+        asked.addAll(spec.volumes().values());
+        asked.removeIf(path -> path == null || path.isBlank());
+        return targets.containsAll(asked);
     }
 
     /** Asks the workload's identity of the sibling: "uid gid" as {@code id} reads them there. */
@@ -2595,6 +2622,19 @@ public final class DockerInstanceRuntime
         }
     }
 
+    /** @return the folder roots a files sibling may give to the image's own user: those whose owner none declared */
+    private static @NonNull List<String> imageOwnedRoots(@NonNull InstanceSpec spec,
+                                                         @NonNull Collection<String> roots) {
+        Set<String> declared = InstanceVolumes.mountsWithDeclaredOwner(spec.binds());
+        List<String> left = new ArrayList<>();
+        for (String root : roots) {
+            if (!declared.contains(root)) {
+                left.add(root);
+            }
+        }
+        return left;
+    }
+
     /**
      * The first use of folders never filled: each one that is empty, or whose fill began and never completed (emptied
      * first), gets what the workload's image ships at its path, the directory's own owner and mode included, as
@@ -2649,7 +2689,7 @@ public final class DockerInstanceRuntime
                     this.copyImageFiles(seed, started, root);
                     filled.add(root);
                 }
-                this.giveRoots(started, spec, containerPaths, FOLDER_ROOT_SCRIPT);
+                this.giveRoots(started, spec, imageOwnedRoots(spec, containerPaths), FOLDER_ROOT_SCRIPT);
                 return filled;
             } catch (IOException | RuntimeException failed) {
                 // A folder half filled is emptied where the daemon still can; one that is not stays recorded as begun.

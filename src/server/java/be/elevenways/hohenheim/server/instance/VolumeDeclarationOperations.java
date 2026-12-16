@@ -60,7 +60,8 @@ public final class VolumeDeclarationOperations {
             HohenheimAccess.requireOperationCapability(owner, HohenheimCapabilities.CONFIG);
             Row volume = InstanceVolumes.declareOnHost(owner, Objects.requireNonNull(input.name()),
                 Objects.requireNonNull(input.container_path()), VolumeOperations.quotaBytes(input.size_limit_mb()),
-                Boolean.TRUE.equals(input.exclusive()), input.in_place());
+                Boolean.TRUE.equals(input.exclusive()), input.in_place(), null,
+                InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()));
             History.event(Models.get(InstanceModel.class), owner, Change.fact(HohenheimActivityAction.VOLUME_DECLARED,
                 Map.of(HohenheimActivityAction.VOLUME_KEY, input.name())));
             return volume.get(InstanceVolumeModel.ID);
@@ -83,11 +84,13 @@ public final class VolumeDeclarationOperations {
                     throw Violations.ofField("instance_id", input.instance_id(),
                         HohenheimMicrocopy.VIOLATIONS.of("volume_rehome_unsupported"));
                 }
-                // Its folder made or kept with the new size limit at once: a limit is a quota on the folder, which
-                // takes no deploy to reach it (R9 P6), and a host that cannot apply it refuses before the row changes.
+                // Its folder made or kept with the new size limit and owner at once: a limit is a quota on the folder,
+                // which takes no deploy to reach it (R9 P6), and a host that cannot apply it refuses before the row
+                // changes.
                 InstanceVolumes.declareOnHost(owner, name, Objects.requireNonNull(input.container_path()),
                     VolumeOperations.quotaBytes(input.size_limit_mb()), Boolean.TRUE.equals(input.exclusive()),
-                    input.in_place(), call.expectedVersion());
+                    input.in_place(), call.expectedVersion(),
+                    InstanceVolumes.Owner.declared(input.owner_uid(), input.owner_gid()));
                 History.event(Models.get(InstanceModel.class), owner, Change.fact(
                     HohenheimActivityAction.VOLUME_REDECLARED, Map.of(HohenheimActivityAction.VOLUME_KEY, name)));
                 return null;
@@ -192,7 +195,8 @@ public final class VolumeDeclarationOperations {
         return new Declaration(row.get(InstanceVolumeModel.INSTANCE_ID), row.get(InstanceVolumeModel.NAME),
             row.get(InstanceVolumeModel.CONTAINER_PATH),
             VolumeOperations.quotaMegabytes(row.get(InstanceVolumeModel.QUOTA_BYTES)),
-            row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE));
+            row.get(InstanceVolumeModel.EXCLUSIVE), row.get(InstanceVolumeModel.IN_PLACE),
+            row.get(InstanceVolumeModel.OWNER_UID), row.get(InstanceVolumeModel.OWNER_GID));
     }
 
     /**

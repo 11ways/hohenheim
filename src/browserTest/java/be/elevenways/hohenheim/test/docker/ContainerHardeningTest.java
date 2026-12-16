@@ -66,10 +66,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * in the JSON" proves nothing about a running container -- that is exactly the theater
  * this baseline exists to remove. CapBnd is the capability BOUNDING set of pid 1: an
  * unhardened Docker container has 0xa80425fb there, a STRICT one has 0x0, and a SERVICE
- * one has 0xcb (CHOWN|DAC_OVERRIDE|FOWNER|SETGID|SETUID). Those numbers are the whole
+ * one has 0xeb (CHOWN|DAC_OVERRIDE|FOWNER|SETGID|SETUID|KILL). Those numbers are the whole
  * test; if Docker's default set ever changes, only UNHARDENED_CAPS moves. All four
  * authorities declare SERVICE since 2026-08-03 (see {@link DockerContainerKind#HARDENING}
- * for why that is an image-shape statement and not a trust statement), so 0xcb is what
+ * for why that is an image-shape statement and not a trust statement), so 0xeb is what
  * every running container here must show and 0xa80425fb is what none of them may.
  *
  * How to run it
@@ -78,7 +78,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * ONE command, and the verdict is only half of it: a {@code --class} filter disables the
  * slow-tag exclusion so this class really runs, but on a host with no daemon every method
  * ABORTS and the run is still green. The gate is the SKIP COUNT -- {@code zd_test} returns
- * it as data and the LIVE LANE REPORT names each skip and the need behind it. Seven methods
+ * it as data and the LIVE LANE REPORT names each skip and the need behind it. Eight methods
  * ran and zero skipped is the pass; anything else did not test this boundary.
  *
  * AIDEV-NOTE: the {@code -Dhohenheim.live.require=...} policy that would turn those skips
@@ -116,8 +116,14 @@ class ContainerHardeningTest {
     /** CapBnd of a container created with no hardening at all -- what we must never see. */
     private static final long UNHARDENED_CAPS = 0xa80425fbL;
 
-    /** CapBnd of {@link ContainerHardening#SERVICE}: CHOWN|DAC_OVERRIDE|FOWNER|SETGID|SETUID. */
-    private static final long SERVICE_CAPS = 0xcbL;
+    /** CapBnd of {@link ContainerHardening#SERVICE}: CHOWN|DAC_OVERRIDE|FOWNER|SETGID|SETUID|KILL. */
+    private static final long SERVICE_CAPS = 0xebL;
+
+    /** A stock linuxserver.io image: s6-overlay stays root and runs syslog-ng as the image's own user. */
+    private static final String STOCK_INIT_IMAGE = "lscr.io/linuxserver/syslog-ng:latest";
+
+    /** The stock init's own line once it saw its program end. */
+    private static final String PROGRAM_STOPPED = "service svc-syslog-ng successfully stopped";
 
     /** Log lines to read back: comfortably more than any boot here writes, so an
      * occurrence COUNT taken before a restart stays comparable after it. */
@@ -416,6 +422,58 @@ class ContainerHardeningTest {
     }
 
     /**
+     * A stock init that stays root and runs its program as another user (s6-overlay, every linuxserver.io image)
+     * stops that program on SIGTERM well within its grace time, asserted from the daemon's exit code, the time the
+     * stop took and the init's own log.
+     *
+     * AIDEV-NOTE: the negative anchor is SERVICE without KILL, measured on daystrom 2026-12-16 with this image and a
+     * 30 s grace: the stop took 30.2 s and ended in a hard kill (exit 137), the init's log ending at
+     * "svc-syslog-ng: stopping" with no "successfully stopped"; with KILL it took 3.3 s and exited 0.
+     */
+    @Test
+    void aStockInitStopsItsProgramWithinItsGrace() throws IOException {
+        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
+            "Docker socket not present");
+        DockerClient docker = new DockerClient();
+        LiveLane.requireImage(docker, STOCK_INIT_IMAGE);
+        LiveLane.require(LiveLane.Need.NETNS, PrivateNetns.available(),
+            "no private netns: the instance tier refuses to"
+            + " deploy where its network policy cannot be enforced");
+
+        PrivateNetns netns = new PrivateNetns();
+        DockerInstanceRuntime runtime = new DockerInstanceRuntime(docker, netns.enforcingPolicy());
+        String handle = runtime.create(new DockerContainerKind().specFor(999_111, Map.of(
+            "image", "lscr.io/linuxserver/syslog-ng", "tag", "latest",
+            "environment_variables", Map.of("PUID", "911", "PGID", "911", "S6_VERBOSITY", "2"))));
+        try {
+            // 1. The program runs as the image's own user under a root init, on the SERVICE set, KILL among it.
+            runtime.start(handle);
+            waitForLog(docker, handle, "service svc-syslog-ng successfully started", "step 1: the program started");
+            assertKernelState(docker, handle, "step 1: a stock init", SERVICE_CAPS, ContainerHardening.pidsLimit());
+            DockerClient.ExecResult program = docker.exec(handle, List.of("sh", "-c", "for d in /proc/[0-9]*; do"
+                + " [ \"$(cat \"$d/comm\" 2>/dev/null)\" = syslog-ng-main ] && awk '/^Uid:/{print $2}' \"$d/status\";"
+                + " done"));
+            assertThat(program.stdout().trim()).as("step 1: the program runs as uid 911, not as its root init")
+                .isEqualTo("911");
+
+            // 2. THE ASSERTION: stopped on a 30 s grace, the init signals its program, sees it end and exits by
+            //    itself long before the grace would end in a hard kill.
+            long began = System.nanoTime();
+            runtime.stop(handle, 30);
+            long tookMs = (System.nanoTime() - began) / 1_000_000;
+            Map<?, ?> state = (Map<?, ?>) docker.inspectContainer(handle).get("State");
+            assertThat(List.of(((Number) state.get("ExitCode")).intValue(), tookMs < 15_000))
+                .as("step 2: exit 0 within 15 s of a 30 s grace (took " + tookMs + " ms)")
+                .isEqualTo(List.of(0, true));
+            assertThat(docker.containerLogs(handle, true, true, LOG_TAIL))
+                .as("step 2: the init's own log says its program ended").contains(PROGRAM_STOPPED);
+        } finally {
+            runtime.destroy(handle);
+            netns.close();
+        }
+    }
+
+    /**
      * THE tenant-shell gate: exactly ONE host path crosses into a workspace container --
      * its own declared volume directory -- and it is read out of the container's KERNEL
      * mount table, not out of the spec we sent.
@@ -580,7 +638,7 @@ class ContainerHardeningTest {
 
         ContainerHardening.Profile profile = DockerContainerKind.HARDENING;
         assertThat(profile.capabilities()).as("step 0: the instance tier declares SERVICE")
-            .containsExactly("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID");
+            .containsExactly("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "KILL");
 
         // 1. Every key the policy owns is still refused under the widened profile.
         assertRefused(docker, profile, "hh-inst-privileged",

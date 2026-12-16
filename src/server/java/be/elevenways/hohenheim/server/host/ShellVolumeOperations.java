@@ -61,6 +61,18 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
             "volume_own_failed", hostPath);
     }
 
+    /** A root controller runs the commands itself; any other asks the helper, which alone judges the numbers. */
+    @Override
+    public void ownAs(@NonNull String hostPath, int uid, int gid) {
+        String quoted = HostShell.quote(hostPath);
+        String script = this.shell.elevated()
+            ? "chown " + uid + ":" + gid + " " + quoted + " && chmod 0770 " + quoted
+            : PrivilegedHelper.throughHelper(this.shell,
+                Math.max(this.helperMinimum, PrivilegedHelper.DECLARED_OWNER_SINCE), PrivilegedHelper.Verb.VOLUME_OWN,
+                hostPath, String.valueOf(uid), String.valueOf(gid));
+        run(script, "volume_own_failed", hostPath);
+    }
+
     /**
      * AIDEV-NOTE: through the helper alone, a root controller too, as a pool's verbs are: its arm is the one place
      * that refuses a path other than {@code <area>/shared/<name>}, a symlink, a group outside the window or one the

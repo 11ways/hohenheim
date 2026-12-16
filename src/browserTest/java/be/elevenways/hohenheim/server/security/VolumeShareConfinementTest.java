@@ -406,13 +406,79 @@ class VolumeShareConfinementTest {
      */
     @Test
     void aFolderMadeBeforeTheLedgerHoldsItsNumber() throws IOException {
+        String outsider = outsideGroup();
+        Path legacy = Files.createDirectories(root.resolve("shared/legacy"));
+        assertThat(NftRunner.Result.of(List.of("chgrp", outsider, legacy.toString()), null, 20).exitCode())
+            .as("the legacy folder given that group").isZero();
+        int[] window = windowFromOverflow(legacy);
+        int seen = window[0];
+
+        // 1. A new folder passes the legacy folder's number by, though no ledger line names it.
+        assertThat(claim("fresh")).as("step 1: THE ASSERTION, the first free number past it")
+            .isEqualTo(String.valueOf(window[1]));
+        assertThat(claim("later")).as("step 1: and the next").isEqualTo(String.valueOf(window[2]));
+
+        // 2. The legacy folder's own claim enters it with the group it carries.
+        assertThat(claim("legacy")).as("step 2: its own number").isEqualTo(String.valueOf(seen));
+        assertThat(Files.readAllLines(this.ledger)).as("step 2: THE ASSERTION, entered")
+            .contains(seen + " " + root + "/shared/legacy");
+
+        // 3. The window is full: refused in words.
+        Files.createDirectories(root.resolve("shared/more"));
+        assertRefused(run("volume-group", root + "/shared/more", "claim"), "step 3: full", "every group of");
+    }
+
+    /**
+     * (I1a, 2026-12-16) A number already owning a folder directly inside a shared folder of the place a folder is made
+     * on is never handed out: the trial pool's folder on Gobelijn took 8001, the user owning its drives' top folders.
+     */
+    @Test
+    void aNumberOwningFilesOnThePlaceIsNeverHandedOut() throws IOException {
+        String outsider = outsideGroup();
+        // No folder of the place carries that number itself (the legacy folder of the test beside, which shares this
+        // root, is given back this user's own group), so only the top folder inside tardis can be why it is passed by.
+        Path legacy = root.resolve("shared/legacy");
+        if (Files.isDirectory(legacy)) {
+            String own = NftRunner.Result.of(List.of("id", "-g"), null, 20).stdout().trim();
+            assertThat(NftRunner.Result.of(List.of("chgrp", own, legacy.toString()), null, 20).exitCode())
+                .as("the legacy folder given back this user's group").isZero();
+        }
+        // The pool's folder as an adoption leaves it: its drives' top folders moved into it, carrying their numbers.
+        Path videos = Files.createDirectories(root.resolve("shared/tardis/videos"));
+        assertThat(NftRunner.Result.of(List.of("chgrp", outsider, videos.toString()), null, 20).exitCode())
+            .as("its top folder given that group").isZero();
+        int[] window = windowFromOverflow(videos);
+
+        // 1. THE ASSERTION: the folder holding it is handed the next number, never the one its top folder carries.
+        assertThat(claim("tardis")).as("step 1: past the number owning its top folder")
+            .isEqualTo(String.valueOf(window[1]));
+
+        // 2. A folder made later on the same place passes it by too; the window then holds nothing more.
+        assertThat(claim("films")).as("step 2: a later folder on the place").isEqualTo(String.valueOf(window[2]));
+        Files.createDirectories(root.resolve("shared/more"));
+        assertRefused(run("volume-group", root + "/shared/more", "claim"), "step 2: then full", "every group of");
+    }
+
+    /** @return a group of this user beside its own, which the test's namespace does not map */
+    private static String outsideGroup() {
         String[] groups = NftRunner.Result.of(List.of("id", "-G"), null, 20).stdout().trim().split("\\s+");
         assertThat(groups).as("this user has a group beside its own, which the namespace does not map")
             .hasSizeGreaterThan(1);
-        Path legacy = Files.createDirectories(root.resolve("shared/legacy"));
-        assertThat(NftRunner.Result.of(List.of("chgrp", groups[1], legacy.toString()), null, 20).exitCode())
-            .as("the legacy folder given that group").isZero();
-        Result shown = inNamespace("stat", "-c", "%g", legacy.toString());
+        return groups[1];
+    }
+
+    /**
+     * Moves this run's window to start at the group the namespace shows for {@code carrier} (its overflow group) and
+     * to end at the second number above it that is no group of this machine, the one other line of the helper it
+     * rewrites.
+     *
+     * AIDEV-NOTE: a group of the window can only be seen here as the group the namespace shows for a folder of a
+     * group it does not map (its overflow group).
+     *
+     * @return the overflow group, then the two free numbers above it
+     */
+    private int[] windowFromOverflow(Path carrier) throws IOException {
+        Result shown = inNamespace("stat", "-c", "%g", carrier.toString());
         assertThat(shown.exitCode()).as("its group as the namespace shows it (" + shown.stderr().trim() + ")")
             .isZero();
         int seen = Integer.parseInt(shown.stdout().trim());
@@ -428,20 +494,7 @@ class VolumeShareConfinementTest {
         assertThat(this.body).as("the helper's window, which this run moves").contains(window);
         Files.writeString(this.helper, this.body.replace(window, "\nSHARED_GROUP_FIRST=" + seen
             + "\nSHARED_GROUP_LAST=" + free.get(1) + "\n"));
-
-        // 1. A new folder passes the legacy folder's number by, though no ledger line names it.
-        assertThat(claim("fresh")).as("step 1: THE ASSERTION, the first free number past it")
-            .isEqualTo(String.valueOf(free.get(0)));
-        assertThat(claim("later")).as("step 1: and the next").isEqualTo(String.valueOf(free.get(1)));
-
-        // 2. The legacy folder's own claim enters it with the group it carries.
-        assertThat(claim("legacy")).as("step 2: its own number").isEqualTo(String.valueOf(seen));
-        assertThat(Files.readAllLines(this.ledger)).as("step 2: THE ASSERTION, entered")
-            .contains(seen + " " + root + "/shared/legacy");
-
-        // 3. The window is full: refused in words.
-        Files.createDirectories(root.resolve("shared/more"));
-        assertRefused(run("volume-group", root + "/shared/more", "claim"), "step 3: full", "every group of");
+        return new int[] {seen, free.get(0), free.get(1)};
     }
 
     /**

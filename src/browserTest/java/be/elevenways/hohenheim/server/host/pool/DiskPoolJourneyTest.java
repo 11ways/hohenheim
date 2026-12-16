@@ -852,6 +852,10 @@ class DiskPoolJourneyTest {
                         + " folder, tardis: its group of writers is 8002; apps that write also run in 8003. The files"
                         + " keep their owners and rights.")
                     .contains("3 paths are on two drives with different content: the drive higher in the list shows.")
+                    // (I1a) Every number of the shared window owning a top folder, as its user or its group, is said
+                    // taken: 8001 is a user only (Jellyfin's on Gobelijn), and no new folder on it is ever given it.
+                    .contains("Numbers already owning its top folders, which no new folder on it is given as its"
+                        + " group: 8001, 8002, 8003, 8007.")
                     .endsWith("1 file lies beside the folders (key.pub): it stays on its drive; no app sees it.");
                 assertThat(machine.calls).as("step 2: only read").containsExactly("pool-join tardis read D1 D2 D3");
 

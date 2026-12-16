@@ -103,7 +103,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("40 c744f2ee555df64ddd7cd3a4f1572c15d5aa456ee6e29dde5eb56b9cd6a54938");
+            .isEqualTo("41 e738125c89bc736826e4dae5ba96cd2f992ff3484605c995ca90866d1dd04a7d");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -313,7 +313,7 @@ class PrivilegedHelperDriftTest {
                 + "                kept=\"$(grep -vxF -- \"$GROUP_OF $folder\"")
             .as("step 17: a claim heals the window before it hands a number out, and passes a number left mapped by")
             .contains("                subgid_heal \"$taken$own \"\n")
-            .contains("                    case \"$taken$UNHEALED\" in *\" $group \"*) continue ;; esac\n");
+            .contains("                    case \"$taken$UNHEALED$owning\" in *\" $group \"*) continue ;; esac\n");
         assertThat(PrivilegedHelper.GROUP_RELEASE_SINCE).as("step 17: a release is asked of helper 28 alone")
             .isEqualTo(28);
 
@@ -525,5 +525,16 @@ class PrivilegedHelperDriftTest {
             .contains("ip -4 -o addr show dev \"$bridge\" | grep -qF \" inet $own/\"")
             .as("step 26: taking it away takes every rule of the table")
             .contains("while ip rule del lookup \"$table\" 2>/dev/null; do :; done");
+
+        // 27. (I1a, 2026-12-16) Helper 41: volume-own gives a folder to the owner its declaration names, below the uid
+        //     floor but never root nor a number the machine's own accounts or groups hold, the folder itself only; and
+        //     a claim never hands out a number already owning a top folder of the place.
+        assertThat(PrivilegedHelper.DECLARED_OWNER_SINCE).as("step 27: since 41").isEqualTo(41);
+        assertThat(body).as("step 27: the declared owner's numbers are judged, then the folder itself given")
+            .contains("[[ \"$number\" =~ ^[1-9][0-9]{0,9}$ ]] && [ \"$number\" -le \"$MAX_OWNER_UID\" ]")
+            .contains("|| refuse \"uid $2 is one of this machine's own accounts\"")
+            .contains("            chown \"$2:$3\" .\n            chmod 0770 .\n")
+            .as("step 27: the numbers a claim passes by (step 17) are read off the top folders of the place")
+            .contains("find \"$VOLUME_ROOT/shared\" -mindepth 2 -maxdepth 2 -type d -printf '%U\\n%G\\n'");
     }
 }

@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.StackFileModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -133,6 +134,44 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer destroyed = admin.call("delete", Map.of("code", volumeCode));
             assertThat(destroyed.error()).as("step 1: " + destroyed.text()).isFalse();
             assertThat(Models.get(InstanceVolumeModel.class).findById(volumeId)).as("step 1: gone").isNull();
+
+            // 1b. (I1a) A Docker app's folder is given to the user and group its image runs its program as (a
+            //     linuxserver.io image's PUID and PGID), when it is made and again at once when that changes, and its
+            //     read says so; a group alone names no owner, and a folder of an app running as its own user is that
+            //     user's, never set by hand.
+            McpHttpSession.Answer given = admin.call("volume_set", Map.of("owner", appCode, "name", "transcodes",
+                "container_path", "/mnt/transcodes", "owner_uid", 911, "owner_gid", 8002));
+            assertThat(given.error()).as("step 1b: " + given.text()).isFalse();
+            String ownedCode = codeIn(given.text(), "VO");
+            int ownedId = keyOf(InstanceVolumeModel.MODEL_ID, ownedCode);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceVolumeModel.class), ownedId));
+            String transcodes = InstanceVolumes.hostPathFor(appId, "transcodes");
+            assertThat(FakeHostVolumes.SEEN).as("step 1b: THE ASSERTION, its folder made given to 911:8002")
+                .contains("own " + transcodes + " 911:8002");
+            assertThat(admin.call("list", Map.of("kind", "volume", "search", "transcodes")).text())
+                .as("step 1b: its read says who the folder belongs to").contains(ownedCode)
+                .contains("the folder belongs to user 911, group 8002");
+            McpHttpSession.Answer regiven = admin.call("volume_set", Map.of("code", ownedCode, "owner_gid", 911));
+            assertThat(regiven.error()).as("step 1b: " + regiven.text()).isFalse();
+            assertThat(FakeHostVolumes.SEEN).as("step 1b: given again at once, its user kept")
+                .contains("own " + transcodes + " 911:911");
+            McpHttpSession.Answer lone = admin.call("volume_set", Map.of("owner", appCode, "name", "lone",
+                "container_path", "/lone", "owner_gid", 8002));
+            assertThat(lone.error()).as("step 1b: " + lone.text()).isTrue();
+            assertThat(lone.text()).as("step 1b: a group alone is refused in words")
+                .contains("a group alone names no owner");
+            McpHttpSession.Answer ownUser = admin.call("app_application_set", Map.of("code", gitCode,
+                "runs_as_own_user", true));
+            assertThat(ownUser.error()).as("step 1b: " + ownUser.text()).isFalse();
+            McpHttpSession.Answer byKind = admin.call("volume_set", Map.of("owner", gitCode, "name", "media",
+                "container_path", "/media", "owner_uid", 911));
+            assertThat(byKind.error()).as("step 1b: " + byKind.text()).isTrue();
+            assertThat(byKind.text()).as("step 1b: refused, naming the app's own user")
+                .contains("belongs to its app's own user number");
+            assertThat(admin.call("app_application_set", Map.of("code", gitCode, "runs_as_own_user", false)).error())
+                .as("step 1b: the app runs as its image's user again").isFalse();
+            assertThat(InstanceVolumes.declaredFor(appId).stream().map(volume -> volume.get(InstanceVolumeModel.NAME))
+                .toList()).as("step 1b: nothing declared by a refusal").containsExactly("transcodes");
 
             // 2. A config file is set by its owner and path, listed by its app, its mode changed alone, a relative
             //    path refused by name, and removed.

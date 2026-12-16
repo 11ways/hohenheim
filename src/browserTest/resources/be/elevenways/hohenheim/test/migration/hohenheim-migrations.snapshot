@@ -594,12 +594,14 @@ table migration:be.elevenways.hohenheim@2026_12_09_000001
   op add_index:network_names:network_names_network_name(network_id,name):unique
   op create_table:guest_name_servers[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,set_to|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,asked_before|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,resolver_before|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,set_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
 table migration:be.elevenways.hohenheim@2026_12_15_000001
-  checksum 352758c6a49988d29b0eefb0e32c7e5bea8eb9dfa7876b755238ab33f6ebe05d
+  checksum 89ee4bb0291d867b0f39aaacd35ef845d818a84dab90f17a1a9c73824ebbb123
   class be.elevenways.hohenheim.migration.M027_SpeedMeasurements
   name speed_measurements
   op add_column:disk_pool_members:outside|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:disk_pools:conflicts|long|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:disk_pools:type|string|null=true|uniq=false|pk=false|auto=false|def=lit:raid6|len=32|prec=null,null
+  op add_column:instance_volumes:owner_gid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
+  op add_column:instance_volumes:owner_uid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:resolvers|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
   op add_column:servers:serves_folders|boolean|null=false|uniq=false|pk=false|auto=false|def=lit:false|len=null|prec=null,null
   op add_column:shared_folders:access_repaired_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

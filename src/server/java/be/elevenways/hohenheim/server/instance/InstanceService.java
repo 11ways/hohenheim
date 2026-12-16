@@ -556,6 +556,9 @@ public final class InstanceService {
             });
         List<String> names = new ArrayList<>();
         filled.forEach(path -> names.add(nameAt.get(path)));
+        // The image's own directory laid at a path takes its owner with it: a folder whose declaration names an owner
+        // is given back to it before the workload first runs on it.
+        InstanceVolumes.ownDeclaredAfterFill(instanceId, serverName, names);
         InstanceVolumes.markFilled(instanceId, names);
     }
 
