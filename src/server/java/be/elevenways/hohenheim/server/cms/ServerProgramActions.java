@@ -19,6 +19,7 @@ import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -64,8 +65,11 @@ final class ServerProgramActions {
                     ServerHeartbeats::askNow);
                 Microcopy words = ServerProgramInstall.words(done, ServerPrograms.nameOf(server));
                 if (!done.complete()) {
+                    // AIDEV-NOTE: an established failure, never a bare exception: the command runs outside a
+                    // transaction, where Commands takes any other exception for an end nobody knows (the run ended
+                    // ABANDONED, found 2026-12-16), though the helper said per program what it did.
                     call.reportStepUndone(words);
-                    throw new ServerProgramInstall.NotInstalled(words);
+                    throw OperationRuns.failed(words);
                 }
                 call.reportStepDone(words);
                 call.reportOutcome(words);

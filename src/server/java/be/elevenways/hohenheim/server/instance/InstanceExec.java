@@ -430,10 +430,13 @@ public final class InstanceExec {
     /**
      * A followed command that did not exit zero: a run or a schedule step ends FAILED in its words.
      *
-     * AIDEV-NOTE: the refusal is the CAUSE, as ServerProgramInstall.NotInstalled carries it: the work was tried, so
-     * the run failed rather than being refused. A schedule step throws the refusal itself ({@link #refusal()}): the
-     * step's command takes any other exception for an end nobody knows (Commands), and a retriable refusal is what
-     * fails a step.
+     * AIDEV-NOTE: the refusal is the CAUSE: the work was tried, so the run failed rather than being refused. A
+     * schedule step throws the refusal itself ({@link #refusal()}): the step's command takes any other exception for an
+     * end nobody knows (Commands), and a retriable refusal is what fails a step.
+     *
+     * AIDEV-TODO: a background run's first follow is a command outside a transaction too, where Commands takes this
+     * exception for an end nobody knows: such a run may end ABANDONED, as Install what is missing did until 2026-12-16
+     * (it throws OperationRuns.failed now); not verified for this run, whose resumed follow does end FAILED.
      */
     public static final class Unfinished extends RuntimeException {
 
