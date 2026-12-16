@@ -96,7 +96,10 @@ public final class InstanceExec {
         STOPPED("ended_on_request"),
 
         /** Followed again after a restart, its end could not be established: its runtime no longer knows it. */
-        UNKNOWN("unknown");
+        UNKNOWN("unknown"),
+
+        /** Its output ended before its runtime said how it exited, within its limit and unasked: its end is unknown. */
+        LOST("lost");
 
         private final @NonNull String token;
 
@@ -225,7 +228,7 @@ public final class InstanceExec {
         }
         Integer exitCode = framed.timedOut() ? null : framed.exitCode();
         Ending ending = exitCode != null ? exitCode == 0 ? Ending.OK : Ending.FAILED
-            : !asked.get() ? Ending.TIMED_OUT
+            : !asked.get() ? framed.timedOut() ? Ending.TIMED_OUT : Ending.LOST
             : ended(support, prepared.resolved(), execId.get()) ? Ending.STOPPED : Ending.LET_GO;
         recordEnding(instanceId, command, ending);
         return new Followed(command, exitCode, tail.text(), ending, limit);
@@ -417,7 +420,7 @@ public final class InstanceExec {
         public InstanceOperations.@NonNull ExecRun finished() {
             return switch (this.ending) {
                 case OK -> new InstanceOperations.ExecRun(Objects.requireNonNull(this.exitCode), this.outputTail);
-                case UNKNOWN -> throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN,
+                case UNKNOWN, LOST -> throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN,
                     "the end of " + this.command + " could not be established", this.words());
                 case FAILED, TIMED_OUT, LET_GO, STOPPED -> throw new Unfinished(this);
             };
@@ -428,15 +431,29 @@ public final class InstanceExec {
      * A followed command that did not exit zero: a run or a schedule step ends FAILED in its words.
      *
      * AIDEV-NOTE: the refusal is the CAUSE, as ServerProgramInstall.NotInstalled carries it: the work was tried, so
-     * the run failed rather than being refused.
+     * the run failed rather than being refused. A schedule step throws the refusal itself ({@link #refusal()}): the
+     * step's command takes any other exception for an end nobody knows (Commands), and a retriable refusal is what
+     * fails a step.
      */
     public static final class Unfinished extends RuntimeException {
 
         Unfinished(@NonNull Followed run) {
-            super("the command " + run.ending().token() + (run.exitCode() == null ? ""
-                    : " with exit code " + run.exitCode()),
-                new DomainRefusal(HohenheimRefusalReason.COMMAND_UNFINISHED, "the command did not exit zero",
-                    run.words()), false, false);
+            this(diagnostic(run), run);
+        }
+
+        private Unfinished(@NonNull String diagnostic, @NonNull Followed run) {
+            super(diagnostic, new DomainRefusal(HohenheimRefusalReason.COMMAND_UNFINISHED, diagnostic, run.words()),
+                false, false);
+        }
+
+        /** @return the refusal that says how the command ended, its exit code and the end of its output */
+        public @NonNull DomainRefusal refusal() {
+            return (DomainRefusal) getCause();
+        }
+
+        private static @NonNull String diagnostic(@NonNull Followed run) {
+            return "the command " + run.ending().token() + (run.exitCode() == null ? ""
+                : " with exit code " + run.exitCode());
         }
     }
 

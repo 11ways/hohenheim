@@ -243,8 +243,12 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
     /**
      * A command followed inside an app (a background run, an exec schedule step) did not exit with code 0: the words
      * say how it ended, its exit code and the end of its output.
+     *
+     * AIDEV-NOTE: AFTER_WAIT, since running the command again may succeed (a reindex that met a busy database): it is
+     * what makes an exec schedule step FAILED, which its RETRY policy runs again, where a NEVER refusal would end the
+     * step REFUSED as though it had not been allowed.
      */
-    COMMAND_UNFINISHED("command_unfinished", DomainRefusal.Recovery.NEVER,
+    COMMAND_UNFINISHED("command_unfinished", DomainRefusal.Recovery.AFTER_WAIT,
         "The command did not finish with exit code 0");
 
     static {

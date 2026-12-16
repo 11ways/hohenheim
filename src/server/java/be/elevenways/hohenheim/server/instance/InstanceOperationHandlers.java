@@ -899,8 +899,12 @@ public final class InstanceOperationHandlers {
     private static @NonNull ExecRun exec(@NonNull OperationCall<Row, ExecInput> call) {
         String command = execCommand(call);
         if (call.surface() == ZenitPlacementSurface.SCHEDULE_STEP) {
-            return new InstanceExec().follow(instanceId(call), command, InstanceExec.FOLLOW_LIMIT, null,
-                closer -> { }, null).finished();
+            try {
+                return new InstanceExec().follow(instanceId(call), command, InstanceExec.FOLLOW_LIMIT, null,
+                    closer -> { }, null).finished();
+            } catch (InstanceExec.Unfinished unfinished) {
+                throw unfinished.refusal();
+            }
         }
         InstanceExec.Run run = new InstanceExec().run(instanceId(call), command);
         return new ExecRun(run.exitCode(), run.output());
@@ -934,7 +938,7 @@ public final class InstanceOperationHandlers {
                                     @NonNull Consumer<Microcopy> done, @NonNull Consumer<Microcopy> outcome) {
         switch (run.ending()) {
             case STOPPED, LET_GO -> undone.accept(run.words());
-            case OK, FAILED, TIMED_OUT, UNKNOWN -> {
+            case OK, FAILED, TIMED_OUT, UNKNOWN, LOST -> {
                 run.finished();
                 done.accept(run.words());
                 outcome.accept(run.words());
