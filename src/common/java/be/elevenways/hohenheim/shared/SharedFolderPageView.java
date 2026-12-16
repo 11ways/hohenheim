@@ -86,10 +86,12 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
      * @param joined  the word between the address and {@code also}, null for a line with no second address
      * @param also    the same address as another program spells it, null for none
      * @param after   what follows the second address, null for none
+     * @param byAddress the same place by the server's address rather than its name, said last; null for none
      */
     @HawkeyeClass
     public record Way(@NonNull String key, @NonNull Microcopy place, @NonNull String address,
-                      @Nullable Microcopy joined, @Nullable String also, @Nullable Microcopy after) {
+                      @Nullable Microcopy joined, @Nullable String also, @Nullable Microcopy after,
+                      @Nullable String byAddress) {
     }
 
     /**

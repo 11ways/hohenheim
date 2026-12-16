@@ -136,14 +136,23 @@ public final class ServedFolderScreens {
         OperationHandlers.attach(MAKE_PASSWORD)
             .authorize((folder, input, access) -> {
                 var folderId = folder.get(SharedFolderModel.ID);
-                if (access.accountId() == null
-                        || !HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_READ)) {
+                // zenit-auth mints a key for an account of this installation alone (ApiKeyService.create): a person
+                // signed in elsewhere and acting here holds no account id here and is refused here, once, in words.
+                if (access.accountId() == null) {
+                    return access.actsAsPerson()
+                        ? new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a person signed in elsewhere asked a "
+                            + "file password on folder " + folderId,
+                            HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_here_only"))
+                        : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a file password is made by a person, "
+                            + "asked on folder " + folderId);
+                }
+                if (!HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_READ)) {
                     return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a file password is made by someone who "
                         + "may open folder " + folderId);
                 }
                 // AIDEV-NOTE: zenit-auth's rule stands: a key never makes a key carrying access to records, and a
                 // file password carries the maker's folder capabilities. So a key is told where its person makes one.
-                if (!access.actsAsPerson() || !access.principal().isInteractive()) {
+                if (!access.principal().isInteractive()) {
                     return new DomainRefusal(ZenitRefusalReason.INTERACTIVE_LOGIN_REQUIRED, "a key asked a file "
                         + "password on folder " + folderId, whereMade(folder, access));
                 }
@@ -193,20 +202,25 @@ public final class ServedFolderScreens {
         String page = CmsRoutes.subpage(HohenheimAccess.isAdmin(access) ? HohenheimSlugs.ADMIN : HohenheimSlugs.MANAGE,
             HohenheimSlugs.SHARED_FOLDERS, folderId, HohenheimSlugs.Tab.SUMMARY).toUrl();
         String absolute = ExternalUrls.absoluteOrNull(page);
-        return HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_by_person")
+        Object code = RecordCodes.code(SharedFolderModel.MODEL_ID, String.valueOf(folderId), access);
+        // A folder without a code its reader may read is named without one, never by an empty pair of brackets.
+        return HohenheimMicrocopy.SHARED_FOLDER.of(code == null ? "fp_make_by_person_uncoded" : "fp_make_by_person")
             .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
-            .withArg("code", Objects.toString(RecordCodes.code(SharedFolderModel.MODEL_ID, String.valueOf(folderId),
-                access), ""))
+            .withArg("code", Objects.toString(code, ""))
             .withArg("page", absolute != null ? absolute : page);
     }
 
-    /** Make a file password on a folder's page: its form opens on what the reader may do there. */
+    /**
+     * Make a file password on a folder's page (FO183 screen 3), drawn by its own view: for the signed-in person, on
+     * one computer; its form opens on what the reader may do there, and the button says nothing beyond its words.
+     */
     static final PanelAction<Row> MAKE_PASSWORD_PLACED = PanelAction.<Row, ApiKeyShownOnce>places(MAKE_PASSWORD,
             ActionPlacement.ROW, (request, made) -> CmsActionResult.refresh())
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make"))
+        .undescribed()
         .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make"))
-            .body(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_body"))
             .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_confirm")).build())
+        .inputView(HohenheimTemplateIds.FILE_PASSWORD_INPUT)
         .inputValues((folder, request) -> Map.of(MAY.getName(), HohenheimAccess.hasFolderCapability(
             request.access(), folder.get(SharedFolderModel.ID), HohenheimCapabilities.FILES_WRITE) ? WRITE : READ))
         // The board draws no help under either entry: the fields' help says them to assistants only.
@@ -245,6 +259,7 @@ public final class ServedFolderScreens {
             ActionPlacement.PAGE, (request, changed) -> CmsActionResult.refreshWithToast(
                 SharingOperations.changed(changed)))
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("sh_share"))
+        .undescribed()
         .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SHARED_FOLDER.of("sh_share"))
             .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sh_close")).build())
         .dynamicConfirmation(folder -> ConfirmationSpec.builder()
@@ -261,7 +276,10 @@ public final class ServedFolderScreens {
         .entryLabel(SharingOperations.TO, (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("sh_person"))
         .entryLabel(SharingOperations.ACCESS, (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("sh_may"))
         .inputView(HohenheimTemplateIds.SHARE_FOLDER_INPUT)
+        .inputNote((folder, access) -> HohenheimMicrocopy.SHARED_FOLDER.of("sh_after")
+            .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME))))
         .staysOpen()
+        .closedQuietly()
         .alsoPosts(UNSHARE_PLACED)
         .build();
 
@@ -349,24 +367,30 @@ public final class ServedFolderScreens {
         List<SharedFolderPageView.Way> ways = new ArrayList<>();
         Microcopy notServed = null;
         if (server != null && serves(server)) {
-            String host = SharedFolderParts.smbHost(serverName);
-            ways.add(new SharedFolderPageView.Way("local", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_local"),
-                "smb://" + host + "/" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_or"),
-                "\\\\" + host + "\\" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_in_windows")));
+            SharedFolderParts.SmbHost host = SharedFolderParts.smbHost(server);
+            String reached = host.name() != null ? host.name() : host.address();
+            ways.add(reached == null
+                ? new SharedFolderPageView.Way("local", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_local"), "",
+                    null, null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unknown"), null)
+                : new SharedFolderPageView.Way("local", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_local"),
+                    "smb://" + reached + "/" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_or"),
+                    "\\\\" + reached + "\\" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_in_windows"),
+                    host.name() != null && host.address() != null ? "smb://" + host.address() + "/" + folderName
+                        : null));
         } else {
             notServed = HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_not_served").withArg("server", serverName);
         }
         HohenheimSftp.FolderAddress anywhere = HohenheimSftp.folderAddresses(List.of(key), access).get(key);
         if (anywhere != null) {
             ways.add(new SharedFolderPageView.Way("anywhere", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_anywhere"),
-                anywhere.address(), HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_as"), anywhere.user(), null));
+                anywhere.address(), HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_as"), anywhere.user(), null, null));
         } else {
             // SFTP off, failed, or with no address set: the folder's read says which, in its own words.
             Microcopy said = HohenheimSftp.folderWaysIn(List.of(key), access,
                 HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_WRITE)).get(key);
             if (said != null) {
                 ways.add(new SharedFolderPageView.Way("anywhere",
-                    HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_anywhere"), "", null, null, said));
+                    HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_anywhere"), "", null, null, said, null));
             }
         }
         boolean manages = HohenheimAccess.isAdmin(access);

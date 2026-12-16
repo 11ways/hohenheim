@@ -19650,6 +19650,10 @@
     "text": "een shell erin",
     "scope": "capability"
   },
+  "manage_shared_folder_description": {
+    "text": "Deelt de map met anderen en neemt dat weer af.",
+    "scope": "capability"
+  },
   "no_limit": {
     "text": "Geen limiet",
     "scope": "tenant_usage"
@@ -26663,7 +26667,7 @@
   "sh_may": {"text": "Mag", "scope": "shared_folder"},
   "sh_who_named": {"text": "Wie {$folder} mag openen", "scope": "shared_folder"},
   "sh_manager": {"text": "Wie {$server} beheert", "scope": "shared_folder"},
-  "sh_after": {"text": "Elke persoon meldt zich aan met een eigen bestandswachtwoord. Wegnemen sluit meteen alles wat die persoon er open heeft.", "scope": "shared_folder"},
+  "sh_after": {"text": "Elke persoon meldt zich aan met een eigen bestandswachtwoord. Wegnemen sluit meteen alles wat die persoon open heeft in {$folder}.", "scope": "shared_folder"},
   "mcp_tool_file_password_make": {"text": "Maakt een bestandswachtwoord voor een computer van uzelf: het meldt die computer aan bij de gedeelde mappen die u mag openen, over SMB met de naam die hier geantwoord wordt, en over SFTP. Het mag lezen (may=read), of lezen en schrijven waar u dat mag (may=write). Het wachtwoord zelf staat nooit in een antwoord: het wacht, een keer getoond, 24 uur op u op de pagina van de map in het paneel (of uw pagina met API-sleutels). Trek het in met delete en de code van zijn API-sleutel. Via een API-sleutel maakt het er geen: het antwoord noemt de pagina van de map waar u het maakt.", "scope": "hohenheim"},
   "mcp_code_file_password_make": {"text": "Een gedeelde map die u mag openen, op haar code (FD3).", "scope": "hohenheim"},
   "mcp_file_password_made": {"text": "Gemaakt: het meldt zich over SMB aan als {$name}. Het wachtwoord wacht, een keer getoond, op {$person} op de pagina van de map in het paneel tot {$until :datetime}.", "scope": "hohenheim"},
@@ -26707,5 +26711,11 @@
   "sf_repair_remote": {"text": "{$folder} staat op een andere machine, die de toegang tot haar bestanden bewaakt; Hohenheim wijzigt daar niets.", "scope": "shared_folder"},
   "sf_repair_read_done": {"text": "{$at :datetime}, {$place}: {$entries :integer} van {$walked :integer} bestanden en mappen gewijzigd", "scope": "shared_folder"},
   "sf_repair_read_running": {"text": "Loopt sinds {$at :datetime}, {$place}: tot nu {$walked :integer} bestanden en mappen doorlopen, {$entries :integer} gewijzigd", "scope": "shared_folder"},
-  "sf_repair_read_stopped": {"text": "{$at :datetime}, {$place}: gestopt na {$walked :integer} bestanden en mappen, {$entries :integer} gewijzigd; opnieuw herstellen gaat vanaf daar verder", "scope": "shared_folder"}
+  "sf_repair_read_stopped": {"text": "{$at :datetime}, {$place}: gestopt na {$walked :integer} bestanden en mappen, {$entries :integer} gewijzigd; opnieuw herstellen gaat vanaf daar verder", "scope": "shared_folder"},
+  "fp_make_by_person_uncoded": {"text": "Een sleutel maakt nooit een bestandswachtwoord: alleen wie zelf aangemeld is, geeft er toegang tot mappen mee. Maak het op de pagina van {$folder} met Een bestandswachtwoord maken: {$page}", "scope": "shared_folder"},
+  "fp_make_here_only": {"text": "Een bestandswachtwoord maakt wie bij deze Hohenheim zelf aangemeld is: meld u hier aan om er een te maken.", "scope": "shared_folder"},
+  "fp_for_whom": {"text": "Voor {$who}, op een computer", "scope": "shared_folder"},
+  "sf_read_smb_address": {"text": "smb://{$address}/{$folder}", "scope": "shared_folder"},
+  "sf_read_smb_unknown": {"text": "Het adres op het lokale netwerk is nog niet bekend.", "scope": "shared_folder"},
+  "sf_from_by_address": {"text": ", of via het adres", "scope": "shared_folder"}
 }

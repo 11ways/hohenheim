@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -275,8 +276,8 @@ public final class SharedFolderParts {
 
     /**
      * @return how the folder is opened as a network folder (FO183 screen 2): its SMB address on the local network
-     *         while its server serves its folders to computers, by the server's name and its address there, else
-     *         that the server does not serve yet and where it is switched on
+     *         while its server serves its folders to computers, by the server's machine name and its address there,
+     *         else that the server does not serve yet and where it is switched on
      */
     private static RecordReadLines.@NonNull Line smbLine(@NonNull Row folder, @NonNull Map<Integer, Row> servers,
                                                          @NonNull Map<Integer, String> addresses,
@@ -288,17 +289,47 @@ public final class SharedFolderParts {
             return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_network_folder")),
                 access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_not_served").withArg("server", name)));
         }
-        String address = addresses.get(serverId);
+        SmbHost host = smbHost(server, addresses.get(serverId));
+        String folderName = String.valueOf((Object) folder.get(SharedFolderModel.NAME));
+        Microcopy said = host.name() != null && host.address() != null
+            ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb").withArg("name", host.name())
+                .withArg("folder", folderName).withArg("address", host.address())
+            : host.name() != null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_named")
+                .withArg("name", host.name()).withArg("folder", folderName)
+            : host.address() != null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_address")
+                .withArg("address", host.address()).withArg("folder", folderName)
+            : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unknown");
         return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network")),
-            access.text(HohenheimMicrocopy.SHARED_FOLDER.of(address == null ? "sf_read_smb_named" : "sf_read_smb")
-                .withArg("name", smbHost(name))
-                .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
-                .withArg("address", address == null ? "" : address)));
+            access.text(said));
     }
 
-    /** @return the name a computer reaches a server by in an SMB address: its name in lower case */
-    static @NonNull String smbHost(@NonNull String serverName) {
-        return serverName.toLowerCase(Locale.ROOT);
+    /**
+     * How a computer on a server's local network reaches it in an SMB address.
+     *
+     * @param name    the machine's own host name in lower case, null where it is not established
+     * @param address its address on its local network as last read, null where none was read
+     */
+    record SmbHost(@Nullable String name, @Nullable String address) {
+    }
+
+    /**
+     * THE name and address a folder's SMB address is said by, on its page and in its read alike.
+     *
+     * AIDEV-NOTE: never the server row's label ("local" on a controller): only the machine Hohenheim runs on names
+     * itself (MachineName), so a linked server's folders are said by its address alone.
+     *
+     * @param address the server's address on its local network as last read, null for none
+     */
+    static @NonNull SmbHost smbHost(@NonNull Row server, @Nullable String address) {
+        String machine = Objects.equals(server.get(HostModel.ID), HostModel.localHostId())
+            ? MachineName.reportedFirstLabel() : null;
+        return new SmbHost(machine == null ? null : machine.toLowerCase(Locale.ROOT), address);
+    }
+
+    /** @return {@link #smbHost(Row, String)} with the server's address read here */
+    static @NonNull SmbHost smbHost(@NonNull Row server) {
+        Integer serverId = server.get(HostModel.ID);
+        return smbHost(server, localAddresses(Set.of(serverId)).get(serverId));
     }
 
     /**

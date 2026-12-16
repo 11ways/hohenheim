@@ -19650,6 +19650,10 @@
     "text": "a shell inside it",
     "scope": "capability"
   },
+  "manage_shared_folder_description": {
+    "text": "Shares it with other people and takes it away again.",
+    "scope": "capability"
+  },
   "no_limit": {
     "text": "No limit",
     "scope": "tenant_usage"
@@ -26663,7 +26667,7 @@
   "sh_may": {"text": "May", "scope": "shared_folder"},
   "sh_who_named": {"text": "Who may open {$folder}", "scope": "shared_folder"},
   "sh_manager": {"text": "Whoever manages {$server}", "scope": "shared_folder"},
-  "sh_after": {"text": "Each person signs in with a file password of their own. Take away ends at once whatever that person has open in it.", "scope": "shared_folder"},
+  "sh_after": {"text": "Each person signs in with a file password of their own. Take away ends at once whatever that person has open in {$folder}.", "scope": "shared_folder"},
   "mcp_tool_file_password_make": {"text": "Makes a file password for one computer of your own: it signs that computer in to the shared folders you may open, over SMB as the name answered here, and over SFTP. It may read (may=read), or read and write where you may (may=write). The password itself is never put in an answer: it waits, shown once, for you on the folder's page in the panel (or your API keys page) for 24 hours. Revoke it with delete and its API key's code. Through an API key it makes none: its answer names the folder's page where you make it.", "scope": "hohenheim"},
   "mcp_code_file_password_make": {"text": "A shared folder you may open, by its code (FD3).", "scope": "hohenheim"},
   "mcp_file_password_made": {"text": "Made: it signs in over SMB as {$name}. Its password waits, shown once, for {$person} on the folder's page in the panel until {$until :datetime}.", "scope": "hohenheim"},
@@ -26707,5 +26711,11 @@
   "sf_repair_remote": {"text": "{$folder} lives on another machine, which keeps the access of its files; Hohenheim changes nothing there.", "scope": "shared_folder"},
   "sf_repair_read_done": {"text": "{$at :datetime}, {$place}: {$entries :integer} of {$walked :integer} files and folders changed", "scope": "shared_folder"},
   "sf_repair_read_running": {"text": "Running since {$at :datetime}, {$place}: {$walked :integer} files and folders walked so far, {$entries :integer} changed", "scope": "shared_folder"},
-  "sf_repair_read_stopped": {"text": "{$at :datetime}, {$place}: stopped after {$walked :integer} files and folders, {$entries :integer} changed; repairing it again goes on from there", "scope": "shared_folder"}
+  "sf_repair_read_stopped": {"text": "{$at :datetime}, {$place}: stopped after {$walked :integer} files and folders, {$entries :integer} changed; repairing it again goes on from there", "scope": "shared_folder"},
+  "fp_make_by_person_uncoded": {"text": "A key never makes a file password: only someone signed in themselves gives one access to folders. Make it on {$folder}'s page with Make a file password: {$page}", "scope": "shared_folder"},
+  "fp_make_here_only": {"text": "A file password is made by someone signed in to this Hohenheim itself: sign in here to make one.", "scope": "shared_folder"},
+  "fp_for_whom": {"text": "For {$who}, on one computer", "scope": "shared_folder"},
+  "sf_read_smb_address": {"text": "smb://{$address}/{$folder}", "scope": "shared_folder"},
+  "sf_read_smb_unknown": {"text": "Its address on the local network is not known yet.", "scope": "shared_folder"},
+  "sf_from_by_address": {"text": ", or by its address", "scope": "shared_folder"}
 }

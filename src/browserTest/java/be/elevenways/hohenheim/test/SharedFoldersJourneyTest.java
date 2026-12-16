@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
@@ -101,6 +102,7 @@ import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
@@ -1864,8 +1866,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             String noOne = "port 445\naddress 192.0.2.10\n" + filmsShare + "share " + music + " " + musicPlace + " "
                 + musicGroup + " - -\n";
             assertWritten(serving, "step 10: served, nobody signs in", noOne);
+            // The machine names itself (never the server row's label, "local" on a controller); its address follows.
+            String machine = Objects.requireNonNull(MachineName.reportedFirstLabel(), "step 10: the machine's name")
+                .toLowerCase(Locale.ROOT);
             assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "On the local network"))
-                .as("step 10: its address").containsExactly("smb://" + serverName.toLowerCase(Locale.ROOT) + "/" + music
+                .as("step 10: its address").containsExactly("smb://" + machine + "/" + music
                     + ", or by its address smb://192.0.2.10/" + music);
 
             // 11. Roel is given Music to read and makes a file password on his own keys page: the one answer shows
@@ -2176,12 +2181,20 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .contains("Share " + music).contains("Shared folder on " + serverName).contains("Person")
                 .contains("Opens and copies files, never changes one.").contains("Adds, changes and deletes files.")
                 .contains("Who may open " + music).contains("Whoever manages " + serverName)
-                .contains("Each person signs in with a file password of their own.").contains("Close");
+                .contains("Each person signs in with a file password of their own. Take away ends at once whatever"
+                    + " that person has open in " + music + ".").contains("Close");
+            assertThat(page.locator(dialog + " [data-hh-share-folder-opener] pl-list-item-title").getAttribute(
+                "variant")).as("step 5: names at the body's weight").isEqualTo("sentence");
+            Locator close = page.locator(dialog + " pl-button[data-cms-confirm-done]");
+            assertThat(close.getAttribute("variant")).as("step 5: Close is quiet").isEqualTo("ghost");
+            assertThat(close.getAttribute("class")).as("step 5: at the footer's start").contains("cms-action-input-done");
             assertThat(page.locator(dialog + " [data-hh-share-folder-take-away]").count())
                 .as("step 5: whoever manages it is never taken away").isZero();
             page.locator(dialog + " [data-hh-share-folder-person] input").fill(roelEmail);
             page.locator(dialog + " [data-hh-share-folder-share]").click();
             page.waitForCondition(() -> page.locator(openers).count() == 2);
+            // Take away is the view's own word (t()): the first row offering one waits for the translation bundle.
+            page.waitForCondition(() -> page.locator(openers).last().textContent().contains("Take away"));
             page.waitForCondition(() -> page.locator(dialog + " [data-hh-share-folder-person] input").inputValue()
                 .isEmpty());
             assertThat(page.locator(openers).count()).as("step 5: Person drawn empty again, Roel's row there")
@@ -2204,28 +2217,55 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             navigateToAppAs(roelsPage, roelSession);
             waitForHydration();
             String part = page.locator("[data-hh-shared-folder-computers-part]").textContent();
-            String smbHost = serverName.toLowerCase(java.util.Locale.ROOT);
-            assertThat(part).as("step 6: from his computers")
+            String machine = Objects.requireNonNull(MachineName.reportedFirstLabel(), "step 6: the machine's name")
+                .toLowerCase(Locale.ROOT);
+            assertThat(part).as("step 6: from his computers, by the machine's name and its address")
                 .contains("From your computers").contains("On the local network")
-                .contains("smb://" + smbHost + "/" + music).contains("\\\\" + smbHost + "\\" + music)
-                .contains("in Windows")
+                .contains("smb://" + machine + "/" + music).contains("\\\\" + machine + "\\" + music)
+                .contains("in Windows, or by its address smb://192.0.2.10/" + music)
                 .contains("With a file password, one for each computer.").contains("Make a file password")
                 .contains("Whoever manages " + serverName + ", and Roel " + tag + " (Read).");
+            if (!machine.equals(serverName.toLowerCase(Locale.ROOT))) {
+                assertThat(part).as("step 6: never by the server row's label").doesNotContain("smb://"
+                    + serverName.toLowerCase(Locale.ROOT) + "/");
+            }
             assertThat(page.locator("[data-hh-shared-folder-facts], [data-hh-shared-folder-uses],"
                 + " [data-hh-shared-folder-files]").count()).as("step 6: nothing of its server's").isZero();
+            assertThat(page.locator("[data-hh-shared-folder-may-open] pl-button").count())
+                .as("step 6: Share is offered to whoever manages the server alone").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s2-roel.png")).setFullPage(true));
+
+            // 6b. Through his assistant he shares Music on with Mira: refused, and no grant is written. Read or Read and
+            //     write on a folder never shares it on; whoever manages its server alone shares it.
+            McpHttpSession roels = McpCalls.presetSession(server, endpoint, roel, "Roel " + tag);
+            String miraEmail = PREFIX + "mira-screens-" + tag + "@example.org";
+            ApiSupport.user(miraEmail, "Mira " + tag);
+            McpHttpSession.Answer sharedOn = roels.call("share_set", Map.of("record",
+                McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator), "to", miraEmail, "access",
+                HohenheimCapabilities.FILES_READ));
+            assertThat(sharedOn.error()).as("step 6b: refused: " + sharedOn.text()).isTrue();
+            assertThat(sharedOn.text()).as("step 6b: in words").isNotBlank();
+            assertThat(DeleteImpact.folderSharedWith(musicId)).as("step 6b: no grant written")
+                .containsExactly("Roel " + tag);
 
             // 7. Screen 3: he makes a file password for "laptop", Read (what he holds), and reads its SMB name and
             //    password once; the server serves it as his account, reading Music.
             page.locator("[data-hh-shared-folder-sign-in] pl-button").click();
             page.waitForSelector(dialog + " pl-input[name='computer']");
+            // The view's own words (t()) arrive with the translation bundle's batched miss, after its first paint.
+            page.waitForCondition(() -> page.locator(dialog).textContent().contains("It opens every shared folder"));
             assertThat(page.locator(dialog).textContent()).as("step 7: the form")
-                .contains("Make a file password").contains("Name of the computer").contains("It may")
+                .contains("Make a file password").contains("For Roel " + tag + ", on one computer")
+                .contains("Name of the computer").contains("It may")
                 .contains("It can never change or delete a file.")
                 .contains("It adds, changes and deletes files, where you may.")
                 .contains("It opens every shared folder you may open.")
                 // The fields' help is the assistant's description of each argument, never drawn under its name.
                 .doesNotContain("your file passwords are listed by it").doesNotContain("What it may do with the files");
+            assertThat(page.locator(dialog + " pl-button[data-cms-confirm-cancel]").getAttribute("variant"))
+                .as("step 7: Cancel is quiet").isEqualTo("ghost");
+            assertThat(page.locator("[data-hh-shared-folder-sign-in] pl-tooltip").count())
+                .as("step 7: Make a file password carries no tooltip").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-form.png")).setFullPage(true));
             page.locator(dialog + " pl-input[name='computer'] input").fill("laptop");
             page.locator(dialog + " pl-button[data-cms-confirm-ok]").click();

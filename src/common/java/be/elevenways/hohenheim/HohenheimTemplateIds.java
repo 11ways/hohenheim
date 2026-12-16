@@ -134,6 +134,8 @@ public final class HohenheimTemplateIds {
         "cms/widget-host-shared-folders");
     /** Share on a shared folder's page: the person, what he may, and who may open it, each Take away (FO183 screen 4). */
     public static final Identifier SHARE_FOLDER_INPUT = Identifier.of("hohenheim", "cms/share-folder-input");
+    /** Make a file password from a shared folder's page: for whom, the computer, what it may (FO183 screen 3). */
+    public static final Identifier FILE_PASSWORD_INPUT = Identifier.of("hohenheim", "cms/file-password-input");
     public static final Identifier LOCAL_NETWORK_PAGE = Identifier.of("hohenheim", "cms/local-network-page");
     public static final Identifier CELL_INSIDE_ANSWER = Identifier.of("hohenheim", "cms/cell/inside-answer");
     public static final Identifier SERVER_SPEED = Identifier.of("hohenheim", "cms/server-speed");

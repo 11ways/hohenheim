@@ -31,7 +31,7 @@
             <pl-list variant="card">
                 {% each run.options as option %}
                 <pl-list-item leading="none" data-hh-share-folder-opener>
-                    <pl-list-item-title>{{ option.label }}</pl-list-item-title>
+                    <pl-list-item-title variant="sentence">{{ option.label }}</pl-list-item-title>
                     <pl-list-item-trailing>{% if option.description != null %}<span>{{ option.description }}</span>{% /if %}{% if !option.disabled %}<pl-button type="submit" name={% openers.path %} value="{% option.value %}" variant={% ButtonVariant.GHOST %} size="sm" data-hh-share-folder-take-away>{{ t("sf_take_away", scope: "shared_folder") }}</pl-button>{% /if %}</pl-list-item-trailing>
                 </pl-list-item>
                 {% /each %}

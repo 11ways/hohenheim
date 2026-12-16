@@ -1154,4 +1154,18 @@
         @include m.surface(well);
         @include m.emphasis(screen, well);
     }
+
+    // Share's and Make a file password's input views (FO183 screens 3 and 4): their parts a large step apart, as the
+    // board's dialogs stand them.
+    .hh-share-folder,
+    .hh-file-password {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+    }
+
+    // The name of the computer a file password is for: a short field, as the board draws it.
+    .hh-file-password-computer {
+        max-inline-size: 16.25rem;
+    }
 }
