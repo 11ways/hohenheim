@@ -332,7 +332,7 @@ class DiskPoolJourneyTest {
                 assertThat(health(pool)).as("step 1: healthy").isEqualTo("healthy Healthy: two drives may fail.");
                 assertThat(readLines(server)).as("step 1: the read, naming the pool's type")
                     .anySatisfy(line -> assertThat(line).startsWith("pool tank: Mounted at /srv/pool/tank. Ready."
-                        + " Healthy: two drives may fail. ").endsWith("; type RAID 6"));
+                        + " Healthy: two drives may fail. ").endsWith("; type Protected"));
 
                 // 2. D1 pulled: md still lists it in both parts (nothing wrote there); observing fails it out of each
                 //    and says which drive and that one more may fail; one latch moves, one trouble is raised.
@@ -492,7 +492,7 @@ class DiskPoolJourneyTest {
             Arguments.of("a type this build does not know", new DiskPools.Request("tank", TANK.drives(),
                 TANK.confirmed(), "mirror"), SMALL, null, "mirror is no type of disk pool; the types known are joined"
                 + " (Drives as they are: at least 1 drive, of which 0 may fail; it keeps what the drives hold) and"
-                + " raid6 (RAID 6: at least 4 drives, of which 2 may fail; it erases the drives it takes)."));
+                + " raid6 (Protected: at least 4 drives, of which 2 may fail; it erases the drives it takes)."));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -856,8 +856,11 @@ class DiskPoolJourneyTest {
                     .contains("Each drive is mounted in turn; a large, nearly full one can take minutes.")
                     .contains("Protects against nothing: a lost drive loses the files on it.")
                     .contains("D1 (botany, ").contains("D2 (no label, ").contains("D3 (argon, ")
-                    .contains("videos (written by group 8002)").contains("downloads (written by anyone)")
-                    .contains("audio (written by group 8003)").contains("roel (written by anyone)")
+                    // The read's one walk sums what each top folder holds on every drive.
+                    .contains("videos (2.1 GB, written by group 8002)")
+                    .contains("downloads (400 MB, written by anyone)")
+                    .contains("audio (300 MB, written by group 8003)").contains("roel (250 MB, written by anyone)")
+                    .doesNotContain("not known without reading every file")
                     .contains("Making it first installs mergerfs, fusermount3 on pool-journey. They become one shared"
                         + " folder, tardis: its group of writers is 8002; apps that write also run in 8003. The files"
                         + " keep their owners and rights.")
@@ -943,7 +946,7 @@ class DiskPoolJourneyTest {
                 assertThatThrownBy(() -> pools.openWithout(server, "tank", "D1", "D1", true, machine))
                     .as("step 4: no opening without a drive on a RAID 6 pool").isInstanceOf(Violations.class)
                     .satisfies(refused -> assertThat(said((Violations) refused)).isEqualTo(
-                        "tank is a pool of the kind RAID 6, which offers no opening without a drive"));
+                        "tank is a pool of the kind Protected, which offers no opening without a drive"));
                 HardDeletes.row(Models.get(DiskPoolModel.class), tank);
 
                 // 5. D3 (argon) away: closed, one alert naming it, an app's start refused in the pool's words.
@@ -1511,7 +1514,7 @@ class DiskPoolJourneyTest {
     /** @return the steps the run of a making of {@code type} walks, as the panel or a tool starts it */
     private static @NonNull List<String> runSteps(@NonNull String type) {
         return Objects.requireNonNull(DiskPoolActions.MAKE.background()).forRun(new DiskPoolActions.MakeAsked("tardis",
-            "D1 D2 D3", null, type)).stream().map(OperationSteps.Step::id).toList();
+            "D1 D2 D3", null, type, null)).stream().map(OperationSteps.Step::id).toList();
     }
 
     /** @return each member of a pool as {@code <number> <serial> <partition> <label|-> <state>} */
@@ -2020,6 +2023,12 @@ class DiskPoolJourneyTest {
                 + "@@top D4 0 0 755 snap-2024\n@@loose D4 0\n",
             "D5", "@@drive D5 0 ext4 3221225472\n");
 
+        /** What read's walk sums under each top folder of a drive; a look walks nothing. */
+        private static final Map<String, String> SIZES = Map.of(
+            "D1", "@@topsize D1 600000000 videos\n@@topsize D1 400000000 downloads\n",
+            "D2", "@@topsize D2 700000000 videos\n@@topsize D2 300000000 audio\n",
+            "D3", "@@topsize D3 800000000 videos\n@@topsize D3 250000000 roel\n");
+
         final List<String> calls = new ArrayList<>();
         final Set<String> away = new LinkedHashSet<>();
         final List<String> joined = new ArrayList<>();
@@ -2069,6 +2078,8 @@ class DiskPoolJourneyTest {
                 }
             }
         }
+        /** Whether D3's filesystem was relabelled since a reading: a look then reads its new label. */
+        boolean relabelled;
 
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
@@ -2122,10 +2133,21 @@ class DiskPoolJourneyTest {
             }
             List<String> named = args.subList(2, args.size());
             return switch (args.get(1)) {
-                case "read" -> {
+                case "read", "look" -> {
                     StringBuilder read = new StringBuilder();
-                    named.forEach(serial -> read.append(READ.get(serial)));
-                    yield new Result(0, read + "@@conflicts " + this.conflicts + "\n");
+                    // A drive holding nothing the journey names (D6 behind the allowed controller) reads empty.
+                    named.forEach(serial -> read.append(READ.getOrDefault(serial, "@@drive " + serial + " 0 - 0\n")));
+                    if (args.get(1).equals("look")) {
+                        yield new Result(0, this.relabelled ? read.toString().replace(" argon\n", " argon2\n")
+                            : read.toString());
+                    }
+                    // The walk: each top folder's bytes, and the paths with another copy on D1 and D3, D1's showing.
+                    named.forEach(serial -> read.append(SIZES.getOrDefault(serial, "")));
+                    boolean both = named.contains("D1") && named.contains("D3");
+                    if (both && this.conflicts > 0) {
+                        read.append("@@overlap ").append(this.conflicts).append(" D1=0,D3=1\n");
+                    }
+                    yield new Result(0, read + "@@conflicts " + (both ? this.conflicts : 0) + "\n");
                 }
                 case "state" -> {
                     StringBuilder state = new StringBuilder();

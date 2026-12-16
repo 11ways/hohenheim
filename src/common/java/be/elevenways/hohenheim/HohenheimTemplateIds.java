@@ -147,6 +147,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_SPEED_KNOWN = Identifier.of("hohenheim", "cms/cell/speed-known");
     /** A pool's own page (DiskPoolPage, board FO184 screens 3, 4 and 5). */
     public static final Identifier DISK_POOL_PAGE = Identifier.of("hohenheim", "cms/disk-pool-page");
+    /** Making a pool (MakePoolPage, board FO184 screens 1 and 2). */
+    public static final Identifier MAKE_POOL = Identifier.of("hohenheim", "cms/make-pool");
 
     private HohenheimTemplateIds() {
     }

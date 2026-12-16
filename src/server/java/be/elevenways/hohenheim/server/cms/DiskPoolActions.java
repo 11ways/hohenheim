@@ -5,8 +5,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolWorks;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
@@ -32,9 +34,10 @@ import java.util.Objects;
  * and the replacement of one of its drives, and taking a pool apart on request (DiskPools holds the mechanism;
  * HostParts registers the server read's lines that list the pools with their health and running work).
  *
- * AIDEV-NOTE: no screen yet (board FO146 screens 2 to 8 come after the operations): the server's read lists the
- * pools and the drives allowed for one, and the server_pool_set tool previews, makes, replaces and takes apart. A
- * preview is its operation's own judgement asked with nothing touched, so the two never disagree.
+ * AIDEV-NOTE: a pool of drives as they are is made on its make page (MakePoolPage, board FO184 screens 1 and 2): the
+ * page's Read the drives is READ, a background run whose reading is kept, and its Make is MAKE naming that reading.
+ * A RAID 6 pool has no screen yet (board FO146 screens 2 to 8): the server_pool_set tool previews, makes, replaces
+ * and takes apart. A preview is its operation's own judgement asked with nothing touched, so the two never disagree.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -91,6 +94,11 @@ public final class DiskPoolActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_typed_drive"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_typed_drive")).build();
 
+    /** The reading of the drives a making from the make page is confirmed against, as the page names it. */
+    static final StringField READING = StringField.builder("reading")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_reading"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_reading")).build();
+
     /**
      * @param name    the pool's name
      * @param drives  its drives, by serial
@@ -110,16 +118,18 @@ public final class DiskPoolActions {
      * @param drives  its drives, by serial
      * @param confirm the drives that hold something, named to be erased
      * @param type    the type it is made of, by its token; null or blank for the default type
+     * @param reading the kept reading of its drives it is confirmed against, null to read them whole
      */
     public record MakeAsked(@Nullable String name, @Nullable String drives, @Nullable String confirm,
-                            @Nullable String type) {
+                            @Nullable String type, @Nullable String reading) {
 
         /** @return the making this asks */
         public DiskPools.@NonNull Request request() {
             String pool = Objects.toString(this.name, "").trim();
             String asked = Objects.toString(this.type, "").trim();
-            return asked.isEmpty() ? new DiskPools.Request(pool, serials(this.drives), serials(this.confirm))
-                : new DiskPools.Request(pool, serials(this.drives), serials(this.confirm), asked);
+            String read = this.reading == null || this.reading.isBlank() ? null : this.reading.trim();
+            return new DiskPools.Request(pool, serials(this.drives), serials(this.confirm),
+                asked.isEmpty() ? DiskPoolTypes.DEFAULT.getPath() : asked, read);
         }
     }
 
@@ -173,8 +183,9 @@ public final class DiskPoolActions {
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
 
     private static final OperationInput<MakeAsked> MAKE_INPUT = OperationInput.of(
-        FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).add(TYPE).build(), MakeAsked.class,
-        values -> new MakeAsked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM), values.get(TYPE)));
+        FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).add(TYPE).add(READING).build(), MakeAsked.class,
+        values -> new MakeAsked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM), values.get(TYPE),
+            values.get(READING)));
 
     private static final OperationInput<ReplaceAsked> REPLACE_INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(OLD).add(WITH).add(CONFIRM).build(), ReplaceAsked.class,
@@ -216,6 +227,18 @@ public final class DiskPoolActions {
             .OUTSIDE_TRANSACTION))
         .background(steps(DiskPools.makingStages()).chosenBy(input -> input instanceof MakeAsked asked
             ? DiskPools.makingStagesOf(asked.type()) : null))
+        .register();
+
+    /**
+     * Reads every drive of a server a pool of drives as they are may take, nothing touched: each file once, for the
+     * paths on two drives and what each top folder holds; the reading is kept for the make page (JoinedPoolReadings).
+     * A run of minutes on full drives, with its own lock, never the server's.
+     */
+    public static final Operation<Row, Void, Microcopy> READ = StorageAreaActions.onServer("read_disk_pool_drives")
+        .result(Microcopy.class)
+        .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+        .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+        .background(steps(List.of(JoinedPoolType.READ_STAGE)))
         .register();
 
     /** Previews replacing a drive of a pool: how it runs and what the pool has afterwards; nothing is touched. */
@@ -320,6 +343,12 @@ public final class DiskPoolActions {
     static {
         OperationHandlers.attach(PREVIEW).handle(call -> new DiskPools().preview(call.subject(),
             Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
+        OperationHandlers.attach(READ).handle(call -> {
+            Microcopy read = JoinedPoolType.readCandidates(call.subject(), HostShell.forHost(call.subject()),
+                progressOf(call));
+            call.reportOutcome(read);
+            return read;
+        });
         OperationHandlers.attach(MAKE).handle(call -> {
             DiskPools.Made made = new DiskPools().make(call.subject(), Objects.requireNonNull(call.input()).request(),
                 HostShell.forHost(call.subject()), progressOf(call));

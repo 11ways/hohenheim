@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.cms.MakePoolPage;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -23,7 +25,14 @@ import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
+import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import com.microsoft.playwright.Page;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -31,6 +40,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,12 +52,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
 /**
- * A pool of drives as they are, seen on its own page (board FO184 screens 3, 4, 5 and 10) as whoever manages its
- * server opens it, over DiskPoolJourneyTest's fake machine: open, closed by a drive lost in use, "Open without it"
- * refusing the wrong word and taking the drive's label, the drive back, its drives checked clean and then a damaged
- * file found with "Check this drive again", a drive away at the server's start, someone without
- * rights refused alike by the tool and the page, and a pool of a kind this build does not know. A pool outlives no
- * server: disk_pools.server_id is a foreign key, so no step reads a pool whose server row is gone.
+ * A pool of drives as they are, made and seen in the panel (board FO184 screens 1 to 5 and 10) as whoever manages its
+ * server does it, over DiskPoolJourneyTest's fake machine: the choice of kind; Read the drives as a run, then the
+ * preview of the drives as read, ticked or refused in words, with the folders found and what each holds; a change of
+ * the ticks; the making confirmed against that reading, refused while a drive changed since; the pool's own page open,
+ * closed by a drive lost in use, "Open without it" refusing the wrong word and taking the drive's label, the drive
+ * back, its drives checked clean and then a damaged file found with "Check this drive again", a drive away at the
+ * server's start, someone without rights refused alike by the tool and the page, and a pool of a kind this build does
+ * not know. A pool outlives no server: disk_pools.server_id is a foreign key, so no step reads a pool whose server row
+ * is gone.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -70,11 +83,134 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             "/srv/pool/tardis/shared/tardis", 8002)));
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
+            // 1. Board 1: "Make a pool" over the server's drives opens the choice of kind, each kind with what it
+            //    protects against and what it does with its drives, its type's own facts; Protected has no screens
+            //    yet, so it is listed and not chosen.
+            machine.conflicts = 1;
             DiskPools pools = new DiskPools(DiskPoolJourneyTest.SMALL);
+            String serverPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId,
+                RecordOverview.SLUG).toUrl();
+            String makePage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId,
+                MakePoolPage.SLUG + "-joined").toUrl();
+            page.setViewportSize(1500, 1000);
+            navigateToApp(serverPage);
+            waitForHydration();
+            page.locator("[data-hh-make-pool]").click();
+            page.waitForURL("**/" + MakePoolPage.SLUG);
+            waitForHydration();
+            assertContainsText("[data-hh-make-pool-page]", "Choose what kind of pool it is.", "step 1: the lead");
+            assertThat(page.locator("[data-hh-pool-kind='joined']").textContent()).as("step 1: drives as they are")
+                .contains("Drives as they are").contains("Protects against nothing: a lost drive loses the files on it.")
+                .contains("Takes drives with the files they hold. Nothing is erased, nothing is copied.");
+            assertThat(page.locator("[data-hh-pool-kind='raid6']").textContent()).as("step 1: protected")
+                .contains("Protected").contains("Any two drives may fail without losing a file.")
+                .contains("Made from four drives or more, which are erased.")
+                .contains("Its own screens are not built yet: the assistant makes it.");
+            assertThat(page.locator("[data-hh-pool-kind='raid6']").getAttribute("disabled"))
+                .as("step 1: protected is not chosen here").isNotNull();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-type.png")).setFullPage(true));
 
-            // 1. Three drives as they are made into tardis through the operation; two apps are given its folder.
-            Row pool = pools.make(server, new DiskPools.Request("tardis", List.of("D1", "D2", "D3"), List.of(),
-                "joined"), machine, DiskPools.Progress.NONE).pool();
+            // 1b. Board 2 before a reading: what reading takes, nothing else; Read the drives asks first, then runs,
+            //     and its finished run opens the page with the drives as read.
+            page.locator("[data-hh-pool-kind-continue]").click();
+            page.waitForURL("**" + makePage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-reading-line]").textContent()).as("step 1b: not read yet")
+                .isEqualTo("The drives are not read yet. Reading every file on them takes many minutes on large"
+                    + " drives; nothing is touched.");
+            assertCount("[data-hh-pool-candidates], [data-hh-pool-plan], [data-hh-pool-make]", 0,
+                "step 1b: nothing before a reading");
+            page.locator("[data-hh-pool-reading] pl-button").click();
+            assertContainsText(".pl-alertdialog-modal[data-open]", "Every file on the drives is read once",
+                "step 1b: says so");
+            page.locator(".pl-alertdialog-modal[data-open] pl-button[data-cms-confirm-ok]").click();
+            long read = ended(serverId, 0, "step 1b");
+            assertThat(machine.calls).as("step 1b: every drive a pool may take read once, nothing else touched")
+                .containsOnlyOnce("pool-join probe read D1 D2 D3 D4 D5 D6").noneMatch(call -> call.contains(" adopt "));
+            navigateToApp(makePage);
+            waitForHydration();
+
+            // 1c. The drives as read: three taken, the others refused in their row's words; the pool of the three,
+            //     the folders found with what each holds and who writes it, the path on two drives, the loose file.
+            assertThat(page.locator("[data-hh-pool-reading-line]").textContent()).as("step 1c: read")
+                .startsWith("The drives as they were read on ");
+            assertThat(page.locator("[data-hh-pool-candidate]").allTextContents()).as("step 1c: every drive")
+                .hasSize(6);
+            assertThat(page.locator("[data-hh-pool-candidate] pl-table-select-row[checked]").count())
+                .as("step 1c: the three that may be taken, ticked").isEqualTo(3);
+            assertThat(page.locator("[data-hh-pool-refused]").allTextContents()).as("step 1c: the refused, in words")
+                .containsExactly("Refused: it holds 1 snapshot, snap-2024. In a pool it would show as a folder and count"
+                        + " its files twice. Remove it, then tick it.",
+                    "Refused: it holds ext4, not Btrfs.", "Refused: it holds no filesystem.");
+            assertThat(page.locator("[data-hh-pool-plan-count]").textContent()).as("step 1c: the pool")
+                .isEqualTo("3 drives. Nothing is touched yet.");
+            assertThat(page.locator("[data-hh-pool-plan-room]").textContent()).as("step 1c: its room")
+                .isEqualTo("6.4 GBas one pool: 3.3 GB of files, 3.1 GB free");
+            assertThat(page.locator("[data-hh-pool-plan-protects]").textContent()).as("step 1c: the honest sentence")
+                .isEqualTo("Protects against nothing: a lost drive loses the files on it.");
+            assertThat(page.locator("[data-hh-pool-folder]").allTextContents()).as("step 1c: the folders found")
+                .containsExactly("videos2.1 GBGroup 8002", "downloads400 MBAnyone", "audio300 MBGroup 8003",
+                    "roel250 MBAnyone");
+            assertThat(page.locator("[data-hh-pool-becomes]").textContent()).as("step 1c: what they become")
+                .contains("Its group of writers is 8002; apps that write also run in 8003.");
+            assertThat(page.locator("[data-hh-pool-plan-on-two-drives]").textContent()).as("step 1c: on two drives")
+                .isEqualTo("1 file is on two drives with different content. The drive higher in the list shows.");
+            assertThat(page.locator("[data-hh-pool-plan-in-no-folder]").textContent()).as("step 1c: in no folder")
+                .isEqualTo("1 file lies beside the folders. It stays on its drive; no app sees it.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-preview.png")).setFullPage(true));
+
+            // 1d. A change of the ticks asks the page again with them, walking nothing: without argon the path on two
+            //     drives and roel are gone. Its reads stay flat as the folders and ticks grow.
+            page.locator("[data-hh-pool-candidate='D3'] pl-table-select-row").click();
+            page.waitForURL("**ticked=1**");
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-plan-count]").textContent()).as("step 1d: two ticked")
+                .isEqualTo("2 drives. Nothing is touched yet.");
+            assertThat(page.locator("[data-hh-pool-folder]").allTextContents()).as("step 1d: argon's folders gone")
+                .containsExactly("videos1.3 GBGroup 8002", "downloads400 MBAnyone", "audio300 MBGroup 8003");
+            assertCount("[data-hh-pool-plan-on-two-drives]", 0, "step 1d: no path on two of them");
+            assertThat(machine.calls).as("step 1d: nothing read again").containsOnlyOnce(
+                "pool-join probe read D1 D2 D3 D4 D5 D6");
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(HostModel.class)
+                .getResolvedDatasource());
+            probe.requireFlat(() -> adminFetched(makePage + "?ticked=1&drive=D1"),
+                () -> adminFetched(makePage + "?ticked=1&drive=D1&drive=D2&drive=D3"),
+                "step 1d: THE ASSERTION, the page reads no statement per drive or folder");
+            page.locator("[data-hh-pool-candidate='D3'] pl-table-select-row").click();
+            page.waitForURL("**drive=D3**");
+            waitForHydration();
+
+            // 1e. The board's confirmation: the name typed, Make. A drive whose filesystem changed since the reading
+            //     refuses the making in words and touches nothing; as read, the pool is made, its drives looked at
+            //     again, never walked again.
+            assertThat(page.locator("[data-hh-pool-make]").textContent()).as("step 1e: the name asked")
+                .contains("Name of the pool");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-preview-name.png"))
+                .setFullPage(true));
+            machine.relabelled = true;
+            page.locator("[data-hh-pool-make] input[name='name']").fill("tardis");
+            page.locator("[data-hh-pool-make] [data-cms-page-action-submit]").click();
+            long changed = ended(serverId, read, "step 1e");
+            assertThat(OperationRuns.of(changed, TenantConduits.operator()).status()).as("step 1e: refused")
+                .isNotEqualTo(OperationRunStatus.SUCCEEDED);
+            navigateToApp(CmsRoutes.operationRun(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, changed).toUrl());
+            waitForHydration();
+            assertContainsText("[data-cms-operation-run-outcome]", "The drive D3 changed since the drives were read:"
+                + " read them again", "step 1e: in words");
+            assertThat(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis")).as("step 1e: nothing made")
+                .isNull();
+            machine.relabelled = false;
+            machine.calls.clear();
+            navigateToApp(makePage);
+            waitForHydration();
+            page.locator("[data-hh-pool-make] input[name='name']").fill("tardis");
+            page.locator("[data-hh-pool-make] [data-cms-page-action-submit]").click();
+            ended(serverId, changed, "step 1e");
+            assertThat(machine.calls).as("step 1e: looked at, adopted, never walked again")
+                .contains("pool-join tardis look D1 D2 D3").noneMatch(call -> call.startsWith("pool-join tardis read"));
+            Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis"));
+            assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.CONFLICTS))
+                .as("step 1e: made, the reading's count kept").isEqualTo("ready 1");
             Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, "tardis"));
             List<Integer> made = new ArrayList<>();
             DiskPoolJourneyTest.poolApp(made, folder, "pool-films", null);
@@ -102,7 +238,7 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 .contains("Used").contains("3.3 of 6.4 GB").contains("Shared folder").contains("tardis")
                 .contains("Used by 2 apps");
             assertThat(page.locator("[data-hh-pool-on-two-drives]").textContent()).as("step 2: on two drives")
-                .contains("3 files are on two drives with different content. The drive higher in the list shows.");
+                .contains("1 file is on two drives with different content. The drive higher in the list shows.");
             assertThat(page.locator("[data-hh-pool-in-no-folder]").textContent()).as("step 2: in no folder")
                 .contains("1 file lies beside the folders. It stays on its drive; no app sees it.");
             assertThat(page.locator("[data-hh-pool-drive]").allTextContents()).as("step 2: its drives, quiet")
@@ -346,5 +482,16 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             HardDeletes.row(Models.get(HostModel.class), server);
             FakeHostVolumes.uninstall();
         }
+    }
+
+    /** @return the newest run on the server after {@code after}, awaited to its end */
+    private static long ended(int serverId, long after, @NonNull String step) {
+        long run = Poll.value(step + ": a run on the server", Duration.ofSeconds(15), Duration.ofMillis(50), () -> {
+            List<OperationRun> runs = OperationRuns.recentFor(SubjectType.record(HostModel.REF),
+                String.valueOf(serverId), 1, TenantConduits.operator());
+            return runs.isEmpty() || runs.getFirst().id() <= after ? null : runs.getFirst().id();
+        });
+        RunWaits.ended(run, TenantConduits.operator(), step);
+        return run;
     }
 }

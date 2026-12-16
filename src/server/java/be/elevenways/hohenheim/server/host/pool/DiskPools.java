@@ -206,13 +206,21 @@ public final class DiskPools {
      * @param drives    its drives, by serial
      * @param confirmed the drives that hold something which the caller names to have them erased
      * @param type      the token of the type a making asks for; an addition names none
+     * @param reading   the kept reading a making is confirmed against (JoinedPoolReadings), null to read the drives
+     *                  whole now
      */
     public record Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed,
-                          @NonNull String type) {
+                          @NonNull String type, @Nullable String reading) {
 
         /** A request of the default type ({@link DiskPoolTypes#DEFAULT}). */
         public Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed) {
             this(name, drives, confirmed, DiskPoolTypes.DEFAULT.getPath());
+        }
+
+        /** A request of a type, its drives read whole. */
+        public Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed,
+                       @NonNull String type) {
+            this(name, drives, confirmed, type, null);
         }
     }
 

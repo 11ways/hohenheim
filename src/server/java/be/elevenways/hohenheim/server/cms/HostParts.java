@@ -361,7 +361,8 @@ public final class HostParts {
     private static @NonNull List<RecordTab<Row>> tabs() {
         return List.of(RecordOverview.<Row>fields(RecordOverview.SLUG,
                 HohenheimMicrocopy.SERVER.of("overview")).withoutFields().widgets(HostOverviewState::widgets),
-            new HostMediaTab(), new ServerScreenActions.Tab(), new SpeedTab());
+            new HostMediaTab(), new ServerScreenActions.Tab(), new SpeedTab(), new MakePoolPage(),
+            new MakePoolPage.Drives());
     }
 
     static boolean local(@Nullable Object record) {

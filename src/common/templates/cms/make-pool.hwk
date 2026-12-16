@@ -1,0 +1,119 @@
+{#- Making a pool (MakePoolPage, board FO184 screens 1 and 2): the choice of its kind, each with what it protects against
+    and what it does with its drives; for a pool of drives as they are, the drives as last read with Read the drives,
+    each ticked or refused in its words, the pool of the drives ticked, the folders found, what else is true of their
+    files, then the name and Make. Every word is the server's (MakePoolView). -#}
+{% declare title: String %}
+{% declare head: RecordHeadState = null %}
+{% declare view: MakePoolView %}
+{% extend "zenitcms:shell" var:title=title %}
+
+{% block "main" %}
+<section class="cms-resource-list-page cms-record-tab-page" data-hh-make-pool-page>
+    {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
+    {% if view.kinds != null %}
+    <form method="get" action={% view.kinds.action %} class="hh-make-pool" data-hh-pool-kinds>
+        <pl-choice-group name="kind" value={% view.kinds.chosen %}>
+            {% each view.kinds.kinds as kind key kind.token %}
+            <pl-choice-card value={% kind.token %} label={% kind.name %} description={% kind.protects %}
+                            disabled={% kind.notMadeHere != null %} disabledReason={% kind.notMadeHere ?? "" %}
+                            attr:data-hh-pool-kind={% kind.token %}>
+                <span class="text-muted">{{ kind.takes }}</span>
+            </pl-choice-card>
+            {% /each %}
+        </pl-choice-group>
+        <div class="flex items-center gap-sm">
+            <pl-button type="submit" variant="primary" data-hh-pool-kind-continue>{{ t("pool_make_continue", scope: "disk_pool") }}</pl-button>
+            <pl-button variant="ghost" href={% view.kinds.cancel %} data-hh-pool-kind-cancel>{{ t("pool_make_cancel", scope: "disk_pool") }}</pl-button>
+        </div>
+    </form>
+    {% /if %}
+    {% if view.drives != null %}
+    <div class="hh-make-pool">
+        <div class="flex flex-wrap items-center gap-md" data-hh-pool-reading>
+            <span class="text-muted" data-hh-pool-reading-line>{{ view.drives.reading }}</span>
+            {% if view.drives.read != null %}
+            <form id="hh-pool-read-form" method="post">{% csrf() %}</form>
+            {% render "zenitcms:action/invoke-button" var:action=view.drives.read var:formId="hh-pool-read-form" var:size="sm" %}
+            {% /if %}
+        </div>
+        {% if view.drives.drives %}
+        {#- A tick changed asks this page again with the ticks as they then are (each its own address, the server's). -#}
+        <div>
+            <pl-table variant="card" data-hh-pool-candidates>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fit"><pl-table-select-all selection={% view.drives.selection %} ariaLabel={% t("pool_make_take_all", scope: "disk_pool") %} event:click={% Browser.navigateTo(view.drives.toggleAll) %}></pl-table-select-all></pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_bay", scope: "disk_pool") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_size", scope: "disk_pool") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_serial", scope: "disk_pool") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_label", scope: "disk_pool") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_files", scope: "disk_pool") }}</pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each view.drives.drives as drive key drive.serial %}
+                    <pl-table-row attr:data-hh-pool-candidate={% drive.serial %}>
+                        <pl-table-cell>{% if drive.toggle != null %}<pl-table-select-row value={% drive.serial %} checked={% drive.ticked %} ariaLabel={% t("pool_make_take", scope: "disk_pool", serial: drive.serial) %} event:click={% Browser.navigateTo(drive.toggle) %}></pl-table-select-row>{% else %}<pl-table-select-row value={% drive.serial %} disabled={% true %} ariaLabel={% t("pool_make_take", scope: "disk_pool", serial: drive.serial) %}></pl-table-select-row>{% /if %}</pl-table-cell>
+                        <pl-table-cell>{{ drive.bay }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if drive.size != null %}{{ drive.size }}{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}><span class="font-mono text-sm text-muted">{{ drive.serial }}</span></pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if drive.label != null %}{{ drive.label }}{% else %}<span class="text-muted">{{ t("pool_page_no_label", scope: "disk_pool") }}</span>{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if drive.files != null %}{{ drive.files }}{% /if %}</pl-table-cell>
+                    </pl-table-row>
+                    {% if drive.refused != null %}
+                    <pl-table-row data-detail><pl-table-detail-cell attr:data-hh-pool-refused={% drive.serial %}>{{ drive.refused }}</pl-table-detail-cell></pl-table-row>
+                    {% /if %}
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+        </div>
+        {% /if %}
+        {% if view.drives.pool != null %}
+        <pl-card data-hh-pool-plan>
+            <pl-card-header>
+                <pl-card-title headingLevel="2">{{ t("pool_make_the_pool", scope: "disk_pool") }}</pl-card-title>
+                <pl-card-description data-hh-pool-plan-count>{{ view.drives.pool.count }}</pl-card-description>
+            </pl-card-header>
+            <pl-card-content class="flex flex-col gap-lg">
+                <div class="hh-make-pool-room" data-hh-pool-plan-room><b>{{ view.drives.pool.size }}</b><span>{{ view.drives.pool.files }}</span></div>
+                <p data-hh-pool-plan-keeps>{{ view.drives.pool.keeps }}</p>
+                <p data-hh-pool-plan-protects>{{ view.drives.pool.protects }}</p>
+            </pl-card-content>
+        </pl-card>
+        <div class="hh-make-pool-heading">
+            <h2>{{ t("pool_make_folders_found", scope: "disk_pool") }}</h2>
+            <span class="text-muted">{{ t("pool_make_folders_lead", scope: "disk_pool") }}</span>
+        </div>
+        {% if view.drives.folders %}
+        <pl-table variant="card" data-hh-pool-folders>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_make_folder", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_files", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="lg" nowrap={% true %}>{{ t("pool_make_written_by", scope: "disk_pool") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each view.drives.folders as folder key folder.name %}
+                <pl-table-row attr:data-hh-pool-folder={% folder.name %}>
+                    <pl-table-cell nowrap={% true %}>{{ folder.name }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ folder.files }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ folder.by }}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% /if %}
+        {% if view.drives.becomes != null %}<p data-hh-pool-becomes>{{ view.drives.becomes }}</p>{% /if %}
+        {% if view.drives.onTwoDrives != null || view.drives.inNoFolder != null %}
+        <div class="hh-make-pool-more" data-hh-pool-plan-more>
+            {% if view.drives.onTwoDrives != null %}<span class="text-muted">{{ t("pool_page_on_two_drives", scope: "disk_pool") }}</span><span data-hh-pool-plan-on-two-drives>{{ view.drives.onTwoDrives }}</span>{% /if %}
+            {% if view.drives.inNoFolder != null %}<span class="text-muted">{{ t("pool_page_in_no_folder", scope: "disk_pool") }}</span><span data-hh-pool-plan-in-no-folder>{{ view.drives.inNoFolder }}</span>{% /if %}
+        </div>
+        {% /if %}
+        {% /if %}
+        {% if view.drives.make != null %}
+        <div class="hh-make-pool-name" data-hh-pool-make>
+            {% render "zenitcms:form/page-action" var:page=view.drives.make var:cancel=view.drives.cancel %}
+        </div>
+        {% /if %}
+    </div>
+    {% /if %}
+</section>
+{% /block %}

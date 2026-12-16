@@ -10,6 +10,7 @@
     <pl-section-header>
         <h2>{{ t("drives_heading", scope: "server_overview") }}</h2>
         <pl-section-header-lead>{{ data.summary }}</pl-section-header-lead>
+        {% if data.makePool != null %}<pl-section-header-actions><pl-button variant="primary" href={% data.makePool %} data-hh-make-pool>{{ t("drives_make_pool", scope: "server_overview") }}</pl-button></pl-section-header-actions>{% /if %}
     </pl-section-header>
     <pl-table variant="card">
         <pl-table-header><pl-table-row>

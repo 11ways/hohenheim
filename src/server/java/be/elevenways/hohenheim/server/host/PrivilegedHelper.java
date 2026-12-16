@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 43;
+    public static final int VERSION = 44;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -442,15 +442,17 @@ public final class PrivilegedHelper {
         POOL_CHECK("pool-check", 12, false, true, true),
 
         /**
-         * {@code <pool> read <serial>... | state|conflicts <uuid>... | adopt <folder> <group|-> <uuid>... | open
+         * {@code <pool> read|look <serial>... | state|conflicts <uuid>... | adopt <folder> <group|-> <uuid>... | open
          * <uuid>... | close | release <uuid>... | lost <uuid> | watch <seconds> <known|-> <uuid>...}: a pool of drives
          * as they are, its drives judged, mounted by their filesystems' UUIDs and joined (since 33); a member's leaving
          * marked by udev and the join closed while a reader still holds a file of it (since 34); the controller's wait
          * for a member leaving or coming back, each member's folder read in its state, the moves of an adoption
-         * written out and each member given minutes to mount (since 37). Asked only of a server making or holding such
-         * a pool, so an older helper refuses it in words and no other pool lacks it.
+         * written out and each member given minutes to mount (since 37); read's one walk also sizing each top folder
+         * and saying which drives each path on two of them lies on, and look judging without that walk (since 44).
+         * Asked only of a server making or holding such a pool, so an older helper refuses it in words and no other
+         * pool lacks it.
          */
-        POOL_JOIN("pool-join", 37, false, true, false),
+        POOL_JOIN("pool-join", 44, false, true, false),
 
         /**
          * {@code <program>...}: install the package of each program named, every one a program of the installer's

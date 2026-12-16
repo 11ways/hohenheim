@@ -60,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the pool is closed), and a Hohenheim app on the machine's Docker daemon is stopped and started by the pool's watch as
  * hardware loses and returns a drive.
  *
- * AIDEV-NOTE: the machine and its volumes are named {@code p4-<random>} (the last wave that ran it on the shared test
+ * AIDEV-NOTE: the machine and its volumes are named {@code ps1b-<random>} (the last wave that ran it on the shared test
  * server) and deleted at the end, also when a step
  * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
  * still takes new files. The pool belongs to the controller's own server record, whose shell is the machine's and whose
@@ -89,7 +89,7 @@ class JoinedPoolLiveTest {
     void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        vm = "p4-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "ps1b-" + UUID.randomUUID().toString().substring(0, 8);
         String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
         try {
             for (String drive : DRIVES) {
@@ -194,8 +194,9 @@ class JoinedPoolLiveTest {
         assertThat(preview).as("step 2: the preview").startsWith("tardis: 3 drives as one pool of ")
             .contains("Each drive is mounted in turn; a large, nearly full one can take minutes.")
             .contains("Making it first installs mergerfs")
-            .contains("videos (written by group 8002)").contains("downloads (written by anyone)")
-            .contains("audio (written by group 8003)")
+            .containsPattern("videos \\([0-9.]+ [kMG]?B, written by group 8002\\)")
+            .containsPattern("downloads \\([0-9.]+ [kMG]?B, written by anyone\\)")
+            .containsPattern("audio \\([0-9.]+ [kMG]?B, written by group 8003\\)")
             .contains("its group of writers is 8002; apps that write also run in 8003.")
             .contains("1 path is on two drives with different content")
             .contains("1 file lies beside the folders (key.pub)");
@@ -205,11 +206,49 @@ class JoinedPoolLiveTest {
             .as("step 2: nothing mounted, nothing written").isEqualTo(before);
         lap("preview");
 
-        // 3. Made through the product's own path on a machine without mergerfs: the making installs the pinned
-        //    release first; joined, its area and ONE shared folder; owners, groups and modes kept; the loose file at
-        //    a1's root; each member's mount given minutes; the state read finds no folder left outside.
-        DiskPools.Made made = pools.make(server, request("incus_a1", "incus_a2", "incus_a3"), SHELL,
-            DiskPools.Progress.NONE);
+        // 2b. (PS1b) The make page's Read the drives, as its run calls it: every drive a pool may take read once, a4
+        //     refused for its snapshot; what each top folder holds is what du counts on the drives, the path on two
+        //     drives counted among a1 to a3 alone; nothing mounted or written, the reading kept.
+        Map<String, Long> du = new LinkedHashMap<>();
+        for (String line : in("set -e; d() { lsblk -dnr -o NAME,SERIAL | awk -v s=incus_$1 '$2 == s { print $1 }'; };"
+                + " for x in a1:$(d a1) a2:$(d a2)1 a3:$(d a3); do m=/mnt/du/${x%%:*}; mkdir -p $m;"
+                + " mount -o ro,rescue=nologreplay /dev/${x#*:} $m; for t in videos downloads audio; do"
+                + " printf '%s %s\\n' $t $(du -sb $m/$t | cut -f1); done; umount $m; done", 120).split("\n")) {
+            String[] said = line.split(" ");
+            du.merge(said[0], Long.parseLong(said[1]), Long::sum);
+        }
+        Microcopy read = JoinedPoolType.readCandidates(server, SHELL, DiskPools.Progress.NONE);
+        assertThat(said(read)).as("step 2b: the run's words").isEqualTo("4 drives of " + DiskPools.nameOf(server)
+            + " read; nothing was touched");
+        JoinedPoolReadings.Kept reading = Objects.requireNonNull(JoinedPoolReadings.of(server), "step 2b: kept");
+        JoinedPoolPreview page = Objects.requireNonNull(JoinedPoolType.previewKept(server, null));
+        assertThat(page.candidates().stream().map(drive -> drive.serial() + " " + drive.taken() + " "
+            + drive.refusals().stream().map(JoinedPoolLiveTest::said).toList()).toList())
+            .as("step 2b: every drive a pool may take, a4 refused in its row's words").containsExactly(
+                "incus_a1 true []", "incus_a2 true []", "incus_a3 true []",
+                "incus_a4 false [Refused: it holds 1 snapshot, snapshots-2024. In a pool it would show as a folder and"
+                    + " count its files twice. Remove it, then tick it.]");
+        Map<String, Long> folders = new LinkedHashMap<>();
+        page.folders().forEach(top -> folders.put(top.name(), top.bytes()));
+        assertThat(folders).as("step 2b: what each top folder holds, as du counts it on the drives").isEqualTo(du);
+        assertThat(page.conflicts() + " " + page.loose()).as("step 2b: on two drives, beside the folders")
+            .isEqualTo("1 1");
+        assertThat(in("command -v mergerfs || echo none; findmnt -rn -o TARGET | sort; for d in $(lsblk -nr -o"
+            + " NAME,FSTYPE | awk '$2 == \"btrfs\" { print $1 }'); do btrfs inspect-internal dump-super /dev/$d"
+            + " | grep '^generation'; done", 60)).as("step 2b: nothing installed, mounted or written")
+            .isEqualTo("none\n" + before);
+        lap("read the drives");
+
+        // 3. Made through the product's own path on a machine without mergerfs, confirmed against the page's reading
+        //    as its Make posts it: the making installs the pinned release first; joined, its area and ONE shared
+        //    folder; owners, groups and modes kept; the loose file at a1's root; each member's mount given minutes;
+        //    the state read finds no folder left outside.
+        DiskPools.Made made = pools.make(server, new DiskPools.Request("tardis", List.of("incus_a1", "incus_a2",
+            "incus_a3"), List.of(), JoinedPoolType.ID.getPath(), reading.token()), SHELL, DiskPools.Progress.NONE);
+        assertThat(made.pool().get(DiskPoolModel.CONFLICTS)).as("step 3: the reading's count, never walked again")
+            .isEqualTo(1L);
+        assertThat(JoinedPoolReadings.of(server)).as("step 3: the reading forgotten once its drives are pooled")
+            .isNull();
         assertThat(in("mergerfs --version | head -n 1", 30)).as("step 3: the pinned release, installed by the making")
             .startsWith("mergerfs v2.42.0");
         assertThat(in("grep -h '^TimeoutSec=' /etc/systemd/system/srv-pool-*.mount | sort -u", 30))

@@ -1103,6 +1103,46 @@
         color: var(--pl-color-text-muted);
         font-size: var(--pl-font-size-sm);
     }
+
+    // Making a pool (make-pool.hwk, board FO184 screens 1 and 2): one column at the board's measure, the pool's room
+    // large beside what it holds, the facts of its files label beside value, the name field short.
+    .hh-make-pool {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+        max-inline-size: 53.75rem;
+    }
+
+    .hh-make-pool-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: var(--pl-space-sm) var(--pl-space-md);
+    }
+
+    .hh-make-pool-room {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        column-gap: var(--pl-space-lg);
+        align-items: baseline;
+
+        > b {
+            font-size: var(--pl-font-size-2xl);
+            font-variant-numeric: tabular-nums;
+        }
+    }
+
+    .hh-make-pool-more {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--pl-space-xs) var(--pl-space-lg);
+        align-items: baseline;
+        font-size: var(--pl-font-size-sm);
+    }
+
+    .hh-make-pool-name {
+        max-inline-size: 16.25rem;
+    }
 }
 
 @layer overrides {

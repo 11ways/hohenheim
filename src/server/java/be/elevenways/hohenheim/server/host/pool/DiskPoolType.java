@@ -45,6 +45,18 @@ public interface DiskPoolType {
         return DiskPools.words("pool_type_" + this.token());
     }
 
+    /** @return what it protects against, as the choice of a kind says it: read off how many drives may fail */
+    default @NonNull Microcopy protects() {
+        return this.mayFail() == 0 ? DiskPools.words("pool_kind_protects_nothing")
+            : DiskPools.words("pool_kind_protects").withArg("fail", this.mayFail());
+    }
+
+    /** @return what it does with the drives it takes, the choice's quiet line: read off whether it erases them */
+    default @NonNull Microcopy takes() {
+        return this.erasesDrives() ? DiskPools.words("pool_kind_takes_erased").withArg("least", this.leastDrives())
+            : DiskPools.words("pool_kind_takes_kept");
+    }
+
     /** @return the fewest drives a pool of it is made of */
     int leastDrives();
 
@@ -54,7 +66,10 @@ public interface DiskPoolType {
     /** @return whether it erases the drives it takes, rather than keeping what they hold */
     boolean erasesDrives();
 
-    /** @return whether its pool has a page of its own (board FO184); one without is listed nowhere */
+    /**
+     * @return whether its pool has pages of its own (board FO184): its making page and the pool's page; one without is
+     *         listed nowhere and its kind is not chosen in the panel
+     */
     boolean hasPage();
 
     /** @return the programs a pool of it runs on its server */

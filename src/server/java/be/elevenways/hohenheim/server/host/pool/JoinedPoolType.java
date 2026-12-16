@@ -143,16 +143,31 @@ public final class JoinedPoolType implements DiskPoolType {
      */
     record Top(@NonNull String name, int uid, int gid, int mode) {
 
-        /** @return who may write in it, as the board says it: anyone, a group, its owner or the administrator */
+        /** @return who may write in it, as the board says it in a sentence: anyone, a group, its owner or root */
         @NonNull Microcopy writtenBy() {
+            return DiskPools.words(this.writtenByKey()).withArg("group", String.valueOf(this.gid))
+                .withArg("user", String.valueOf(this.uid));
+        }
+
+        /** @return who may write in it, as a cell of its own says it, its first word raised */
+        @NonNull Microcopy writtenByAlone() {
+            return DiskPools.words(this.writtenByKey() + "_alone").withArg("group", String.valueOf(this.gid))
+                .withArg("user", String.valueOf(this.uid));
+        }
+
+        private @NonNull String writtenByKey() {
             if ((this.mode & 0002) != 0) {
-                return DiskPools.words("pool_join_by_anyone");
+                return "pool_join_by_anyone";
             }
             if ((this.mode & 0020) != 0) {
-                return DiskPools.words("pool_join_by_group").withArg("group", String.valueOf(this.gid));
+                return "pool_join_by_group";
             }
-            return this.uid == 0 ? DiskPools.words("pool_join_by_root")
-                : DiskPools.words("pool_join_by_user").withArg("user", String.valueOf(this.uid));
+            return this.uid == 0 ? "pool_join_by_root" : "pool_join_by_user";
+        }
+
+        /** @return what a making confirmed against a reading compares of it */
+        @NonNull String fingerprint() {
+            return this.name + ":" + this.uid + ":" + this.gid + ":" + Integer.toOctalString(this.mode);
         }
     }
 
@@ -169,22 +184,88 @@ public final class JoinedPoolType implements DiskPoolType {
         final Set<String> snapshots = new LinkedHashSet<>();
         final Set<String> subvolumes = new LinkedHashSet<>();
         final List<Top> tops = new ArrayList<>();
+        /** The bytes under each top folder, as the read's walk summed them; empty from a look. */
+        final Map<String, Long> topBytes = new LinkedHashMap<>();
         int loose;
         final List<String> looseNames = new ArrayList<>();
 
         Drive(@NonNull String serial) {
             this.serial = serial;
         }
+
+        /**
+         * @return what a making confirmed against a reading compares: its filesystem, label, subvolumes and top folders
+         *         with their owners and modes; what it holds may change, its shape may not
+         */
+        @NonNull String fingerprint() {
+            return String.join("|", String.valueOf(this.partition), this.type, String.valueOf(this.uuid),
+                String.valueOf(this.label), String.join(",", this.snapshots), String.join(",", this.subvolumes),
+                String.join(",", this.tops.stream().map(Top::fingerprint).toList()));
+        }
     }
 
-    /** The drives pool-join read, in the order asked, and the paths on two of them with other content. */
-    record Reading(@NonNull List<Drive> drives, int conflicts) {
+    /**
+     * The paths with other content on exactly these drives: by drive, which copy it holds (drives of one class hold
+     * the same copy).
+     */
+    record Overlap(long count, @NonNull Map<String, Integer> copies) {
+
+        /** @return whether its paths differ among {@code drives}: two of them hold it, in two copies */
+        boolean differsAmong(@NonNull Collection<String> drives) {
+            Set<Integer> classes = new TreeSet<>();
+            int on = 0;
+            for (Map.Entry<String, Integer> copy : this.copies.entrySet()) {
+                if (drives.contains(copy.getKey())) {
+                    on++;
+                    classes.add(copy.getValue());
+                }
+            }
+            return on > 1 && classes.size() > 1;
+        }
     }
 
-    /** @return what pool-join's read printed, line by line ({@code @@drive}, {@code @@fs}, ... {@code @@conflicts}) */
+    /**
+     * The drives pool-join read, in the order asked, and the paths on two of them with other content.
+     *
+     * @param overlaps by the drives they lie on, the paths with other content on two of them; a read's alone
+     * @param sized    whether its walk said the overlaps and the top folders' bytes: a read's, never a look's
+     */
+    record Reading(@NonNull List<Drive> drives, int conflicts, @NonNull List<Overlap> overlaps, boolean sized) {
+
+        /** @return how many paths are on two of {@code drives} with other content, without walking again */
+        long conflictsAmong(@NonNull Collection<String> drives) {
+            if (!this.sized) {
+                return this.conflicts;
+            }
+            long count = 0;
+            for (Overlap overlap : this.overlaps) {
+                if (overlap.differsAmong(drives)) {
+                    count += overlap.count();
+                }
+            }
+            return count;
+        }
+
+        /** @return the drive read of a serial, null for one not read */
+        @Nullable Drive drive(@NonNull String serial) {
+            for (Drive drive : this.drives) {
+                if (drive.serial.equals(serial)) {
+                    return drive;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * @return what pool-join's read or look printed, line by line ({@code @@drive}, {@code @@fs}, ...
+     *         {@code @@conflicts}, {@code @@overlap}, {@code @@topsize})
+     */
     static @NonNull Reading parseReading(@NonNull String text) {
         Map<String, Drive> drives = new LinkedHashMap<>();
         int conflicts = 0;
+        List<Overlap> overlaps = new ArrayList<>();
+        boolean sized = false;
         for (String line : text.split("\n")) {
             String[] word = line.trim().split(" ", 6);
             if (word.length < 2 || !word[0].startsWith("@@")) {
@@ -192,6 +273,16 @@ public final class JoinedPoolType implements DiskPoolType {
             }
             if (word[0].equals("@@conflicts")) {
                 conflicts = Integer.parseInt(word[1]);
+                continue;
+            }
+            if (word[0].equals("@@overlap")) {
+                sized = true;
+                Map<String, Integer> copies = new LinkedHashMap<>();
+                for (String copy : word[2].split(",")) {
+                    int at = copy.lastIndexOf('=');
+                    copies.put(copy.substring(0, at), Integer.parseInt(copy.substring(at + 1)));
+                }
+                overlaps.add(new Overlap(Long.parseLong(word[1]), copies));
                 continue;
             }
             Drive drive = drives.computeIfAbsent(word[1], Drive::new);
@@ -213,6 +304,10 @@ public final class JoinedPoolType implements DiskPoolType {
                     .add(rest(word, 3));
                 case "@@top" -> drive.tops.add(new Top(rest(word, 5), Integer.parseInt(word[2]),
                     Integer.parseInt(word[3]), Integer.parseInt(word[4], 8)));
+                case "@@topsize" -> {
+                    sized = true;
+                    drive.topBytes.merge(Objects.requireNonNull(rest(word, 3)), Long.parseLong(word[2]), Long::sum);
+                }
                 case "@@loosefile" -> drive.looseNames.add(rest(word, 2));
                 case "@@loose" -> drive.loose = Integer.parseInt(word[2]);
                 default -> {
@@ -222,7 +317,7 @@ public final class JoinedPoolType implements DiskPoolType {
         for (Drive drive : drives.values()) {
             drive.subvolumes.removeAll(drive.snapshots);
         }
-        return new Reading(List.copyOf(drives.values()), conflicts);
+        return new Reading(List.copyOf(drives.values()), conflicts, List.copyOf(overlaps), sized);
     }
 
     /** @return the words of a split line from {@code from} on, the line's last words joined again; null for none */
@@ -307,115 +402,140 @@ public final class JoinedPoolType implements DiskPoolType {
 
     // -- making -----------------------------------------------------------------------------------------------------
 
-    /**
-     * A making judged before anything is touched.
-     *
-     * @param refusals  every reason it is refused, empty when it is made
-     * @param drives    the drives read, in the order asked
-     * @param conflicts the paths on two of them with other content
-     * @param group     the folder's own group: the lowest of the shared window its top folders carry, null for none
-     * @param inner     the other numbers of the window they carry
-     * @param owning    every number of the shared window owning a top folder, as its user or its group: the machine's
-     *                  helper never hands one of them out to a folder on the pool (volume-group, since 41)
-     */
-    record Judged(@NonNull List<Microcopy> refusals, @NonNull List<Drive> drives, int conflicts,
-                  @Nullable Integer group, @NonNull List<Integer> inner, @NonNull List<Integer> owning) {
-    }
-
-    /** @return the making judged from the server's rows and what pool-join read of its drives now, nothing touched */
-    @NonNull Judged judge(@NonNull Row server, DiskPools.@NonNull Request request, @NonNull HostShell shell) {
-        int serverId = server.get(HostModel.ID);
-        String name = request.name();
-        List<Microcopy> refusals = new ArrayList<>(DiskPools.nameRefusals(server, name));
-        if (refusals.isEmpty() && Models.get(SharedFolderModel.class).findNamed(serverId, name) != null) {
-            refusals.add(DiskPools.words("pool_join_folder_taken").withArg("name", name));
-        }
-        if (request.drives().isEmpty()) {
-            refusals.add(DiskPools.words("pool_join_no_drives"));
-        }
-        Map<String, Row> rows = DiskPools.driveRows(serverId);
-        Set<String> seen = new LinkedHashSet<>();
-        List<String> readable = new ArrayList<>();
-        for (String serial : request.drives()) {
-            Row row = rows.get(serial);
-            if (!seen.add(serial)) {
-                refusals.add(DiskPools.words("pool_drive_twice").withArg("serial", serial));
-            } else if (row == null || row.get(HostDriveModel.MISSING_SINCE) != null) {
-                refusals.add(DiskPools.words("pool_drive_unknown").withArg("serial", serial)
-                    .withArg("server", DiskPools.nameOf(server)));
-            } else if (!Boolean.TRUE.equals(row.get(HostDriveModel.POOL_ALLOWED))) {
-                refusals.add(DiskPools.words("pool_drive_not_allowed").withArg("serial", serial));
-            } else if (row.get(HostDriveModel.POOL_ID) != null) {
-                Row other = Models.get(DiskPoolModel.class).findById(row.get(HostDriveModel.POOL_ID));
-                refusals.add(DiskPools.words("pool_join_drive_pooled").withArg("serial", serial)
-                    .withArg("pool", other == null ? "-" : other.get(DiskPoolModel.NAME)));
-            } else {
-                readable.add(serial);
-            }
-        }
-        Reading reading = new Reading(List.of(), 0);
+    /** @return the making judged from the server's rows and what pool-join reads of its drives now, nothing touched */
+    @NonNull JoinedPoolPreview judge(@NonNull Row server, DiskPools.@NonNull Request request,
+                                     @NonNull HostShell shell) {
+        List<String> readable = JoinedPoolPreview.readable(server, request.drives());
+        Reading reading = new Reading(List.of(), 0, List.of(), false);
+        Microcopy unread = null;
         if (!readable.isEmpty()) {
-            List<String> args = new ArrayList<>(List.of(DiskPools.NAME.matcher(name).matches() ? name
-                : DiskPools.PROBE, "read"));
-            args.addAll(readable);
-            HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_JOIN,
-                args.toArray(String[]::new)), armSeconds(readable.size()));
+            HostShell.Result result = readDrives(shell, request.name(), "read", readable);
             if (!result.ok()) {
-                refusals.add(helperWords(result.text()));
+                unread = helperWords(result.text());
             } else {
                 reading = parseReading(result.text());
             }
         }
-        Set<Integer> window = new TreeSet<>();
-        Set<Integer> owning = new TreeSet<>();
-        for (Drive drive : reading.drives()) {
-            if (!"btrfs".equals(drive.type)) {
-                refusals.add(DiskPools.words("-".equals(drive.type) ? "pool_join_no_filesystem"
-                    : "pool_join_not_btrfs").withArg("serial", drive.serial).withArg("type", drive.type));
-                continue;
-            }
-            if (!drive.snapshots.isEmpty()) {
-                refusals.add(DiskPools.words("pool_join_snapshots").withArg("serial", drive.serial)
-                    .withArg("count", drive.snapshots.size()).withArg("names", String.join(", ", drive.snapshots)));
-            }
-            if (!drive.subvolumes.isEmpty()) {
-                refusals.add(DiskPools.words("pool_join_subvolumes").withArg("serial", drive.serial)
-                    .withArg("count", drive.subvolumes.size()).withArg("names", String.join(", ", drive.subvolumes)));
-            }
-            for (Top top : drive.tops) {
-                if (top.name().equals("shared")) {
-                    refusals.add(DiskPools.words("pool_join_shared_top").withArg("serial", drive.serial));
-                }
-                if (inWindow(top.gid())) {
-                    window.add(top.gid());
-                    owning.add(top.gid());
-                }
-                if (inWindow(top.uid())) {
-                    owning.add(top.uid());
-                }
-            }
-        }
-        for (Row folder : Models.get(SharedFolderModel.class).findOnServer(serverId)) {
-            Set<Integer> held = new TreeSet<>(innerGroupsOf(folder));
-            if (folder.get(SharedFolderModel.GROUP_ID) != null) {
-                held.add(folder.get(SharedFolderModel.GROUP_ID));
-            }
-            for (int group : window) {
-                if (held.contains(group)) {
-                    refusals.add(DiskPools.words("pool_join_group_held").withArg("group", String.valueOf(group))
-                        .withArg("folder", folder.get(SharedFolderModel.NAME)));
-                }
-            }
-        }
-        List<Integer> inner = new ArrayList<>(window);
-        Integer group = inner.isEmpty() ? null : inner.removeFirst();
-        return new Judged(List.copyOf(refusals), reading.drives(), reading.conflicts(), group, List.copyOf(inner),
-            List.copyOf(owning));
+        return JoinedPoolPreview.of(server, request.name(), request.drives(), null, reading, unread);
     }
 
-    /** @return whether a number lies in the shared window, the numbers a shared folder's group is one of */
-    private static boolean inWindow(int number) {
-        return number >= PrivilegedHelper.SHARED_GROUP_FIRST && number <= PrivilegedHelper.SHARED_GROUP_LAST;
+    /**
+     * @return the making confirmed against the server's kept reading ({@link JoinedPoolReadings}): its drives looked at
+     *         now without the walk, each refused in words where its filesystem, label, subvolumes or top folders
+     *         changed since; the paths on two of them as that reading counted them
+     */
+    private @NonNull JoinedPoolPreview judgeAgainst(@NonNull Row server, DiskPools.@NonNull Request request,
+                                                    @NonNull String token, @NonNull HostShell shell) {
+        JoinedPoolReadings.Kept kept = JoinedPoolReadings.of(server);
+        if (kept == null || !kept.token().equals(token)) {
+            throw Violations.ofForm(DiskPools.sentences(List.of(DiskPools.words("pool_join_reading_gone"))));
+        }
+        Reading read = parseReading(kept.text());
+        List<String> readable = JoinedPoolPreview.readable(server, request.drives());
+        Reading now = new Reading(List.of(), 0, List.of(), false);
+        Microcopy unread = null;
+        if (!readable.isEmpty()) {
+            HostShell.Result result = readDrives(shell, request.name(), "look", readable);
+            if (!result.ok()) {
+                unread = helperWords(result.text());
+            } else {
+                now = parseReading(result.text());
+            }
+        }
+        List<Microcopy> changed = new ArrayList<>();
+        // Only when the look answered: an unanswered look is the judgement's own refusal (unread) below.
+        for (String serial : unread == null ? readable : List.<String>of()) {
+            Drive before = read.drive(serial);
+            Drive drive = now.drive(serial);
+            if (before == null || drive == null || !before.fingerprint().equals(drive.fingerprint())) {
+                changed.add(DiskPools.words("pool_join_drive_changed").withArg("serial", serial));
+            }
+        }
+        if (!changed.isEmpty()) {
+            throw Violations.ofForm(DiskPools.sentences(changed));
+        }
+        // The drives as they are now, the paths on two of them as the reading's one walk counted them.
+        return JoinedPoolPreview.of(server, request.name(), request.drives(), null,
+            new Reading(now.drives(), read.conflicts(), read.overlaps(), read.sized()), unread);
+    }
+
+    /** @return pool-join's read (the walk too) or look of the drives, given minutes for each to mount */
+    private static HostShell.@NonNull Result readDrives(@NonNull HostShell shell, @NonNull String name,
+                                                        @NonNull String action, @NonNull List<String> serials) {
+        List<String> args = new ArrayList<>(List.of(DiskPools.NAME.matcher(name).matches() ? name : DiskPools.PROBE,
+            action));
+        args.addAll(serials);
+        return shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new)),
+            armSeconds(serials.size()));
+    }
+
+    /**
+     * Reads every drive of the server a pool of drives as they are may take, nothing touched, and keeps the reading
+     * for the make page ({@link JoinedPoolReadings}): the slow walk over every file runs here, once.
+     *
+     * @return how many drives were read
+     * @throws Violations why they could not be read: a program the server lacks, or the helper's own words
+     */
+    public static @NonNull Microcopy readCandidates(@NonNull Row server, @NonNull HostShell shell,
+                                                    DiskPools.@NonNull Progress progress) {
+        DiskPools.refreshDrives(server, shell);
+        if (DiskPools.missingPrograms(ProgramUses.JOINED_POOLS, shell).contains(ServerPrograms.BTRFS)) {
+            throw Violations.ofForm(DiskPools.programWords(server, ServerPrograms.BTRFS));
+        }
+        List<String> candidates = candidatesOf(server);
+        List<String> readable = JoinedPoolPreview.readable(server, candidates);
+        String text = "";
+        if (!readable.isEmpty()) {
+            HostShell.Result result = readDrives(shell, DiskPools.PROBE, "read", readable);
+            if (!result.ok()) {
+                throw Violations.ofForm(helperWords(result.text()));
+            }
+            text = result.text();
+        }
+        JoinedPoolReadings.keep(server, candidates, text);
+        Microcopy words = DiskPools.words("pool_join_read_done").withArg("count", readable.size())
+            .withArg("server", DiskPools.nameOf(server));
+        progress.stepDone(READ_STAGE, words);
+        return words;
+    }
+
+    /** The one stage of reading the drives: the walk over every file is most of it. */
+    public static final String READ_STAGE = "read";
+
+    /**
+     * @return the server's drives a pool may take, by serial, in the order of its drives: allowed for a pool at
+     *         install, there now and in no pool yet
+     */
+    public static @NonNull List<String> candidatesOf(@NonNull Row server) {
+        List<String> candidates = new ArrayList<>();
+        for (Map.Entry<String, Row> drive : DiskPools.driveRows(server.get(HostModel.ID)).entrySet()) {
+            if (mayTake(drive.getValue())) {
+                candidates.add(drive.getKey());
+            }
+        }
+        return candidates;
+    }
+
+    /** @return whether a pool may take a drive of the server's rows: allowed at install, there now, in no pool yet */
+    public static boolean mayTake(@NonNull Row drive) {
+        return drive.get(HostDriveModel.SERIAL) != null && JoinedPoolPreview.barred(drive) == null;
+    }
+
+    /**
+     * @param ticked the drives the page ticks, null for every candidate that may be taken
+     * @return the server's kept reading judged for the make page, the ticked drives taken; null where none is kept
+     */
+    public static @Nullable JoinedPoolPreview previewKept(@NonNull Row server, @Nullable Collection<String> ticked) {
+        JoinedPoolReadings.Kept kept = JoinedPoolReadings.of(server);
+        if (kept == null) {
+            return null;
+        }
+        Reading reading = parseReading(kept.text());
+        if (ticked != null) {
+            return JoinedPoolPreview.of(server, null, kept.serials(), ticked, reading, null);
+        }
+        // Every drive that may be taken is ticked at first.
+        return JoinedPoolPreview.of(server, null, kept.serials(), kept.serials(), reading, null);
     }
 
     /** @return why pool-join could not answer: a helper too old for it, or its own words */
@@ -444,29 +564,19 @@ public final class JoinedPoolType implements DiskPoolType {
             return DiskPools.words("pool_join_preview_installs").withArg("name", request.name())
                 .withArg("installs", Objects.requireNonNull(installs));
         }
-        Judged judged = this.judge(server, request, shell);
+        JoinedPoolPreview judged = this.judge(server, request, shell);
         if (!judged.refusals().isEmpty()) {
             return DiskPools.words("pool_preview_refused").withArg("name", request.name())
                 .withArg("refusals", DiskPools.sentences(judged.refusals()));
         }
-        long size = 0;
-        long used = 0;
-        int loose = 0;
         List<Microcopy> drives = new ArrayList<>();
-        Map<String, Top> tops = new LinkedHashMap<>();
-        for (Drive drive : judged.drives()) {
-            size += drive.fsSize;
-            used += drive.used;
-            loose += drive.loose;
+        for (Drive drive : judged.taken()) {
             drives.add(DiskPools.words("pool_join_preview_drive").withArg("serial", drive.serial)
                 .withArg("label", labelWords(drive.label)).withArg("size", drive.fsSize).withArg("used", drive.used));
-            for (Top top : drive.tops) {
-                tops.putIfAbsent(top.name(), top);
-            }
         }
         List<Microcopy> folders = new ArrayList<>();
-        tops.values().forEach(top -> folders.add(DiskPools.words("pool_join_preview_folder")
-            .withArg("folder", top.name()).withArg("by", top.writtenBy())));
+        judged.folders().forEach(folder -> folders.add(DiskPools.words("pool_join_preview_folder")
+            .withArg("folder", folder.name()).withArg("bytes", folder.bytes()).withArg("by", folder.by())));
         List<Microcopy> more = new ArrayList<>();
         if (installs != null) {
             more.add(installs);
@@ -482,17 +592,14 @@ public final class JoinedPoolType implements DiskPoolType {
         if (judged.conflicts() > 0) {
             more.add(DiskPools.words("pool_join_conflicts").withArg("count", judged.conflicts()));
         }
-        if (loose > 0) {
-            List<String> named = new ArrayList<>();
-            for (Drive drive : judged.drives()) {
-                named.addAll(drive.looseNames);
-            }
-            more.add(DiskPools.words("pool_join_loose").withArg("count", loose)
+        if (judged.loose() > 0) {
+            List<String> named = judged.looseNames();
+            more.add(DiskPools.words("pool_join_loose").withArg("count", judged.loose())
                 .withArg("names", String.join(", ", named.subList(0, Math.min(LOOSE_NAMED, named.size())))));
         }
         return DiskPools.words("pool_join_preview").withArg("name", request.name())
-            .withArg("count", judged.drives().size()).withArg("size", size).withArg("used", used)
-            .withArg("free", Math.max(0, size - used)).withArg("drives", Microcopy.list(drives))
+            .withArg("count", judged.count()).withArg("size", judged.sizeBytes()).withArg("used", judged.usedBytes())
+            .withArg("free", judged.freeBytes()).withArg("drives", Microcopy.list(drives))
             .withArg("folders", folders.isEmpty() ? DiskPools.words("pool_join_no_folders") : Microcopy.list(folders))
             .withArg("more", DiskPools.sentences(more));
     }
@@ -504,16 +611,15 @@ public final class JoinedPoolType implements DiskPoolType {
         // A first pool of its kind brings its programs, as the work that runs them does elsewhere (RemoteFolders).
         DiskPools.programsFirst(server, this.programs(), shell);
         DiskPools.refreshDrives(server, shell);
-        Judged judged = this.judge(server, request, shell);
+        // Confirmed against the page's reading, its drives only looked at again; else read whole now, as the tool asks.
+        JoinedPoolPreview judged = request.reading() == null ? this.judge(server, request, shell)
+            : this.judgeAgainst(server, request, request.reading(), shell);
         if (!judged.refusals().isEmpty()) {
             throw Violations.ofForm(DiskPools.sentences(judged.refusals()));
         }
         // The pool's rows, its members and its journal in one transaction: a pool without its journal reads as made.
         Row[] written = Models.get(DiskPoolModel.class).getResolvedDatasource().inTransaction(() -> {
-            long size = 0;
-            for (Drive drive : judged.drives()) {
-                size += drive.fsSize;
-            }
+            long size = judged.sizeBytes();
             Row pool = DiskPools.newPool(server, request.name(), this);
             pool.set(DiskPoolModel.PLANNED_BYTES, size);
             pool.set(DiskPoolModel.PART_MIB, 0L);
@@ -523,7 +629,7 @@ public final class JoinedPoolType implements DiskPoolType {
             int poolId = pool.get(DiskPoolModel.ID);
             int number = 0;
             List<String> serials = new ArrayList<>();
-            for (Drive drive : judged.drives()) {
+            for (Drive drive : judged.taken()) {
                 Row member = Models.get(DiskPoolMemberModel.class).createEmptyRow();
                 member.set(DiskPoolMemberModel.POOL_ID, poolId);
                 member.set(DiskPoolMemberModel.NUMBER, ++number);
@@ -556,6 +662,8 @@ public final class JoinedPoolType implements DiskPoolType {
             Models.get(DiskPoolJournalModel.class).save(journal);
             return new Row[] {pool, journal};
         });
+        // Its drives are pooled now: the page's reading of them says nothing true of them any more.
+        JoinedPoolReadings.forget(server);
         DiskPoolRun run = new DiskPoolRun(pools, server, written[0], written[1], shell, progress, true);
         Microcopy words = pools.forward(run, DiskPoolWorks.ADOPT);
         return new DiskPools.Made(Objects.requireNonNull(Models.get(DiskPoolModel.class)

@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.TrustLaneView;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.host.HostAppsView;
 import be.elevenways.hohenheim.host.WorkloadView;
@@ -42,6 +43,7 @@ import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
 import be.elevenways.hohenheim.server.incus.IncusKernelIsolation;
 import be.elevenways.hohenheim.server.incus.IncusTrust;
@@ -275,11 +277,14 @@ public final class HostOverviewState {
         }
 
         // Its drives, each known by what it is: health said once beside the heading, a mark only where one is not fine
-        // (board FO146 screen 1).
+        // (board FO146 screen 1); "Make a pool" beside the heading while a drive may be taken into one.
         if (!drives.isEmpty()) {
+            String makePool = HohenheimAccess.isAdmin(accessContext)
+                && drives.stream().anyMatch(JoinedPoolType::mayTake)
+                ? CmsRoutes.subpage(panelSlug, HohenheimSlugs.HOSTS, serverId, MakePoolPage.SLUG).toUrl() : null;
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
                 .withData(drivesView(server, drives, locales, resolver)
-                    .withPools(DiskPoolParts.links(server, panelSlug)))))));
+                    .withPools(DiskPoolParts.links(server, panelSlug), makePool))))));
         }
         // What waits for its restart, right above its devices (board FO157 screen 4): a fact its devices' read derives,
         // shown while it holds and gone with the read after the restart; the restart itself is the record's own action.

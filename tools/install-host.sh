@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=43
+HELPER_VERSION=44
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2881,7 +2881,7 @@ usage() {
     printf ' <slot> <sha256> <page>\n' >&2
     printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
     printf '       hohenheim-helper pool-check <pool> scrub <uuid> start|resume|stop|status | findings <epoch>\n' >&2
-    printf '       hohenheim-helper pool-join <pool> read <serial>... | state|conflicts <uuid>...\n' >&2
+    printf '       hohenheim-helper pool-join <pool> read|look <serial>... | state|conflicts <uuid>...\n' >&2
     printf '       hohenheim-helper pool-join <pool> adopt <folder> <group> <uuid>... | open <uuid>... | close\n' >&2
     printf '       hohenheim-helper pool-join <pool> release <uuid>... | lost <uuid>\n' >&2
     printf '       hohenheim-helper pool-join <pool> watch <seconds> <known|-> <uuid>...\n' >&2
@@ -3998,7 +3998,7 @@ join_adopt() {
 # subvolume ("@@subvolume <serial> snapshot|subvolume <path>"), each top folder ("@@top <serial> <uid> <gid> <mode>
 # <name>"), what lies beside them ("@@loosefile <serial> <name>", the first 100, and "@@loose <serial> <count>"). A
 # filesystem not mounted is mounted read only with its log never replayed (rescue=nologreplay), so nothing is written,
-# and join_read_done unmounts it; READ_POINTS gathers where each is read, for join_conflicts.
+# and join_read_done unmounts it; READ_POINTS gathers where each is read and READ_IDS its serial, for join_conflicts.
 join_read() {
     local serial="$1" dev part=0 type uuid label point line
     pool_disk "$serial"
@@ -4024,6 +4024,7 @@ join_read() {
             || refuse "the Btrfs filesystem on $serial cannot be read"
     fi
     READ_POINTS+=("$point")
+    READ_IDS+=("$serial")
     line="$(df -B1 --output=size,used -- "$point" | tail -n 1 | tr -s ' ' | sed 's/^ //' || true)"
     printf '@@space %s %s\n' "$serial" "$line"
     btrfs subvolume list -s -- "$point" 2>/dev/null | sed -n 's/^.* path //p' \
@@ -4054,18 +4055,77 @@ join_read_done() {
     done
 }
 
-# Prints "@@conflicts <count>": how many paths are files on two or more of the mounted filesystems $@ with another
-# size or time of change, rsync's quick check (no file is read); the join shows the copy of the member listed first.
+# Prints "@@conflicts <count>": how many paths are files on two or more of the mounted filesystems with another size or
+# time of change, rsync's quick check (no file is read); the join shows the copy of the member listed first. $1 is
+# "sizes" or "count", then pairs of an id (a serial or a UUID) and the point it is mounted at. With "sizes" the walk,
+# the same one pass, also prints "@@topsize <id> <bytes> <name>": the bytes of the files under each top folder of
+# each, as du -sb counts them (a directory as nothing, a file of several names in one top folder once), and
+# "@@overlap <count> <id>=<class>,...": how many conflicting paths lie on exactly those members, the members of one
+# class holding the same copy, so the paths on two drives of any of them are counted without walking again. With
+# "count" a single member is not walked.
 join_conflicts() {
-    local point
-    if [ $# -lt 2 ]; then
+    local mode="$1" ids="" at=0 i
+    shift
+    if [ "$mode" != sizes ] && [ $# -lt 4 ]; then
         printf '@@conflicts 0\n'
         return 0
     fi
-    for point in "$@"; do
-        find "$point" -mindepth 1 -type f -printf '%s:%T@\t%P\n' 2>/dev/null || true
-    done | awk -F '\t' '{ if ($2 in seen) { if (seen[$2] != $1 && !($2 in other)) { other[$2] = 1; n++ } }
-        else seen[$2] = $1 } END { printf "@@conflicts %d\n", n }'
+    for ((i = 1; i < $#; i += 2)); do
+        ids="$ids ${!i}"
+    done
+    while [ $# -ge 2 ]; do
+        find "$2" -mindepth 1 -printf "$at\t%y\t%s\t%i\t%n\t%T@\t%P\n" 2>/dev/null || true
+        at=$((at + 1))
+        shift 2
+    done | awk -F '\t' -v ids="$ids" -v mode="$mode" '
+        BEGIN { split(substr(ids, 2), id, " ") }
+        {
+            path = $7
+            for (k = 8; k <= NF; k++) path = path "\t" $k
+            if (mode == "sizes") {
+                slash = index(path, "/")
+                top = slash ? substr(path, 1, slash - 1) : path
+                if (substr(top, 1, 1) != "." && (slash || $2 == "d")) {
+                    key = $1 SUBSEP top SUBSEP $4
+                    if ($2 == "d") bytes[$1 SUBSEP top] += 0
+                    else if ($5 < 2 || !(key in named)) {
+                        if ($5 > 1) named[key] = 1
+                        bytes[$1 SUBSEP top] += $3
+                    }
+                }
+            }
+            if ($2 != "f") next
+            if (path in seen) { seen[path] = seen[path] "|" $1 ":" $3 ":" $6; several[path] = 1 }
+            else seen[path] = $1 ":" $3 ":" $6
+        }
+        END {
+            n = 0
+            for (path in several) {
+                m = split(seen[path], copy, "|")
+                classes = 0
+                pattern = ""
+                split("", class)
+                for (j = 1; j <= m; j++) {
+                    c = index(copy[j], ":")
+                    member = substr(copy[j], 1, c - 1)
+                    sig = substr(copy[j], c + 1)
+                    if (!(sig in class)) class[sig] = classes++
+                    pattern = pattern (j > 1 ? "," : "") id[member + 1] "=" class[sig]
+                }
+                if (classes > 1) {
+                    n++
+                    overlap[pattern]++
+                }
+            }
+            printf "@@conflicts %.0f\n", n
+            if (mode == "sizes") {
+                for (pattern in overlap) printf "@@overlap %.0f %s\n", overlap[pattern], pattern
+                for (key in bytes) {
+                    split(key, part, SUBSEP)
+                    printf "@@topsize %s %.0f %s\n", id[part[1] + 1], bytes[key], part[2]
+                }
+            }
+        }'
 }
 
 # Fetches the release of mergerfs pinned above (MERGERFS_VERSION) into MERGERFS_FILE, its SHA-256 checked against
@@ -6387,10 +6447,12 @@ case "$verb" in
     pool-join)
         # A pool of drives as they are (design D1 2A): drives holding Btrfs filesystems, each mounted by its UUID at
         # $POOL_MOUNTS/.<pool>/<uuid> and joined by mergerfs at $POOL_MOUNTS/<pool>, every mount point an empty
-        # immutable directory first. read judges drives (by serial), touching nothing; state reads the members (by UUID)
-        # and the join; conflicts counts the paths on two mounted members; adopt writes the units, mounts the members,
-        # moves every top folder of each into shared/<folder>/ there and mounts the join; open joins exactly the members
-        # named, in that order (a mounted join gains a returning member last, at runtime, so what apps saw stays); close
+        # immutable directory first. read judges drives (by serial), touching nothing, and walks every file once for the
+        # paths on two of them and the size of each top folder; look judges them without that walk; state reads the
+        # members (by UUID) and the join; conflicts counts the paths on two mounted members; adopt writes the units,
+        # mounts the members, moves every top folder of each into shared/<folder>/ there and mounts the join; open
+        # joins exactly the members named, in that order (a mounted join gains a returning member last, at runtime, so
+        # what apps saw stays); close
         # unmounts the join, its mount point left empty and immutable (lazily while a member is lost: what still holds a
         # file of it keeps that file, the place is empty at once), and lets go of every member whose drive is gone;
         # release takes every unit, rule and mount point away, the files on the drives untouched; lost is udev's, run
@@ -6404,17 +6466,25 @@ case "$verb" in
         join="$POOL_MOUNTS/$pool"
         members="$POOL_MOUNTS/.$pool"
         case "$action" in
-            read)
+            read|look)
                 [ $# -ge 1 ] || usage
                 # Without btrfs no subvolume or snapshot could be listed, and a drive holding one would read as plain.
                 command -v btrfs >/dev/null 2>&1 || refuse "btrfs is not installed, so no drive can be judged"
                 READ_POINTS=()
+                READ_IDS=()
                 READ_TEMPS=()
                 trap join_read_done EXIT
                 for serial in "$@"; do
                     join_read "$serial"
                 done
-                join_conflicts ${READ_POINTS[@]+"${READ_POINTS[@]}"}
+                # look is read without the walk over every file: what a making confirmed against a reading compares.
+                if [ "$action" = read ]; then
+                    pairs=()
+                    for at in ${READ_POINTS[@]+"${!READ_POINTS[@]}"}; do
+                        pairs+=("${READ_IDS[$at]}" "${READ_POINTS[$at]}")
+                    done
+                    join_conflicts sizes ${pairs[@]+"${pairs[@]}"}
+                fi
                 ;;
             state)
                 for uuid in "$@"; do
@@ -6461,9 +6531,9 @@ case "$verb" in
                 for uuid in "$@"; do
                     join_uuid "$uuid"
                     mountpoint -q -- "$members/$uuid" || refuse "member $uuid of pool $pool is not mounted"
-                    points+=("$members/$uuid")
+                    points+=("$uuid" "$members/$uuid")
                 done
-                join_conflicts ${points[@]+"${points[@]}"}
+                join_conflicts count ${points[@]+"${points[@]}"}
                 ;;
             adopt|open)
                 if [ "$action" = adopt ]; then
