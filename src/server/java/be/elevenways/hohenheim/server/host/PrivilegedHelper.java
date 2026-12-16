@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 58;
+    public static final int VERSION = 59;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -206,6 +206,12 @@ public final class PrivilegedHelper {
      * folder's read and a closing repair's preview say (FolderReach).
      */
     public static final int NAMES_EVERY_GROUP_SINCE = 57;
+
+    /**
+     * The folder Hohenheim keeps a storage's backups in on a storage area of its own machine, below the area's mount
+     * point, made and given to the service by {@link Verb#BACKUPS_OWN}: a dot name, as {@link #STAGING_FOLDER}.
+     */
+    public static final String BACKUPS_FOLDER = ".hohenheim-backups";
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -736,7 +742,16 @@ public final class PrivilegedHelper {
          * nothing to exempt, writing nothing. Asked of every server by its minute, so an older helper refuses that in
          * words and nothing else lacks it (since 56).
          */
-        SSH_PENALTIES("ssh-penalties", 56, false, true);
+        SSH_PENALTIES("ssh-penalties", 56, false, true),
+
+        /**
+         * {@code <area root>}: the area's {@link #BACKUPS_FOLDER}, made when missing and given to the account sudo
+         * names as its caller, mode 0700, as {@link #STAGING_OWN} makes its folder; a root that is none of the
+         * helper's areas or mounted pools is refused, and so is a further area that is not mounted (since 59, as
+         * staging-own since then): nothing is made on the system disk beneath an area whose drive is away. Asked only
+         * when an operator puts a storage on an area, so an older helper refuses that in words.
+         */
+        BACKUPS_OWN("backups-own", 59, false, true);
 
         private final String token;
         private final int since;

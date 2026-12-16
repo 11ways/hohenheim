@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.FolderMoveModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.StoredRows;
@@ -670,6 +671,14 @@ public final class StorageAreas {
             throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_shared_folders")
                 .withArg("area", area.words()).withArg("count", shared.size())
                 .withArg("folders", String.join(", ", shared)));
+        }
+        // A storage keeping its backups on the area (AreaStorages: read off its folder) goes with neither a give-up nor
+        // a take-apart: its backups would be left where no storage reaches them.
+        List<String> storages = AreaStorages.keptOn(server, area);
+        if (!storages.isEmpty()) {
+            throw Violations.ofField("area", root, HohenheimMicrocopy.VIOLATIONS.of("storage_area_backups")
+                .withArg("area", area.words()).withArg("count", storages.size())
+                .withArg("storages", String.join(", ", storages)));
         }
         // Folders the trash keeps (an app in the trash, the engine of a database kept with one) name the area too: their
         // delete for good frees it, never a cleared area that loses where their data is.

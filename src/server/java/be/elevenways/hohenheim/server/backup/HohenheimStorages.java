@@ -168,8 +168,9 @@ public final class HohenheimStorages implements DeclaredStorages {
     }
 
     /**
-     * @return the storage the row named so declares, or null when none does or its SSH-era host refuses to receive
-     *         backups now ({@link BackupStorages#of} names that refusal); one indexed read
+     * @return the storage the row named so declares, or null when none does, its SSH-era host refuses to receive
+     *         backups now or it lies on a storage area that is not there ({@link BackupStorages#of} names each
+     *         refusal); one indexed read, and for a folder on a further storage area one probe of its machine
      */
     @Override
     public @Nullable DeclaredStorage find(@NonNull String name) {
@@ -179,10 +180,13 @@ public final class HohenheimStorages implements DeclaredStorages {
         }
         ANSWERED.add(name);
         try {
-            return declarationOf(row);
+            DeclaredStorage declared = declarationOf(row);
+            // Opening a folder storage makes its folder: never beneath the empty mount point of an area that is away.
+            AreaStorages.requireThere(row);
+            return declared;
         } catch (RuntimeException refused) {
-            // Any refusal (a host gate, a gone host, unreadable grants): nothing is declared under the name now, and
-            // BackupStorages.of asks the row itself, so its caller reads the refusal in its own words.
+            // Any refusal (a host gate, a gone host, unreadable grants, an area away): nothing is declared under the
+            // name now, and BackupStorages.of asks the row itself, so its caller reads the refusal in its own words.
             return null;
         }
     }

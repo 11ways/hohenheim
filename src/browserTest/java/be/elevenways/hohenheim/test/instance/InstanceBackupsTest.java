@@ -24,7 +24,14 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.host.pool.SingleDrivePoolType;
 import be.elevenways.zenit.server.http.RateLimitMiddleware;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -35,8 +42,10 @@ import be.elevenways.hohenheim.server.instance.InstanceQuota;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
@@ -2596,6 +2605,156 @@ class InstanceBackupsTest {
                 service.destroy(instanceId);
             }
         });
+    }
+
+    /**
+     * A storage on a storage area of this machine follows its area (B1, Gobelijn's backups off the drives of the
+     * data). 1. Put on the area by its name: a folder storage whose folder Hohenheim made there, the service's own;
+     * an area of shared folders only, a second storage on the same area and an unknown area refused in words, nothing
+     * made. 2. Two backups land in that folder, and the area keeps it: giving the area up is refused naming the storage.
+     * 3. The area's drive away (its mount point empty, the folder gone from beneath it): the next backup is refused
+     * in words before a row is written, a restore and a retention prune are refused too, every row kept, and NOTHING
+     * is made beneath the mount point. 4. Its pool closed: refused in the pool's words. 5. The drive back: the next
+     * backup lands and the first restores as a new app. 6. A storage too small for a backup is refused before anything
+     * stops, naming what is free and what is needed.
+     */
+    @Test
+    void aStorageOnAStorageAreaFollowsItsArea() throws Exception {
+        Path root = Files.createTempDirectory("b1-rusty");
+        Path tardis = Files.createTempDirectory("b1-tardis");
+        Path aside = Files.createTempDirectory("b1-aside").resolve("folder");
+        Db.run(datasource, () -> {
+            InstanceService service = new InstanceService();
+            InstanceBackups backups = new InstanceBackups();
+            int local = HostModel.localHostId();
+            int rusty = HostFixtures.plantArea(local, "b1rusty", root.toString(), HostFixtures.xfs());
+            int joined = HostFixtures.plantArea(local, "b1tardis", tardis.toString(),
+                VolumeBackendRegistry.require(JoinedVolumeKind.ID));
+            int instanceId = instanceRecord("backup-on-area", hostId);
+            List<Integer> storages = new ArrayList<>();
+            List<Integer> restored = new ArrayList<>();
+            Row pool = Models.get(DiskPoolModel.class).createEmptyRow();
+            try {
+                // 1. Put on the area by its name: its folder made there, the storage's folder the area's.
+                Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+                storage.set(BackupTargetModel.NAME, "b1-on-rusty");
+                AreaStorages.putOn(storage, "b1rusty");
+                Models.get(BackupTargetModel.class).save(storage);
+                int storageId = storage.get(BackupTargetModel.ID);
+                storages.add(storageId);
+                Path folder = root.resolve(PrivilegedHelper.BACKUPS_FOLDER);
+                assertThat(String.valueOf((Object) storage.get(BackupTargetModel.KIND)) + " "
+                        + RawValues.map(storage.get(BackupTargetModel.SETTINGS)).get("folder"))
+                    .as("step 1: a folder on this server, the area's").isEqualTo(LocalFolderStorageKind.ID + " " + folder);
+                assertThat(Files.isDirectory(folder) && Files.isWritable(folder))
+                    .as("step 1: made there, the service's own").isTrue();
+                for (Map.Entry<String, String> refused : Map.of("b1tardis", "backup_target_area_shared_only",
+                        "b1rusty", "backup_target_area_taken", "b1nowhere", "storage_area_unknown").entrySet()) {
+                    Row other = Models.get(BackupTargetModel.class).createEmptyRow();
+                    other.set(BackupTargetModel.NAME, "b1-other");
+                    assertThat(violationKeys(catchThrowable(() -> AreaStorages.putOn(other, refused.getKey()))))
+                        .as("step 1: " + refused.getKey() + " refused in words").isEqualTo(refused.getValue() + " ");
+                }
+                assertThat(entries(tardis)).as("step 1: nothing made on the area of shared folders").isEmpty();
+
+                // 2. Two backups land in that folder; the area keeps the storage, so it is not given up.
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+                    .assign(InstanceModel.BACKUP_TARGET_ID, storageId).updateAll();
+                service.deploy(instanceId);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                int first = backups.backupNow(instanceId);
+                backups.backupNow(instanceId);
+                assertThat(Files.exists(folder.resolve(remoteKeyOf(first)))).as("step 2: in the area's folder").isTrue();
+                assertThat(violationKeys(catchThrowable(() -> StorageAreas.requireUnused(HostModel.localHostRow(),
+                    root.toString())))).as("step 2: the area keeps the storage").isEqualTo("storage_area_backups ");
+
+                // 3. The drive away: its folder gone from beneath the empty mount point. The next backup, a restore and
+                //    a prune are refused in words; every row stays, and nothing is made where the drive was.
+                moved(folder, aside);
+                long rows = Models.get(InstanceBackupModel.class).find()
+                    .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count();
+                Throwable away = catchThrowable(() -> backups.backupNow(instanceId));
+                assertThat(violationKeys(away)).as("step 3: the backup is refused").isEqualTo("backup_target_area_away ");
+                assertThat(((Violations) away).all().getFirst().message().resolve(LocaleChain.ofTags("en"),
+                        Zenit.getMessageResolver()))
+                    .as("step 3: saying the storage is closed and why").contains("b1-on-rusty is closed")
+                    .contains("is not there: the area's drive is away");
+                assertThat(violationKeys(catchThrowable(() -> backups.restoreToNew(first, "b1-away", hostId))))
+                    .as("step 3: a restore is refused, never read as no backup").isEqualTo("backup_target_area_away ");
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 1);
+                catchThrowable(() -> backups.pruneForRetention(instanceId));
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                assertThat(Models.get(InstanceBackupModel.class).find()
+                        .where(InstanceBackupModel.INSTANCE_ID.eq(instanceId)).count())
+                    .as("step 3: no row written, none pruned").isEqualTo(rows);
+                assertThat(entries(root)).as("step 3: NOTHING beneath the mount point").isEmpty();
+
+                // 4. Its pool closed: refused in the pool's words, its folder there or not.
+                moved(aside, folder);
+                pool.set(DiskPoolModel.SERVER_ID, local);
+                pool.set(DiskPoolModel.NAME, "b1rusty");
+                pool.set(DiskPoolModel.MOUNT_POINT, root.toString());
+                pool.set(DiskPoolModel.TYPE, SingleDrivePoolType.ID.getPath());
+                pool.set(DiskPoolModel.STATE, DiskPools.State.NOT_MOUNTED.token());
+                pool.set(DiskPoolModel.PART_MIB, 256L);
+                pool.set(DiskPoolModel.JOURNAL_MIB, 64L);
+                Models.get(DiskPoolModel.class).save(pool);
+                Throwable closed = catchThrowable(() -> backups.backupNow(instanceId));
+                assertThat(((Violations) closed).all().getFirst().message().resolve(LocaleChain.ofTags("en"),
+                        Zenit.getMessageResolver()))
+                    .as("step 4: in the pool's words").contains("b1rusty is closed: one of its drives is not there");
+
+                // 5. The drive back: the next backup lands, and the first restores as a new app.
+                pool.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
+                Models.get(DiskPoolModel.class).save(pool);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                int next = backups.backupNow(instanceId);
+                assertThat(Files.exists(folder.resolve(remoteKeyOf(next)))).as("step 5: the next one lands").isTrue();
+                int copy = backups.restoreToNew(first, "b1-restored", hostId).instanceId();
+                restored.add(copy);
+                assertThat(copy).as("step 5: the first restored, as a new app").isNotEqualTo(instanceId);
+                assertThat(Models.get(InstanceModel.class).findById(copy)).as("step 5: and there").isNotNull();
+
+                // 6. A storage too small for the backup: refused before anything stops, in words.
+                Row owner = Models.get(InstanceModel.class).findById(instanceId);
+                Throwable small = catchThrowable(() -> InstanceBackups.judgeTargetRoom(owner, "b1-on-rusty",
+                    3L * 1024 * 1024 * 1024, 2L * 1024 * 1024 * 1024));
+                assertThat(violationKeys(small)).as("step 6: refused").isEqualTo("instance_backup_no_target_room ");
+                var said = ((Violations) small).all().getFirst().message().args();
+                assertThat(String.valueOf(said.get("free")) + " " + said.get("needed") + " " + said.get("storage"))
+                    .as("step 6: what is free and what is needed").isEqualTo("3221225472 4294967296 b1-on-rusty");
+            } finally {
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
+                restored.forEach(service::destroy);
+                Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.INSTANCE_ID.eq(instanceId))
+                    .delete();
+                service.destroy(instanceId);
+                if (pool.get(DiskPoolModel.ID) != null) {
+                    HardDeletes.row(Models.get(DiskPoolModel.class), pool);
+                }
+                Models.get(BackupTargetModel.class).find().where(BackupTargetModel.ID.in(storages)).delete();
+                Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.in(List.of(rusty, joined)))
+                    .delete();
+            }
+        });
+    }
+
+    /** @return the names in a folder */
+    private static List<String> entries(Path folder) {
+        try (var listed = Files.list(folder)) {
+            return listed.map(entry -> entry.getFileName().toString()).toList();
+        } catch (IOException unread) {
+            throw new UncheckedIOException(unread);
+        }
+    }
+
+    /** Moves a folder, as a drive taken away and put back moves what its mount point shows. */
+    private static void moved(Path from, Path to) {
+        try {
+            Files.move(from, to);
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
     }
 
     // -- fixtures -------------------------------------------------------------

@@ -169,8 +169,9 @@ public final class HohenheimDataTools {
         McpHostTool targetSet = McpCodeTool.builder("backup_target_set",
                 HohenheimTools.words("mcp_tool_backup_target_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_backup_target_set"))
-            .creates(BackupTargetParts.WRITES.create(), null, List.of(BackupTargetModel.NAME.getInputName(),
-                BackupTargetModel.KIND.getInputName(), BackupTargetParts.SETTINGS),
+            // A create names its kind and settings, or a storage area of this server alone (BackupTargetParts' area),
+            // from which both follow: its name is the one argument every create gives.
+            .creates(BackupTargetParts.WRITES.create(), null, List.of(BackupTargetModel.NAME.getInputName()),
                 HohenheimTools.words("backup_target_thing"))
             .route(BackupTargetParts.WRITES.change(), HohenheimMcpAnswers::changed)
             .build();

@@ -10,10 +10,15 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
+import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.application.FakeApps;
@@ -317,6 +322,52 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                 assertThat(replayed.text()).contains("test failed: ")
                     .contains(legacy.equals(Zenit.DRY.stringify(trust)) ? "host key" : "Check the backup target");
             }
+
+            // 6c. (B1) A storage put on a storage area of this machine by the area's name alone: Hohenheim makes its
+            //     folder there and the storage keeps its backups in it; an area of shared folders only is refused in
+            //     words, nothing stored.
+            String areaName = "b1area" + tag;
+            Path areaRoot = Files.createTempDirectory("b1-area");
+            int areaId = HostFixtures.plantArea(HostModel.localHostId(), areaName, areaRoot.toString(),
+                HostFixtures.btrfs());
+            cleanUp.push(() -> HardDeletes.byId(Models.get(StorageAreaModel.class), areaId));
+            int joinedId = HostFixtures.plantArea(HostModel.localHostId(), "b1join" + tag, "/srv/pool/b1join" + tag,
+                VolumeBackendRegistry.require(JoinedVolumeKind.ID));
+            cleanUp.push(() -> HardDeletes.byId(Models.get(StorageAreaModel.class), joinedId));
+            McpHttpSession.Answer sharedOnly = admin.call("backup_target_set", Map.of("name", PREFIX + "join-" + tag,
+                "area", "b1join" + tag));
+            assertThat(sharedOnly.error()).as("step 6c: " + sharedOnly.text()).isTrue();
+            assertThat(sharedOnly.text()).as("step 6c: refused in words").contains("holds shared folders only");
+            McpHttpSession.Answer onArea = admin.call("backup_target_set", Map.of("name", PREFIX + "area-" + tag,
+                "area", areaName));
+            assertThat(onArea.error()).as("step 6c: " + onArea.text()).isFalse();
+            Row areaStorage = Objects.requireNonNull(Models.get(BackupTargetModel.class).find()
+                .where(BackupTargetModel.NAME.eq(PREFIX + "area-" + tag)).first(), "step 6c: the storage is stored");
+            cleanUp.push(() -> HardDeletes.row(Models.get(BackupTargetModel.class), areaStorage));
+            Path areaFolder = areaRoot.resolve(PrivilegedHelper.BACKUPS_FOLDER);
+            assertThat(String.valueOf(((Map<?, ?>) areaStorage.get(BackupTargetModel.SETTINGS)).get("folder")))
+                .as("step 6c: its folder the area's").isEqualTo(areaFolder.toString());
+            assertThat(Files.isDirectory(areaFolder)).as("step 6c: made there").isTrue();
+            assertThat(admin.call("test", Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID,
+                areaStorage.get(BackupTargetModel.ID), operator))).text()).as("step 6c: it can be reached")
+                .contains("test: passed");
+
+            // 6d. The app's folder on that area and its backups going to that storage: its read says they share the
+            //     drives, so a lost drive loses both.
+            McpHttpSession.Answer onAreaFolder = admin.call("volume_set", Map.of("owner", appCode, "name", "b1data",
+                "container_path", "/b1data", "area", areaName, "kept", false));
+            assertThat(onAreaFolder.error()).as("step 6d: " + onAreaFolder.text()).isFalse();
+            cleanUp.push(() -> Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.INSTANCE_ID.eq(appId)).where(InstanceVolumeModel.NAME.eq("b1data")).delete());
+            Integer chosenBefore = Models.get(InstanceModel.class).findById(appId).get(InstanceModel.BACKUP_TARGET_ID);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.BACKUP_TARGET_ID, areaStorage.get(BackupTargetModel.ID)).updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(appCode))).text())
+                .as("step 6d: the read says where its backups go against its data")
+                .contains("backups beside data: Its backups go to " + PREFIX + "area-" + tag
+                    + ", on the same drives as its data: a lost drive loses both.");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(appId))
+                .assign(InstanceModel.BACKUP_TARGET_ID, chosenBefore).updateAll();
 
             // 7. A snapshot's note is changed by its code; a call naming neither a snapshot nor an app is refused, and
             //    an incomplete snapshot is not put back.

@@ -1996,9 +1996,11 @@ SCREEN_TTY=tty7
 # The folder Hohenheim stages backups and dumps in on each storage area (staging-own), its dot name kept out of every
 # folder glob below.
 STAGING_FOLDER=.hohenheim-staging
+# The folder Hohenheim keeps a storage's backups in on a storage area (backups-own), a dot name as the staging folder's.
+BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=58
+HELPER_VERSION=59
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3081,6 +3083,7 @@ usage() {
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
+    printf '       hohenheim-helper backups-own <area root>\n' >&2
     exit 64
 }
 
@@ -3231,6 +3234,35 @@ pool_roots() {
             printf '%s\n' "$target"
         fi
     done || true
+}
+
+# Makes the folder $3 at the mount point $2 of a storage area or a mounted pool of this server when missing and gives
+# it to the account sudo runs verb $1 for (the service), mode 0700 (staging-own, backups-own). A further area that is
+# not mounted is refused (since 59), so nothing is made on the system disk beneath an area whose drive is away.
+own_area_folder() {
+    local verb="$1" wanted="$2" folder="$3" root="" candidate
+    for candidate in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
+        [ "$wanted" != "$candidate" ] || root="$candidate"
+    done
+    while read -r candidate; do
+        [ -z "$candidate" ] || [ "$wanted" != "$candidate" ] || root="$candidate"
+    done <<< "$(pool_roots)"
+    [ -n "$root" ] || refuse "'$wanted' is not the mount point of a storage area or pool of this server"
+    [ "$root" = "$VOLUME_ROOT_FIRST" ] || mountpoint -q -- "$root" \
+        || refuse "$root is not mounted: its drive is away, so nothing is made there"
+    case "${SUDO_UID:-}" in
+        ''|0|*[!0-9]*) refuse "$verb gives the folder to the account sudo runs it for, and sudo named none" ;;
+    esac
+    case "${SUDO_GID:-}" in
+        ''|*[!0-9]*) refuse "$verb gives the folder to the group sudo runs it for, and sudo named none" ;;
+    esac
+    enter "$root" ""
+    ensure_dir "$folder"
+    # Entered with the per-component checks, then changed as "." alone: a symlink or a folder swapped in after the
+    # check above is refused or never followed, so root changes nothing but the folder it stands in.
+    enter "$root" "$folder"
+    chown -h "$SUDO_UID:$SUDO_GID" .
+    chmod 0700 .
 }
 
 # Sets VOLUME_ROOT to the root of the storage area PATH lies below: a further area's or a mounted pool's, else the
@@ -7810,27 +7842,7 @@ case "$verb" in
         # The staging folder of one storage area, made when missing and given to the account sudo runs this for (the
         # service), mode 0700: only at the mount point of the first area, a further area or a mounted pool.
         [ $# -eq 1 ] || usage
-        staging_root=""
-        for candidate in "$VOLUME_ROOT_FIRST" ${AREA_ROOTS[@]+"${AREA_ROOTS[@]}"}; do
-            [ "$1" != "$candidate" ] || staging_root="$candidate"
-        done
-        while read -r candidate; do
-            [ -z "$candidate" ] || [ "$1" != "$candidate" ] || staging_root="$candidate"
-        done <<< "$(pool_roots)"
-        [ -n "$staging_root" ] || refuse "'$1' is not the mount point of a storage area or pool of this server"
-        case "${SUDO_UID:-}" in
-            ''|0|*[!0-9]*) refuse "staging-own gives the folder to the account sudo runs it for, and sudo named none" ;;
-        esac
-        case "${SUDO_GID:-}" in
-            ''|*[!0-9]*) refuse "staging-own gives the folder to the group sudo runs it for, and sudo named none" ;;
-        esac
-        enter "$staging_root" ""
-        ensure_dir "$STAGING_FOLDER"
-        # Entered with the per-component checks, then changed as "." alone: a symlink or a folder swapped in after the
-        # check above is refused or never followed, so root changes nothing but the folder it stands in.
-        enter "$staging_root" "$STAGING_FOLDER"
-        chown -h "$SUDO_UID:$SUDO_GID" .
-        chmod 0700 .
+        own_area_folder staging-own "$1" "$STAGING_FOLDER"
         ;;
     network-route)
         # The way out of a network of one's own through one of its apps: a route table of the network's own, a default
@@ -8950,6 +8962,13 @@ case "$verb" in
         )
         exempt="$(printf '%s\n' "$after" | sed -n 's/^persourcepenaltyexemptlist //p')"
         printf 'exempt %s\n' "${exempt:-none}"
+        ;;
+    backups-own)
+        # The backups folder of one storage area (BACKUPS_FOLDER), made when missing and given to the account sudo
+        # runs this for (the service), mode 0700: only at the mount point of the first area, a further area that is
+        # mounted or a mounted pool.
+        [ $# -eq 1 ] || usage
+        own_area_folder backups-own "$1" "$BACKUPS_FOLDER"
         ;;
     *)
         usage

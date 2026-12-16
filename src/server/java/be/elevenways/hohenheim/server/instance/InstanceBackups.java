@@ -118,6 +118,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -488,8 +489,13 @@ public final class InstanceBackups {
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
         // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
-        long cap = captureCap(owner, measuredData(instanceId, resolved, support, nativeSupport, volumes,
-            application, ownedFolders));
+        Long dataBytes = measuredData(instanceId, resolved, support, nativeSupport, volumes, application, ownedFolders);
+        long cap = captureCap(owner, dataBytes);
+        // The storage's own room, judged as well before anything stops: a storage on a drive too small for the backup
+        // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there.
+        if (attempt.move == null) {
+            requireTargetRoom(owner, targetId, Objects.requireNonNull(target, "a backup's target"), dataBytes);
+        }
         if (nativeSupport != null) {
             // The daemon's backups store holds each object of the export in turn: judged once, its warning told once.
             Microcopy slower;
@@ -2945,6 +2951,48 @@ public final class InstanceBackups {
     /** @return the staging room a backup of {@code dataBytes} needs at its fullest: its copies and the reserve */
     public static long backupRoom(long dataBytes) {
         return Math.addExact(Math.multiplyExact(STAGED_COPIES, dataBytes), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+    }
+
+    /**
+     * Refuses a backup its storage has no room for, before anything stops: what it captures and
+     * {@link DatabaseBackups#DUMP_FREE_RESERVE_BYTES} must be free there, as a dump's storage keeps. A storage that
+     * cannot tell its room (an S3 store), or whose read of it failed right after its check passed, is judged by
+     * nothing here: its own refusal of the put is the answer then, never a room taken for none.
+     *
+     * @throws Violations as {@link #judgeTargetRoom} refuses
+     */
+    private static void requireTargetRoom(@NonNull Row owner, @Nullable Integer targetId,
+                                          @NonNull StorageAdapter target, @Nullable Long dataBytes) {
+        Optional<Long> free;
+        try {
+            free = BackupStorages.freeBytes(target);
+        } catch (IOException unread) {
+            Blast.log("BACKUP: the room of storage", BackupTargetModel.nameOf(targetId), "could not be read:",
+                unread.getMessage());
+            return;
+        }
+        if (free.isPresent()) {
+            judgeTargetRoom(owner, Objects.requireNonNullElse(BackupTargetModel.nameOf(targetId), ""), free.get(),
+                dataBytes);
+        }
+    }
+
+    /**
+     * The DECISION half of {@link #requireTargetRoom}, reachable without a storage to measure.
+     *
+     * @param dataBytes what the capture writes as counted before it, null when uncounted (the reserve alone is judged)
+     * @throws Violations {@code instance_backup_no_target_room} naming the storage, what is free and what is needed
+     */
+    public static void judgeTargetRoom(@NonNull Row owner, @NonNull String storage, long freeBytes,
+                                       @Nullable Long dataBytes) {
+        long reserve = DatabaseBackups.DUMP_FREE_RESERVE_BYTES;
+        long needed = Math.addExact(dataBytes == null ? 0 : dataBytes, reserve);
+        if (freeBytes < needed) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_backup_no_target_room")
+                .withArg("name", String.valueOf((Object) owner.get(InstanceModel.NAME))).withArg("storage", storage)
+                .withArg("free", freeBytes).withArg("needed", needed).withArg("reserve", reserve)
+                .withArg("short", needed - freeBytes));
+        }
     }
 
     /**

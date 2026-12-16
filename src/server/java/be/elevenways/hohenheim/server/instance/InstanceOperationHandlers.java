@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.cluster.AppMoves;
 import be.elevenways.hohenheim.server.cluster.MoveForwards;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
@@ -122,6 +123,9 @@ public final class InstanceOperationHandlers {
 
     /** The read line naming a running guest's addresses, as its server knows them now. */
     public static final String ADDRESSES_LINE = "addresses";
+
+    /** The read line saying whether an app's backups share drives with its data (AreaStorages#besideData). */
+    public static final String BESIDE_DATA = "backups beside data";
 
     /**
      * The deploy trigger per surface: the trigger decides {@link DeployStartPolicy}, so a surface missing here fails
@@ -394,6 +398,16 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             backupLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
+            // Whether its backups share drives with its data, to an operator: the storage on this machine is theirs.
+            if (admin) {
+                for (Row app : apps) {
+                    Microcopy beside = AreaStorages.besideData(app);
+                    if (beside != null) {
+                        lines.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.ID)),
+                            nothing -> new ArrayList<>()).add(new RecordReadLines.Line(BESIDE_DATA, access.text(beside)));
+                    }
+                }
+            }
             volumeLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             // Its address, as its server knows it now (GuestAddresses, the read its page's Network card makes), for a

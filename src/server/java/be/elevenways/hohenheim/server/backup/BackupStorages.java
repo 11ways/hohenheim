@@ -98,17 +98,21 @@ public final class BackupStorages {
     /**
      * @return the storage the record declares, opened through its kind
      * @throws Violations {@code backup_target_name_taken} when a mount of this server's settings holds its name, the
-     *         refusal of an SSH-era record's host gate (asked again at every resolution), or
-     *         {@code backup_target_invalid} naming why the storage cannot be opened
+     *         refusal of an SSH-era record's host gate (asked again at every resolution), {@code
+     *         backup_target_area_away} for a folder on a storage area that is not there (AreaStorages: never opened,
+     *         so nothing lands beneath its empty mount point), or {@code backup_target_invalid} naming why the storage
+     *         cannot be opened
      */
     public static @NonNull StorageAdapter of(@NonNull Row row) {
         String name = String.valueOf((Object) row.get(BackupTargetModel.NAME));
         if (Storages.has(name)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_taken").withArg("name", name));
         }
-        // Its own refusal first, as it is: the storage layer would only say the name declares nothing.
+        // Its own refusal first, as it is: the storage layer would only say the name declares nothing. A storage on an
+        // area whose drive is away is closed here, before the storage layer opens (and makes) its folder.
         try {
             HohenheimStorages.declarationOf(row);
+            AreaStorages.requireThere(row);
         } catch (Violations refused) {
             throw refused;
         } catch (RuntimeException unreadable) {

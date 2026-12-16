@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
@@ -39,6 +40,7 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.Nested;
 import be.elevenways.zenit.common.edit.JsonValue;
 import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -48,6 +50,7 @@ import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
@@ -132,6 +135,18 @@ public final class BackupTargetParts {
 
     /** The argument carrying a storage's settings, in its kind's shape. */
     public static final String SETTINGS = "settings";
+
+    /**
+     * The storage area of this server a folder storage is put on, by its name or mount point as volume_set names one:
+     * backup_target_set's create alone takes it.
+     *
+     * AIDEV-NOTE: not on the panel's form yet: a resource form writes an entry from a save hook only when it is
+     * field-less, and zenit's Select of a field counts as a column (FormEntry#hasColumn), which the panel's
+     * registration refuses (found 2026-12-16). The picker waits for a field-less entry or the board's screen.
+     */
+    static final StringField AREA = StringField.builder(AreaStorages.AREA)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
+        .help(HohenheimMicrocopy.HELP.of("backup_target_area")).build();
 
     /** The list's columns no field backs. */
     static final String FAILURE_COLUMN = "failure";
@@ -251,6 +266,8 @@ public final class BackupTargetParts {
         // since its shape follows the kind the same call names.
         .setting(JsonValue.of(SETTINGS).schema(Map.of("type", "object"))
             .help(HohenheimMicrocopy.HELP.of("backup_target_settings")).build(), BackupTargetModel.SETTINGS)
+        // A folder on a storage area of this server, by the area's name: the kind and folder follow from it.
+        .fillsOnCreate(List.of(Plain.of(AREA)), BackupTargetParts::onArea)
         .build();
 
     static {
@@ -306,6 +323,7 @@ public final class BackupTargetParts {
                 row.set(BackupTargetModel.NAME, values.get(BackupTargetModel.NAME));
                 row.set(BackupTargetModel.KIND, values.get(BackupTargetModel.KIND));
                 row.set(BackupTargetModel.SETTINGS, revealed(RawValues.map(values.get(SETTINGS))));
+                AreaStorages.requireThere(row);
                 DeclaredStorage declaration = HohenheimStorages.declarationOf(row,
                     HohenheimStorages.ownerOfCreator(call.access()));
                 refuseUnfit(declaration, StorageKinds.trial(declaration));
@@ -466,6 +484,36 @@ public final class BackupTargetParts {
     }
 
     /**
+     * Puts a storage a create names an area for on that area of this server (AreaStorages.putOn), its folder made
+     * there inside the create's command.
+     *
+     * @return the kind and the folder that follow from the area, written beside the call's own settings; nothing for a
+     *         create naming no area
+     */
+    private static @NonNull Map<String, Object> onArea(OperationInput.@NonNull Values input, @NonNull Set<String> sent,
+                                                       @Nullable Object parentKey, @NonNull AccessContext caller) {
+        Object area = input.get(AreaStorages.AREA);
+        if (!sent.contains(AreaStorages.AREA) || area == null || String.valueOf(area).isBlank()) {
+            return Map.of();
+        }
+        // The call's own kind and folder, judged against the area: another kind or another folder is refused.
+        Row storage = Models.get(BackupTargetModel.class).createEmptyRow();
+        storage.set(BackupTargetModel.NAME, String.valueOf(input.get(BackupTargetModel.NAME.getName())));
+        Object kind = input.get(BackupTargetModel.KIND.getName());
+        if (kind != null && !LocalFolderStorageKind.ID.getPath().equals(String.valueOf(kind))) {
+            storage.set(BackupTargetModel.KIND, String.valueOf(kind));
+        } else if (input.get(SETTINGS) != null) {
+            storage.set(BackupTargetModel.KIND, LocalFolderStorageKind.ID.toString());
+            storage.set(BackupTargetModel.SETTINGS, RawValues.map(input.get(SETTINGS)));
+        }
+        AreaStorages.putOn(storage, String.valueOf(area));
+        Map<String, Object> filled = new LinkedHashMap<>();
+        filled.put(BackupTargetModel.KIND.getName(), storage.get(BackupTargetModel.KIND));
+        filled.put(BackupTargetModel.SETTINGS.getName(), storage.get(BackupTargetModel.SETTINGS));
+        return filled;
+    }
+
+    /**
      * Refuses saving a storage whose name a settings mount or another storage holds, or that its kind's trial finds
      * unusable or asks a confirmation of: the check a Test runs, before anything is written. A tenant's storage is
      * saved with the operator's two switches off, so neither its reach nor who sees it can widen.
@@ -486,6 +534,8 @@ public final class BackupTargetParts {
                 HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_exists").withArg("name", name));
         }
         HohenheimStorages.keepSwitchesOperators(row, owner);
+        // A typed folder on a storage area is the area's: there, or refused, before its trial makes it.
+        AreaStorages.requireThere(row);
         DeclaredStorage declaration = HohenheimStorages.declarationOf(row, owner);
         StorageTrial trial = StorageKinds.trial(declaration);
         if (row.get(BackupTargetModel.ID) != null) {

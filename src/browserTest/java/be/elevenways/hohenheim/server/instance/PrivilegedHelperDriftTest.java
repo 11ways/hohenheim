@@ -109,7 +109,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("58 495c25c801a8b1c79785f59fe95d11c3344e78cbbc4a8fde2c6cb0e3e3a4e66a");
+            .isEqualTo("59 335f66c39647528dfcd99d85a76ca540302d6232af481a4d5f6bf48977559a5e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -240,10 +240,11 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.needed()).as("step 14: no server is asked for helper 18").isLessThan(18);
         assertThat(body).as("step 14: the folder is the one the controller stages in")
             .contains("\nSTAGING_FOLDER=" + PrivilegedHelper.STAGING_FOLDER + "\n")
+            .contains("        own_area_folder staging-own \"$1\" \"$STAGING_FOLDER\"\n")
             .as("step 14: entered with the per-component checks, then given to the caller sudo names as \".\" alone")
-            .contains("        enter \"$staging_root\" \"$STAGING_FOLDER\"\n"
-                + "        chown -h \"$SUDO_UID:$SUDO_GID\" .\n"
-                + "        chmod 0700 .\n");
+            .contains("    enter \"$root\" \"$folder\"\n"
+                + "    chown -h \"$SUDO_UID:$SUDO_GID\" .\n"
+                + "    chmod 0700 .\n");
 
         // 15. (VR1) A server routing its local network into the VPN: the vpn-route arm of helper 22, asked only while
         //     an operator chose that server, so no server is told to bring its helper level for it. The client comes
@@ -711,5 +712,21 @@ class PrivilegedHelperDriftTest {
             .containsPattern("\nJOIN_OPTIONS=[^\n]*,posix_acl=true\n");
         assertThat(body.indexOf("system('setfacl', '-m', $spec")).as("step 36: others lose write after the names")
             .isPositive().isLessThan(body.indexOf("chmod($e->{want}, $e->{fh})"));
+
+        // 37. (B1, 2026-12-16) Helper 59: backups-own makes an area's backups folder, named as the controller names
+        //     it, and gives it to the service as staging-own gives its own; both refuse a further area that is not
+        //     mounted, before anything is made, so nothing lands on the system disk beneath an area whose drive is
+        //     away. Asked only when an operator puts a storage on an area, so no server is asked for 59.
+        PrivilegedHelper.Verb backups = PrivilegedHelper.Verb.BACKUPS_OWN;
+        assertThat(backups.since()).as("step 37: backups-own is since 59").isEqualTo(59);
+        assertThat(backups.optional()).as("step 37: and optional").isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 37: no server is asked for 59").isLessThan(59);
+        assertThat(body).as("step 37: the folder is the one the controller keeps a storage's backups in")
+            .contains("\nBACKUPS_FOLDER=" + PrivilegedHelper.BACKUPS_FOLDER + "\n")
+            .contains("        own_area_folder backups-own \"$1\" \"$BACKUPS_FOLDER\"\n");
+        int judged = body.indexOf("    [ \"$root\" = \"$VOLUME_ROOT_FIRST\" ] || mountpoint -q -- \"$root\" \\\n"
+            + "        || refuse \"$root is not mounted: its drive is away, so nothing is made there\"\n");
+        assertThat(judged).as("step 37: a further area that is not mounted is refused").isPositive()
+            .as("step 37: before the folder is made").isLessThan(body.indexOf("    ensure_dir \"$folder\"\n"));
     }
 }
