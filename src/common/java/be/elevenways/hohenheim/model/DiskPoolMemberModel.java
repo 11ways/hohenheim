@@ -112,6 +112,14 @@ public class DiskPoolMemberModel extends Model {
     public static final DateTimeField LOST_AT = SCHEMA.addField(DateTimeField.builder().name("lost_at")
         .nullable(true).build());
 
+    /**
+     * How many folders lay at its root beside the pool's own when it was last read mounted, null before that: a top
+     * folder whose move into the pool's folder was lost (the drive went away before the move was written) shows in no
+     * folder of the pool.
+     */
+    public static final IntegerField OUTSIDE = SCHEMA.addField(IntegerField.builder().name("outside").nullable(true)
+        .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

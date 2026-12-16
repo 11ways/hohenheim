@@ -192,14 +192,19 @@ public final class DiskPoolActions {
         .facts(OperationFact.READ_ONLY)
         .register();
 
-    /** Makes a pool of a server's drives, erasing them; refused in words before anything is touched. */
+    /**
+     * Makes a pool of a server's drives, erasing them unless its type keeps what they hold; refused in words before
+     * anything is touched. Its run walks its type's own stages alone: nobody adopting drives full of files reads
+     * "Erase".
+     */
     public static final Operation<Row, MakeAsked, Microcopy> MAKE = StorageAreaActions.onServer("make_disk_pool")
         .input(MAKE_INPUT)
         .result(Microcopy.class)
         .facts(OperationFact.DESTRUCTIVE)
         .command(OperationCommand.perSubject().execution(CommandExecution
             .OUTSIDE_TRANSACTION))
-        .background(steps(DiskPools.makingStages()))
+        .background(steps(DiskPools.makingStages()).chosenBy(input -> input instanceof MakeAsked asked
+            ? DiskPools.makingStagesOf(asked.type()) : null))
         .register();
 
     /** Previews replacing a drive of a pool: how it runs and what the pool has afterwards; nothing is touched. */

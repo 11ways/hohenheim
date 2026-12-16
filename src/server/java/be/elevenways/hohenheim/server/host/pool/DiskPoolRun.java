@@ -180,6 +180,11 @@ public final class DiskPoolRun {
         return DiskPools.arm(this.shell, verb, args);
     }
 
+    /** {@link #arm(PrivilegedHelper.Verb, String...)} given {@code seconds} to answer. */
+    public @NonNull String arm(long seconds, PrivilegedHelper.@NonNull Verb verb, @NonNull String... args) {
+        return DiskPools.arm(this.shell, seconds, verb, args);
+    }
+
     /** @return what the machine holds of the pool now */
     public @NonNull PoolMachine machine() {
         return Objects.requireNonNull(DiskPools.read(this.shell, this.name(), this.arrays()).machine(),

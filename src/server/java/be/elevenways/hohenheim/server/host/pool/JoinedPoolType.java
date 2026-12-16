@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -70,6 +71,18 @@ public final class JoinedPoolType implements DiskPoolType {
 
     /** The most loose files a preview names. */
     private static final int LOOSE_NAMED = 20;
+
+    /**
+     * How long one member may take to mount: the helper's JOIN_MOUNT_TIMEOUT, its mount unit's own limit. A 20 TB
+     * Btrfs drive 98% full with the old free-space cache took 63 s (Gobelijn, 2026-12-16); an arm that mounts several
+     * is given this for each, beside every arm's own time.
+     */
+    static final long MOUNT_SECONDS = 900;
+
+    /** @return how long an arm that mounts {@code drives} members, one after another, may take */
+    static long armSeconds(int drives) {
+        return DiskPools.ARM_SECONDS + drives * MOUNT_SECONDS;
+    }
 
     @Override
     public @NonNull Identifier id() {
@@ -220,8 +233,10 @@ public final class JoinedPoolType implements DiskPoolType {
      *
      * @param present whether its filesystem's device is there
      * @param mounted whether it is mounted at its place
+     * @param outside how many folders lie at its root beside the pool's own, null when it was not read mounted
      */
-    record Member(boolean present, boolean mounted, @Nullable Long size, @Nullable Long used) {
+    record Member(boolean present, boolean mounted, @Nullable Long size, @Nullable Long used,
+                  @Nullable Integer outside) {
     }
 
     /**
@@ -240,6 +255,7 @@ public final class JoinedPoolType implements DiskPoolType {
     static @NonNull State parseState(@NonNull String text) {
         Map<String, Member> members = new LinkedHashMap<>();
         Map<String, long[]> spaces = new LinkedHashMap<>();
+        Map<String, Integer> outside = new LinkedHashMap<>();
         boolean joined = false;
         String passthrough = null;
         Map<String, Instant> lost = new LinkedHashMap<>();
@@ -247,8 +263,13 @@ public final class JoinedPoolType implements DiskPoolType {
             String[] word = line.trim().split(" ");
             switch (word[0]) {
                 case "@@member" -> members.put(word[1], new Member("present".equals(word[2]),
-                    "mounted".equals(word[3]), null, null));
+                    "mounted".equals(word[3]), null, null, null));
                 case "@@space" -> spaces.put(word[1], new long[] {Long.parseLong(word[2]), Long.parseLong(word[3])});
+                case "@@outside" -> {
+                    if (word.length == 3 && word[2].matches("[0-9]{1,9}")) {
+                        outside.put(word[1], Integer.parseInt(word[2]));
+                    }
+                }
                 case "@@join" -> joined = "mounted".equals(word[1]);
                 case "@@passthrough" -> passthrough = word.length > 1 ? word[1] : null;
                 case "@@lost" -> {
@@ -260,8 +281,11 @@ public final class JoinedPoolType implements DiskPoolType {
                 }
             }
         }
-        spaces.forEach((uuid, space) -> members.computeIfPresent(uuid,
-            (unused, member) -> new Member(member.present(), member.mounted(), space[0], space[1])));
+        members.replaceAll((uuid, member) -> {
+            long[] space = spaces.get(uuid);
+            return new Member(member.present(), member.mounted(), space == null ? null : space[0],
+                space == null ? null : space[1], member.mounted() ? outside.get(uuid) : null);
+        });
         return new State(members, joined, passthrough, lost);
     }
 
@@ -328,7 +352,7 @@ public final class JoinedPoolType implements DiskPoolType {
                 : DiskPools.PROBE, "read"));
             args.addAll(readable);
             HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_JOIN,
-                args.toArray(String[]::new)), DiskPools.ARM_SECONDS);
+                args.toArray(String[]::new)), armSeconds(readable.size()));
             if (!result.ok()) {
                 refusals.add(helperWords(result.text()));
             } else {
@@ -388,9 +412,20 @@ public final class JoinedPoolType implements DiskPoolType {
     public @NonNull Microcopy preview(@NonNull DiskPools pools, @NonNull Row server,
                                       DiskPools.@NonNull Request request, @NonNull HostShell shell) {
         DiskPools.refreshDrives(server, shell);
-        ServerProgram lacking = DiskPools.missingProgram(this.programs(), shell);
-        if (lacking != null) {
-            return DiskPools.refusedWords(DiskPoolVerbs.MAKE, request.name(), DiskPools.programWords(server, lacking));
+        List<ServerProgram> lacking = DiskPools.missingPrograms(this.programs(), shell);
+        for (ServerProgram program : lacking) {
+            if (!program.installedBy().installs()) {
+                return DiskPools.refusedWords(DiskPoolVerbs.MAKE, request.name(),
+                    DiskPools.programWords(server, program));
+            }
+        }
+        Microcopy installs = lacking.isEmpty() ? null : DiskPools.words("pool_join_installs_first")
+            .withArg("programs", String.join(", ", lacking.stream().map(ServerProgram::command).toList()))
+            .withArg("server", ServerPrograms.nameOf(server));
+        if (lacking.contains(ServerPrograms.BTRFS)) {
+            // Without btrfs no drive can be judged (its subvolumes and snapshots unread): said, judged once installed.
+            return DiskPools.words("pool_join_preview_installs").withArg("name", request.name())
+                .withArg("installs", Objects.requireNonNull(installs));
         }
         Judged judged = this.judge(server, request, shell);
         if (!judged.refusals().isEmpty()) {
@@ -416,6 +451,9 @@ public final class JoinedPoolType implements DiskPoolType {
         tops.values().forEach(top -> folders.add(DiskPools.words("pool_join_preview_folder")
             .withArg("folder", top.name()).withArg("by", top.writtenBy())));
         List<Microcopy> more = new ArrayList<>();
+        if (installs != null) {
+            more.add(installs);
+        }
         more.add(judged.group() == null ? DiskPools.words("pool_join_becomes_new").withArg("name", request.name())
             : judged.inner().isEmpty() ? DiskPools.words("pool_join_becomes").withArg("name", request.name())
                 .withArg("group", String.valueOf(judged.group()))
@@ -443,7 +481,8 @@ public final class JoinedPoolType implements DiskPoolType {
     public DiskPools.@NonNull Made make(@NonNull DiskPools pools, @NonNull Row server,
                                         DiskPools.@NonNull Request request, @NonNull HostShell shell,
                                         DiskPools.@NonNull Progress progress) {
-        DiskPools.requirePrograms(server, this.programs(), shell);
+        // A first pool of its kind brings its programs, as the work that runs them does elsewhere (RemoteFolders).
+        DiskPools.programsFirst(server, this.programs(), shell);
         DiskPools.refreshDrives(server, shell);
         Judged judged = this.judge(server, request, shell);
         if (!judged.refusals().isEmpty()) {
@@ -509,7 +548,7 @@ public final class JoinedPoolType implements DiskPoolType {
             Objects.requireNonNull(run.planned("group"))));
         List<String> uuids = uuidsOf(run.pool());
         args.addAll(uuids);
-        run.arm(PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new));
+        run.arm(armSeconds(uuids.size()), PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new));
         return DiskPools.words("pool_join_step_adopted").withArg("count", uuids.size()).withArg("mount", run.mount());
     }
 
@@ -589,9 +628,15 @@ public final class JoinedPoolType implements DiskPoolType {
 
     /**
      * Reads the pool back and keeps it closed or open as its members are: a member in it that is away closes it
-     * (what serves its place let go of first); every member there opens it and starts the apps that waited; a member
-     * left out that is back joins again last and the paths now on two drives are counted. The change of health is
-     * alerted once.
+     * (what serves its place let go of first) and no app keeps running on its folders; every member there opens it,
+     * and its apps start, those that ran across the closing restarted on the place opened now; a member left out that
+     * is back joins again last and the paths now on two drives are counted. A member whose folders lie at its root,
+     * outside the pool's own, keeps it from reading healthy. The change of health is alerted once.
+     *
+     * AIDEV-NOTE: on real hardware the join is gone before any look: systemd unmounts a member's mount unit with its
+     * device and the join with it (it Requires the members), so a look finds the join closed and only the udev mark
+     * says the drive was lost in use (Gobelijn, 2026-12-16 02:38). Whether the apps stop never hangs on the join being
+     * mounted; whether the join is closed hangs on it having been open (this look's or the last one's).
      */
     @Override
     public @NonNull Row observe(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
@@ -605,6 +650,7 @@ public final class JoinedPoolType implements DiskPoolType {
             return pool;
         }
         Instant now = Now.instant();
+        boolean wasOpen = DiskPools.State.ofToken(pool.get(DiskPoolModel.STATE)) == DiskPools.State.READY;
         Instant closedSince = null;
         List<Row> in = new ArrayList<>();
         List<Row> back = new ArrayList<>();
@@ -619,19 +665,26 @@ public final class JoinedPoolType implements DiskPoolType {
             if (isIn && since != null && (closedSince == null || since.isBefore(closedSince))) {
                 closedSince = since;
             }
-            member.set(DiskPoolMemberModel.AWAY_SINCE, present ? null : since == null ? now : since);
+            // Away since its udev mark when one is there (the moment the drive left), else since the look that found
+            // it; a drive away before is away since then.
+            Instant mark = state.lost().get(uuid);
+            member.set(DiskPoolMemberModel.AWAY_SINCE, present ? null : since != null ? since
+                : Objects.requireNonNullElse(mark, now));
             // Lost in use: its udev mark says so, or the look found it away with the join still mounted; a drive away
             // when the pool was closed (at boot, once closed) is not.
             Instant lost = member.get(DiskPoolMemberModel.LOST_AT);
             if (present) {
                 lost = null;
-            } else if (isIn && lost == null && (state.joined() || state.lost().containsKey(uuid))) {
-                lost = Objects.requireNonNullElse(state.lost().get(uuid), now);
+            } else if (isIn && lost == null && (state.joined() || mark != null)) {
+                lost = Objects.requireNonNullElse(mark, now);
             }
             member.set(DiskPoolMemberModel.LOST_AT, lost);
             if (read != null && read.mounted() && read.size() != null) {
                 member.set(DiskPoolMemberModel.SIZE_BYTES, read.size());
                 member.set(DiskPoolMemberModel.USED_BYTES, read.used());
+            }
+            if (read != null && read.outside() != null) {
+                member.set(DiskPoolMemberModel.OUTSIDE, read.outside());
             }
             Models.get(DiskPoolMemberModel.class).save(member);
             if (isIn) {
@@ -646,16 +699,20 @@ public final class JoinedPoolType implements DiskPoolType {
         }
         boolean joined = state.joined();
         boolean opened = false;
-        if (away && joined) {
-            // A member lost in use: its udev rule stopped new files at once; now the apps on the pool's folders are
-            // stopped (a media library would take the drive's files for deleted), what serves the place lets go, and
-            // the join is unmounted.
+        if (away) {
+            // A member away: no app keeps running on the pool's folders (a media library would take the drive's files
+            // for deleted, and an app running on a closed place holds a place that is gone), whether this look closes
+            // the join or systemd closed it already.
             stopUsers(server, pool);
-            DiskPoolUnmountHook.runBefore(server, pool, pool.get(DiskPoolModel.MOUNT_POINT));
-            DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_JOIN, name, "close");
-            joined = false;
-            Blast.log("POOLS: a drive of", name, "on", DiskPools.nameOf(server), "went away; it is closed");
-        } else if (!away) {
+            if (joined || wasOpen) {
+                // What serves the place lets go, and the join is unmounted, or found unmounted and left closed: its
+                // place empty and immutable, its members whose drive is gone let go of.
+                DiskPoolUnmountHook.runBefore(server, pool, pool.get(DiskPoolModel.MOUNT_POINT));
+                DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_JOIN, name, "close");
+                joined = false;
+                Blast.log("POOLS: a drive of", name, "on", DiskPools.nameOf(server), "went away; it is closed");
+            }
+        } else {
             if (!joined) {
                 open(shell, name, in);
                 joined = true;
@@ -668,7 +725,8 @@ public final class JoinedPoolType implements DiskPoolType {
         List<Row> after = DiskPools.poolMembers(pool);
         boolean leftOut = after.stream().anyMatch(member -> !DiskPoolMemberModel.STATE_IN.equals(
             member.get(DiskPoolMemberModel.STATE)));
-        StorageHealth health = !joined ? StorageHealth.FAULTED : leftOut ? StorageHealth.DEGRADED
+        boolean outside = after.stream().anyMatch(JoinedPoolType::holdsOutside);
+        StorageHealth health = !joined ? StorageHealth.FAULTED : leftOut || outside ? StorageHealth.DEGRADED
             : StorageHealth.HEALTHY;
         long size = 0;
         for (Row member : after) {
@@ -693,14 +751,23 @@ public final class JoinedPoolType implements DiskPoolType {
             }
         }
         DiskPools.alert(server, name, health, DiskPools.sentences(said));
-        if (opened && closedSince != null) {
-            startWaiting(server, pool, closedSince);
-        }
         if (opened) {
+            // An app that ran across the closing holds the place let go of, never the one opened now: stopped as its
+            // place closes, it starts again with those that waited.
+            stopUsers(server, pool);
+            startWaiting(server, pool, closedSince != null ? closedSince : now);
             // What let go of the place before it closed takes it back (its served folders' shares).
             DiskPoolUnmountHook.runAfterMount(server, pool, pool.get(DiskPoolModel.MOUNT_POINT));
         }
+        JoinedPoolWatch.ensure(server, pool);
         return pool;
+    }
+
+    /** @return whether a member in the pool held folders at its root, outside the pool's own, when last read */
+    private static boolean holdsOutside(@NonNull Row member) {
+        Integer outside = member.get(DiskPoolMemberModel.OUTSIDE);
+        return DiskPoolMemberModel.STATE_IN.equals(member.get(DiskPoolMemberModel.STATE)) && outside != null
+            && outside > 0;
     }
 
     /** Joins the members {@code in} at the pool's place, in their order. */
@@ -709,7 +776,7 @@ public final class JoinedPoolType implements DiskPoolType {
         for (Row member : in) {
             args.add(member.get(DiskPoolMemberModel.FS_UUID));
         }
-        DiskPools.arm(shell, PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new));
+        DiskPools.arm(shell, armSeconds(in.size()), PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new));
     }
 
     /**
@@ -926,13 +993,22 @@ public final class JoinedPoolType implements DiskPoolType {
                 said.add(DiskPools.words("pool_join_closed_wait").withArg("name", name));
             }
             case DEGRADED, UNPROTECTED -> {
-                for (DiskPoolState.Drive drive : state.drives(DiskPoolState.Presence.LEFT_OUT)) {
+                List<DiskPoolState.Drive> leftOut = state.drives(DiskPoolState.Presence.LEFT_OUT);
+                for (DiskPoolState.Drive drive : leftOut) {
                     said.add(DiskPools.words("pool_join_without").withArg("drive", driveWords(drive))
                         .withArg("since", Objects.requireNonNullElse(drive.leftOutAt(), Instant.EPOCH))
                         .withArg("name", name));
                     said.add(putBack(drive));
                 }
-                said.add(DiskPools.words("pool_join_rejoins"));
+                for (DiskPoolState.Drive drive : state.drives(DiskPoolState.Presence.THERE)) {
+                    if (drive.outside() > 0) {
+                        said.add(DiskPools.words("pool_join_outside").withArg("drive", driveWords(drive))
+                            .withArg("count", drive.outside()).withArg("name", name));
+                    }
+                }
+                if (!leftOut.isEmpty()) {
+                    said.add(DiskPools.words("pool_join_rejoins"));
+                }
             }
             case HEALTHY, NOT_KNOWN, WATCH, FAILING, REPLACE_SOON -> {
                 said.add(DiskPools.words("pool_join_healthy").withArg("count", state.drives().size()));

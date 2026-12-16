@@ -67,6 +67,8 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
      *
      * @param bay       the bay it was last seen in, its controller port where no slot is known; null for neither
      * @param loose     the files beside its top folders
+     * @param outside   the folders at its root beside the pool's own when it was last read mounted: their files show
+     *                  in no folder of the pool
      * @param checkedAt when its files were last checked, null for never
      * @param awaySince since when it is away, null while it is there
      * @param leftOutAt when the pool was opened without it, null while it is not left out
@@ -74,7 +76,7 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
      * @param lostInUse whether it went away while the pool was open, rather than being away at its start
      */
     public record Drive(int number, @NonNull String serial, @Nullable String label, @Nullable String bay,
-                        long sizeBytes, long usedBytes, int loose, @Nullable Instant checkedAt,
+                        long sizeBytes, long usedBytes, int loose, int outside, @Nullable Instant checkedAt,
                         @NonNull Presence presence, @Nullable Instant awaySince, @Nullable Instant leftOutAt,
                         @Nullable Instant backAt, boolean lostInUse) {
 
@@ -89,6 +91,7 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
                 bayOf(drives.get(serial)), Objects.requireNonNullElse(member.get(DiskPoolMemberModel.SIZE_BYTES), 0L),
                 Objects.requireNonNullElse(member.get(DiskPoolMemberModel.USED_BYTES), 0L),
                 Objects.requireNonNullElse(member.get(DiskPoolMemberModel.LOOSE), 0),
+                Objects.requireNonNullElse(member.get(DiskPoolMemberModel.OUTSIDE), 0),
                 member.get(DiskPoolMemberModel.CHECKED_AT), presence, away,
                 member.get(DiskPoolMemberModel.LEFT_OUT_AT), member.get(DiskPoolMemberModel.BACK_AT),
                 member.get(DiskPoolMemberModel.LOST_AT) != null);

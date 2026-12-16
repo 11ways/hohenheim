@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=36
+HELPER_VERSION=37
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2048,6 +2048,10 @@ MERGERFS_SAID=""
 # Where the udev rule of a pool's member marks the moment its filesystem left (pool-join lost): one file per member,
 # holding the epoch second; gone at the next boot, as the join itself is.
 POOL_LOST=/run/hohenheim/pool-lost
+# How long one member of such a pool may take to mount, and the join after its members: a large, nearly full Btrfs
+# drive with the old free-space cache took 63 s alone and 79 s beside four others at boot (Gobelijn, 20 TB,
+# 2026-12-16), against systemd's default 90 s that would fail it and keep the pool closed.
+JOIN_MOUNT_TIMEOUT=15min
 # The account a shared folder's files are reached as from outside (volume-files, since 35): no login and no home,
 # made by the helper the first time it is needed, in no group but its own, given a folder's groups only for one verb.
 FILES_USER=hohenheim-files
@@ -2877,6 +2881,7 @@ usage() {
     printf '       hohenheim-helper pool-join <pool> read <serial>... | state|conflicts <uuid>...\n' >&2
     printf '       hohenheim-helper pool-join <pool> adopt <folder> <group> <uuid>... | open <uuid>... | close\n' >&2
     printf '       hohenheim-helper pool-join <pool> release <uuid>... | lost <uuid>\n' >&2
+    printf '       hohenheim-helper pool-join <pool> watch <seconds> <known|-> <uuid>...\n' >&2
     printf '       hohenheim-helper programs-install <program>...\n' >&2
     printf '       hohenheim-helper device-aside add|remove <address> <vendor>:<device>\n' >&2
     printf '       hohenheim-helper device-start\n' >&2
@@ -3607,6 +3612,7 @@ What=/dev/disk/by-uuid/$uuid
 Where=$where
 Type=btrfs
 Options=noatime
+TimeoutSec=$JOIN_MOUNT_TIMEOUT
 " 0644
         branches="${branches:+$branches:}$where"
         requires="${requires:+$requires }$UNIT"
@@ -3623,6 +3629,7 @@ What=$branches
 Where=$POOL_MOUNTS/$pool
 Type=fuse.mergerfs
 Options=$JOIN_OPTIONS,fsname=hoh-$pool
+TimeoutSec=$JOIN_MOUNT_TIMEOUT
 " 0644
     replace_file "/etc/systemd/system/hohenheim-pool-$pool.target" "[Unit]
 Description=Hohenheim pool $pool
@@ -3650,6 +3657,28 @@ join_lost() {
     [ -n "$(ls -A -- "$POOL_LOST/$1" 2>/dev/null || true)" ]
 }
 
+# Sets WATCHED to what pool $pool's join and its members $@ are now, read without touching any of them (findmnt reads
+# the mount table, a device link is a name): "mounted|closed" and per member ",<uuid>:present|away", ":lost" after
+# one whose udev mark is there.
+join_watched() {
+    local uuid
+    if findmnt -rn --mountpoint "$join" >/dev/null 2>&1; then
+        WATCHED=mounted
+    else
+        WATCHED=closed
+    fi
+    for uuid in "$@"; do
+        if [ -b "/dev/disk/by-uuid/$uuid" ]; then
+            WATCHED="$WATCHED,$uuid:present"
+        else
+            WATCHED="$WATCHED,$uuid:away"
+        fi
+        if [ -f "$POOL_LOST/$pool/$uuid" ]; then
+            WATCHED="$WATCHED:lost"
+        fi
+    done
+}
+
 # Moves every top folder of the member mounted at $1 into shared/$2/ there: a rename on the drive itself, no copy, so
 # owner, group, mode and hard links stay; shared/$2 is made with group $3 and mode 2775 where it is missing. What is
 # no folder, or a hidden one, stays where it lies. A move repeated after a cut finds its folders moved already.
@@ -3670,6 +3699,9 @@ join_adopt() {
         [ ! -e "$point/shared/$folder/$name" ] || refuse "$name lies both at the root of $point and in shared/$folder"
         mv -T -- "$entry" "$point/shared/$folder/$name" || refuse "$name could not be moved into shared/$folder"
     done) || exit 77
+    # The moves are renames in the drive's running transaction: written out now, so a drive lost within Btrfs's commit
+    # interval does not come back with its top folders at its root again (S3b's live run).
+    sync -f -- "$point" || refuse "the folders moved on $point could not be written to the drive"
 }
 
 # Prints what drive $1 (a serial) holds, as a pool of drives as they are judges it, touching nothing: "@@drive <serial>
@@ -5993,8 +6025,8 @@ case "$verb" in
         # unmounts the join, its mount point left empty and immutable (lazily while a member is lost: what still holds a
         # file of it keeps that file, the place is empty at once), and lets go of every member whose drive is gone;
         # release takes every unit, rule and mount point away, the files on the drives untouched; lost is udev's, run
-        # when a member leaves (join_units). Only a filesystem on a disk root allowed a pool, whole or on its first
-        # partition, is ever mounted.
+        # when a member leaves (join_units); watch is the controller's wait for a member leaving or coming back. Only a
+        # filesystem on a disk root allowed a pool, whole or on its first partition, is ever mounted.
         [ $# -ge 2 ] || usage
         pool_name "$1"
         pool="$1"
@@ -6005,6 +6037,8 @@ case "$verb" in
         case "$action" in
             read)
                 [ $# -ge 1 ] || usage
+                # Without btrfs no subvolume or snapshot could be listed, and a drive holding one would read as plain.
+                command -v btrfs >/dev/null 2>&1 || refuse "btrfs is not installed, so no drive can be judged"
                 READ_POINTS=()
                 READ_TEMPS=()
                 trap join_read_done EXIT
@@ -6025,6 +6059,15 @@ case "$verb" in
                         line="$(df -B1 --output=size,used -- "$members/$uuid" 2>/dev/null | tail -n 1 | tr -s ' ' \
                             | sed 's/^ //' || true)"
                         [ -z "$line" ] || printf '@@space %s %s\n' "$uuid" "$line"
+                        # How many folders lie at the member's root beside shared/: a top folder the adoption did not
+                        # move (a drive lost before its moves were written) is in no folder of the pool, so its files
+                        # do not show there.
+                        outside="$(set +f; n=0; for entry in "$members/$uuid"/*; do
+                            if [ -d "$entry" ] && [ ! -L "$entry" ] && [ "${entry##*/}" != shared ]; then
+                                n=$((n + 1))
+                            fi
+                        done; echo "$n")"
+                        printf '@@outside %s %s\n' "$uuid" "$outside"
                     else
                         printf '@@member %s %s unmounted\n' "$uuid" "$there"
                     fi
@@ -6082,6 +6125,8 @@ case "$verb" in
                 fi
                 for uuid in "$@"; do
                     join_unit "$members/$uuid"
+                    # A member whose mount failed (its time ran out at boot) while its drive is there mounts again.
+                    systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
                     systemctl start "$UNIT" || refuse "the filesystem $uuid could not be mounted"
                     mountpoint -q -- "$members/$uuid" || refuse "the filesystem $uuid is not mounted at $members/$uuid"
                     if [ "$action" = adopt ]; then
@@ -6215,6 +6260,28 @@ case "$verb" in
                         "$join/.mergerfs" || refuse "the join of $pool still takes new files"
                 fi
                 echo lost
+                ;;
+            watch)
+                # The controller's wait for a member leaving or coming back: returns once what the join and the members
+                # named are (join_watched) differs from <known>, as this arm printed it last ("-" for never), or once
+                # <seconds> passed, printing "@@watch <what they are>". Touches nothing and takes no lock.
+                [ $# -ge 3 ] || usage
+                [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] || refuse "'$1' is no number of seconds from 1 to 999"
+                seconds="$1"
+                known="$2"
+                shift 2
+                for uuid in "$@"; do
+                    join_uuid "$uuid"
+                done
+                end=$((SECONDS + seconds))
+                while :; do
+                    join_watched "$@"
+                    if [ "$WATCHED" != "$known" ] || [ "$SECONDS" -ge "$end" ]; then
+                        break
+                    fi
+                    sleep 1
+                done
+                printf '@@watch %s\n' "$WATCHED"
                 ;;
             *) usage ;;
         esac

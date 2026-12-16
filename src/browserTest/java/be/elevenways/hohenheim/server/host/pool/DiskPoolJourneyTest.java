@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.cms.DiskPoolActions;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
@@ -33,6 +34,7 @@ import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -53,6 +55,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -795,14 +799,15 @@ class DiskPoolJourneyTest {
 
     /**
      * A pool of drives as they are (FO184): 1. Judged in words before anything is touched: a drive not allowed, one
-     *    that is not Btrfs, one holding a snapshot named; only read. 2. The preview: the drives, the top folders and
-     *    who writes them, the one folder and its groups, the paths on two drives, the files beside the folders.
-     *    3. Made: adopted and joined, its members in the asked order, its area of the join's kind, ONE shared folder
-     *    with its own group and its inner group, healthy. 4. A verb its type does not offer is refused both ways. 5. A
-     *    drive
-     *    away: closed, ONE alert naming it, its apps' starts refused in the pool's words. 6. Opened without it only
-     *    with its label typed: degraded, the drive left out. 7. Back: joined again last, the paths on two drives
-     *    counted, healthy again and said so.
+     *    that is not Btrfs, one holding a snapshot named; only read. 2. The preview on a machine without mergerfs: the
+     *    drives, how long they take to mount, what making installs first, the top folders and who writes them, the one
+     *    folder and its groups, the paths on two drives, the files beside the folders. 3. Made: its programs installed
+     *    first through the helper, then adopted and joined, its members in the asked order, its area of the join's
+     *    kind, ONE shared folder with its own group and its inner group, healthy; its run walks its type's stages
+     *    alone. 4. A verb its type does not offer is refused both ways. 5. A drive away: closed, ONE alert naming it,
+     *    its apps' starts refused in the pool's words. 6. Opened without it only with its label typed: degraded, the
+     *    drive left out. 7. Back: joined again last, the paths on two drives counted, healthy again and said so.
+     *    8. A drive holding folders at its root, outside the pool's folder: never healthy, said with the drive.
      */
     @Test
     void aPoolOfDrivesAsTheyAreIsJudgedJoinedClosedAndOpenedWithout() throws Exception {
@@ -827,8 +832,10 @@ class DiskPoolJourneyTest {
                         + " The drive D5 holds ext4, not Btrfs.");
                 assertThat(machine.calls).as("step 1: only read").containsExactly("pool-join tardis read D1 D4 D5");
 
-                // 2. The preview of three drives: whole disk, partition 1, a label; nothing touched.
+                // 2. The preview of three drives on a machine without mergerfs yet: whole disk, partition 1, a label,
+                //    and what making it installs first; nothing touched, nothing installed.
                 machine.calls.clear();
+                machine.lacking.addAll(List.of("mergerfs", "fusermount3"));
                 DiskPools.Request tardis = new DiskPools.Request("tardis", List.of("D1", "D2", "D3"), List.of(),
                     "joined");
                 String preview = said(pools.preview(server, tardis, machine));
@@ -836,18 +843,21 @@ class DiskPoolJourneyTest {
                     .startsWith("tardis: 3 drives as one pool of 6.4 GB: 3.3 GB of files, 3.1 GB free. Nothing is"
                         + " touched"
                         + " yet.")
+                    .contains("Each drive is mounted in turn; a large, nearly full one can take minutes.")
                     .contains("Protects against nothing: a lost drive loses the files on it.")
                     .contains("D1 (botany, ").contains("D2 (no label, ").contains("D3 (argon, ")
                     .contains("videos (written by group 8002)").contains("downloads (written by anyone)")
                     .contains("audio (written by group 8003)").contains("roel (written by anyone)")
-                    .contains("They become one shared folder, tardis: its group of writers is 8002; apps that write"
-                        + " also run in 8003. The files keep their owners and rights.")
+                    .contains("Making it first installs mergerfs, fusermount3 on pool-journey. They become one shared"
+                        + " folder, tardis: its group of writers is 8002; apps that write also run in 8003. The files"
+                        + " keep their owners and rights.")
                     .contains("3 paths are on two drives with different content: the drive higher in the list shows.")
                     .endsWith("1 file lies beside the folders (key.pub): it stays on its drive; no app sees it.");
                 assertThat(machine.calls).as("step 2: only read").containsExactly("pool-join tardis read D1 D2 D3");
 
-                // 3. Made: joined in the asked order, the area of the join's kind, one shared folder, healthy; its run
-                //    passes over the stages of a RAID 6 making and does its own.
+                // 3. Made: its programs installed first through the helper, as Install what is missing would; then
+                //    joined in the asked order, the area of the join's kind, one shared folder, healthy; its run walks
+                //    its type's own stages, and the run the panel or a tool starts names no other type's.
                 machine.calls.clear();
                 List<String> stages = new ArrayList<>();
                 DiskPools.Made made = pools.make(server, tardis, machine, new DiskPools.Progress() {
@@ -866,14 +876,17 @@ class DiskPoolJourneyTest {
                         return false;
                     }
                 });
-                assertThat(DiskPools.makingStages()).as("step 3: one making's stages hold every type's")
-                    .containsAll(DiskPoolWorks.MAKE.stages()).containsAll(DiskPoolWorks.ADOPT.stages());
-                List<String> expected = new ArrayList<>();
-                for (String stage : DiskPools.makingStages()) {
-                    expected.add((DiskPoolWorks.ADOPT.stages().contains(stage) ? "done " : "skipped ") + stage);
-                }
-                assertThat(stages).as("step 3: every making stage once, in their order, its own done, RAID 6's passed"
-                    + " over").containsExactlyElementsOf(expected);
+                assertThat(machine.calls).as("step 3: the missing programs installed before anything else")
+                    .startsWith("programs-install mergerfs fusermount3");
+                assertThat(machine.lacking).as("step 3: none lacking").isEmpty();
+                assertThat(stages).as("step 3: its own stages, each once, in their order, every one done")
+                    .containsExactlyElementsOf(DiskPoolWorks.ADOPT.stages().stream().map(stage -> "done " + stage)
+                        .toList());
+                assertThat(runSteps("joined")).as("step 3: the run of a making of drives as they are walks its stages"
+                    + " alone").containsExactlyElementsOf(DiskPoolWorks.ADOPT.stages())
+                    .doesNotContain("claim", "parts", "volume");
+                assertThat(runSteps("raid6")).as("step 3: a RAID 6 making walks its own")
+                    .containsExactlyElementsOf(DiskPoolWorks.MAKE.stages());
                 assertThat(said(made.words())).as("step 3: made")
                     .isEqualTo("tardis is made on pool-journey: its drives are joined at /srv/pool/tardis, every file"
                         + " where it was");
@@ -973,6 +986,25 @@ class DiskPoolJourneyTest {
                         + " Healthy: all 3 drives are there. argon is back in tardis since ")
                         .contains("Shared folders: tardis.").contains("D3 (argon, there, ")
                         .contains("4 paths are on two drives with different content"));
+
+                // 8. D2 back with two of its top folders at its root (its moves lost with it before they were
+                //    written): the look says so and the pool never reads healthy; moved in again, healthy.
+                machine.outside.put(JoinMachine.U2, 2);
+                pools.observe(server, machine);
+                pool = Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID));
+                assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                    .as("step 8: open, never healthy").isEqualTo("ready degraded");
+                assertThat(readLines(server)).as("step 8: the read names the drive and what does not show")
+                    .anySatisfy(line -> assertThat(line).startsWith("pool tardis: Mounted at /srv/pool/tardis. Ready."
+                        + " 2 folders lie at the root of the drive D2, outside the folder of tardis: their files do not"
+                        + " show in tardis, and nothing on the drive is lost.").doesNotContain("joins again"));
+                assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server)))
+                    .as("step 8: one attention item saying so").singleElement()
+                    .satisfies(trouble -> assertThat(said(trouble.words())).startsWith("2 folders lie at the root"));
+                machine.outside.clear();
+                pools.observe(server, machine);
+                assertThat((String) Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
+                    .get(DiskPoolModel.HEALTH)).as("step 8: healthy again").isEqualTo("healthy");
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
                 FakeHostVolumes.uninstall();
@@ -982,13 +1014,17 @@ class DiskPoolJourneyTest {
 
     /**
      * 1. Three apps use the folder of a pool of drives as they are on the server Hohenheim runs on: two run, the one
-     *    whose start order comes first made second, and its operator stopped the third. 2. A drive lost in use: the
-     *    look stops the two that run as their place closes, then closes the pool, and its one alert says what the last
-     *    seconds may have lost; the one stopped is left as it was. 3. A start asked while it is closed is refused in
-     *    the pool's words. 4. Back: the pool opens and Hohenheim starts the two it stopped, one after the other in
-     *    their start order; the one its operator stopped stays stopped. 5. The server restarted with the drive away:
-     *    closed, nothing stopped and nothing said of the last seconds. 6. Taken apart: refused while apps use its
-     *    folder; then released, the folder gone with its pool and nothing left pending.
+     *    whose start order comes first made second, and its operator stopped the third. 2. A drive lost in use the way
+     *    hardware loses it, the join unmounted by systemd before any look and only the udev mark saying when: the
+     *    watch's wait answers at once and its look stops the two that run as their place closes, closes the pool, and
+     *    its one alert says what the last seconds may have lost, the drive away since the mark; the one stopped is
+     *    left as it was. 3. A start asked while it is closed is refused in the pool's words. 4. Back: the watch's next
+     *    wait answers and the pool opens, Hohenheim starting the two it stopped, one after the other in their start
+     *    order; the one its operator stopped stays stopped. 5. The join found unmounted with every drive there and the
+     *    apps running (they hold the place below it): opened, and each running app restarted on it. 6. The server
+     *    restarted with the drive away: closed as found, its running apps stopped, nothing said of the last seconds;
+     *    back, they start again. 7. Taken apart: refused while apps use its folder; then released, the folder gone
+     *    with its pool and nothing left pending.
      */
     @Test
     void aDriveLostInUseStopsTheAppsOnItsPoolAndItsReturnStartsThemInOrder() throws Exception {
@@ -1027,20 +1063,35 @@ class DiskPoolJourneyTest {
                     assertThat(powered(made)).as("step 1: two run, one stopped by its operator")
                         .containsExactly("running -", "running -", "stopped -");
 
-                    // 2. argon lost in use: both running apps stopped by the look, the pool closed, one alert.
+                    // 2. argon lost in use as hardware loses it: systemd unmounted the join with the drive, the udev
+                    //    mark says when; the watch answers at once, and its look stops both running apps, closes the
+                    //    pool and raises one alert, the drive away since the mark.
+                    List<String> uuids = List.of(JoinMachine.U1, JoinMachine.U2, JoinMachine.U3);
+                    String known = machine.watched(uuids);
+                    Instant mark = Now.instant().minusSeconds(150).truncatedTo(ChronoUnit.SECONDS);
+                    machine.joined.clear();
                     machine.away.add(JoinMachine.U3);
+                    machine.lost.put(JoinMachine.U3, mark.getEpochSecond());
                     machine.calls.clear();
                     int calls = apps.daemon().calls().size();
-                    pools.observe(server, machine);
                     Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis"));
+                    known = JoinedPoolWatch.once(server, pool, machine, known);
+                    assertThat(known).as("step 2: the wait answers what changed").isEqualTo("closed,"
+                        + JoinMachine.U1 + ":present," + JoinMachine.U2 + ":present," + JoinMachine.U3 + ":away:lost");
+                    pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis"));
                     assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
                         .as("step 2: closed").isEqualTo("not_mounted faulted");
                     assertThat(powered(made)).as("step 2: stopped as their place closed; the stopped one as it was")
                         .containsExactly("error workload_place_closed", "error workload_place_closed", "stopped -");
                     assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()))
-                        .as("step 2: their workloads stopped, before the join closed").contains("stop:" + lateHandle,
-                            "stop:" + firstHandle);
-                    assertThat(machine.calls).as("step 2: the join closed").contains("pool-join tardis close");
+                        .as("step 2: their workloads stopped").contains("stop:" + lateHandle, "stop:" + firstHandle);
+                    assertThat(machine.calls).as("step 2: the closed place left closed")
+                        .contains("pool-join tardis close");
+                    assertThat(DiskPools.poolMembers(pool).stream().filter(member -> JoinMachine.U3.equals(
+                        member.get(DiskPoolMemberModel.FS_UUID))).map(member -> member.get(DiskPoolMemberModel
+                        .AWAY_SINCE) + " " + member.get(DiskPoolMemberModel.LOST_AT)).toList())
+                        .as("step 2: away and lost since the mark, not since the look")
+                        .containsExactly(mark + " " + mark);
                     assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 2: one alert, its last seconds")
                         .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
                             .startsWith("Closed: argon is not there since ").contains("It went away while tardis was in"
@@ -1054,10 +1105,14 @@ class DiskPoolJourneyTest {
                     assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()))
                         .as("step 3: nothing started").noneMatch(call -> call.startsWith("start:"));
 
-                    // 4. Back: opened, the two it stopped started in their start order, the kept one stays stopped.
+                    // 4. Back: the watch's next wait answers, its look opens the pool, the two it stopped started in
+                    //    their start order, the kept one stays stopped.
                     machine.away.clear();
                     calls = apps.daemon().calls().size();
-                    pools.observe(server, machine);
+                    known = JoinedPoolWatch.once(server, pool, machine, known);
+                    assertThat(known).as("step 4: the wait answers the drive back, its mark not spent yet")
+                        .isEqualTo("closed," + JoinMachine.U1 + ":present," + JoinMachine.U2 + ":present,"
+                            + JoinMachine.U3 + ":present:lost");
                     assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20)))
                         .as("step 4: the starts settled").isTrue();
                     pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "tardis"));
@@ -1070,20 +1125,40 @@ class DiskPoolJourneyTest {
                         .filter(call -> call.startsWith("start:")).toList()).as("step 4: in their start order")
                         .containsExactly("start:" + firstHandle, "start:" + lateHandle);
 
-                    // 5. The server restarted with argon away: closed as found, nothing stopped, no last seconds.
+                    // 5. The join found unmounted with every drive there while both apps run (on the place below it,
+                    //    as after a start whose mount came late): opened, and each running app restarted on it.
+                    machine.joined.clear();
+                    calls = apps.daemon().calls().size();
+                    pools.observe(server, machine);
+                    assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20)))
+                        .as("step 5: the starts settled").isTrue();
+                    assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()).stream()
+                        .filter(call -> call.startsWith("start:") || call.startsWith("stop:")).toList())
+                        .as("step 5: each stopped, then started in their start order")
+                        .containsExactly("stop:" + lateHandle, "stop:" + firstHandle, "start:" + firstHandle,
+                            "start:" + lateHandle);
+                    assertThat(powered(made)).as("step 5: running on the place opened now; the kept one stays")
+                        .containsExactly("running -", "running -", "stopped -");
+
+                    // 6. The server restarted with argon away: closed as found, its running apps stopped (they would
+                    //    hold nothing), no last seconds; back, they start again.
                     machine.joined.clear();
                     machine.away.add(JoinMachine.U3);
                     calls = apps.daemon().calls().size();
                     pools.observe(server, machine);
                     assertThat(apps.daemon().calls().subList(calls, apps.daemon().calls().size()))
-                        .as("step 5: nothing stopped").noneMatch(call -> call.startsWith("stop:"));
-                    assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 5: closed, said without it")
+                        .as("step 6: its running apps stopped").contains("stop:" + lateHandle, "stop:" + firstHandle);
+                    assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 6: closed, said without it")
                         .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
                             .startsWith("Closed: argon is not there since ").doesNotContain("in use"));
                     machine.away.clear();
                     pools.observe(server, machine);
+                    assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20)))
+                        .as("step 6: the starts settled").isTrue();
+                    assertThat(powered(made)).as("step 6: started again; the kept one stays")
+                        .containsExactly("running -", "running -", "stopped -");
 
-                    // 6. Taken apart: refused while used; then released, its folder gone, nothing pending.
+                    // 7. Taken apart: refused while used; then released, its folder gone, nothing pending.
                     assertThatThrownBy(() -> pools.takeApart(server, "tardis", "tardis", machine))
                         .as("step 6: refused while apps use its folder")
                         .isInstanceOfSatisfying(Violations.class, refused -> assertThat(said(refused))
@@ -1167,6 +1242,12 @@ class DiskPoolJourneyTest {
                 row.get(InstanceModel.STATUS)) ? cause : "-"));
         }
         return powered;
+    }
+
+    /** @return the steps the run of a making of {@code type} walks, as the panel or a tool starts it */
+    private static @NonNull List<String> runSteps(@NonNull String type) {
+        return Objects.requireNonNull(DiskPoolActions.MAKE.background()).forRun(new DiskPoolActions.MakeAsked("tardis",
+            "D1 D2 D3", null, type)).stream().map(OperationSteps.Step::id).toList();
     }
 
     /** @return each member of a pool as {@code <number> <serial> <partition> <label|-> <state>} */
@@ -1675,6 +1756,12 @@ class DiskPoolJourneyTest {
         final Set<String> away = new LinkedHashSet<>();
         final List<String> joined = new ArrayList<>();
         int conflicts = 3;
+        /** Per member, how many folders lie at its root beside the pool's own. */
+        final Map<String, Integer> outside = new LinkedHashMap<>();
+        /** Per member, the epoch second of its udev mark of a loss. */
+        final Map<String, Long> lost = new LinkedHashMap<>();
+        /** The programs of a pool of drives as they are the machine lacks until programs-install brings them. */
+        final Set<String> lacking = new LinkedHashSet<>();
 
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
@@ -1694,7 +1781,8 @@ class DiskPoolJourneyTest {
             if (script.startsWith("PATH=")) {
                 StringBuilder answer = new StringBuilder();
                 for (ServerProgram program : ProgramUses.JOINED_POOLS.programs()) {
-                    answer.append("present ").append(program.command()).append('\n');
+                    answer.append(this.lacking.contains(program.command()) ? "missing " : "present ")
+                        .append(program.command()).append('\n');
                 }
                 return new Result(0, answer.toString());
             }
@@ -1704,6 +1792,13 @@ class DiskPoolJourneyTest {
             this.calls.add(call.group(1) + " " + String.join(" ", args));
             if (call.group(1).equals("volume-group")) {
                 return new Result(0, "8002");
+            }
+            if (call.group(1).equals("programs-install")) {
+                StringBuilder said = new StringBuilder();
+                for (String program : args) {
+                    said.append(this.lacking.remove(program) ? "installed " : "present ").append(program).append('\n');
+                }
+                return new Result(0, said.toString());
             }
             if (!call.group(1).equals("pool-join")) {
                 return new Result(0, "");
@@ -1723,11 +1818,17 @@ class DiskPoolJourneyTest {
                             : " away unmounted\n");
                         if (there) {
                             state.append("@@space ").append(uuid).append(" 2147483648 1100000000\n");
+                            state.append("@@outside ").append(uuid).append(' ')
+                                .append(this.outside.getOrDefault(uuid, 0)).append('\n');
+                        }
+                        if (this.lost.containsKey(uuid)) {
+                            state.append("@@lost ").append(uuid).append(' ').append(this.lost.get(uuid)).append('\n');
                         }
                     }
                     yield new Result(0, state + (this.joined.isEmpty() ? "@@join closed\n@@immutable yes\n"
                         : "@@join mounted\n@@passthrough rw\n"));
                 }
+                case "watch" -> new Result(0, "@@watch " + this.watched(named.subList(2, named.size())) + "\n");
                 case "adopt" -> {
                     this.joined.clear();
                     this.joined.addAll(named.subList(2, named.size()));
@@ -1736,6 +1837,7 @@ class DiskPoolJourneyTest {
                 case "open" -> {
                     this.joined.clear();
                     this.joined.addAll(named);
+                    named.forEach(this.lost::remove);
                     yield new Result(0, "opened");
                 }
                 case "close" -> {
@@ -1749,6 +1851,16 @@ class DiskPoolJourneyTest {
                 }
                 default -> new Result(64, "usage");
             };
+        }
+
+        /** @return what the helper's watch says of the join and the members {@code uuids} now */
+        String watched(@NonNull List<String> uuids) {
+            StringBuilder watched = new StringBuilder(this.joined.isEmpty() ? "closed" : "mounted");
+            for (String uuid : uuids) {
+                watched.append(',').append(uuid).append(this.away.contains(uuid) ? ":away" : ":present")
+                    .append(this.lost.containsKey(uuid) ? ":lost" : "");
+            }
+            return watched.toString();
         }
     }
 }

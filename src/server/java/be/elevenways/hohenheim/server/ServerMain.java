@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.host.HostLeases;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolWatch;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceMaintenanceWindow;
 import be.elevenways.hohenheim.server.instance.InstanceMigrations;
@@ -404,6 +405,8 @@ public class ServerMain {
             }
             PrivilegedHelperCheck.askLocal();
             ServerHeartbeats.askAll();
+            // A pool of drives as they are is looked at within seconds of a member leaving or coming back.
+            JoinedPoolWatch.install();
         });
     }
 

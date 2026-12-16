@@ -31,6 +31,9 @@ import java.util.List;
  * A server keeping its own changing address current (lane hh-ddns, 2026-12-15, wave DD1): dynamic_dns_names, the
  * names a server reports its address for (gone with their server), a shared kind born here. A new table, so no stored
  * row changes; down() drops it first.
+ * A member of a pool of drives as they are whose folders lie outside the pool's own (lane hh-gw, 2026-12-16, wave
+ * P2d): disk_pool_members.outside, how many lay at its root when it was last read; a nullable column only, so down()
+ * drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -147,10 +150,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.unique("dynamic_dns_names_server_name_type", List.of("server_id", "hostname", "record_type"));
         });
         StoredGenerations.birthStep(builder, "hohenheim:dynamic_dns_name");
+        // A member whose folders lie outside the pool's own (lane hh-gw, 2026-12-16).
+        builder.alterTable("disk_pool_members", table -> table.addColumn("outside", ColumnType.INTEGER,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A member whose folders lie outside the pool's own (lane hh-gw, 2026-12-16).
+        builder.alterTable("disk_pool_members", table -> table.dropColumn("outside"));
         // A server keeping its own changing address current (lane hh-ddns, 2026-12-15).
         StoredGenerations.unbirthStep(builder, "hohenheim:dynamic_dns_name");
         builder.dropTable("dynamic_dns_names");

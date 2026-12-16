@@ -3,11 +3,19 @@ package be.elevenways.hohenheim.server.host.pool;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
+import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.security.NftRunner;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -15,6 +23,7 @@ import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -28,10 +37,13 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -39,15 +51,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A pool of drives as they are on real kernel code: one throwaway Incus virtual machine on the test server with four
  * sparse block volumes holding Btrfs filesystems full of files, the REAL helper installed into it by install-host.sh
- * with those drives allowed, mergerfs installed from its pinned release by the helper, and Hohenheim judging, making,
- * closing and opening the pool through its host shell seam; a Docker container and an unprivileged Incus system
- * container write through the pool's folder.
+ * with those drives allowed, mergerfs installed from its pinned release by the making itself (nothing installed by
+ * hand), and Hohenheim judging, making, closing and opening the pool through its host shell seam; a Docker container
+ * and an unprivileged Incus system container write through the pool's folder, and a Hohenheim app on the machine's
+ * Docker daemon is stopped and started by the pool's watch as hardware loses and returns a drive.
  *
- * AIDEV-NOTE: the machine and its volumes are named {@code p2b-<random>} and deleted at the end, also when a step
+ * AIDEV-NOTE: the machine and its volumes are named {@code p2d-<random>} and deleted at the end, also when a step
  * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
- * still takes new files. The writers are started by hand with the groups the folder's row holds (its own and its
- * inner groups), the numbers Hohenheim gives its apps' workloads; that Hohenheim refuses an app's start while the pool
- * is closed is proven in DiskPoolJourneyTest, here the kernel's and Incus's behaviour around it.
+ * still takes new files. The pool belongs to the controller's own server record, whose shell is the machine's and whose
+ * Docker daemon is the machine's (reached over the test server's ssh and {@code incus exec}), so Hohenheim deploys,
+ * stops and starts a real app there; the by-hand writers run with the groups the folder's row holds.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -71,7 +84,7 @@ class JoinedPoolLiveTest {
     void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        vm = "p2b-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "p2d-" + UUID.randomUUID().toString().substring(0, 8);
         String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
         try {
             for (String drive : DRIVES) {
@@ -88,7 +101,7 @@ class JoinedPoolLiveTest {
             agent();
             in("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends"
                 + " btrfs-progs gdisk sudo acl attr e2fsprogs curl ca-certificates docker.io docker-cli incus"
-                + " dnsmasq-base >/dev/null", 900);
+                + " dnsmasq-base nftables >/dev/null", 900);
             // Fetched while the drives are made: the writers' images.
             in("(docker pull -q alpine:3.21 >/dev/null 2>&1 &); incus admin init --minimal"
                 + " && (incus image copy images:alpine/3.21 local: --alias p2-alpine >/dev/null 2>&1 &)", 300);
@@ -122,29 +135,40 @@ class JoinedPoolLiveTest {
             in("useradd --system --user-group --shell /usr/sbin/nologin hohenheim && bash /root/install-host.sh"
                 + " --helper-only --volume-root /srv/hoh-volumes --pool-drive incus_a1 --pool-drive incus_a2"
                 + " --pool-drive incus_a3 --pool-drive incus_a4 >/dev/null", 300);
-            // mergerfs from its pinned release and the join's other programs, through the helper as Install what is
-            // missing runs it.
-            assertThat(in(PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.Verb.PROGRAMS_INSTALL, "mergerfs",
-                "rsync", "setfattr", "getfattr", "fusermount3"), 300)).as("step 1: mergerfs from its release")
-                .contains("installed mergerfs");
-            assertThat(in("mergerfs --version | head -n 1", 30)).as("step 1: the pinned release")
-                .startsWith("mergerfs v2.42.0");
+            // mergerfs is NOT installed here: the making installs it through the helper, as an operator's making on a
+            // fresh server does.
+            assertThat(in("command -v mergerfs || echo none", 30)).as("step 1: no mergerfs yet").isEqualTo("none");
             lap("drives");
 
-            // The machine's record reaches the machine wherever Hohenheim opens its shell itself (a shared folder's
-            // operations), every other record its real one.
+            // The controller's own record reaches the machine wherever Hohenheim opens its shell, and its Docker daemon
+            // is the machine's; every other record keeps its real shell.
             HostShell.Shells before = HostShell.SHELLS.installed();
             HostShell.Shells real = HostShell.SHELLS.require();
-            HostShell.SHELLS.install(row -> row != null && vm.equals(row.get(HostModel.NAME)) ? SHELL : real.of(row));
+            HostShell.SHELLS.install(row -> row == null
+                || Objects.equals(row.get(HostModel.ID), HostModel.localHostId()) ? SHELL : real.of(row));
+            DockerClient.overrideLocalTransportForTest(() -> new ProcessDockerTransport(List.of("ssh", "-o",
+                "BatchMode=yes", "-o", "ConnectTimeout=10", "--", daystrom.trustTarget(), "incus", "exec", vm, "-T",
+                "--", "docker", "system", "dial-stdio")));
+            // Its apps' network policy is applied by nft in the machine's own kernel, as on a server Hohenheim runs on.
+            WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy((args, stdin) -> {
+                StringBuilder nft = new StringBuilder("nft");
+                args.forEach(arg -> nft.append(' ').append(HostShell.quote(arg)));
+                return NftRunner.Result.of(List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
+                    daystrom.trustTarget(), "incus", "exec", vm, "-T", "--", "sh", "-c",
+                    HostShell.quote(nft.toString())), stdin, 60);
+            }, () -> true));
             try {
                 Db.run(APP.database(), () -> {
-                    Row server = Models.get(HostModel.class).createEmptyRow();
-                    server.set(HostModel.NAME, vm);
-                    server.set(HostModel.MODE, HostModel.MODE_SSH);
-                    Models.get(HostModel.class).save(server);
-                    journey(Models.get(HostModel.class).findByName(vm));
+                    HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+                    try {
+                        journey(Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId())));
+                    } finally {
+                        local.restore();
+                    }
                 });
             } finally {
+                WorkloadNetworkPolicy.overrideForTest(null);
+                DockerClient.overrideLocalTransportForTest(null);
                 HostShell.SHELLS.restoreInstalled(before);
             }
         } finally {
@@ -163,19 +187,28 @@ class JoinedPoolLiveTest {
                 + " count its files twice. Remove it, then take the drive.");
         String preview = said(pools.preview(server, request("incus_a1", "incus_a2", "incus_a3"), SHELL));
         assertThat(preview).as("step 2: the preview").startsWith("tardis: 3 drives as one pool of ")
+            .contains("Each drive is mounted in turn; a large, nearly full one can take minutes.")
+            .contains("Making it first installs mergerfs")
             .contains("videos (written by group 8002)").contains("downloads (written by anyone)")
             .contains("audio (written by group 8003)")
             .contains("its group of writers is 8002; apps that write also run in 8003.")
             .contains("1 path is on two drives with different content")
             .contains("1 file lies beside the folders (key.pub)");
+        assertThat(in("command -v mergerfs || echo none", 30)).as("step 2: nothing installed").isEqualTo("none");
         assertThat(in("findmnt -rn -o TARGET | sort; for d in $(lsblk -nr -o NAME,FSTYPE | awk '$2 == \"btrfs\""
             + " { print $1 }'); do btrfs inspect-internal dump-super /dev/$d | grep '^generation'; done", 60))
             .as("step 2: nothing mounted, nothing written").isEqualTo(before);
         lap("preview");
 
-        // 3. Made: joined, its area and ONE shared folder; owners, groups and modes kept; the loose file at a1's root.
+        // 3. Made through the product's own path on a machine without mergerfs: the making installs the pinned
+        //    release first; joined, its area and ONE shared folder; owners, groups and modes kept; the loose file at
+        //    a1's root; each member's mount given minutes; the state read finds no folder left outside.
         DiskPools.Made made = pools.make(server, request("incus_a1", "incus_a2", "incus_a3"), SHELL,
             DiskPools.Progress.NONE);
+        assertThat(in("mergerfs --version | head -n 1", 30)).as("step 3: the pinned release, installed by the making")
+            .startsWith("mergerfs v2.42.0");
+        assertThat(in("grep -h '^TimeoutSec=' /etc/systemd/system/srv-pool-*.mount | sort -u", 30))
+            .as("step 3: a member may take minutes to mount").isEqualTo("TimeoutSec=15min");
         assertThat(made.pool().get(DiskPoolModel.STATE) + " " + made.pool().get(DiskPoolModel.HEALTH))
             .as("step 3: ready, healthy: " + said(made.words())).isEqualTo("ready healthy");
         assertThat(in("findmnt -n -o FSTYPE,SOURCE /srv/pool/tardis", 30)).as("step 3: joined")
@@ -195,6 +228,13 @@ class JoinedPoolLiveTest {
         assertThat(in("ls " + a1 + " && ls " + a1 + "/shared/tardis", 30)).as("step 3: the loose file stays at the"
             + " root, every top folder moved").isEqualTo("key.pub\nshared\naudio\ndownloads\nvideos");
         lap("make");
+        List<String> stateArgs = new ArrayList<>(List.of("tardis", "state"));
+        for (Row member : DiskPools.poolMembers(made.pool())) {
+            stateArgs.add(member.get(DiskPoolMemberModel.FS_UUID));
+        }
+        assertThat(in(PrivilegedHelper.pool(SHELL, PrivilegedHelper.Verb.POOL_JOIN, stateArgs.toArray(String[]::new)),
+            30).lines().filter(line -> line.startsWith("@@outside ")).map(line -> line.substring(line.lastIndexOf(' ')
+            + 1)).toList()).as("step 3: every top folder moved, written out").containsExactly("0", "0", "0");
 
         // 4. Writers: a Docker app and an unprivileged Incus system container, with the folder's groups; each writes
         //    and links downloads into videos, one inode through the join; FUSE passthrough is on.
@@ -331,18 +371,74 @@ class JoinedPoolLiveTest {
             120)).as("step 10: the mark spent; the writers run and see argon's files").isEqualTo("new\na3");
         lap("open again");
 
-        // 11. That an app the operator stopped stays stopped is Hohenheim's decision alone: DiskPoolJourneyTest.
+        // 11. The way hardware loses a drive, with a Hohenheim app on the folder and the pool's watch waiting on the
+        //     machine: a3 deleted from the SCSI bus. systemd unmounts its member and the join before Hohenheim acts;
+        //     the watch's look stops the app within seconds; one alert says it was lost in use since its udev mark.
+        //     Rescanned, a3 is back: the pool opens within seconds and the app runs again, reading a3's files.
+        in("docker rm -f p2-writer >/dev/null && incus stop p2-ct", 120);
+        // The controller's own record places apps (admitted and measured), as a server Hohenheim runs on does.
+        HostFixtures.makeLocalPlaceable(2048);
+        int app = poolApp(server, folder);
+        new InstanceService().deploy(app);
+        String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, app);
+        assertThat(in("docker exec " + handle + " cat /data/videos/on-a3.txt", 60)).as("step 11: the app reads a3")
+            .isEqualTo("a3");
+        JoinedPoolWatch.install();
+        Poll.until("the pool's watch waits on the machine", Duration.ofSeconds(60), Duration.ofMillis(500),
+            () -> SHELL.run("pgrep -f 'pool-join tardis [w]atch' >/dev/null", 30).ok());
+        String device = in("basename $(readlink -f /dev/disk/by-uuid/" + uuidA3 + ")", 30);
+        long lost = System.nanoTime();
+        String deleted = in("date +%s; echo 1 > /sys/block/" + device + "/device/delete", 30);
+        Poll.until("the app stopped by Hohenheim", Duration.ofSeconds(120), Duration.ofMillis(250),
+            () -> InstanceModel.STATUS_ERROR.equals(statusOf(app)));
+        long stoppedMs = (System.nanoTime() - lost) / 1_000_000L;
+        SECONDS.add("loss to app stopped: " + stoppedMs + " ms");
+        assertThat(stoppedMs).as("step 11: stopped within seconds of the loss").isLessThan(30_000L);
+        assertThat(in("docker inspect -f '{{.State.Running}}' " + handle, 60)).as("step 11: the app is stopped")
+            .isEqualTo("false");
+        String unmounted = in("journalctl -o short-unix --no-pager --since @" + deleted + " -u srv-pool-tardis.mount"
+            + " | awk '/Deactivated|Unmounted/ { print $1; exit }'", 30);
+        String finished = in("date -d \"$(docker inspect -f '{{.State.FinishedAt}}' " + handle + ")\" +%s.%N", 30);
+        SECONDS.add("join unmounted by systemd at " + unmounted + ", app stopped at " + finished);
+        assertThat(Double.parseDouble(unmounted)).as("step 11: systemd unmounted the join before Hohenheim acted")
+            .isLessThan(Double.parseDouble(finished));
+        long mark = Long.parseLong(in("cat /run/hohenheim/pool-lost/tardis/" + uuidA3, 30));
+        pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH)).as("step 11: closed")
+            .isEqualTo("not_mounted faulted");
+        assertThat(DiskPools.poolMembers(pool).stream().filter(member -> uuidA3.equals(member.get(
+            DiskPoolMemberModel.FS_UUID))).map(member -> ((Instant) member.get(DiskPoolMemberModel.AWAY_SINCE))
+            .getEpochSecond()).toList()).as("step 11: away since the udev mark").containsExactly(mark);
+        assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server))).as("step 11: one alert")
+            .singleElement().satisfies(trouble -> assertThat(said(trouble.words())).startsWith("Closed: argon")
+                .contains("It went away while tardis was in use").contains("serial incus_a3"));
+        lap("hardware loss");
+        long back = System.nanoTime();
+        in("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done; udevadm settle", 120);
+        Poll.until("the pool open and the app running", Duration.ofSeconds(180), Duration.ofMillis(250),
+            () -> InstanceModel.STATUS_RUNNING.equals(statusOf(app)) && "ready".equals(Models.get(DiskPoolModel.class)
+                .findNamed(server.get(HostModel.ID), "tardis").get(DiskPoolModel.STATE)));
+        long backMs = (System.nanoTime() - back) / 1_000_000L;
+        SECONDS.add("return to app running: " + backMs + " ms");
+        assertThat(backMs).as("step 11: open and running within seconds of the return").isLessThan(60_000L);
+        assertThat(in("docker exec " + handle + " cat /data/videos/on-a3.txt", 60))
+            .as("step 11: the app runs again on the place opened now and reads a3's files").isEqualTo("a3");
+        pool = Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis");
+        assertThat(pool.get(DiskPoolModel.HEALTH)).as("step 11: healthy").isEqualTo("healthy");
+        new InstanceService().destroy(app);
+        HardDeletes.where(Models.get(SharedFolderUseModel.class), SharedFolderUseModel.INSTANCE_ID.eq(app));
+        lap("hardware return");
 
         // 12. Taken apart once the reader let go and the writers stopped: release ran, nothing mounted, the units and
         //     the rule gone, every drive keeps its files with step 3's owners, groups and modes, and the folder and its
         //     numbers are gone from Hohenheim and from the machine's ledger with nothing pending.
-        in("echo done > /run/p2b-reader; docker rm -f p2-writer >/dev/null && incus stop p2-ct; sleep 2", 120);
+        in("echo done > /run/p2b-reader; sleep 2", 120);
         Map<String, String> uuids = new LinkedHashMap<>();
         for (String drive : List.of("incus_a1", "incus_a2", "incus_a3")) {
             uuids.put(drive, uuidOf(pool, drive));
         }
         assertThat(said(pools.takeApart(server, "tardis", "tardis", SHELL))).as("step 12: taken apart")
-            .startsWith("tardis on " + vm + " is taken apart: its drives keep every file");
+            .startsWith("tardis on " + server.get(HostModel.NAME) + " is taken apart: its drives keep every file");
         assertThat(in("findmnt -rn -o TARGET | grep -c /srv/pool || true; ls /etc/systemd/system | grep -c"
             + " 'srv-pool\\|hohenheim-pool' || true; ls /etc/udev/rules.d | grep -c hohenheim-pool || true;"
             + " cat /etc/hohenheim/shared-groups; ls -A /srv/pool 2>/dev/null; true", 60))
@@ -360,7 +456,36 @@ class JoinedPoolLiveTest {
             .where(SharedGroupReleaseModel.SERVER_ID.eq(server.get(HostModel.ID))).all())
             .as("step 12: nothing pending").isEmpty();
         lap("taken apart");
-        HardDeletes.row(Models.get(HostModel.class), server);
+    }
+
+    /** @return a Hohenheim app on the controller's own server (the machine's Docker) reading {@code folder} at /data */
+    private static int poolApp(@NonNull Row server, @NonNull Row folder) {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("image", "alpine");
+        settings.put("tag", "3.21");
+        // It ends on SIGTERM, as a real app does: the time measured is Hohenheim's, never a stop's grace run out.
+        settings.put("command", "/bin/sh -c \"trap 'exit 0' TERM; while true; do sleep 1; done\"");
+        settings.put("memory_limit_mb", 64);
+        Row row = Models.get(InstanceModel.class).createEmptyRow();
+        row.set(InstanceModel.NAME, "p2d-reader");
+        row.set(InstanceModel.KIND, "hohenheim:docker_container");
+        row.set(InstanceModel.SETTINGS, settings);
+        row.set(InstanceModel.HOST_ID, server.get(HostModel.ID));
+        Models.get(InstanceModel.class).save(row);
+        int app = row.get(InstanceModel.ID);
+        Row use = Models.get(SharedFolderUseModel.class).createEmptyRow();
+        use.set(SharedFolderUseModel.FOLDER_ID, folder.get(SharedFolderModel.ID));
+        use.set(SharedFolderUseModel.INSTANCE_ID, app);
+        use.set(SharedFolderUseModel.CONTAINER_PATH, "/data");
+        use.set(SharedFolderUseModel.WRITES, false);
+        Models.get(SharedFolderUseModel.class).save(use);
+        return app;
+    }
+
+    /** @return the app's status as Hohenheim records it now */
+    private static String statusOf(int app) {
+        return Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(app)).first()
+            .get(InstanceModel.STATUS);
     }
 
     @AfterAll

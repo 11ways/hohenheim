@@ -592,7 +592,7 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .as("step 4d: THE ASSERTION, its address's read says why it reaches nothing")
                 .contains("reaches: nothing: " + noPort);
             assertThat(admin.call("test", Map.of("code", delugeSiteCode)).text())
-                .as("step 4d: THE ASSERTION, and so does its test").contains("The proxy has nothing to reach: "
+                .as("step 4d: THE ASSERTION, and so does its test").contains("The proxy has nothing to reach. Why: "
                     + noPort + ".");
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(deluge))
                 .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED).updateAll();

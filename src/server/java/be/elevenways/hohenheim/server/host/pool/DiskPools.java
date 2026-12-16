@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -28,6 +29,7 @@ import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -251,8 +253,8 @@ public final class DiskPools {
     }
 
     /**
-     * @return a making's stages: every type's making stages in one order that keeps each type's own, so a making
-     *         passes over the stages its type has not ({@link #make})
+     * @return every type's making stages in one order that keeps each type's own: the stages the making operation
+     *         declares, of which a run walks its type's alone ({@link #makingStagesOf})
      */
     public static @NonNull List<String> makingStages() {
         List<String> merged = new ArrayList<>();
@@ -271,17 +273,29 @@ public final class DiskPools {
     }
 
     /**
-     * A making's progress over {@link #makingStages}: a stage its type has not is said passed over when the run goes
-     * beyond it, and every one left once the making ended.
+     * @param type the token of the type a making asks for, null or blank for the default type
+     * @return the stages a making of that type walks, its own alone (a run never names another type's stage); null for
+     *         a type this build does not know, whose making is refused before any stage
+     */
+    public static @Nullable List<String> makingStagesOf(@Nullable String type) {
+        DiskPoolType asked = DiskPoolTypes.ofToken(type == null || type.isBlank() ? DiskPoolTypes.DEFAULT.getPath()
+            : type.trim());
+        return asked == null ? null : asked.making().stages();
+    }
+
+    /**
+     * A making's progress over its type's stages ({@link #makingStagesOf}), as its run walks them: a stage of them the
+     * making did not reach is said passed over when the run goes beyond it, and every one left once the making ended.
      */
     private static final class Making implements Progress {
 
         private final @NonNull Progress progress;
-        private final @NonNull List<String> stages = makingStages();
+        private final @NonNull List<String> stages;
         private int next;
 
-        Making(@NonNull Progress progress) {
+        Making(@NonNull Progress progress, @NonNull List<String> stages) {
             this.progress = progress;
+            this.stages = stages;
         }
 
         @Override
@@ -493,7 +507,7 @@ public final class DiskPools {
             throw Violations.ofForm(words("pool_busy").withArg("name", request.name()));
         }
         try {
-            Making making = new Making(progress);
+            Making making = new Making(progress, type.making().stages());
             Made made = type.make(this, server, request, shell, making);
             making.ended();
             return made;
@@ -731,14 +745,52 @@ public final class DiskPools {
 
     /** @return the first program of {@code use} that the server lacks now, null when it has each (or is silent) */
     static @Nullable ServerProgram missingProgram(@NonNull ProgramUse use, @NonNull HostShell shell) {
+        List<ServerProgram> lacking = missingPrograms(use, shell);
+        return lacking.isEmpty() ? null : lacking.getFirst();
+    }
+
+    /** @return every program of {@code use} that the server lacks now, in its order; none when it is silent */
+    static @NonNull List<ServerProgram> missingPrograms(@NonNull ProgramUse use, @NonNull HostShell shell) {
         List<ServerProgram> programs = use.programs();
         Map<String, Boolean> asked = ServerProgramCheck.ask(shell, programs);
+        List<ServerProgram> lacking = new ArrayList<>();
         for (ServerProgram program : programs) {
             if (Boolean.FALSE.equals(asked.get(program.command()))) {
-                return program;
+                lacking.add(program);
             }
         }
-        return null;
+        return lacking;
+    }
+
+    /**
+     * Installs the programs of {@code use} the server lacks through its helper before the work that runs them, as a
+     * folder's mount on another machine does (RemoteFolders.installFirst); a program the helper does not install
+     * refuses the work. Where every one is there but the server's stored check still says one is missing (installed
+     * by hand since its last heartbeat), the heartbeat is asked to read it again.
+     *
+     * @return the words of what was installed, null when every one was there
+     * @throws Violations {@code host_programs_not_installed} in the install's own words; nothing else was done
+     * @throws be.elevenways.zenit.common.refusal.DomainRefusal {@code HOST_PROGRAM_MISSING} for a program the helper
+     *         does not install
+     */
+    static @Nullable Microcopy programsFirst(@NonNull Row server, @NonNull ProgramUse use, @NonNull HostShell shell) {
+        List<ServerProgram> lacking = missingPrograms(use, shell);
+        List<String> commands = new ArrayList<>();
+        for (ServerProgram program : lacking) {
+            if (!program.installedBy().installs()) {
+                throw ServerPrograms.refusal(program, ServerPrograms.nameOf(server), words("pool_program_consequence"));
+            }
+            commands.add(program.command());
+        }
+        if (commands.isEmpty()) {
+            ServerProgramCheck.Stored stored = ServerProgramCheck.storedOf(server);
+            if (stored != null && use.programs().stream().anyMatch(program -> stored.missing().contains(
+                    program.command()))) {
+                ServerHeartbeats.askNow(server);
+            }
+            return null;
+        }
+        return ServerProgramInstall.before(server, ServerProgramInstall.run(shell, commands), ServerHeartbeats::askNow);
     }
 
     /**
@@ -1194,27 +1246,36 @@ public final class DiskPools {
         try {
             this.settle(server, shell);
             for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
-                DiskPoolType type = typeOf(pool);
-                if (type == null || Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID))
-                        != null || !leases().canAcquireHere()) {
-                    continue;
-                }
-                Lease lease = leases().acquireReentrant(keyOf(server, pool.get(DiskPoolModel.NAME)), 0);
-                if (lease == null) {
-                    continue;
-                }
-                try {
-                    Row seen = this.observeOne(server, pool, shell);
-                    if (State.ofToken(seen.get(DiskPoolModel.STATE)) == State.READY && Models.get(
-                            DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)) == null) {
-                        type.tend(this, server, seen, shell);
-                    }
-                } finally {
-                    lease.release();
-                }
+                this.lookAt(server, pool, shell);
             }
         } catch (RuntimeException unread) {
             Blast.log("POOLS: could not read the pools of", nameOf(server), "-", unread.getMessage());
+        }
+    }
+
+    /**
+     * Looks at one pool now, as every contact does: read back through its type under its lease, then tended while it
+     * is ready; a pool of a type this build does not know, one with a journal or one another holder works on waits
+     * for the next look.
+     */
+    void lookAt(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell) {
+        DiskPoolType type = typeOf(pool);
+        if (type == null || Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)) != null
+                || !leases().canAcquireHere()) {
+            return;
+        }
+        Lease lease = leases().acquireReentrant(keyOf(server, pool.get(DiskPoolModel.NAME)), 0);
+        if (lease == null) {
+            return;
+        }
+        try {
+            Row seen = this.observeOne(server, pool, shell);
+            if (State.ofToken(seen.get(DiskPoolModel.STATE)) == State.READY && Models.get(
+                    DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID)) == null) {
+                type.tend(this, server, seen, shell);
+            }
+        } finally {
+            lease.release();
         }
     }
 
@@ -1978,7 +2039,13 @@ public final class DiskPools {
     /** Runs one pool arm on the server. */
     static @NonNull String arm(@NonNull HostShell shell, PrivilegedHelper.@NonNull Verb verb,
                                @NonNull String... args) {
-        HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, verb, args), ARM_SECONDS);
+        return arm(shell, ARM_SECONDS, verb, args);
+    }
+
+    /** {@link #arm(HostShell, PrivilegedHelper.Verb, String...)} given {@code seconds} to answer. */
+    static @NonNull String arm(@NonNull HostShell shell, long seconds, PrivilegedHelper.@NonNull Verb verb,
+                               @NonNull String... args) {
+        HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, verb, args), seconds);
         if (!result.ok()) {
             throw new IllegalStateException(verb.token() + " " + String.join(" ", args) + ": " + result.text());
         }
