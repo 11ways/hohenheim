@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.cms.SpeedParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolVerbs;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
+import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
@@ -139,7 +140,7 @@ final class HohenheimHostTools {
             .code(HohenheimTools.words("mcp_code_host"))
             .choice(ACTION, HohenheimTools.words("mcp_pool_action"), List.of(MAKE, REPLACE, DiskPoolVerbs.ADD.token(),
                 TAKE_APART, RESERVE, DiskPoolVerbs.OPEN_WITHOUT.token(), DiskPoolVerbs.CHECK.token(),
-                DiskPoolVerbs.STOP_CHECK.token()), MAKE)
+                DiskPoolVerbs.STOP_CHECK.token(), SystemMirrorHalf.ACTION), MAKE)
             .flag(PREVIEW, HohenheimTools.words("mcp_pool_preview"))
             .route(HostParts.PREVIEW_POOL, HohenheimMcpAnswers::said, ACTION, MAKE, PREVIEW, "true")
             .route(HostParts.MAKE_POOL, null, ACTION, MAKE, PREVIEW, "false")
@@ -159,6 +160,9 @@ final class HohenheimHostTools {
                 PREVIEW, "false")
             .route(HostParts.STOP_POOL_CHECK, HohenheimMcpAnswers::said, ACTION, DiskPoolVerbs.STOP_CHECK.token(),
                 PREVIEW, "false")
+            .route(HostParts.PREVIEW_MIRROR_HALF, HohenheimMcpAnswers::said, ACTION, SystemMirrorHalf.ACTION,
+                PREVIEW, "true")
+            .route(HostParts.GIVE_MIRROR_HALF, null, ACTION, SystemMirrorHalf.ACTION, PREVIEW, "false")
             .build();
         McpHostTool leftovers = McpCodeTool.builder("server_leftover_cleanup",
                 HohenheimTools.words("mcp_tool_host_leftover_cleanup"), HohenheimTools.destroys())

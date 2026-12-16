@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.runtime.IncusRootDiskCount;
@@ -382,9 +383,18 @@ public final class HostAttention {
         for (Row server : Models.get(HostModel.class).find().all()) {
             servers.put(server.get(HostModel.ID), server);
             HostStorage.Reading reading = HostStorage.storedOf(server);
+            // The system mirror with one half only or a failed half: one error of its own, its arrays none each.
+            SystemMirror.Trouble mirrorTrouble = SystemMirror.trouble(server);
+            if (mirrorTrouble != null) {
+                items.add(item(mirrorTrouble.severity(), "hard-drive", HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("mirror_trouble").withArg("name", server.get(HostModel.NAME)), mirrorTrouble.words(),
+                    CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)),
+                    openServer(server)));
+            }
             if (reading == null) {
                 continue;
             }
+            SystemMirror.Layout mirror = SystemMirror.storedOf(server);
             int id = server.get(HostModel.ID);
             // A reading that grew old keeps its trouble, said with when it was read: it never makes trouble vanish.
             DiskPools.Spoken spoken = null;
@@ -396,7 +406,7 @@ public final class HostAttention {
                 }
                 // A part of a recorded disk pool, or a drive's filesystem of one: the pool raises its one item below.
                 spoken = spoken != null ? spoken : DiskPools.spokenFor(id);
-                if (spoken.covers(device)) {
+                if (spoken.covers(device) || SystemMirror.covers(mirror, device)) {
                     continue;
                 }
                 items.add(item(severity, "hard-drive",

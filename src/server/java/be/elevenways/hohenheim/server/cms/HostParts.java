@@ -39,6 +39,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.OptionMeter;
@@ -216,6 +217,12 @@ public final class HostParts {
     /** Stops the running check of one drive of a disk pool. */
     public static final Operation<Row, ?, Microcopy> STOP_POOL_CHECK = DiskPoolActions.STOP_CHECK;
 
+    /** Previews giving the server's own system mirror its second half. */
+    public static final Operation<Row, ?, Microcopy> PREVIEW_MIRROR_HALF = DiskPoolActions.PREVIEW_MIRROR;
+
+    /** Gives the server's own system mirror its second half and follows the rebuild. */
+    public static final Operation<Row, ?, Microcopy> GIVE_MIRROR_HALF = DiskPoolActions.MIRROR;
+
     /** Installs the programs a server lacks, as its page lists them, through its privileged helper. */
     public static final Operation<Row, Void, Microcopy> INSTALL_MISSING_PROGRAMS = ServerProgramActions.INSTALL;
 
@@ -257,6 +264,8 @@ public final class HostParts {
             StorageAreas.readLines(keys, access).forEach((key, areas) -> lines.merge(key, areas, both));
             IncusPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));
             HostDrives.readLines(keys, access).forEach((key, drives) -> lines.merge(key, drives, both));
+            // What it runs from: its system mirror, each half by drive, and its state (SystemMirror).
+            SystemMirror.readLines(keys, access).forEach((key, mirror) -> lines.merge(key, mirror, both));
             HostDevices.readLines(keys, access).forEach((key, devices) -> lines.merge(key, devices, both));
             ServerScreens.readLines(keys, access).forEach((key, screen) -> lines.merge(key, screen, both));
             DiskPools.readLines(keys, access).forEach((key, pools) -> lines.merge(key, pools, both));

@@ -153,6 +153,10 @@ public final class ProgramUses {
         ServerPrograms.MKFS_XFS, ServerPrograms.XFS_QUOTA, ServerPrograms.XFS_IO, ServerPrograms.UDEVADM,
         ServerPrograms.SYSTEMCTL, ServerPrograms.CHATTR), server -> aPoolRuns(server, "single_drive_pools"));
 
+    /** The server's own system mirror given a half: its arrays, its partition table copied, its boot entry. */
+    public static final ProgramUse SYSTEM_MIRROR = everywhere("system_mirror", List.of(ServerPrograms.MDADM,
+        ServerPrograms.SGDISK, ServerPrograms.UDEVADM, ServerPrograms.EFIBOOTMGR), SystemMirror::mirrored);
+
     /**
      * @return whether a pool of the server is of a type whose programs are the use {@code path}: a server with only a
      *         pool of drives as they are is never asked for mdadm, nor one with only RAID 6 pools for mergerfs

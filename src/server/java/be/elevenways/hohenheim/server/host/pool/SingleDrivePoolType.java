@@ -166,12 +166,12 @@ public final class SingleDrivePoolType implements DiskPoolType {
      *               null for any other
      * @param text   the read's own lines, whose digest is the token a making is confirmed against
      */
-    record Reading(@NonNull String serial, long bytes, boolean rotational, @Nullable String table,
+    public record Reading(@NonNull String serial, long bytes, boolean rotational, @Nullable String table,
                    @NonNull List<Part> parts, @NonNull List<Signature> signatures, @NonNull List<String> mounts,
                    @NonNull List<String> held, @Nullable Boolean blank, @NonNull String text) {
 
         /** @return whether it holds anything at all a read names */
-        boolean holdsAnything() {
+        public boolean holdsAnything() {
             return !this.parts.isEmpty() || !this.signatures.isEmpty();
         }
 
@@ -210,7 +210,7 @@ public final class SingleDrivePoolType implements DiskPoolType {
         }
 
         /** @return the token of this reading: the first 12 hexadecimal digits of the SHA-256 of its lines */
-        @NonNull String token() {
+        public @NonNull String token() {
             return DigestAlgorithm.SHA_256.hex(this.text.getBytes(StandardCharsets.UTF_8)).substring(0, 12);
         }
     }
@@ -274,7 +274,7 @@ public final class SingleDrivePoolType implements DiskPoolType {
      * @return what a drive holds in words, each thing once: its partition table, each filesystem, pool member, RAID
      *         member or physical volume with its name, each partition no filesystem was found on; empty for nothing
      */
-    static @NonNull List<Microcopy> holdings(@NonNull Reading reading) {
+    public static @NonNull List<Microcopy> holdings(@NonNull Reading reading) {
         List<Microcopy> holds = new ArrayList<>();
         if (!reading.parts().isEmpty()) {
             holds.add(DiskPools.words("pool_one_holds_table").withArg("count", reading.parts().size()));
@@ -321,35 +321,49 @@ public final class SingleDrivePoolType implements DiskPoolType {
     }
 
     /**
-     * @param making whether a making is judged, which takes a drive that holds anything only against the reading of
-     *               its preview; a preview judges without one
-     * @return the request judged against the server's rows and what pool-one reads of the drive now, nothing touched
+     * One whole drive judged for erasing, the rule a pool of one drive and the system mirror's new half share: what
+     * pool-one's read finds on it now, nothing touched.
+     *
+     * @param refusals every reason it may not be erased, in words
+     * @param drive    the drive's row, null when the server has none of that serial
+     * @param reading  what the helper read on it now, null when it could not be read
      */
-    @NonNull Judged judge(@NonNull Row server, DiskPools.@NonNull Request request, @NonNull HostShell shell,
-                          boolean making) {
-        List<Microcopy> refusals = new ArrayList<>(DiskPools.nameRefusals(server, request.name()));
-        if (request.drives().size() != 1) {
-            refusals.add(DiskPools.words("pool_one_one_drive").withArg("count", request.drives().size()));
-            return new Judged(refusals, null, null, false);
-        }
-        String serial = request.drives().getFirst();
+    public record Erasure(@NonNull List<Microcopy> refusals, @Nullable Row drive, @Nullable Reading reading) {
+    }
+
+    /**
+     * AIDEV-NOTE: THE erase rule of a whole drive: a drive that holds anything is erased only when its serial is
+     * named under confirm AND, for the act itself, the reading its preview showed still holds; a drive holding what no
+     * read can name is refused; the system's drive, one of a pool, a mounted or held one too; one SMART says is failing
+     * only when its serial is named under failing.
+     *
+     * @param probe        the pool name pool-one's read is asked under (it touches nothing of that pool)
+     * @param named        whether the serial is named under confirm
+     * @param token        the reading the caller's preview named, null for none
+     * @param making       whether the act is judged, which takes a drive that holds anything only against the token
+     * @param failingNamed whether the serial is named under failing
+     * @return the drive judged for erasing
+     */
+    public static @NonNull Erasure erasure(@NonNull Row server, @NonNull String serial, @NonNull String probe,
+                                           boolean named, @Nullable String token, boolean making,
+                                           boolean failingNamed, @NonNull HostShell shell) {
+        List<Microcopy> refusals = new ArrayList<>();
         Row drive = DiskPools.driveRows(server.get(HostModel.ID)).get(serial);
         if (drive == null || drive.get(HostDriveModel.MISSING_SINCE) != null) {
             refusals.add(DiskPools.words("pool_drive_unknown").withArg("serial", serial)
                 .withArg("server", DiskPools.nameOf(server)));
-            return new Judged(refusals, drive, null, false);
+            return new Erasure(refusals, drive, null);
         }
         if (drive.get(HostDriveModel.POOL_ID) != null) {
             refusals.add(DiskPools.words("pool_one_in_pool").withArg("serial", serial));
         }
-        HostShell.Result read = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_ONE,
-            DiskPools.NAME.matcher(request.name()).matches() ? request.name() : DiskPools.PROBE, "read", serial));
+        HostShell.Result read = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_ONE, probe, "read",
+            serial));
         Reading reading = read.ok() ? parseReading(read.text(), serial) : null;
         if (reading == null) {
             refusals.add(JoinedPoolType.helperWords(PrivilegedHelper.Verb.POOL_ONE, read.text()));
-            return new Judged(refusals, drive, null, false);
+            return new Erasure(refusals, drive, null);
         }
-        boolean named = request.confirmed().contains(serial);
         if (reading.system()) {
             refusals.add(DiskPools.words("pool_drive_in_use").withArg("serial", serial)
                 .withArg("holds", HostDrives.holds(server, drive, List.of())));
@@ -370,16 +384,41 @@ public final class SingleDrivePoolType implements DiskPoolType {
         } else if (reading.holdsAnything() && !named) {
             refusals.add(DiskPools.words("pool_one_confirm").withArg("serial", serial)
                 .withArg("holds", Microcopy.list(holdings(reading))));
-        } else if (making && reading.holdsAnything() && !reading.token().equals(request.reading())) {
-            refusals.add(DiskPools.words(request.reading() == null ? "pool_one_reading_missing"
-                : "pool_one_reading_changed").withArg("serial", serial).withArg("token", reading.token()));
+        } else if (making && reading.holdsAnything() && !reading.token().equals(token)) {
+            refusals.add(DiskPools.words(token == null ? "pool_one_reading_missing" : "pool_one_reading_changed")
+                .withArg("serial", serial).withArg("token", reading.token()));
         }
-        boolean allowed = Boolean.TRUE.equals(drive.get(HostDriveModel.POOL_ALLOWED));
+        if (failing(server, serial) && !failingNamed) {
+            refusals.add(DiskPools.words("pool_one_failing").withArg("serial", serial));
+        }
+        return new Erasure(refusals, drive, reading);
+    }
+
+    /**
+     * @param making whether a making is judged, which takes a drive that holds anything only against the reading of
+     *               its preview; a preview judges without one
+     * @return the request judged against the server's rows and what pool-one reads of the drive now, nothing touched
+     */
+    @NonNull Judged judge(@NonNull Row server, DiskPools.@NonNull Request request, @NonNull HostShell shell,
+                          boolean making) {
+        List<Microcopy> refusals = new ArrayList<>(DiskPools.nameRefusals(server, request.name()));
+        if (request.drives().size() != 1) {
+            refusals.add(DiskPools.words("pool_one_one_drive").withArg("count", request.drives().size()));
+            return new Judged(refusals, null, null, false);
+        }
+        String serial = request.drives().getFirst();
+        boolean named = request.confirmed().contains(serial);
+        Erasure erasure = erasure(server, serial, DiskPools.NAME.matcher(request.name()).matches() ? request.name()
+            : DiskPools.PROBE, named, request.reading(), making, request.failing().contains(serial), shell);
+        Row drive = erasure.drive();
+        refusals.addAll(erasure.refusals());
+        Reading reading = erasure.reading();
+        if (reading == null) {
+            return new Judged(refusals, drive, null, false);
+        }
+        boolean allowed = Boolean.TRUE.equals(Objects.requireNonNull(drive).get(HostDriveModel.POOL_ALLOWED));
         if (!allowed && !named && !reading.holdsAnything()) {
             refusals.add(DiskPools.words("pool_one_admit").withArg("serial", serial));
-        }
-        if (failing(server, serial) && !request.failing().contains(serial)) {
-            refusals.add(DiskPools.words("pool_one_failing").withArg("serial", serial));
         }
         return new Judged(refusals, drive, reading, !allowed);
     }
@@ -404,11 +443,9 @@ public final class SingleDrivePoolType implements DiskPoolType {
                                       DiskPools.@NonNull Request request, @NonNull HostShell shell) {
         DiskPools.refreshDrives(server, shell);
         List<ServerProgram> lacking = DiskPools.missingPrograms(this.programs(), shell);
-        for (ServerProgram program : lacking) {
-            if (!program.installedBy().installs()) {
-                return DiskPools.refusedWords(DiskPoolVerbs.MAKE, request.name(),
-                    DiskPools.programWords(server, program));
-            }
+        ServerProgram missing = uninstallable(lacking);
+        if (missing != null) {
+            return DiskPools.refusedWords(DiskPoolVerbs.MAKE, request.name(), DiskPools.programWords(server, missing));
         }
         Judged judged = this.judge(server, request, shell, false);
         if (!judged.refusals().isEmpty()) {
@@ -417,30 +454,59 @@ public final class SingleDrivePoolType implements DiskPoolType {
         }
         Reading reading = Objects.requireNonNull(judged.reading());
         Row drive = Objects.requireNonNull(judged.drive());
-        List<Microcopy> more = new ArrayList<>();
-        if (!lacking.isEmpty()) {
-            more.add(DiskPools.words("pool_join_installs_first")
-                .withArg("programs", String.join(", ", lacking.stream().map(ServerProgram::command).toList()))
-                .withArg("server", ServerPrograms.nameOf(server)));
-        }
-        if (judged.admits()) {
-            more.add(DiskPools.words("pool_one_admits").withArg("serial", reading.serial()));
-        }
-        if (request.failing().contains(reading.serial())) {
-            more.add(DiskPools.words("pool_one_failing_named").withArg("serial", reading.serial()));
-        }
-        more.add(reading.holdsAnything() ? DiskPools.words("pool_one_erases").withArg("serial", reading.serial())
-            .withArg("token", reading.token()) : DiskPools.words("pool_one_empty"));
+        Microcopy notes = erasingNotes(server, lacking, judged.admits() ? DiskPools.words("pool_one_admits")
+            .withArg("serial", reading.serial()) : null, reading, request.failing().contains(reading.serial()),
+            "pool_one_erases");
         return DiskPools.words("pool_one_preview").withArg("name", request.name())
             .withArg("drive", drive.get(HostDriveModel.BAY_SLOT) == null && drive.get(HostDriveModel.BAY_PATH) == null
                 ? DiskPools.words("pool_one_drive") : DiskPools.words("pool_one_drive_at")
                     .withArg("bay", HostDrives.bay(drive)))
             .withArg("model", Objects.toString(drive.get(HostDriveModel.DRIVE_MODEL), "-"))
             .withArg("serial", reading.serial()).withArg("size", reading.bytes())
-            .withArg("holds", reading.holdsAnything() ? Microcopy.list(holdings(reading))
-                : DiskPools.words("pool_one_holds_nothing"))
+            .withArg("holds", holdsWords(reading))
             .withArg("mount", DiskPools.mountOf(request.name()))
-            .withArg("more", DiskPools.sentences(more));
+            .withArg("more", notes);
+    }
+
+    /** @return the first program the server lacks that its helper does not install, null when it installs each */
+    static @Nullable ServerProgram uninstallable(@NonNull List<ServerProgram> lacking) {
+        for (ServerProgram program : lacking) {
+            if (!program.installedBy().installs()) {
+                return program;
+            }
+        }
+        return null;
+    }
+
+    /** @return what a drive holds as an erasing preview says it: each thing once, or that it is empty */
+    static @NonNull Microcopy holdsWords(@NonNull Reading reading) {
+        return reading.holdsAnything() ? Microcopy.list(holdings(reading)) : DiskPools.words("pool_one_holds_nothing");
+    }
+
+    /**
+     * @param adds   what the act does first beside erasing, null for nothing
+     * @param erases the key of the sentence saying the drive is erased only against this reading
+     * @return the sentences an erasing preview ends with: the programs installed first, what the act adds, the failing
+     *         drive taken as named, and what erasing it asks
+     */
+    static @NonNull Microcopy erasingNotes(@NonNull Row server, @NonNull List<ServerProgram> lacking,
+                                           @Nullable Microcopy adds, @NonNull Reading reading, boolean failingNamed,
+                                           @NonNull String erases) {
+        List<Microcopy> more = new ArrayList<>();
+        if (!lacking.isEmpty()) {
+            more.add(DiskPools.words("pool_join_installs_first")
+                .withArg("programs", String.join(", ", lacking.stream().map(ServerProgram::command).toList()))
+                .withArg("server", ServerPrograms.nameOf(server)));
+        }
+        if (adds != null) {
+            more.add(adds);
+        }
+        if (failingNamed) {
+            more.add(DiskPools.words("pool_one_failing_named").withArg("serial", reading.serial()));
+        }
+        more.add(reading.holdsAnything() ? DiskPools.words(erases).withArg("serial", reading.serial())
+            .withArg("token", reading.token()) : DiskPools.words("pool_one_empty"));
+        return DiskPools.sentences(more);
     }
 
     @Override

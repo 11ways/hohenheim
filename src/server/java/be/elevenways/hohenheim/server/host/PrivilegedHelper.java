@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 51;
+    public static final int VERSION = 52;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -690,7 +690,16 @@ public final class PrivilegedHelper {
          * with its serial (DrivesOutOfUse). Asked only for a drive taken out of use, so an older helper refuses that
          * in words (since 50).
          */
-        DRIVE_STOP("drive-stop", 50, false, true);
+        DRIVE_STOP("drive-stop", 50, false, true),
+
+        /**
+         * {@code <new serial> <healthy serial>}: the server's own mirror of two drives given its second half on the
+         * new drive, erased, cut as the healthy half, each mirror given its member there and the new half's boot entry
+         * made; one {@code step <name>} line before each step that writes, {@code mirrored <serial>} at the end
+         * (SystemMirror). Asked only of a server whose read found such a mirror, so an older helper refuses that in
+         * words (since 52).
+         */
+        SYSTEM_MIRROR("system-mirror", 52, false, true);
 
         private final String token;
         private final int since;

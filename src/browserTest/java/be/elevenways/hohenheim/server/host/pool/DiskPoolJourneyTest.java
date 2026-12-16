@@ -1566,11 +1566,11 @@ class DiskPoolJourneyTest {
                     // 2. Refused in words, nothing erased or allowed.
                     machine.calls.clear();
                     assertThat(refusedMaking(pools, server, one("D9", List.of("D9"), null), machine))
-                        .as("step 2: no reading").contains("preview the pool first and give the reading");
+                        .as("step 2: no reading").contains("preview it first and give the reading");
                     machine.reads.put("D9", machine.reads.get("D9").replace(" rusty\n", " rusty2\n"));
                     assertThat(refusedMaking(pools, server, one("D9", List.of("D9"), reading), machine))
                         .as("step 2: the drive changed since").contains("What the drive D9 holds changed since its"
-                            + " preview: preview the pool again");
+                            + " preview: preview it again");
                     machine.reads.put("D9", machine.reads.get("D9").replace(" rusty2\n", " rusty\n"));
                     assertThat(refusedMaking(pools, server, one("SYS", List.of("SYS"), null), machine))
                         .as("step 2: the system's drive").contains("The drive SYS holds").contains("is never erased");

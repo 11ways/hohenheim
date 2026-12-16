@@ -95,13 +95,14 @@ public final class HostStorage {
      * @param drives   every whole disk the inventory read ({@link HostDrives}), null when it could not be read
      * @param programs per command asked ({@link ServerProgramCheck}) whether the server has it, null when none was
      *                 asked or the check did not answer
+     * @param mirror   the text of what the server runs from ({@link SystemMirror}), null when it was not read
      */
     public record Read(@NonNull Map<Identifier, Answer> answers, @Nullable List<HostDrives.Listed> drives,
-                       @Nullable Map<String, Boolean> programs) {
+                       @Nullable Map<String, Boolean> programs, @Nullable String mirror) {
 
         /** A read that asked for no program (a drive inventory read on its own). */
         public Read(@NonNull Map<Identifier, Answer> answers, @Nullable List<HostDrives.Listed> drives) {
-            this(answers, drives, null);
+            this(answers, drives, null, null);
         }
     }
 
@@ -156,6 +157,8 @@ public final class HostStorage {
         }
         ids.add(HostDrives.PART);
         lines.add(HostDrives.lines(shell));
+        ids.add(SystemMirror.PART);
+        lines.add(SystemMirror.lines());
         if (!programs.isEmpty()) {
             ids.add(ServerProgramCheck.PART);
             lines.add(ServerProgramCheck.lines(programs));
@@ -217,8 +220,11 @@ public final class HostStorage {
         Integer programsStatus = statuses.get(ServerProgramCheck.PART);
         Map<String, Boolean> answered = programs == null || programsStatus == null || programsStatus != 0 ? Map.of()
             : ServerProgramCheck.parse(programs.toString());
+        StringBuilder mirror = parts.get(SystemMirror.PART);
+        Integer mirrorStatus = statuses.get(SystemMirror.PART);
         return new Read(answers, drives == null || drivesStatus == null ? null
-            : HostDrives.parse(drives.toString(), drivesStatus), answered.isEmpty() ? null : answered);
+            : HostDrives.parse(drives.toString(), drivesStatus), answered.isEmpty() ? null : answered,
+            mirror == null || mirrorStatus == null || mirrorStatus != 0 ? null : mirror.toString());
     }
 
     /**
@@ -323,8 +329,9 @@ public final class HostStorage {
         Object id = server.get(HostModel.ID);
         Set<String> listed = new HashSet<>();
         // A recorded disk pool alerts for its parts, its drives' filesystems and the drives it loses itself, once
-        // (DiskPools.observeOne).
+        // (DiskPools.observeOne); the system mirror for its arrays (SystemMirror).
         DiskPools.Spoken spoken = DiskPools.spokenFor((Integer) id);
+        SystemMirror.Layout mirror = SystemMirror.storedOf(server);
         Map<String, StorageDevice> named = new HashMap<>();
         if (before != null) {
             for (StorageDevice device : before.devices()) {
@@ -338,7 +345,7 @@ public final class HostStorage {
                 // Named by its kernel name before this build: its latch moves to what it is, with no alert.
                 latches.rename(was.key(), device.key());
             }
-            if (device.judgedNow() && !spoken.covers(device)) {
+            if (device.judgedNow() && !spoken.covers(device) && !SystemMirror.covers(mirror, device)) {
                 judge(latches, host, id, device, was);
             }
         }
@@ -367,7 +374,7 @@ public final class HostStorage {
                 // A drive of a disk pool, a part of one or a drive's filesystem, that goes: its pool's own alert names
                 // it, once. A drive out of use that goes was expected to: nothing is said.
                 boolean pooled = gone != null && (spoken.covers(gone) || spoken.driveOf(gone)
-                    || gone.reason() == NotKnown.OUT_OF_USE);
+                    || SystemMirror.covers(mirror, gone) || gone.reason() == NotKnown.OUT_OF_USE);
                 latches.forget(subject, Alerts.about(HostModel.MODEL_ID, id + "/" + subject), pooled ? null
                     : () -> new HostAlerts.Alarm(source.vanished(),
                         HohenheimMicrocopy.ALERT.of("storage_vanished_subject").withArg("device", label)

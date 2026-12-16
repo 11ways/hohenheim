@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolWorks;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
+import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.operation.Operation;
@@ -194,6 +195,22 @@ public final class DiskPoolActions {
     public record CheckAsked(@Nullable String name, @Nullable String drive) {
     }
 
+    /**
+     * @param with    the drive that becomes the system mirror's second half, by serial
+     * @param confirm the drives that hold something, named to be erased
+     * @param reading the reading of the drive its preview named
+     * @param failing the drives SMART says are failing, named to be taken all the same
+     */
+    public record MirrorAsked(@Nullable String with, @Nullable String confirm, @Nullable String reading,
+                              @Nullable String failing) {
+
+        /** @return the second half this asks */
+        public SystemMirrorHalf.@NonNull Request request() {
+            return new SystemMirrorHalf.Request(Objects.toString(this.with, "").trim(), serials(this.confirm),
+                this.reading == null || this.reading.isBlank() ? null : this.reading.trim(), serials(this.failing));
+        }
+    }
+
     private static final OperationInput<Asked> INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build(), Asked.class,
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
@@ -223,6 +240,10 @@ public final class DiskPoolActions {
     private static final OperationInput<CheckAsked> CHECK_INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(DRIVE).build(), CheckAsked.class,
         values -> new CheckAsked(values.get(NAME), values.get(DRIVE)));
+
+    private static final OperationInput<MirrorAsked> MIRROR_INPUT = OperationInput.of(
+        FormSpec.builder().add(WITH).add(CONFIRM).add(READING).add(FAILING).build(), MirrorAsked.class,
+        values -> new MirrorAsked(values.get(WITH), values.get(CONFIRM), values.get(READING), values.get(FAILING)));
     /** Previews a pool of a server's drives: its plan, or every reason it is refused; nothing is touched. */
     public static final Operation<Row, MakeAsked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
         .input(MAKE_INPUT)
@@ -356,6 +377,27 @@ public final class DiskPoolActions {
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
             .register();
 
+    /** Previews giving the server's own system mirror its second half on a drive: its plan, or every refusal. */
+    public static final Operation<Row, MirrorAsked, Microcopy> PREVIEW_MIRROR =
+        StorageAreaActions.onServer("preview_system_mirror")
+            .input(MIRROR_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.READ_ONLY)
+            .register();
+
+    /**
+     * Gives the server's own system mirror its second half: the drive erased, cut as the healthy half, added to each
+     * mirror, its boot entry made, and the rebuild followed until both halves are in step.
+     */
+    public static final Operation<Row, MirrorAsked, Microcopy> MIRROR =
+        StorageAreaActions.onServer("give_system_mirror_half")
+            .input(MIRROR_INPUT)
+            .result(Microcopy.class)
+            .facts(OperationFact.DESTRUCTIVE)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .background(steps(List.of(SystemMirrorHalf.HALF_STAGE, SystemMirrorHalf.REBUILD_STAGE)))
+            .register();
+
     static {
         OperationHandlers.attach(PREVIEW).handle(call -> new DiskPools().preview(call.subject(),
             Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
@@ -418,6 +460,14 @@ public final class DiskPoolActions {
             CheckAsked asked = Objects.requireNonNull(call.input());
             return new DiskPools().stopCheck(call.subject(), Objects.toString(asked.name(), "").trim(),
                 Objects.toString(asked.drive(), "").trim(), HostShell.forHost(call.subject()));
+        });
+        OperationHandlers.attach(PREVIEW_MIRROR).handle(call -> new SystemMirrorHalf().preview(call.subject(),
+            Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
+        OperationHandlers.attach(MIRROR).handle(call -> {
+            Microcopy given = new SystemMirrorHalf().give(call.subject(),
+                Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject()), progressOf(call));
+            call.reportOutcome(given);
+            return given;
         });
     }
 

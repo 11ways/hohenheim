@@ -117,7 +117,7 @@ incus:grub2-common:update-grub incus:qemu-utils:qemu-img
 pool:mdadm:mdadm pool:gdisk:sgdisk pool:lvm2:pvs pool:lvm2:pvcreate pool:lvm2:pvremove pool:lvm2:vgcreate
 pool:lvm2:vgextend pool:lvm2:vgremove pool:lvm2:vgs pool:lvm2:lvcreate pool:lvm2:lvextend pool:lvm2:lvremove
 pool:lvm2:lvs pool:lvm2:pvmove pool:lvm2:vgreduce pool:lvm2:lvreduce pool:btrfs-progs:mkfs.btrfs pool:udev:udevadm
-pool:e2fsprogs:filefrag
+pool:e2fsprogs:filefrag pool:efibootmgr:efibootmgr
 screen:cage:cage screen:firefox-esr:firefox-esr screen:kbd:chvt screen:wlr-randr:wlr-randr
 vpn:netbird:netbird
 remote:nfs-common:mount.nfs remote:cifs-utils:mount.cifs remote:krb5-user:kinit remote:krb5-user:klist
@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=51
+HELPER_VERSION=52
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3032,6 +3032,7 @@ usage() {
     printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]\n' >&2
     printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
     printf '       hohenheim-helper drive-stop <serial>...\n' >&2
+    printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
     exit 64
 }
 
@@ -8482,6 +8483,173 @@ case "$verb" in
                 printf 'failed %s %s\n' "$serial" "$s"
             fi
         done
+        ;;
+    system-mirror)
+        # Gives the server's own mirror of two drives its second half again: the disk with serial $1 erased, the
+        # partition table of the healthy half (serial $2) copied onto it with new GUIDs, each md mirror the system's
+        # mounts lie on (/, /boot, /boot/efi, swap) given its member there, and a boot entry for the new half's EFI
+        # partition made with the healthy half's label and loader and ordered right after its entry. A member md
+        # marks faulty is taken out first, and a boot entry of the same loader on a partition no disk has now (a
+        # dead half's) or on the faulty member's EFI partition removed. Refuses, before it writes anything, a layout
+        # that is not exactly that (an array not
+        # a mirror of two, a mount on no mirror, /boot/efi on none, a machine not started through EFI), a mirror that
+        # has a working second half, a healthy half not in step in every mirror, and a new disk that is mounted,
+        # held, in a volume group or ZFS pool, or smaller than the healthy half's partitions need. Says "step <name>"
+        # before each step that writes, so a refusal names the step it stopped in, and "mirrored <serial>" at the end;
+        # the rebuild itself is the kernel's, read by the controller's storage sweep.
+        [ $# -eq 2 ] || usage
+        [ "$1" != "$2" ] || refuse "the new half and the healthy half are one drive"
+        exec 8>/run/hohenheim-system-mirror.lock || refuse "the lock of the system mirror cannot be opened"
+        flock -n 8 || refuse "another change of the system mirror runs now"
+        [ -d /sys/firmware/efi ] || refuse "this machine did not start through EFI"
+        command -v mdadm >/dev/null 2>&1 || refuse "mdadm is not installed"
+        command -v sgdisk >/dev/null 2>&1 || refuse "sgdisk is not installed"
+        command -v efibootmgr >/dev/null 2>&1 || refuse "efibootmgr is not installed"
+        pool_disk "$2" any
+        healthy="$DISK_NAME"
+        healthy_layout="$(pool_layout)"
+        pool_disk "$1" any
+        new="$DISK_NAME"
+        newdisk="$DISK"
+        # The mirrors the system lies on, each mount on exactly one md RAID1 of two devices.
+        arrays=" "
+        efi=""
+        for m in / /boot /boot/efi $(awk 'NR > 1 && $1 ~ /^\/dev\// { print $1 }' /proc/swaps); do
+            if [ "${m#/dev/}" != "$m" ]; then
+                src="$m"
+            else
+                src="$(findmnt -n -o SOURCE -M "$m" 2>/dev/null || true)"
+                if [ -z "$src" ]; then
+                    [ "$m" != / ] && [ "$m" != /boot/efi ] || refuse "nothing is mounted at $m"
+                    continue
+                fi
+            fi
+            found=""
+            while read -r name type; do
+                case "$type" in
+                    raid1) found="$found $name" ;;
+                    raid*) refuse "$m lies on $name, a $type array, not a mirror" ;;
+                esac
+            done <<< "$(lsblk -nrs -o NAME,TYPE "$src" 2>/dev/null || true)"
+            found="${found# }"
+            case "$found" in
+                ''|*' '*) refuse "$m does not lie on exactly one mirror" ;;
+            esac
+            [ "$(cat "/sys/block/$found/md/raid_disks" 2>/dev/null || true)" = 2 ] \
+                || refuse "$found, which $m lies on, is not a mirror of two drives"
+            [ "$m" != /boot/efi ] || efi="$found"
+            case "$arrays" in
+                *" $found "*) ;;
+                *) arrays="$arrays$found " ;;
+            esac
+        done
+        [ -n "$efi" ] || refuse "/boot/efi lies on no mirror"
+        # Each mirror: its member on the healthy half in step, no working member elsewhere, a faulty one taken out.
+        faulty=""
+        dead=" "
+        numbers=""
+        for md in $arrays; do
+            k=""
+            for dev in $(ls "/sys/block/$md/md" | sed -n 's/^dev-//p'); do
+                state="$(cat "/sys/block/$md/md/dev-$dev/state" 2>/dev/null || true)"
+                disk="$(lsblk -dnr -o PKNAME "/dev/$dev" 2>/dev/null || true)"
+                if [ "$disk" = "$healthy" ]; then
+                    case ",$state," in
+                        *,in_sync,*) k="$(cat "/sys/class/block/$dev/partition")" ;;
+                        *) refuse "the healthy half's member $dev of $md is not in step ($state)" ;;
+                    esac
+                elif [ "$disk" = "$new" ]; then
+                    refuse "the drive $1 is a member of $md already"
+                else
+                    case ",$state," in
+                        *,faulty,*)
+                            faulty="$faulty $md:$dev"
+                            # The failed half's own EFI partition: its boot entry goes with it.
+                            [ "$md" != "$efi" ] || dead="$dead$(lsblk -dnr -o PARTUUID "/dev/$dev" | tr '[:upper:]' '[:lower:]') "
+                            ;;
+                        *) refuse "$md has a working second half on ${disk:-$dev} ($state)" ;;
+                    esac
+                fi
+            done
+            [ -n "$k" ] || refuse "the healthy half $2 holds no member of $md"
+            numbers="$numbers $md:$k"
+            [ "$md" != "$efi" ] || efi_number="$k"
+        done
+        one_free
+        one_unowned
+        need=0
+        while read -r k label start size; do
+            [ -z "$k" ] || [ $(((start + size + 33) * 512)) -le "$need" ] || need=$(((start + size + 33) * 512))
+        done <<< "$healthy_layout"
+        have="$(lsblk -bdnr -o SIZE "$newdisk")"
+        [ "$have" -ge "$need" ] || refuse "the drive $1 holds $have bytes, the healthy half's partitions need $need"
+        hpart="/dev/$(DISK_NAME="$healthy" pool_partition_name "$efi_number")"
+        huuid="$(lsblk -dnr -o PARTUUID "$hpart")"
+        entry="$(efibootmgr -v | grep -i "HD($efi_number,GPT,$huuid," | head -n 1 || true)"
+        [ -n "$entry" ] || refuse "no boot entry starts this system from the healthy half's EFI partition $hpart"
+        entry_number="$(printf '%s\n' "$entry" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p')"
+        entry_label="$(printf '%s\n' "$entry" | sed -n 's/^Boot[0-9A-Fa-f]\{4\}\*\{0,1\} \(.*\)[[:space:]]HD(.*/\1/p' | sed 's/[[:space:]]*$//')"
+        loader="$(printf '%s\n' "$entry" | sed -n 's/.*HD([^)]*)\/\(File(\)\{0,1\}\([^)[:space:]]*\).*/\2/p')"
+        [ -n "$entry_number" ] && [ -n "$loader" ] || refuse "the boot entry of $hpart could not be read"
+        # Every check passed: from here it writes.
+        for each in $faulty; do
+            echo "step remove ${each%%:*}"
+            mdadm --manage "/dev/${each%%:*}" --remove "/dev/${each#*:}" >/dev/null 2>&1 \
+                || refuse "the failed member ${each#*:} could not be taken out of ${each%%:*}"
+        done
+        echo "step erase"
+        (set +f; for p in /sys/block/"$new"/*/partition; do
+            if [ -f "$p" ]; then d="${p%/partition}"; wipefs --all --quiet "/dev/${d##*/}"; fi
+        done)
+        wipefs --all --quiet "$newdisk" || refuse "$newdisk could not be erased"
+        sgdisk --zap-all "$newdisk" >/dev/null || refuse "$newdisk could not be erased"
+        echo "step table"
+        sgdisk --replicate="$newdisk" "/dev/$healthy" >/dev/null || refuse "the partition table could not be copied"
+        sgdisk --randomize-guids "$newdisk" >/dev/null || refuse "the copied table could not be given new GUIDs"
+        udevadm settle
+        [ "$(pool_layout | cut -d ' ' -f 1,3,4)" = "$(printf '%s\n' "$healthy_layout" | cut -d ' ' -f 1,3,4)" ] \
+            || refuse "$newdisk was not cut as the healthy half is"
+        for each in $numbers; do
+            md="${each%%:*}"
+            part="$(pool_partition_name "${each#*:}")"
+            for ((i = 0; i < 20; i++)); do [ -b "/dev/$part" ] && break; sleep 0.5; done
+            echo "step add $md"
+            mdadm --manage "/dev/$md" --add "/dev/$part" >/dev/null 2>&1 || refuse "/dev/$part could not be added to $md"
+            [ -e "/sys/block/$md/md/dev-$part" ] || refuse "$md does not list /dev/$part after the add"
+        done
+        echo "step boot"
+        nuuid="$(lsblk -dnr -o PARTUUID "/dev/$(pool_partition_name "$efi_number")")"
+        [ -n "$nuuid" ] || refuse "the new half's EFI partition has no partition UUID"
+        if ! efibootmgr -v | grep -qi "HD($efi_number,GPT,$nuuid,"; then
+            efibootmgr -q -c -d "$newdisk" -p "$efi_number" -L "${entry_label% "$2"} $1" -l "$loader" \
+                || refuse "the boot entry of the new half could not be made"
+        fi
+        made="$(efibootmgr -v | grep -i "HD($efi_number,GPT,$nuuid," | head -n 1 | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' || true)"
+        [ -n "$made" ] || refuse "the boot entry of the new half is not there after it was made"
+        order=""
+        placed=""
+        for o in $(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' ' '); do
+            [ "$o" != "$made" ] || continue
+            order="$order${order:+,}$o"
+            if [ "$o" = "$entry_number" ]; then
+                order="$order,$made"
+                placed=yes
+            fi
+        done
+        [ -n "$placed" ] || order="$order${order:+,}$made"
+        efibootmgr -q -o "$order" || refuse "the boot order could not be set"
+        present=" $(lsblk -nr -o PARTUUID | tr '[:upper:]\n' '[:lower:] ') "
+        while read -r line; do
+            number="$(printf '%s\n' "$line" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p')"
+            uuid="$(printf '%s\n' "$line" | sed -n 's/.*HD([0-9]*,GPT,\([0-9A-Fa-f-]*\),.*/\1/p' | tr '[:upper:]' '[:lower:]')"
+            [ -n "$number" ] && [ -n "$uuid" ] || continue
+            case "$present" in
+                *" $uuid "*) case "$dead" in *" $uuid "*) ;; *) continue ;; esac ;;
+            esac
+            efibootmgr -q -b "$number" -B || refuse "the dead half's boot entry $number could not be removed"
+            echo "removed $number"
+        done <<< "$(efibootmgr -v | grep -iF "$loader" | grep 'HD(' || true)"
+        printf 'mirrored %s\n' "$1"
         ;;
     *)
         usage

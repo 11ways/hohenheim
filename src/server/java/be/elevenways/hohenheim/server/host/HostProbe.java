@@ -226,6 +226,9 @@ public final class HostProbe {
             if (storage != null && storage.programs() != null) {
                 ServerProgramCheck.record(server, storage.programs(), now);
             }
+            if (storage != null && storage.mirror() != null) {
+                SystemMirror.record(server, storage.mirror(), now);
+            }
         }
         // A heartbeat is bookkeeping, never activity: HostModel captures none of the fields it writes.
         Models.get(HostModel.class).save(server);
@@ -243,6 +246,11 @@ public final class HostProbe {
         }
         if (devices != null) {
             HostStorage.alertChanges(latches, server, storage, storageBefore, devices);
+        }
+        SystemMirror.Layout mirror = reads && storage != null && storage.mirror() != null
+            ? SystemMirror.parse(storage.mirror()) : null;
+        if (mirror != null) {
+            SystemMirror.alertChange(latches, server, mirror);
         }
     }
 

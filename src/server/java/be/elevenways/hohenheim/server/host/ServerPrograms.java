@@ -138,6 +138,9 @@ public final class ServerPrograms {
     /** Where a file's block lies in a disk pool's filesystem, for the watcher that mends it. */
     public static final ServerProgram FILEFRAG = server("filefrag", "e2fsprogs", InstallerStep.POOL);
 
+    /** The boot entry of a system mirror's new half (the helper's system-mirror arm). */
+    public static final ServerProgram EFIBOOTMGR = server("efibootmgr", "efibootmgr", InstallerStep.POOL);
+
     /** A disk pool's mount at boot. */
     public static final ServerProgram SYSTEMCTL = server("systemctl", "systemd", InstallerStep.BASE);
 

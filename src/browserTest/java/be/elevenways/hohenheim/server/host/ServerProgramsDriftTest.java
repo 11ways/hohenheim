@@ -322,8 +322,10 @@ class ServerProgramsDriftTest {
                         || token.kind() == 'o' && token.value().equals(")"));
                     continue;
                 }
-                if (token.kind() == 'w' && token.value().equals("in") && segment.size() == 2
-                        && segment.getFirst().equals("case")) {
+                // A case after the reserved words opening its segment (do case "$k" in) opens its patterns too.
+                int reserved = leadingReserved(segment);
+                if (token.kind() == 'w' && token.value().equals("in") && segment.size() - reserved == 2
+                        && segment.get(reserved).equals("case")) {
                     segment = new ArrayList<>();
                     pattern = true;
                     continue;

@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
+import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
@@ -106,7 +107,10 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("51 faa9e8e69c94fd54a8704605c797de9ec076b7b5578d9d531c3dcdc861b0132a");
+            .isEqualTo("52 6e2d66c24c40fe89ade483fdb334a49d19aeafcc97b9fec8e2bc3beca620db4d");
+        assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
+            .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
+            .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
