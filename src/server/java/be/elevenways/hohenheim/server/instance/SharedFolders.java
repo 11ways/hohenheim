@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
@@ -34,6 +35,7 @@ import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -65,6 +67,13 @@ import java.util.function.Supplier;
  * {@link InstanceVolumes#instanceOfHostPath} never reads it as an app's folder, and the one permit
  * {@link InstanceVolumes#requireMountableBy} adds for it is a use row of the mounting app (or of the application a
  * release was generated for), answered by {@link #readOnlyFor}.
+ *
+ * AIDEV-NOTE: a folder's place is claimed per MACHINE, never per record (ServerMachines): every Incus host is two
+ * records of one machine (its Docker one and its Incus one) whose areas lie in one place, so a namesake made on the
+ * other record named the same directory and its delete removed the first folder's files (R2 defect 1, 2026-12-15).
+ * A make is refused while any record's folder of the machine holds the path, and a delete, the settling and a
+ * destroy leave a path another record's folder holds whole. Two INSTALLATIONS on one machine are not covered: their
+ * rows are not here, so only the helper's ledger knows the place is taken (it hands the same number out again).
  *
  * AIDEV-NOTE: whose files: one group per folder, from {@link PrivilegedHelper#SHARED_GROUP_FIRST} up, handed out by
  * the machine's helper from its ledger (volume-group), so two installations on one machine never share one, and given
@@ -122,8 +131,8 @@ public final class SharedFolders {
     private static final String LIMIT_CHANGED = "hohenheim.shared-folder.limit-changed";
 
     /**
-     * One lock per server and folder directory, which a folder's create of its directory and a removed folder's destroy
-     * of it both take, so a destroy never takes a directory a folder made since.
+     * One lock per machine and folder directory, which a folder's create of its directory and a removed folder's
+     * destroy of it both take, so a destroy never takes a directory a folder made since, on any record of the machine.
      */
     private static final KeyedLocks<String> DIRECTORY_LOCKS = new KeyedLocks<>();
 
@@ -363,14 +372,22 @@ public final class SharedFolders {
      *
      * @param replace whether the folder stood before the restore, so what it holds now goes first
      * @throws GoneAfterEmptying when a folder that stood was destroyed and its server could not make it again
+     * @throws Violations {@code shared_folder_place_taken} replacing a folder whose place another record's folder holds
      */
     public static void putBack(@NonNull Row folder, @NonNull Path tar, boolean replace) {
         Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
         StorageAreas.Area area = areaOf(folder, server);
         VolumeOperations operations = StorageAreas.operations(server, area);
         String path = pathOn(area, folder.get(SharedFolderModel.NAME));
-        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server.get(HostModel.ID), path))) {
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server, path))) {
             if (replace) {
+                // A place another record's folder of the machine holds too (rows from before places were the
+                // machine's) is never emptied for this one's backup.
+                Row holder = holderOnMachine(server, path, folder.get(SharedFolderModel.ID));
+                if (holder != null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_place_taken")
+                        .withArg("path", path).withArg("folder", named(holder)).withArg("server", serverNameOf(holder)));
+                }
                 operations.destroy(path);
                 try {
                     operations.create(path);
@@ -852,9 +869,12 @@ public final class SharedFolders {
         StorageAreas.Area area = areaOf(row, server);
         Claimed claimed = new Claimed(server, StorageAreas.operations(server, area), pathOn(area, name),
             new AtomicBoolean(), new AtomicInteger());
-        context.setAttribute(CLAIMED, claimed);
-        String directory = directoryKey(serverId, claimed.path());
+        String directory = directoryKey(server, claimed.path());
         try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directory)) {
+            // A folder's place is its MACHINE's, not its record's: an Incus host is two records of one machine whose
+            // areas lie in one place, so a namesake on the other record would be the same directory (R2 defect 1).
+            refuseTakenPlace(server, claimed.path(), directory);
+            context.setAttribute(CLAIMED, claimed);
             BEING_MADE.add(directory);
             model.getResolvedDatasource().afterTransactionOutcome(committed -> {
                 try {
@@ -874,22 +894,44 @@ public final class SharedFolders {
         row.set(SharedFolderModel.GROUP_ID, claimed.number().get());
     }
 
-    /** @return the key of a folder directory on a server, for {@link #DIRECTORY_LOCKS} and {@link #BEING_MADE} */
-    private static @NonNull String directoryKey(int serverId, @NonNull String path) {
-        return serverId + "\t" + path;
+    /**
+     * @return the key of a folder directory on a machine, for {@link #DIRECTORY_LOCKS} and {@link #BEING_MADE}: its
+     *         machine's ({@link ServerMachines#keyOf}), never its record's, and its path as {@link #holderOnMachine}
+     *         compares it
+     */
+    private static @NonNull String directoryKey(@NonNull Row server, @NonNull String path) {
+        return ServerMachines.keyOf(server) + "\t" + path.toLowerCase(Locale.ROOT);
     }
 
     /**
-     * Destroys a removed folder's directory, unless a folder holds it again: one stored, or one whose save is making it,
-     * looked at under the lock that save's create takes, right before the destroy.
+     * Refuses a new folder whose directory a folder of any record of its server's machine holds or is making.
+     *
+     * @throws Violations {@code shared_folder_place_taken} naming the folder holding it, or
+     *                    {@code shared_folder_place_making}
+     */
+    private static void refuseTakenPlace(@NonNull Row server, @NonNull String path, @NonNull String directory) {
+        Row holder = holderOnMachine(server, path, null);
+        if (holder != null) {
+            throw Violations.ofField(SharedFolderModel.NAME.getName(), PosixPaths.nameOf(path),
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_place_taken").withArg("path", path)
+                    .withArg("folder", named(holder)).withArg("server", serverNameOf(holder)));
+        }
+        if (BEING_MADE.contains(directory)) {
+            throw Violations.ofField(SharedFolderModel.NAME.getName(), PosixPaths.nameOf(path),
+                HohenheimMicrocopy.VIOLATIONS.of("shared_folder_place_making").withArg("path", path));
+        }
+    }
+
+    /**
+     * Destroys a removed folder's directory, unless a folder holds it again: one stored on any record of its machine,
+     * or one whose save is making it, looked at under the lock that save's create takes, right before the destroy.
      *
      * @return false when a folder holds the directory again, which then is left as it is
      */
     private static boolean destroyUnheld(@NonNull Row server, StorageAreas.@NonNull Area area, @NonNull String path) {
-        int serverId = server.get(HostModel.ID);
-        String directory = directoryKey(serverId, path);
+        String directory = directoryKey(server, path);
         try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directory)) {
-            if (BEING_MADE.contains(directory) || heldByFolder(serverId, path)) {
+            if (BEING_MADE.contains(directory) || holderOnMachine(server, path, null) != null) {
                 return false;
             }
             StorageAreas.operations(server, area).destroy(path);
@@ -897,15 +939,48 @@ public final class SharedFolders {
         }
     }
 
-    /** @return whether a stored folder of the server, not one on another machine, lives at that path */
-    private static boolean heldByFolder(int serverId, @NonNull String path) {
+    /**
+     * The stored folder living at a path of a machine: a folder of any record of the server's machine
+     * ({@link ServerMachines#recordsOf}), never one on another machine, its path compared without case as the per
+     * record name rule (M023 shared_folders_name) compares names.
+     *
+     * @param besides a folder left out (one being removed), null for none
+     * @return that folder, null when none holds the path
+     */
+    private static @Nullable Row holderOnMachine(@NonNull Row server, @NonNull String path, @Nullable Integer besides) {
+        List<Integer> records = new ArrayList<>();
+        for (Row record : ServerMachines.recordsOf(server)) {
+            records.add(record.get(HostModel.ID));
+        }
+        List<Row> folders = new ArrayList<>();
         for (Row folder : Models.get(SharedFolderModel.class).find().noCache()
-                .where(SharedFolderModel.SERVER_ID.eq(serverId)).all()) {
-            if (!RemoteFolders.isRemote(folder) && path.equals(hostPathOf(folder))) {
-                return true;
+                .where(SharedFolderModel.SERVER_ID.in(records)).all()) {
+            if (!RemoteFolders.isRemote(folder) && !Objects.equals(folder.get(SharedFolderModel.ID), besides)) {
+                folders.add(folder);
             }
         }
-        return false;
+        Map<Integer, StorageAreas.Area> areas = areasOf(folders);
+        for (Row folder : folders) {
+            StorageAreas.Area area = areas.get(folder.get(SharedFolderModel.ID));
+            if (area != null && path.equalsIgnoreCase(pathOn(area, folder.get(SharedFolderModel.NAME)))) {
+                return folder;
+            }
+        }
+        return null;
+    }
+
+    /** @return a folder as a sentence names it: its code and its name */
+    private static @NonNull String named(@NonNull Row folder) {
+        String code = RecordCodes.codeUnjudged(SharedFolderModel.MODEL_ID,
+            String.valueOf((Object) folder.get(SharedFolderModel.ID)));
+        String name = folder.get(SharedFolderModel.NAME);
+        return code == null ? name : code + " " + name;
+    }
+
+    /** @return the name of the server a folder lives on, blank for one that went */
+    private static @NonNull String serverNameOf(@NonNull Row folder) {
+        Row server = serverOf(folder);
+        return server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
     }
 
     /**
@@ -925,7 +1000,7 @@ public final class SharedFolders {
 
         void giveBack() {
             boolean left = this.made.get();
-            try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(this.server.get(HostModel.ID), this.path))) {
+            try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(this.server, this.path))) {
                 if (left) {
                     this.operations.destroy(this.path);
                     left = false;
@@ -1026,15 +1101,24 @@ public final class SharedFolders {
                 byServer.computeIfAbsent(serverId, id -> new ArrayList<>()).add(folder);
             }
         }
-        for (Row server : Models.get(HostModel.class).find().noCache().all()) {
+        // A path a folder of ANY record of a machine holds is never given back or destroyed by another record's
+        // settling: an Incus host's two records share their areas (R2 defect 1).
+        List<Row> servers = Models.get(HostModel.class).find().noCache().all();
+        Map<String, Set<String>> heldOnMachines = new HashMap<>();
+        for (Row server : servers) {
+            Set<String> held = heldOnMachines.computeIfAbsent(ServerMachines.keyOf(server),
+                key -> new LinkedHashSet<>());
+            for (Row folder : byServer.getOrDefault((Integer) server.get(HostModel.ID), List.of())) {
+                held.add(hostPathOf(folder));
+            }
+        }
+        for (Row server : servers) {
             if (PrivilegedHelperCheck.verbRefusal(PrivilegedHelperCheck.askedForVerb(server,
                     PrivilegedHelper.Verb.VOLUME_GROUP), PrivilegedHelper.Verb.VOLUME_GROUP) != null) {
                 continue;
             }
-            Set<String> held = new LinkedHashSet<>();
             for (Row folder : byServer.getOrDefault((Integer) server.get(HostModel.ID), List.of())) {
                 String path = hostPathOf(folder);
-                held.add(path);
                 String refusal = null;
                 try {
                     StorageAreas.operations(server, areaOf(folder, server)).claimGroup(path,
@@ -1047,7 +1131,7 @@ public final class SharedFolders {
                         .assign(SharedFolderModel.LEDGER_REFUSAL, refusal).updateAll();
                 }
             }
-            giveBackReleases(server, held);
+            giveBackReleases(server, heldOnMachines.getOrDefault(ServerMachines.keyOf(server), Set.of()));
         }
     }
 
@@ -1058,7 +1142,7 @@ public final class SharedFolders {
      * destroyed first; until it is gone it stays named on the server's page and its number stays held, also while a
      * folder made since holds its path again (which its note then says).
      *
-     * @param held the paths this installation's rows hold now, never released
+     * @param held the paths this installation's rows of the server's machine hold now, any record's, never released
      */
     private static void giveBackReleases(@NonNull Row server, @NonNull Set<String> held) {
         SharedGroupReleaseModel releases = Models.get(SharedGroupReleaseModel.class);
@@ -1237,9 +1321,25 @@ public final class SharedFolders {
                     // Taken apart: the machine let go of it and its numbers already; only its row goes.
                     return;
                 }
-                doomed.add(new Gone(server, area, remote ? RemoteFolders.nameOf(row)
-                    : pathOn(Objects.requireNonNull(area), row.get(SharedFolderModel.NAME)),
-                    row.get(SharedFolderModel.GROUP_ID), id));
+                String path = remote ? RemoteFolders.nameOf(row)
+                    : pathOn(Objects.requireNonNull(area), row.get(SharedFolderModel.NAME));
+                // Before the statement, said to the caller beside the delete's answer: a place another record of the
+                // machine holds stays whole, and a directory that is no longer there is said gone before, never
+                // claimed as removed now (an operation claims only what it established).
+                Row holder = remote ? null : holderOnMachine(server, path, id);
+                boolean absent = !remote && holder == null
+                    && Boolean.FALSE.equals(presentOn(server, Objects.requireNonNull(area), path));
+                String name = row.get(SharedFolderModel.NAME);
+                if (holder != null) {
+                    OperationTold.tell(HohenheimMicrocopy.SHARED_FOLDER.of("shared_folder_gone_held")
+                        .withArg("name", name).withArg("path", path).withArg("folder", named(holder))
+                        .withArg("server", serverNameOf(holder)));
+                } else if (absent) {
+                    OperationTold.tell(HohenheimMicrocopy.SHARED_FOLDER.of("shared_folder_gone_absent")
+                        .withArg("name", name).withArg("path", path));
+                }
+                doomed.add(new Gone(server, area, path, row.get(SharedFolderModel.GROUP_ID), id, holder != null,
+                    absent));
             }
         });
         context.setAttribute(DOOMED, List.copyOf(doomed));
@@ -1264,9 +1364,31 @@ public final class SharedFolders {
         }
     }
 
-    /** One folder a removal takes, kept from before its statement to after it; no area for one on another machine. */
+    /**
+     * Whether a folder's directory is on its machine, as its area's storage answers without privilege.
+     *
+     * @return null when that cannot be told: never read as absent
+     */
+    private static @Nullable Boolean presentOn(@NonNull Row server, StorageAreas.@NonNull Area area,
+                                               @NonNull String path) {
+        try {
+            return StorageAreas.operations(server, area).present(path);
+        } catch (RuntimeException unknown) {
+            Blast.log("SHARED FOLDER: whether", path, "is on", server.get(HostModel.NAME), "is not known -",
+                unknown.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * One folder a removal takes, kept from before its statement to after it; no area for one on another machine.
+     *
+     * @param kept   another record's folder of the machine holds its place, which the removal leaves whole, its
+     *               number included
+     * @param absent its directory was no longer there, so nothing is destroyed and only its number is given back
+     */
     private record Gone(@NonNull Row server, StorageAreas.@Nullable Area area, @NonNull String path,
-                        @Nullable Integer group, int id) {
+                        @Nullable Integer group, int id, boolean kept, boolean absent) {
     }
 
     /**
@@ -1281,8 +1403,9 @@ public final class SharedFolders {
         SharedGroupReleaseModel releases = Models.get(SharedGroupReleaseModel.class);
         for (Object each : doomed) {
             if (each instanceof Gone gone) {
-                if (gone.area() == null) {
-                    // A folder of another machine held no number of the ledger.
+                if (gone.area() == null || gone.kept()) {
+                    // A folder of another machine held no number of the ledger; a place another record's folder
+                    // holds keeps its number with it.
                     continue;
                 }
                 recordRelease(gone.server().get(HostModel.ID), gone.path(), gone.group(), null);
@@ -1296,10 +1419,10 @@ public final class SharedFolders {
                 if (each instanceof Gone gone && gone.area() == null) {
                     // Forgotten: its mount goes, nothing on the other machine is touched.
                     RemoteFolders.forget(gone.server(), gone.path(), gone.id());
-                } else if (each instanceof Gone gone) {
+                } else if (each instanceof Gone gone && !gone.kept()) {
                     LeftReason left = null;
                     try {
-                        if (!destroyUnheld(gone.server(), gone.area(), gone.path())) {
+                        if (!gone.absent() && !destroyUnheld(gone.server(), gone.area(), gone.path())) {
                             left = LeftReason.IN_USE_AGAIN;
                         }
                     } catch (RuntimeException failed) {

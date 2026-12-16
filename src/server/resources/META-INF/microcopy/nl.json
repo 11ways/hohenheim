@@ -26739,5 +26739,9 @@
   "exec_instance_in_background_description": {"text": "Voert een commando uit in de draaiende app als run op de achtergrond die elke oproep overleeft, zoals een database-import van uren: zijn laatste regel is te zien terwijl het loopt, en het eindigt met zijn exitcode en het einde van zijn uitvoer.", "scope": "hohenheim"},
   "followed_ended": {"text": ".match {$outcome :string}\nok {{{$command} is klaar met exitcode 0.}}\nfailed {{{$command} is mislukt met exitcode {$exit}.}}\ntimed_out {{{$command} was niet klaar binnen {$hours} uur: het werd losgelaten en loopt mogelijk nog.}}\nstopped {{{$command} werd op verzoek losgelaten en loopt mogelijk nog.}}\n* {{{$command} is afgelopen.}}", "scope": "instance_exec"},
   "followed_output": {"text": "{$ended} De laatste uitvoer: {$output}", "scope": "instance_exec"},
-  "command_unfinished": {"text": "Het commando eindigde niet met exitcode 0", "scope": "violations"}
+  "command_unfinished": {"text": "Het commando eindigde niet met exitcode 0", "scope": "violations"},
+  "shared_folder_place_taken": {"text": "{$path} op deze machine is al de plaats van gedeelde map {$folder} van server {$server}: kies een andere naam", "scope": "violations"},
+  "shared_folder_place_making": {"text": "Van {$path} op deze machine wordt nu een andere gedeelde map gemaakt: kies een andere naam", "scope": "violations"},
+  "shared_folder_gone_held": {"text": "{$name}: de map {$path} blijft met alles erin, want gedeelde map {$folder} van server {$server} heeft die plaats ook.", "scope": "shared_folder"},
+  "shared_folder_gone_absent": {"text": "{$name}: de map {$path} was er niet meer, dus op de server werd niets verwijderd.", "scope": "shared_folder"}
 }

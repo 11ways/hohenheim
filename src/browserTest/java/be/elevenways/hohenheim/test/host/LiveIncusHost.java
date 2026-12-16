@@ -988,6 +988,98 @@ public final class LiveIncusHost {
         return new HostShell.Result(outcome.exitCode(), outcome.stdout().text());
     }
 
+    /**
+     * The root shell of a guest of the host through {@code incus exec}, as a server's shell (Hohenheim's HostShell
+     * seam): a throwaway machine standing in for a server.
+     */
+    public HostShell guestShell(String guest) {
+        return (script, timeoutSeconds) -> {
+            try {
+                return hostCommandGiving("", timeoutSeconds + 30, "incus", "exec", guest, "-T", "--", "sh", "-c",
+                    HostShell.quote(script));
+            } catch (IOException unreached) {
+                return new HostShell.Result(255, String.valueOf(unreached.getMessage()));
+            }
+        };
+    }
+
+    /**
+     * @return what a script printed in a guest of the host as root, trimmed
+     * @throws IllegalStateException naming the script and its words when it fails
+     */
+    public String guestRun(String guest, String script, long timeoutSeconds) {
+        HostShell.Result result = guestShell(guest).run(script, timeoutSeconds);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("in " + guest + ": " + script.substring(0, Math.min(160,
+                script.length())) + " -> " + result.text());
+        }
+        return result.text().trim();
+    }
+
+    /**
+     * Installs the REAL privileged helper into a guest of the host: install-host.sh of this checkout, run there with
+     * {@code --helper-only} and these arguments for a {@code hohenheim} service user it makes.
+     *
+     * @throws IllegalStateException naming what failed
+     */
+    public void installHelper(String guest, String arguments) throws IOException {
+        HostShell.Result pushed = hostCommandGiving(Files.readString(HostFixtures.INSTALLER), 120, "incus", "exec",
+            guest, "-T", "--", "sh", "-c", HostShell.quote("cat > /root/install-host.sh"));
+        if (pushed.exitCode() != 0) {
+            throw new IllegalStateException("the installer was not pushed into " + guest + ": " + pushed.text());
+        }
+        guestRun(guest, "useradd --system --user-group --shell /usr/sbin/nologin hohenheim && bash"
+            + " /root/install-host.sh --helper-only " + arguments + " >/dev/null", 300);
+    }
+
+    /**
+     * Launches a throwaway Debian virtual machine as a guest of the host, with a block drive of that size per name
+     * (its volume {@code <guest>-<drive>}, its serial {@code incus_<drive>}) and these packages installed; removed by
+     * {@link #removeGuest}.
+     */
+    public void launchMachine(String guest, String driveSize, String packages, String... drives) throws IOException {
+        for (String drive : drives) {
+            hostCommand(120, "incus", "storage", "volume", "create", "default", guest + "-" + drive, "--type=block",
+                "size=" + driveSize);
+        }
+        hostCommand(900, "incus", "init", "images:debian/13", guest, "--vm", "-c", "limits.cpu=2", "-c",
+            "limits.memory=1GiB", "-c", "security.secureboot=false");
+        for (String drive : drives) {
+            hostCommand(120, "incus", "storage", "volume", "attach", "default", guest + "-" + drive, guest, drive);
+        }
+        hostCommand(120, "incus", "start", guest);
+        hostCommand(330, "timeout", "300", "incus", "wait", guest, "agent", "--interval", "2");
+        guestRun(guest, "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq"
+            + " --no-install-recommends " + packages + " >/dev/null", 900);
+    }
+
+    /**
+     * Deletes a throwaway guest of the host and its storage volumes, whatever of them is there; never throws.
+     *
+     * @return what of them the host still lists, "nothing" when it lists none
+     */
+    public String removeGuest(String guest, String... volumes) {
+        List<List<String>> commands = new ArrayList<>();
+        commands.add(List.of("incus", "delete", "--force", guest));
+        for (String volume : volumes) {
+            commands.add(List.of("incus", "storage", "volume", "delete", "default", volume));
+        }
+        for (List<String> command : commands) {
+            try {
+                hostCommand(300, command.toArray(String[]::new));
+            } catch (IOException absent) {
+                // Not there, or not removed: the listing below says which.
+            }
+        }
+        try {
+            String listed = hostCommand("incus", "list", "-f", "csv", "-c", "n") + "\n"
+                + hostCommand("incus", "storage", "volume", "list", "default", "-f", "csv", "-c", "n");
+            return listed.contains(guest) ? "SOMETHING: " + listed : "nothing";
+        } catch (IOException unread) {
+            return "not read - " + unread.getMessage();
+        }
+    }
+
     private static String require(Properties properties, String key) throws IOException {
         String value = properties.getProperty(key);
         if (value == null || value.isBlank()) {

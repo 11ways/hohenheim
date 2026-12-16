@@ -342,6 +342,30 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
             .text().contains(KEPT);
     }
 
+    /** What {@link #present} prints, by its answer. */
+    private static final String PRESENT = "hohenheim-volume-present";
+    private static final String ABSENT = "hohenheim-volume-absent";
+
+    /**
+     * Asks the machine with one shell test, as this controller (no helper), as every member's create probe does.
+     *
+     * AIDEV-NOTE: {@code [ -e ]} is false for a path whose parent this shell may not look into, too: so it reads as
+     * absent only once the nearest folder above it that is there can be looked into, else as not known; a shell that
+     * did not answer is not known either.
+     */
+    @Override
+    public final @Nullable Boolean present(@NonNull String hostPath) {
+        HostShell.Result result = this.shell.run("p=" + HostShell.quote(hostPath) + "; if [ -e \"$p\" ]"
+            + " || [ -L \"$p\" ]; then echo " + PRESENT + "; else d=\"${p%/*}\";"
+            + " while [ -n \"$d\" ] && [ ! -e \"$d\" ]; do d=\"${d%/*}\"; done; [ -n \"$d\" ] || d=/;"
+            + " if [ -d \"$d\" ] && [ -x \"$d\" ]; then echo " + ABSENT
+            + "; fi; fi");
+        if (!result.ok()) {
+            return null;
+        }
+        return result.text().contains(PRESENT) ? Boolean.TRUE : result.text().contains(ABSENT) ? Boolean.FALSE : null;
+    }
+
     protected final @NonNull Violations failure(@NonNull String violation, @NonNull String hostPath,
                                                 @NonNull String reason) {
         Microcopy refused = HohenheimMicrocopy.VIOLATIONS.of(violation)

@@ -38,6 +38,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -447,6 +448,51 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(List.of(SharedFolders.leftOn(stuckServer).isEmpty(), releaseRecorded(reusedPath),
                     volumes.directoryOf(serverName, reusedPath).toFile().exists()))
                 .as("step 2g: THE ASSERTION, its directory gone with it, nothing named or recorded")
+                .containsExactly(true, false, false);
+
+            times.step("2h");
+            // 2h. (R2 defect 1) A folder's place is its MACHINE's: the machine's other record (an Incus host's Incus
+            //     record beside its own, both on the same areas) is refused a folder of the same name, in words naming
+            //     the folder that holds the place, and that folder's files stay whole. A folder whose directory is no
+            //     longer there is removed saying so, never claiming it removed anything there; its number goes back.
+            Row twin = Models.get(HostModel.class).createEmptyRow();
+            twin.set(HostModel.NAME, "twin-" + tag);
+            twin.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+            twin.set(HostModel.MODE, HostModel.MODE_LOCAL);
+            twin.set(HostModel.INCUS_URL, "unix://");
+            twin.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
+            Models.get(HostModel.class).save(twin);
+            int twinId = twin.get(HostModel.ID);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(HostModel.class), twinId));
+            assertThat(ServerMachines.sameMachine(twin, serverRow)).as("step 2h: one machine, two records").isTrue();
+            Files.writeString(volumes.directoryOf(serverName, hostPath).resolve("film.mkv"), "frames\n");
+            McpHttpSession.Answer namesake = admin.call("shared_folder_set", Map.of("server",
+                McpCalls.code(HostModel.MODEL_ID, twinId, operator), "name", name));
+            assertThat(namesake.error()).as("step 2h: refused " + namesake.text()).isTrue();
+            assertThat(namesake.text()).as("step 2h: THE ASSERTION, naming the folder that holds the place")
+                .contains(hostPath + " on this machine is already the place of shared folder " + folderCode + " "
+                    + name + " of server " + serverName);
+            assertThat(List.of(Models.get(SharedFolderModel.class).findNamed(twinId, name) == null,
+                    Files.readString(volumes.directoryOf(serverName, hostPath).resolve("film.mkv")),
+                    FakeHostVolumes.SHARED_GROUPS.get(serverName).get(hostPath)))
+                .as("step 2h: THE ASSERTION, no folder on the other record, the first one's files and number whole")
+                .containsExactly(true, "frames\n", group);
+            Files.delete(volumes.directoryOf(serverName, hostPath).resolve("film.mkv"));
+            String vanished = "vanished-" + tag;
+            assertThat(admin.call("shared_folder_set", Map.of("server", serverCode, "name", vanished)).error())
+                .as("step 2h: made").isFalse();
+            Row vanishedRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId,
+                vanished), "step 2h: the folder");
+            String vanishedPath = SharedFolders.hostPathOf(vanishedRow);
+            Files.delete(volumes.directoryOf(serverName, vanishedPath));
+            McpHttpSession.Answer removedVanished = admin.call("delete", Map.of("code",
+                McpCalls.code(SharedFolderModel.MODEL_ID, vanishedRow.get(SharedFolderModel.ID), operator)));
+            assertThat(removedVanished.error()).as("step 2h: " + removedVanished.text()).isFalse();
+            assertThat(List.of(removedVanished.text().contains(vanished + ": its folder " + vanishedPath
+                    + " was no longer there, so nothing was removed on the server."),
+                    FakeHostVolumes.SHARED_GROUPS.get(serverName).containsKey(vanishedPath),
+                    releaseRecorded(vanishedPath)))
+                .as("step 2h: THE ASSERTION, said gone before, its number given back: " + removedVanished.text())
                 .containsExactly(true, false, false);
 
             times.step("3");

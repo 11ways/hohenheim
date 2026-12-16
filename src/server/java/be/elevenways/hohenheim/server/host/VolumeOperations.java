@@ -114,6 +114,14 @@ public interface VolumeOperations {
     void destroy(@NonNull String hostPath);
 
     /**
+     * Whether the volume is there, asked without privilege.
+     *
+     * @return true when it is there, false only when the nearest folder above it that is there could be looked into and
+     *         it is not, null when that cannot be told (a folder above it this controller may not look into)
+     */
+    @Nullable Boolean present(@NonNull String hostPath);
+
+    /**
      * Remove an owner's folder ({@code <root>/<instance>}) and its snapshot mirror when nothing is left in them; a
      * folder that still holds anything, or is absent, stays as it is.
      */
@@ -366,6 +374,8 @@ public interface VolumeOperations {
         @Override public void revert(@NonNull String hostPath, @NonNull String snapshotPath) { throw refuse(); }
 
         @Override public void destroy(@NonNull String hostPath) { throw refuse(); }
+
+        @Override public @Nullable Boolean present(@NonNull String hostPath) { throw refuse(); }
 
         @Override public void pruneOwner(@NonNull String ownerPath) { throw refuse(); }
 

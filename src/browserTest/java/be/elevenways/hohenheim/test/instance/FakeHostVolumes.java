@@ -372,6 +372,11 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         }
 
         @Override
+        public @Nullable Boolean present(@NonNull String hostPath) {
+            return Files.exists(dir(hostPath));
+        }
+
+        @Override
         public void pruneOwner(@NonNull String ownerPath) {
             Path directory = dir(ownerPath);
             try (Stream<Path> entries = Files.isDirectory(directory) ? Files.list(directory) : Stream.empty()) {
