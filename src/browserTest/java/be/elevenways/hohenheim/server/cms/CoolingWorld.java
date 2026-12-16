@@ -154,6 +154,11 @@ final class CoolingWorld {
                 100 * GIB + " " + 40 * GIB + " /\n")));
             UsageTrouble.settle(serverId, reading, this.base.plus(Duration.ofMinutes(k)).plusSeconds(10));
         }
+
+        /** Reads a machine's minute {@code k}: Lambik's sensors, then the parts its own script printed. */
+        void readWith(int serverId, int k, String parts) {
+            this.settle(serverId, k, LAMBIK_SENSORS + parts);
+        }
     }
 
     /** Gobelijn's privileged helper as its fan-control arm answers: each call kept, a refusal when one is set. */

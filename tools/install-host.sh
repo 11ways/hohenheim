@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=52
+HELPER_VERSION=53
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3033,7 +3033,32 @@ usage() {
     printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
     printf '       hohenheim-helper drive-stop <serial>...\n' >&2
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
+    printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
     exit 64
+}
+
+# A machine's processor boost (processor-boost, since 53). Where the kernel keeps the processor's settings
+# (ProcessorBoost.CPU) and the ways it offers the boost, as <way>:<files below BOOST_CPU>:<value while boosting>
+# (ProcessorBoost.WAYS, bound by PrivilegedHelperDriftTest).
+BOOST_CPU=/sys/devices/system/cpu
+BOOST_WAYS='global:cpufreq/boost:1 policy:cpufreq/policy*/boost:1 no_turbo:intel_pstate/no_turbo:0'
+
+# Sets BOOST_ON to the value of way $1 while the processor boosts and BOOST_FILES to that way's files on this machine,
+# one per line, empty for none; refuses a way that is none of BOOST_WAYS.
+boost_way() {
+    local entry files
+    BOOST_FILES=""
+    BOOST_ON=""
+    for entry in $BOOST_WAYS; do
+        if [ "${entry%%:*}" = "$1" ]; then
+            files="${entry#*:}"
+            BOOST_ON="${files##*:}"
+            files="${files%:*}"
+            BOOST_FILES="$(set +f; for file in "$BOOST_CPU"/$files; do [ -f "$file" ] && printf '%s\n' "$file"; done; true)"
+            return 0
+        fi
+    done
+    refuse "'$1' is no way of a processor's boost Hohenheim knows"
 }
 
 # Refuses an nft table outside Hohenheim's own namespace.
@@ -8650,6 +8675,31 @@ case "$verb" in
             echo "removed $number"
         done <<< "$(efibootmgr -v | grep -iF "$loader" | grep 'HD(' || true)"
         printf 'mirrored %s\n' "$1"
+        ;;
+    processor-boost)
+        # A machine's processor boost (since 53): set writes, to every file of one way of BOOST_WAYS, that way's value
+        # for on or off, reads each back and prints "boost <way> on|off" as the files say it after. Nothing else is
+        # written. The kernel forgets it at every start; the controller settles it each minute.
+        [ $# -eq 3 ] && [ "$1" = set ] || usage
+        case "$3" in
+            on|off) ;;
+            *) usage ;;
+        esac
+        boost_way "$2"
+        [ -n "$BOOST_FILES" ] || refuse "this machine's processor offers no boost the way $2 sets it; nothing was set"
+        value="$BOOST_ON"
+        if [ "$3" = off ]; then
+            value=$((1 - BOOST_ON))
+        fi
+        while IFS= read -r file; do
+            printf '%s\n' "$value" 2>/dev/null > "$file" || refuse "$file did not take $value"
+        done <<< "$BOOST_FILES"
+        while IFS= read -r file; do
+            now=""
+            IFS= read -r now < "$file" || true
+            [ "$now" = "$value" ] || refuse "$file says ${now:-nothing} after $value was written"
+        done <<< "$BOOST_FILES"
+        printf 'boost %s %s\n' "$2" "$3"
         ;;
     *)
         usage

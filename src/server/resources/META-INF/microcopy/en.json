@@ -27096,5 +27096,20 @@
   "mirror_rebuild_lost": {"text": "{$server}: the rebuild onto {$serial} stopped and the mirror has one half only again", "scope": "disk_pool"},
   "mirror_left_rebuilding": {"text": "{$server}: the run was stopped; the rebuild onto {$serial} goes on by itself, and the server's read follows it", "scope": "disk_pool"},
   "pool_stage_mirror_half": {"text": "Erase the drive and add it to each mirror", "scope": "disk_pool"},
-  "pool_stage_mirror_rebuild": {"text": "Rebuild the mirror onto it", "scope": "disk_pool"}
+  "pool_stage_mirror_rebuild": {"text": "Rebuild the mirror onto it", "scope": "disk_pool"},
+  "boost_on": {"text": "on", "scope": "server_overview"},
+  "boost_off": {"text": "off", "scope": "server_overview"},
+  "boost_not_known": {"text": "not known: its files said neither on nor off", "scope": "server_overview"},
+  "boost_read_not_offered": {"text": "Processor boost: this server's processor does not offer it.", "scope": "server_overview"},
+  "boost_read_machine": {"text": "Processor boost: {$state}, left to the machine (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_held": {"text": "Processor boost: {$state}, held {$held} by Hohenheim since {$since :datetime} (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_held_by": {"text": "Processor boost: {$state}, held {$held} by Hohenheim since {$since :datetime}, as {$by} chose (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_held_next": {"text": "Processor boost: {$state}; Hohenheim holds it {$held} from its next minute (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_giving_back": {"text": "Processor boost: {$state}; Hohenheim gives it back to the machine as it found it, {$found} (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_again": {"text": ".match {$count :integer}\none {{The machine changed it back once, at {$at :datetime}; Hohenheim set it again.}}\n* {{The machine changed it back {$count :integer} times, the last at {$at :datetime}; Hohenheim set it again each time.}}", "scope": "server_overview"},
+  "boost_read_refused": {"text": "Since {$since :datetime} Hohenheim cannot set it: the privileged helper said: {$words}.", "scope": "server_overview"},
+  "boost_unknown": {"text": "'{$value}' is no choice for the processor's boost: give machine (the machine decides), off or on", "scope": "violations"},
+  "boost_not_offered": {"text": "The processor of {$server} does not offer a boost Hohenheim can turn off", "scope": "violations"},
+  "boost_not_read": {"text": "Hohenheim has not read the processor of {$server} yet; try again after its next minute", "scope": "violations"},
+  "server_processor_boost": {"text": "The processor's boost of this server's machine, switched at once: machine (the default: the machine decides and Hohenheim writes nothing), off (Hohenheim turns it off and keeps it off every minute, also after the machine restarts: cooler, a little slower) or on (Hohenheim turns it on and keeps it on). Back to machine gives it back as Hohenheim found it.", "scope": "help"}
 }

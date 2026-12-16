@@ -164,12 +164,14 @@ public final class HostReadings {
      * @param waitingMemory  the same for memory, null without pressure files
      * @param uptimeSeconds  the seconds since boot, null when not read
      * @param fans           every fan connector of every hwmon chip, whatever is plugged in (ServerCooling judges them)
+     * @param boost          the processor's boost as its files say it (ProcessorBoost), null where it was not read
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
                           @Nullable Double waitingMemory, @Nullable Long uptimeSeconds, @NonNull List<Card> cards,
                           @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
-                          @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans) {
+                          @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans,
+                          ProcessorBoost.@Nullable Found boost) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -384,6 +386,7 @@ public final class HostReadings {
             + "$(cat \"$d/fan${i}_input\" 2>/dev/null || echo -) $(cat \"$d/pwm$i\" 2>/dev/null || echo -) "
             + "$(cat \"$d/pwm${i}_enable\" 2>/dev/null || echo -)\"; fi; i=$((i + 1)); done; done; "
             + "echo '" + MARK + "btrfs'; awk '$3 == \"btrfs\" { print $1, $4, $2 }' /proc/mounts 2>/dev/null; "
+            + ProcessorBoost.READ
             + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
             + " 2>/dev/null; echo '" + MARK + "end'";
     }
@@ -528,7 +531,8 @@ public final class HostReadings {
         }
         return new Reading(memory, free, zfsCache, processor, cores, load,
             pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
-            filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans);
+            filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
+            parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null);
     }
 
     /**

@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerScreens;
@@ -274,6 +275,8 @@ public final class HostParts {
             HostMediaTab.readLines(keys, access).forEach((key, media) -> lines.merge(key, media, both));
             // Its machine's temperatures and fans (board FO187): what is how hot, each fan and what it cools.
             ServerCooling.readLines(keys, access).forEach((key, cooling) -> lines.merge(key, cooling, both));
+            // Its machine's processor boost: on or off as it said, left to it or held off by Hohenheim.
+            ProcessorBoost.readLines(keys, access).forEach((key, boost) -> lines.merge(key, boost, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
             // What removals left there that no app's page names: old volumes, removed shared folders' directories.

@@ -27096,5 +27096,20 @@
   "mirror_rebuild_lost": {"text": "{$server}: het herstel op {$serial} stopte en de spiegel heeft weer slechts een helft", "scope": "disk_pool"},
   "mirror_left_rebuilding": {"text": "{$server}: de run werd gestopt; het herstel op {$serial} gaat vanzelf verder, en het overzicht van de server volgt het", "scope": "disk_pool"},
   "pool_stage_mirror_half": {"text": "Wis de schijf en voeg ze aan elke spiegel toe", "scope": "disk_pool"},
-  "pool_stage_mirror_rebuild": {"text": "Herstel de spiegel erop", "scope": "disk_pool"}
+  "pool_stage_mirror_rebuild": {"text": "Herstel de spiegel erop", "scope": "disk_pool"},
+  "boost_on": {"text": "aan", "scope": "server_overview"},
+  "boost_off": {"text": "uit", "scope": "server_overview"},
+  "boost_not_known": {"text": "niet bekend: de bestanden zeiden aan noch uit", "scope": "server_overview"},
+  "boost_read_not_offered": {"text": "Processorboost: de processor van deze server biedt het niet aan.", "scope": "server_overview"},
+  "boost_read_machine": {"text": "Processorboost: {$state}, overgelaten aan de machine (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_held": {"text": "Processorboost: {$state}, door Hohenheim {$held} gehouden sinds {$since :datetime} (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_held_by": {"text": "Processorboost: {$state}, door Hohenheim {$held} gehouden sinds {$since :datetime}, zoals {$by} koos (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_held_next": {"text": "Processorboost: {$state}; Hohenheim houdt hem {$held} vanaf zijn volgende minuut (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_giving_back": {"text": "Processorboost: {$state}; Hohenheim geeft hem terug aan de machine zoals hij hem vond, {$found} (processor_boost={$token}).", "scope": "server_overview"},
+  "boost_read_again": {"text": ".match {$count :integer}\none {{De machine zette hem een keer terug, om {$at :datetime}; Hohenheim zette hem opnieuw.}}\n* {{De machine zette hem {$count :integer} keer terug, het laatst om {$at :datetime}; Hohenheim zette hem telkens opnieuw.}}", "scope": "server_overview"},
+  "boost_read_refused": {"text": "Sinds {$since :datetime} kan Hohenheim hem niet instellen: de beheerhulp zei: {$words}.", "scope": "server_overview"},
+  "boost_unknown": {"text": "'{$value}' is geen keuze voor de boost van de processor: geef machine (de machine beslist), off of on", "scope": "violations"},
+  "boost_not_offered": {"text": "De processor van {$server} biedt geen boost aan die Hohenheim kan uitzetten", "scope": "violations"},
+  "boost_not_read": {"text": "Hohenheim heeft de processor van {$server} nog niet gelezen; probeert u het na zijn volgende minuut opnieuw", "scope": "violations"},
+  "server_processor_boost": {"text": "De boost van de processor van de machine van deze server, meteen omgezet: machine (standaard: de machine beslist en Hohenheim schrijft niets), off (Hohenheim zet hem uit en houdt hem elke minuut uit, ook nadat de machine herstart: koeler, iets trager) of on (Hohenheim zet hem aan en houdt hem aan). Terug naar machine geeft hem terug zoals Hohenheim hem vond.", "scope": "help"}
 }

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
@@ -107,7 +108,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("52 6e2d66c24c40fe89ade483fdb334a49d19aeafcc97b9fec8e2bc3beca620db4d");
+            .isEqualTo("53 4776929e97a4e00b7847817a3ebc5e8197adbff310b12fda5b685cc85aeb11dd");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -616,5 +617,18 @@ class PrivilegedHelperDriftTest {
             .contains("                if [ -f \"$VPN_ROUTE_DIR/forward.nft\" ]; then\n"
                 + "                    own=\"$(ip -o -4 addr show dev \"$VPN_ROUTE_INTERFACE\" 2>/dev/null")
             .contains("                        echo \"through $VPN_ROUTE_INTERFACE $own\"\n");
+
+        // 32. (P1, 2026-12-16) Helper 53: processor-boost writes only the files of one way of ProcessorBoost.WAYS below
+        //     ProcessorBoost.CPU, each read back, takes and prints the words ProcessorBoost says; asked only of a
+        //     machine an operator holds off, so no server is asked for 53.
+        assertThat(PrivilegedHelper.Verb.PROCESSOR_BOOST.since()).as("step 32: since 53").isEqualTo(53);
+        assertThat(PrivilegedHelper.Verb.PROCESSOR_BOOST.optional()).as("step 32: and optional").isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 32: no server is asked for 53").isLessThan(53);
+        assertThat(body).as("step 32: the ways are ProcessorBoost's, below its folder")
+            .contains("\nBOOST_CPU=" + ProcessorBoost.CPU + "\n")
+            .contains("\nBOOST_WAYS='" + ProcessorBoost.helperWays() + "'\n")
+            .as("step 32: it takes and prints ProcessorBoost's words")
+            .contains("\n            " + ProcessorBoost.ON + "|" + ProcessorBoost.OFF + ") ;;\n")
+            .contains("printf 'boost %s %s\\n' \"$2\" \"$3\"");
     }
 }

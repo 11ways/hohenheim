@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 52;
+    public static final int VERSION = 53;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -699,7 +699,15 @@ public final class PrivilegedHelper {
          * (SystemMirror). Asked only of a server whose read found such a mirror, so an older helper refuses that in
          * words (since 52).
          */
-        SYSTEM_MIRROR("system-mirror", 52, false, true);
+        SYSTEM_MIRROR("system-mirror", 52, false, true),
+
+        /**
+         * {@code set <way> on|off}: the processor's boost set by one way of ProcessorBoost.WAYS (its files below
+         * ProcessorBoost.CPU, written with that way's value and read back), printing {@code boost <way> on|off} as
+         * the files say it after. Asked only of a machine an operator holds off, or one being given back, so an older
+         * helper refuses that in words (since 53).
+         */
+        PROCESSOR_BOOST("processor-boost", 53, false, true);
 
         private final String token;
         private final int since;

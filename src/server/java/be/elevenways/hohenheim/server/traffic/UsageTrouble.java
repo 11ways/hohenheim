@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
@@ -325,6 +326,7 @@ public final class UsageTrouble {
             Blast.log("DRIVES OUT OF USE: could not look at the drives of", server.get(HostModel.NAME), "-", unlooked);
         }
         ServerCooling.settle(server, reading, at);
+        ProcessorBoost.settle(server, reading, at);
         Judgement judgement = judge(server, usage);
         HostReadings.record(server, reading.memory(), at);
         HostReadings.record(server, usage);
