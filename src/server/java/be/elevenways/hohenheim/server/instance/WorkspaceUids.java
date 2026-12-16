@@ -9,7 +9,8 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 /**
- * THE derivation of the host uid a workspace runs as: {@code volume_uid_base + instance id}.
+ * THE derivation of the host uid a workspace runs as, and an application that runs as its own user
+ * (ApplicationKind.RUNS_AS_OWN_USER): {@code volume_uid_base + instance id}.
  *
  * AIDEV-NOTE: a NUMBER, never an account. The deleted host-user lane created a real unix
  * user per workload and had to keep /etc/passwd, the checkout, the process and the cgroup

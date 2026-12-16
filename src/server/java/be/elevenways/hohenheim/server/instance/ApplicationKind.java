@@ -9,6 +9,9 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.BuildOperationModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.docker.ReleaseKind;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
@@ -18,6 +21,8 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentityKey;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.edit.EditView;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DoubleField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -26,6 +31,7 @@ import be.elevenways.zenit.common.orm.field.PathField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.StringMapField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.model.Schema;
 import be.elevenways.zenit.common.ui.BadgeColor;
 import be.elevenways.zenit.common.ui.ColorHue;
@@ -33,6 +39,7 @@ import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.common.validation.validator.Range;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -122,6 +129,23 @@ public final class ApplicationKind implements InstanceKindHandler {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("workdir"))
             .help(HohenheimMicrocopy.HELP.of("app_workdir")).build());
 
+    /**
+     * Whether every release runs as the application's own user number ({@link WorkspaceUids}) instead of its image's
+     * user, root for every runtime image.
+     *
+     * AIDEV-NOTE: off unless chosen, and chosen before the first deploy ({@link #requireRunUserKept}): an app that ran
+     * as root holds files root owns, which its own user could not change, and a folder is only ever given to a uid at
+     * its top (VolumeOperations.own), never walked. Measured on Daystrom 2026-12-16 (Docker, Btrfs and a mergerfs
+     * join): a release runs as uid 0, gid 0, its shared folders' groups and umask 0022, with the service
+     * capabilities; as its own user it holds no capability, and in a shared folder its files land as that user, in
+     * the folder's group and group-writable by the folder's set-group bit and default ACL, so a second app and the
+     * folder's SFTP files arm edit, rename and delete them. A directory without both (an adopted pool's top folder)
+     * gives a new file the writer's group 0 and mode 0644 whoever writes: that is the folder's to repair.
+     */
+    public static final BooleanField RUNS_AS_OWN_USER = SETTINGS_SCHEMA.addField(
+        BooleanField.builder("runs_as_own_user").defaultValue(false)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("runs_as_own_user"))
+            .help(HohenheimMicrocopy.HELP.of("runs_as_own_user")).build());
     /** Path the release health gate probes before a candidate may take traffic. */
     public static final StringField HEALTH_PATH = SETTINGS_SCHEMA.addField(
         StringField.builder().name("health_path")
@@ -381,7 +405,7 @@ public final class ApplicationKind implements InstanceKindHandler {
         SETTINGS_SCHEMA.addSection(
             HohenheimFormSections.collapsed(HohenheimFormSections.RUNTIME, HohenheimFormSections.limitsNote(), List.of(
                 MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName(),
-                CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName())));
+                CONSOLE_KIND.getName(), COMMAND.getName(), WORKDIR.getName(), RUNS_AS_OWN_USER.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.serverStart());
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.SANDBOXES, List.of(
             SANDBOXES.getName(), SANDBOX_MEMORY_MB.getName(), SANDBOX_IMAGES.getName(), SANDBOXES_ALLOWED.getName(),
@@ -405,6 +429,44 @@ public final class ApplicationKind implements InstanceKindHandler {
     public static int drainSeconds(@NonNull Map<String, ?> settings, int installation) {
         Integer stored = RawValues.parsedInt(settings.get(DRAIN_SECONDS.getName()));
         return stored == null ? Math.max(0, installation) : Math.clamp(stored, DRAIN_SECONDS_MIN, DRAIN_SECONDS_MAX);
+    }
+
+    /** @return the user number every release of this application runs as, null when it runs as its image's user */
+    public static @Nullable Integer runUserOf(@NonNull Row application) {
+        return RawValues.isOn(InstanceModel.settingsOf(application), RUNS_AS_OWN_USER)
+            ? WorkspaceUids.forInstance(application.get(InstanceModel.ID)) : null;
+    }
+
+    /**
+     * Refuses a change of who an application runs as once it has run, a kind change onto this kind included.
+     *
+     * @param stored the record as stored before this save, null when it is gone
+     * @throws Violations {@code application_run_user_kept} naming the application
+     */
+    public static void requireRunUserKept(@NonNull Row changed, @Nullable Row stored) {
+        Integer id = changed.get(InstanceModel.ID);
+        if (stored == null || id == null) {
+            return;
+        }
+        boolean wasApplication = ID.toString().equals(stored.get(InstanceModel.KIND));
+        boolean isApplication = ID.toString().equals(changed.get(InstanceModel.KIND));
+        boolean before = wasApplication && RawValues.isOn(InstanceModel.settingsOf(stored), RUNS_AS_OWN_USER);
+        boolean after = isApplication && RawValues.isOn(InstanceModel.settingsOf(changed), RUNS_AS_OWN_USER);
+        if (before == after || (wasApplication && !hasRun(id))) {
+            return;
+        }
+        throw Violations.ofField("settings." + RUNS_AS_OWN_USER.getName(), after,
+            HohenheimMicrocopy.VIOLATIONS.of("application_run_user_kept").withArg("name",
+                String.valueOf((Object) changed.get(InstanceModel.NAME))));
+    }
+
+    /** @return whether the application has a release or ever began one, so files it wrote may exist */
+    private static boolean hasRun(int applicationId) {
+        return !ApplicationReleases.ownedInstances(applicationId).isEmpty()
+            || !ApplicationReleases.destroyedInstances(applicationId).isEmpty()
+            || Models.get(ReleaseOperationModel.class).find().noCache()
+                .where(ReleaseOperationModel.FOR_MODEL.eq(InstanceModel.MODEL_ID.toString()))
+                .where(ReleaseOperationModel.FOR_ID.eq(applicationId)).first() != null;
     }
 
     /**
@@ -463,5 +525,12 @@ public final class ApplicationKind implements InstanceKindHandler {
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
         throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("application_owns_no_container"));
+    }
+
+    /** Its own user's when it runs as one ({@link #RUNS_AS_OWN_USER}): a restore or a move gives its files to it. */
+    @Override
+    public @Nullable Integer volumeOwnerUid(int instanceId, @NonNull String serverName) {
+        Row application = Models.get(InstanceModel.class).findById(instanceId);
+        return application == null ? null : runUserOf(application);
     }
 }

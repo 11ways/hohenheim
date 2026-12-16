@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -92,6 +93,9 @@ public final class ApplicationReleases {
 
     /** Where a release stores the digests of the file secrets it was staged with (ReleaseKind declares it). */
     public static final String FILE_SECRET_DIGESTS = "file_secret_digests";
+
+    /** Where a release stores the user number it runs as, set only for an application that runs as its own user. */
+    public static final String RUN_USER = "run_user";
 
     private ApplicationReleases() {
     }
@@ -863,12 +867,16 @@ public final class ApplicationReleases {
         }
 
         // The APPLICATION's volume directories, mounted into every release it generates.
-        // Resolved here (host directories created, quotas applied) and stored on the
-        // release, so a rollback re-mounts exactly what it stored.
+        // Resolved here (host directories created, quotas applied, given to its own user when it runs as one) and
+        // stored on the release, so a rollback re-mounts exactly what it stored and runs as the user it stored.
+        Integer runUser = ApplicationKind.runUserOf(application);
         Map<String, String> mounts = InstanceVolumes.mountsFor(applicationId,
-            HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID)));
+            HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID)), runUser);
         if (!mounts.isEmpty()) {
             desired.put(VOLUME_MOUNTS, mounts);
+        }
+        if (runUser != null) {
+            desired.put(RUN_USER, runUser);
         }
 
         ResourceLimits.carry(settings, desired);

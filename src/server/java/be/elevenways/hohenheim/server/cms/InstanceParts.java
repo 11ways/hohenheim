@@ -949,6 +949,7 @@ public final class InstanceParts {
             Integer instanceId = save.row().get(InstanceModel.ID);
             Row stored = instanceId == null ? null : Models.get(InstanceModel.class).findById(instanceId);
             keepUndeclaredSettings(save.row(), stored);
+            ApplicationKind.requireRunUserKept(save.row(), stored);
             resize(save, stored);
             if (save.values().containsKey(InstanceModel.GAME_ADDRESS.getName())) {
                 GameAddresses.prepare(save.row());

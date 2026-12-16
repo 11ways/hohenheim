@@ -26582,5 +26582,10 @@
   "pool_page_back_bay": {"text": "De schijf in vak {$bay} is terug in {$name} sinds {$at :datetime}: ze sloot vanzelf weer aan. Er is niets op veranderd.", "scope": "disk_pool"},
   "drives_pools": {"text": "Pools op deze schijven:", "scope": "server_overview"},
   "pool_page_in_bay": {"text": "vak {$bay}", "scope": "disk_pool"},
-  "pool_page_type_to_open": {"text": "Typ {$typed} om zonder haar te openen", "scope": "disk_pool"}
+  "pool_page_type_to_open": {"text": "Typ {$typed} om zonder haar te openen", "scope": "disk_pool"},
+  "runs_as_own_user": [
+    {"text": "Draait als eigen gebruiker", "scope": "hohenheim_field"},
+    {"text": "Aan: elke release draait als het eigen gebruikersnummer van deze app in plaats van de gebruiker van haar image (root), zonder de rechten van root, en de mappen die ze krijgt en de bestanden die ze schrijft zijn van die gebruiker. In een gedeelde map waarin ze schrijft, kan elke schrijver van die map die bestanden nog steeds wijzigen. U kiest dit voor de eerste deploy: een app die al gedraaid heeft, houdt de gebruiker van wie haar bestanden zijn.", "scope": "help"}
+  ],
+  "application_run_user_kept": {"text": "Applicatie '{$name}' heeft al gedraaid en de bestanden die ze schreef zijn van de gebruiker waarmee ze draaide: of ze als eigen gebruiker draait, kiest u voor haar eerste deploy.", "scope": "violations"}
 }

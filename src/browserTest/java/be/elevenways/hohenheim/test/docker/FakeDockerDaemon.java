@@ -137,6 +137,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @NonNull Map<String, Long> tmpfs = Map.of();
         /** What the create bound and added, as the real driver derives it (DockerInstanceRuntime.ownedBinds). */
         DockerInstanceRuntime.@NonNull OwnedBinds owned = new DockerInstanceRuntime.OwnedBinds(Set.of(), Set.of());
+        /** The user the create ran it as, as the daemon's {@code User} spells it; null for the image's own. */
+        @Nullable String user;
         /** Whether it was made as a network's way out, as the hardening policy decides it (GatewayRole.holds). */
         boolean inRole;
         boolean running;
@@ -467,7 +469,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             Workload workload = this.workloads.get(key);
             return new FakeContainerFiles(key, workload == null ? Map.of() : workload.labels).runsAs(() -> {
                 Workload running = this.workloads.get(key);
-                return running == null ? "0:0" : this.userOf(running.image);
+                return running == null ? "0:0" : running.user == null ? this.userOf(running.image)
+                    : running.user.contains(":") ? running.user : running.user + ":0";
             });
         });
     }
@@ -925,6 +928,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return workload == null ? Set.of() : workload.owned.groups();
     }
 
+    /** The user the container under this handle was created to run as; null for its image's own user. */
+    public @Nullable String runUserOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload == null ? null : workload.user;
+    }
+
     /**
      * The containers currently joined to one link network. A create REPLACES the container under its handle, and
      * the replacement is joined to nothing, exactly as a real daemon's fresh container sits on its own network only.
@@ -1281,6 +1290,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.binds = new LinkedHashMap<>(spec.binds());
             created.tmpfs = Map.copyOf(spec.tmpfs());
             created.owned = DockerInstanceRuntime.ownedBinds(spec);
+            created.user = spec.runUser() == null ? null : String.valueOf(spec.runUser());
             created.inRole = GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);
             // Made through the runtime face: no daemon-API body of an earlier container under the name is its own.
@@ -2227,6 +2237,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 env.put(eq < 0 ? entry : entry.substring(0, eq), eq < 0 ? "" : entry.substring(eq + 1));
             }
             created.env = Map.copyOf(env);
+            created.user = request.get("User") == null ? null : String.valueOf(request.get("User"));
             created.longRunning = this.keptRunning.stream().anyMatch(name::startsWith);
             this.workloads.put(name, created);
             List<String> covered = new ArrayList<>();

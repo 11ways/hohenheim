@@ -26582,5 +26582,10 @@
   "pool_page_back_bay": {"text": "The drive in bay {$bay} is back in {$name} since {$at :datetime}: it joined again by itself. Nothing on it was changed.", "scope": "disk_pool"},
   "drives_pools": {"text": "Pools on these drives:", "scope": "server_overview"},
   "pool_page_in_bay": {"text": "bay {$bay}", "scope": "disk_pool"},
-  "pool_page_type_to_open": {"text": "Type {$typed} to open without it", "scope": "disk_pool"}
+  "pool_page_type_to_open": {"text": "Type {$typed} to open without it", "scope": "disk_pool"},
+  "runs_as_own_user": [
+    {"text": "Runs as its own user", "scope": "hohenheim_field"},
+    {"text": "On: every release runs as this app's own user number instead of its image's user (root), without root's privileges, and the folders it is given and the files it writes are that user's. In a shared folder it writes in, every writer of the folder may still change those files. Chosen before the first deploy: an app that has run keeps the user its files belong to.", "scope": "help"}
+  ],
+  "application_run_user_kept": {"text": "Application '{$name}' has already run, and the files it wrote belong to the user it ran as: whether it runs as its own user is chosen before its first deploy.", "scope": "violations"}
 }

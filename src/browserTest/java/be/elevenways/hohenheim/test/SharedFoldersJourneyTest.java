@@ -49,6 +49,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
+import be.elevenways.hohenheim.server.instance.WorkspaceUids;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
@@ -811,8 +812,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .setFullPage(true));
 
             times.step("11");
-            // 11. The writer runs, its container made with the folder bound in. A change made now waits for its
-            //     restart: its health says so with Restart, and the folder's page says when it arrives.
+            // 11. The writer, set to run as its own user before its first deploy, runs: its container made with the
+            //     folder bound in, as its own user number in the folder's group, and from then on it keeps that user.
+            //     A change made now waits for its restart: its health says so with Restart, and the folder's page says
+            //     when it arrives.
+            McpHttpSession.Answer ownUser = admin.call("app_application_set", Map.of("code", mediaCode,
+                "runs_as_own_user", true));
+            assertThat(ownUser.error()).as("step 11: " + ownUser.text()).isFalse();
             ApplicationReleases.converge(media, Map.of());
             int serving = Objects.requireNonNull(ApplicationReleases.ownedServing(media), "step 11: a release")
                 .get(InstanceModel.ID);
@@ -820,6 +826,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             String container = FakeDockerDaemon.handleOf(serving);
             assertThat(apps.daemon().bindsOf(container)).as("step 11: the container binds the folder")
                 .containsEntry(hostPath, "/media/films");
+            assertThat(List.of(String.valueOf(apps.daemon().runUserOf(container)), apps.daemon().groupsOf(container)))
+                .as("step 11: as its own user, in the folder's group")
+                .containsExactly(String.valueOf(WorkspaceUids.forInstance(media)), Set.of(String.valueOf(group)));
+            assertRefused(admin.call("app_application_set", Map.of("code", mediaCode, "runs_as_own_user", false)),
+                "step 11: who it runs as, once it ran", "whether it runs as its own user is chosen before its first");
             assertThat(adminGet("/admin/instances/" + media + "/page/overview").body())
                 .as("step 11: nothing waits yet").doesNotContain("waits for a restart");
             Row mediaUse = Objects.requireNonNull(Models.get(SharedFolderUseModel.class).findPair(folderId, media));

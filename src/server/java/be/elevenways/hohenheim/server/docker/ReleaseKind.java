@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.docker;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -111,6 +112,10 @@ public final class ReleaseKind implements InstanceKindHandler {
     public static final IntegerField PRE_DEPLOY_TIMEOUT = SETTINGS_SCHEMA.addField(
         IntegerField.builder().name(InstanceKindFields.PRE_DEPLOY_TIMEOUT).filterable(false).build());
 
+    /** The user number its application runs as when it runs as its own user (ApplicationKind.RUNS_AS_OWN_USER). */
+    public static final IntegerField RUN_USER = SETTINGS_SCHEMA.addField(
+        IntegerField.builder().name(ApplicationReleases.RUN_USER).filterable(false).build());
+
     public static final StringField TAG = SETTINGS_SCHEMA.addField(
         StringField.builder().name("tag").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("image_tag"))
             .help(HohenheimMicrocopy.HELP.of("image_tag")).build());
@@ -160,7 +165,7 @@ public final class ReleaseKind implements InstanceKindHandler {
             List.of(MEMORY_RESERVED_MB.getName(), MEMORY_LIMIT_MB.getName(), CPU_LIMIT.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.MANAGED,
             List.of(BUILT_IMAGE_ID.getName(), IMAGE_REF.getName(), SOURCE_FINGERPRINT.getName(),
-                FILE_SECRET_DIGESTS.getName())));
+                FILE_SECRET_DIGESTS.getName(), RUN_USER.getName())));
     }
 
     @Override
@@ -221,6 +226,7 @@ public final class ReleaseKind implements InstanceKindHandler {
 
         return ContainerSettings.spec(instanceId, settings, defaultFootprintMb(settings), HARDENING)
             .workdir(trimmed(settings.get("workdir")))
+            .runUser(RawValues.parsedInt(settings.get(RUN_USER.getName())))
             .binds(binds)
             .publication(publication)
             .build();

@@ -370,7 +370,8 @@ public final class ContainerHardening {
             + " mounted path remains subject to the ownership rules below.",
         "Env", "the workload's declared environment; product- and operator-authored, and"
             + " outside the isolation boundary by construction.",
-        "User", "the DECLARED numeric uid a workspace runs as. It cannot escalate past the"
+        "User", "the DECLARED numeric uid a workspace, or an application that runs as its own user,"
+            + " runs as. It cannot escalate past the"
             + " floor: CapDrop ALL plus no-new-privileges apply to uid 0 in the container"
             + " exactly as they apply to any other.",
         "ExposedPorts", "the container-side half of a declared publication, paired with"
