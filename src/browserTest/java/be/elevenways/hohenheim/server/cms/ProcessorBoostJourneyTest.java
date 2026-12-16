@@ -144,9 +144,9 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             // 4. A choice that is none, and a helper too old for processor-boost, are refused in words.
             assertThat(admin.call("server_set", Map.of("code", code, "processor_boost", "fast")).text())
                 .as("step 4: no such choice").contains("'fast' is no choice for the processor's boost");
-            CoolingWorld.helperVersion(id, PrivilegedHelper.VERSION - 1);
+            CoolingWorld.helperVersion(id, PrivilegedHelper.Verb.PROCESSOR_BOOST.since() - 1);
             assertThat(admin.call("server_set", Map.of("code", code, "processor_boost", "off")).text())
-                .as("step 4: too old").contains("version " + (PrivilegedHelper.VERSION - 1));
+                .as("step 4: too old").contains("version " + (PrivilegedHelper.Verb.PROCESSOR_BOOST.since() - 1));
             CoolingWorld.helperVersion(id, PrivilegedHelper.VERSION);
 
             // 5. Held off: set at once through the helper, every file of the way; the answer and the read say what the
@@ -173,7 +173,7 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             // 7. It starts again with a helper older than processor-boost: not set, in the helper's words, and not
             //    counted; the helper level again, it is set off and the refusal leaves, the count still one.
             box.write(read, way.onValue());
-            box.helperVersion(PrivilegedHelper.VERSION - 1);
+            box.helperVersion(PrivilegedHelper.Verb.PROCESSOR_BOOST.since() - 1);
             minutes.readWith(id, 5, box.read());
             assertThat(box.values(read)).as("step 7: still on").containsOnly(way.onValue());
             assertThat(boostLine(id, operator)).as("step 7: refused").singleElement().asString()
