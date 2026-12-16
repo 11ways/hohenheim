@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.pool.SystemMirrorHalf;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
@@ -108,7 +109,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("55 14c87b8c72257270c7fdb39e91b70eb644005c128d27ec0553079fa0b4d3028f");
+            .isEqualTo("56 16bb6b946c897cb0cc21e46671db9b205a09e7aa1bce9efe9fb22ea75cd93f9e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -661,5 +662,35 @@ class PrivilegedHelperDriftTest {
         int fileGroup = body.indexOf("        if ($ch_g) { chown(-1, $gid, $fh)");
         assertThat(fileGroup).as("step 34: and a file's").isPositive()
             .isLessThan(body.indexOf("        if ($ch_m) { chmod($want, $fh)"));
+
+        // 35. (H1, 2026-12-16) Helper 56: ssh-penalties writes the one drop-in SshPenalties.FILE and takes away the
+        //     interim file and nothing else, sshd checks the whole configuration before the reload, and a check or a
+        //     reload that fails puts back what stood; it prints the lines SshPenalties reads. Asked of every server by
+        //     its minute, yet optional: no server is asked for 56, and an older helper refuses it in words.
+        assertThat(PrivilegedHelper.Verb.SSH_PENALTIES.since()).as("step 35: since 56").isEqualTo(56);
+        assertThat(PrivilegedHelper.Verb.SSH_PENALTIES.optional()).as("step 35: and optional").isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 35: no server is asked for 56").isLessThan(56);
+        assertThat(body).as("step 35: its files are SshPenalties'")
+            .contains("\nSSH_CONFIG=" + SshPenalties.CONFIG + "\n")
+            .contains("\nSSH_DROP_INS=" + SshPenalties.DROP_INS + "\n")
+            .contains("\nSSH_PENALTIES_FILE=" + SshPenalties.FILE + "\n")
+            .contains("\nSSH_PENALTIES_INTERIM=" + SshPenalties.INTERIM + "\n")
+            .as("step 35: every way out puts back what stood, until the reload went through")
+            .contains("            trap 'ssh_penalties_restore \"$kept\" || exit 77' EXIT\n")
+            .contains("            if ! checked=\"$(sshd -t 2>&1)\"; then\n"
+                + "                refuse \"sshd's own check refused these ranges, so what stood is back")
+            .as("step 35: it prints the lines SshPenalties reads")
+            .contains("echo '" + SshPenalties.ABSENT_LINE + "'")
+            .contains("echo '" + SshPenalties.NO_PENALTIES_LINE + "'")
+            .contains("printf '" + SshPenalties.FOREIGN + "%s\\n' \"$conf\"")
+            .contains("printf '" + SshPenalties.EXEMPT + "%s\\n' \"${exempt:-" + SshPenalties.NONE + "}\"");
+        int restoring = body.indexOf("trap 'ssh_penalties_restore \"$kept\" || exit 77' EXIT");
+        int written = body.indexOf("&& mv -f -- \"$fresh\" \"$SSH_PENALTIES_FILE\"");
+        int checked = body.indexOf("if ! checked=\"$(sshd -t 2>&1)\"");
+        int reloaded = body.indexOf("if ! reloaded=\"$(ssh_penalties_reload)\"");
+        int disarmed = body.indexOf("            trap - EXIT HUP INT TERM\n");
+        assertThat(List.of(restoring, written, checked, reloaded, disarmed))
+            .as("step 35: put back armed, written, checked, reloaded, then disarmed").isSorted()
+            .allSatisfy(at -> assertThat(at).isPositive());
     }
 }

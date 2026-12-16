@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=55
+HELPER_VERSION=56
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3079,6 +3079,7 @@ usage() {
     printf '       hohenheim-helper drive-stop <serial>...\n' >&2
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
     printf '       hohenheim-helper processor-boost set <way> on|off\n' >&2
+    printf '       hohenheim-helper ssh-penalties write <range>[,<range>...]\n' >&2
     exit 64
 }
 
@@ -3104,6 +3105,47 @@ boost_way() {
         fi
     done
     refuse "'$1' is no way of a processor's boost Hohenheim knows"
+}
+
+# What ssh-penalties writes (since 56): sshd's own configuration and folder of drop-ins, the one file of its own there,
+# and the interim file written by hand on Gobelijn before it, which it removes and nothing else (SshPenalties.CONFIG,
+# DROP_INS, FILE and INTERIM, bound by PrivilegedHelperDriftTest). sshd takes the first value it reads of a keyword, and
+# Debian includes the drop-ins first, in name order, so a file named before this one wins over it.
+SSH_CONFIG=/etc/ssh/sshd_config
+SSH_DROP_INS=/etc/ssh/sshd_config.d
+SSH_PENALTIES_FILE=/etc/ssh/sshd_config.d/10-hohenheim-never-penalised.conf
+SSH_PENALTIES_INTERIM=/etc/ssh/sshd_config.d/50-own-addresses-never-penalised.conf
+
+# Puts back what stood before ssh-penalties wrote, from the folder $1 it was kept in: its own file as it was, or none
+# where there was none, and the interim file; tries every one, and fails saying which it could not put back.
+ssh_penalties_restore() {
+    local kept="$1" lost=""
+    if [ -f "$kept/own" ]; then
+        mv -f -- "$kept/own" "$SSH_PENALTIES_FILE" || lost="$lost $SSH_PENALTIES_FILE (kept as $kept/own)"
+    else
+        rm -f -- "$SSH_PENALTIES_FILE" || lost="$lost $SSH_PENALTIES_FILE (to be taken away)"
+    fi
+    if [ -f "$kept/interim" ]; then
+        mv -f -- "$kept/interim" "$SSH_PENALTIES_INTERIM" || lost="$lost $SSH_PENALTIES_INTERIM (kept as $kept/interim)"
+    fi
+    rmdir -- "$kept" 2>/dev/null || true
+    if [ -n "$lost" ]; then
+        printf 'hohenheim-helper: refused: what stood could not all be put back:%s; sshd runs as it did, but restart it only after they are\n' "$lost" >&2
+        return 1
+    fi
+}
+
+# Reloads the sshd that runs as a unit (ssh.service, Debian's name, or sshd.service), or prints "reload none" where
+# none runs: an sshd that starts later reads the files then. Fails with systemctl's own words.
+ssh_penalties_reload() {
+    local unit
+    for unit in ssh.service sshd.service; do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then
+            systemctl reload "$unit" 2>&1
+            return
+        fi
+    done
+    echo 'reload none'
 }
 
 # Refuses an nft table outside Hohenheim's own namespace.
@@ -8768,6 +8810,82 @@ case "$verb" in
             [ "$now" = "$value" ] || refuse "$file says ${now:-nothing} after $value was written"
         done <<< "$BOOST_FILES"
         printf 'boost %s %s\n' "$2" "$3"
+        ;;
+    ssh-penalties)
+        # sshd's per-source penalties (since 56): write exempts the ranges given, the addresses Hohenheim never bans,
+        # through SSH_PENALTIES_FILE alone, the interim file going with it. sshd itself checks the whole configuration
+        # before it takes effect, and what stood is put back where that check or the reload fails: a server never
+        # loses its SSH to this. Then prints what sshd -T answers and every other file setting the keyword, which it
+        # never edits. An sshd without per-source penalties (before OpenSSH 9.8), or none at all, is left alone.
+        [ $# -eq 2 ] && [ "$1" = write ] || usage
+        ranges="$2"
+        [[ "$ranges" =~ ^[0-9A-Fa-f:./]+(,[0-9A-Fa-f:./]+)*$ ]] && [ "${#ranges}" -le 65536 ] \
+            || refuse "that is no list of address ranges; nothing was written"
+        if ! command -v sshd >/dev/null 2>&1; then
+            echo 'sshd none'
+            exit 0
+        fi
+        if ! before="$(sshd -T 2>&1)"; then
+            refuse "sshd's configuration as it stands does not pass its own check, so nothing was written: ${before##*$'\n'}"
+        fi
+        case $'\n'"$before" in
+            *$'\n'"persourcepenalties "*) ;;
+            *)
+                echo 'penalties none'
+                exit 0
+                ;;
+        esac
+        [ -d "$SSH_DROP_INS" ] && [ ! -L "$SSH_DROP_INS" ] \
+            || refuse "$SSH_DROP_INS is no folder of sshd's drop-ins here; nothing was written"
+        [ ! -L "$SSH_PENALTIES_FILE" ] && [ ! -L "$SSH_PENALTIES_INTERIM" ] \
+            || refuse "a link stands where ssh-penalties writes; nothing was written"
+        text="# Written whole by hohenheim-helper ssh-penalties: the addresses Hohenheim never bans, which sshd never"$'\n'
+        text+="# penalises either (security.never_ban, private and own addresses); do not edit."$'\n'
+        text+="PerSourcePenaltyExemptList $ranges"$'\n'
+        held=""
+        [ ! -f "$SSH_PENALTIES_FILE" ] || held="$(cat -- "$SSH_PENALTIES_FILE")"$'\n'
+        if [ "$held" != "$text" ] || [ -e "$SSH_PENALTIES_INTERIM" ]; then
+            kept="$(mktemp -d /etc/ssh/hohenheim-kept.XXXXXX)" || refuse "what stands could not be kept aside; nothing was written"
+            if [ -f "$SSH_PENALTIES_FILE" ] && ! cp -p -- "$SSH_PENALTIES_FILE" "$kept/own"; then
+                rmdir -- "$kept" 2>/dev/null || true
+                refuse "$SSH_PENALTIES_FILE could not be kept aside; nothing was written"
+            fi
+            # From here on every way out but the last puts back what stood, a refusal's and an interrupted run's alike.
+            trap 'ssh_penalties_restore "$kept" || exit 77' EXIT
+            trap 'exit 143' HUP INT TERM
+            if [ -e "$SSH_PENALTIES_INTERIM" ] && ! mv -- "$SSH_PENALTIES_INTERIM" "$kept/interim"; then
+                refuse "$SSH_PENALTIES_INTERIM could not be taken away; what stood is back"
+            fi
+            fresh="$(mktemp -- "$SSH_PENALTIES_FILE.XXXXXX")" || refuse "$SSH_PENALTIES_FILE cannot be written; what stood is back"
+            if ! { printf '%s' "$text" > "$fresh" && chmod 0644 -- "$fresh" && sync -- "$fresh" \
+                    && mv -f -- "$fresh" "$SSH_PENALTIES_FILE"; }; then
+                rm -f -- "$fresh"
+                refuse "$SSH_PENALTIES_FILE could not be written; what stood is back"
+            fi
+            if ! checked="$(sshd -t 2>&1)"; then
+                refuse "sshd's own check refused these ranges, so what stood is back and sshd was not reloaded: ${checked##*$'\n'}"
+            fi
+            if ! reloaded="$(ssh_penalties_reload)"; then
+                refuse "sshd did not reload, so what stood is back: ${reloaded##*$'\n'}"
+            fi
+            trap - EXIT HUP INT TERM
+            [ -z "$reloaded" ] || printf '%s\n' "$reloaded"
+            rm -f -- "$kept/own" "$kept/interim" || true
+            rmdir -- "$kept" 2>/dev/null || true
+            echo 'written'
+        fi
+        after="$(sshd -T 2>&1)" || refuse "sshd -T did not answer after the write: ${after##*$'\n'}"
+        (
+            set +f
+            for conf in "$SSH_CONFIG" "$SSH_DROP_INS"/*.conf; do
+                [ "$conf" != "$SSH_PENALTIES_FILE" ] && [ -f "$conf" ] || continue
+                if grep -qiE '^[[:space:]]*PerSourcePenaltyExemptList([[:space:]=]|$)' -- "$conf"; then
+                    printf 'foreign %s\n' "$conf"
+                fi
+            done
+        )
+        exempt="$(printf '%s\n' "$after" | sed -n 's/^persourcepenaltyexemptlist //p')"
+        printf 'exempt %s\n' "${exempt:-none}"
         ;;
     *)
         usage

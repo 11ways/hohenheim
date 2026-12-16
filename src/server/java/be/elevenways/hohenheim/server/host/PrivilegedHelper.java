@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 55;
+    public static final int VERSION = 56;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -717,7 +717,18 @@ public final class PrivilegedHelper {
          * the files say it after. Asked only of a machine an operator holds off, or one being given back, so an older
          * helper refuses that in words (since 53).
          */
-        PROCESSOR_BOOST("processor-boost", 53, false, true);
+        PROCESSOR_BOOST("processor-boost", 53, false, true),
+
+        /**
+         * {@code write <ranges>}: sshd's per-source penalties exempt those ranges (comma separated) through the one
+         * drop-in SshPenalties.FILE, the whole configuration checked with {@code sshd -t} before sshd reloads and what
+         * stood put back where the check or the reload fails; the interim file SshPenalties.INTERIM removed with it.
+         * Prints {@code exempt <list>|none} as {@code sshd -T} answers after it and {@code foreign <file>} for each other
+         * file setting the keyword; {@code sshd none} or {@code penalties none} (before OpenSSH 9.8) where there is
+         * nothing to exempt, writing nothing. Asked of every server by its minute, so an older helper refuses that in
+         * words and nothing else lacks it (since 56).
+         */
+        SSH_PENALTIES("ssh-penalties", 56, false, true);
 
         private final String token;
         private final int since;

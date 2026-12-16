@@ -124,7 +124,11 @@ public enum NotificationEvents {
     /** UsageTrouble raises this ONCE when Hohenheim cannot set the fans it was told to set (ServerCooling). */
     FANS_UNSET("fans_unset"),
     /** UsageTrouble raises this when Hohenheim sets those fans again. */
-    FANS_SET("fans_set");
+    FANS_SET("fans_set"),
+    /** UsageTrouble raises this ONCE when a server's sshd may penalise an address Hohenheim never bans (SshPenalties). */
+    SSH_PENALTIES_UNSET("ssh_penalties_unset"),
+    /** UsageTrouble raises this when that server's sshd exempts those addresses again. */
+    SSH_PENALTIES_SET("ssh_penalties_set");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

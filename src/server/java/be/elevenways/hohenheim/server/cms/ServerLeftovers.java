@@ -3,9 +3,9 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
 import be.elevenways.zenit.cms.common.action.ActionStyle;
@@ -16,7 +16,6 @@ import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationFact;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationHandlers;
@@ -25,7 +24,6 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -112,31 +110,11 @@ final class ServerLeftovers {
      */
     static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                      @NonNull AccessContext access) {
-        List<Integer> ids = new ArrayList<>();
-        for (String key : keys) {
-            Integer id = RawValues.parsedInt(key);
-            if (id != null) {
-                ids.add(id);
-            }
-        }
-        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
-        if (ids.isEmpty()) {
-            return lines;
-        }
-        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
-            List<RecordReadLines.Line> said = new ArrayList<>();
-            Microcopy volumes = oldVolumes(server);
-            if (volumes != null) {
-                said.add(new RecordReadLines.Line("old_volumes", access.text(volumes)));
-            }
-            Microcopy folders = foldersLeft(server);
-            if (folders != null) {
-                said.add(new RecordReadLines.Line("shared_folders_left", access.text(folders)));
-            }
-            if (!said.isEmpty()) {
-                lines.put(String.valueOf((Object) server.get(HostModel.ID)), said);
-            }
-        }
-        return lines;
+        return ServerMachines.readLines(keys, (server, all, controllerId) -> {
+            List<RecordReadLines.Line> said = new ArrayList<>(ServerMachines.line("old_volumes", access,
+                oldVolumes(server)));
+            said.addAll(ServerMachines.line("shared_folders_left", access, foldersLeft(server)));
+            return said;
+        });
     }
 }

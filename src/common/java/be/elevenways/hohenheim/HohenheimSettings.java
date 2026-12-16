@@ -995,7 +995,8 @@ public class HohenheimSettings {
             .description("IPs, CIDR ranges and hostnames that may NEVER be banned, automatically "
                 + "or manually; add your own operator addresses as separate entries. Hostnames are resolved "
                 + "in the background (never on a request), keep their last resolved addresses "
-                + "on failure, and resolved IPv6 addresses protect their whole /64")
+                + "on failure, and resolved IPv6 addresses protect their whole /64. The SSH of every server "
+                + "Hohenheim manages never penalises them either")
             .coercer(Security::coerceNeverBan)
             .build();
 

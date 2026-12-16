@@ -52,6 +52,9 @@ public final class NeverBanHostnames {
     // Flat snapshot the ban-path checks read; swapped atomically after a refresh.
     private volatile Set<String> protectedKeys = Set.of();
 
+    // Whether a refresh ran in this process: before one, an empty snapshot is not known to be empty.
+    private volatile boolean refreshed;
+
     NeverBanHostnames() {
         this.resolver = Objects.requireNonNull(DEFAULT_RESOLVER);
     }
@@ -62,6 +65,17 @@ public final class NeverBanHostnames {
      */
     public boolean protects(@NonNull String banKey) {
         return this.protectedKeys.contains(banKey);
+    }
+
+    /**
+     * The resolved protection keys (v4 address or v6 {@code <network>/64}) of every hostname entry, resolving once
+     * first where this process never did: never from a request or ban path, only from background work.
+     */
+    public @NonNull Set<String> keys() {
+        if (!this.refreshed) {
+            this.refresh();
+        }
+        return this.protectedKeys;
     }
 
     /**
@@ -103,6 +117,7 @@ public final class NeverBanHostnames {
             snapshot.addAll(entry.getValue());
         }
         this.protectedKeys = Set.copyOf(snapshot);
+        this.refreshed = true;
     }
 
     /** The hostname entries of a never_ban value: not blank, no slash, not a literal IP. */
@@ -130,5 +145,6 @@ public final class NeverBanHostnames {
     void resetForTests() {
         this.keysByHost.clear();
         this.protectedKeys = Set.of();
+        this.refreshed = false;
     }
 }

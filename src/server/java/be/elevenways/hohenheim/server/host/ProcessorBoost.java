@@ -1,7 +1,6 @@
 package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
-import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -560,30 +559,8 @@ public final class ProcessorBoost {
     /** The read lines of servers' processor boost: one line each, from the record their machine is driven through. */
     public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                             @NonNull AccessContext access) {
-        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
-        List<Integer> ids = new ArrayList<>();
-        for (String key : keys) {
-            Integer id = RawValues.parsedInt(key);
-            if (id != null) {
-                ids.add(id);
-            }
-        }
-        if (ids.isEmpty()) {
-            return lines;
-        }
-        List<Row> all = Models.get(HostModel.class).find().all();
-        int controllerId = HostModel.localHostId();
-        for (Row server : all) {
-            if (!ids.contains((Integer) server.get(HostModel.ID))) {
-                continue;
-            }
-            Microcopy words = of(server, all, controllerId).words();
-            if (words != null) {
-                lines.put(String.valueOf((Object) server.get(HostModel.ID)),
-                    List.of(new RecordReadLines.Line(READ_BOOST, access.text(words))));
-            }
-        }
-        return lines;
+        return ServerMachines.readLines(keys, (server, all, controllerId) ->
+            ServerMachines.line(READ_BOOST, access, of(server, all, controllerId).words()));
     }
 
     private static @Nullable Instant instant(@Nullable Object stored) {

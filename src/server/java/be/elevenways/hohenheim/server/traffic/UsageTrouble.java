@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
+import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -86,11 +87,11 @@ import java.util.function.Supplier;
  * pool's drive does not start on a drive this finding names, at either level (JoinedPoolChecks). Where the machine has
  * fans Hohenheim may set and none of them cools the drives, the finding says so instead of its advice to check the
  * case fans (board FO187 screen 2).
- *
  * AIDEV-NOTE: a machine's fans (ServerCooling) are settled before the judgement, so its two rules judge this minute:
  * a fan that turned and stands still is an error, and fans Hohenheim was told to set and could not are a warning
  * (they turn at full meanwhile where the machine's own unit took over). Both are judged on the record the machine is
- * driven through, and leave by themselves.
+ * driven through, and leave by themselves. So is its sshd (SshPenalties): a machine whose sshd may penalise an address
+ * Hohenheim never bans (its helper refused, or sshd exempts another list) is a warning until it exempts them.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -183,7 +184,9 @@ public final class UsageTrouble {
         TEMPERATURE("temperature", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED),
         DRIVE_HEAT("drive_heat", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED),
         FAN_STILL("fan_still", "gauge-high", NotificationEvents.FAN_STILL, NotificationEvents.FAN_TURNS),
-        FANS_UNSET("fans_unset", "gauge-high", NotificationEvents.FANS_UNSET, NotificationEvents.FANS_SET);
+        FANS_UNSET("fans_unset", "gauge-high", NotificationEvents.FANS_UNSET, NotificationEvents.FANS_SET),
+        SSH_PENALTIES("ssh_penalties", "shield-halved", NotificationEvents.SSH_PENALTIES_UNSET,
+            NotificationEvents.SSH_PENALTIES_SET);
 
         private final @NonNull String token;
         private final @NonNull String icon;
@@ -327,6 +330,12 @@ public final class UsageTrouble {
         }
         ServerCooling.settle(server, reading, at);
         ProcessorBoost.settle(server, reading, at);
+        // Its sshd told the addresses never banned, where due; one that cannot be told never stops the minute.
+        try {
+            SshPenalties.settle(server, at);
+        } catch (RuntimeException untold) {
+            Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
+        }
         Judgement judgement = judge(server, usage);
         HostReadings.record(server, reading.memory(), at);
         HostReadings.record(server, usage);
@@ -461,6 +470,7 @@ public final class UsageTrouble {
         }
         judgeDrives(server, at, stored, found, kept);
         judgeCooling(server, at, found);
+        judgeSsh(server, found);
         return new Judgement(found, kept);
     }
 
@@ -571,6 +581,23 @@ public final class UsageTrouble {
         }
     }
 
+    /** Judges the sshd of the machine the server is driven through, from the state SshPenalties keeps of it. */
+    private static void judgeSsh(@NonNull Row server, @NonNull List<Finding> found) {
+        SshPenalties.State state = SshPenalties.stateOf(server);
+        if (state == null || !state.troubled()) {
+            return;
+        }
+        Map<String, Object> figures = new HashMap<>();
+        figures.put("exempt", state.exempt());
+        figures.put("foreign", state.foreign());
+        figures.put("count", state.wanted().size());
+        if (state.refusal() != null) {
+            figures.put("words", state.refusal().words());
+        }
+        found.add(new Finding(Rule.SSH_PENALTIES, "", Strain.WARNING.token(),
+            Objects.requireNonNullElse(state.troubleSince(), state.at()), figures));
+    }
+
     /** @return the level a stored drive was said at; one stored before drives had levels fails closed as an error */
     private static @NonNull Strain levelOf(@NonNull Map<?, ?> drive) {
         return drive.get("level") instanceof String token ? Strain.ofToken(token) : Strain.ERROR;
@@ -678,7 +705,7 @@ public final class UsageTrouble {
             }
         }
         for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT, Rule.FAN_STILL,
-                Rule.FANS_UNSET)) {
+                Rule.FANS_UNSET, Rule.SSH_PENALTIES)) {
             if (judgement.kept().contains(rule)) {
                 continue;
             }
@@ -772,6 +799,7 @@ public final class UsageTrouble {
             case FAN_STILL -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fan_still").withArg("name", name)
                 .withArg("count", stillFans(finding).size());
             case FANS_UNSET -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fans_unset").withArg("name", name);
+            case SSH_PENALTIES -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_ssh_penalties").withArg("name", name);
         };
     }
 
@@ -913,6 +941,22 @@ public final class UsageTrouble {
                         .withArg("count", connectors.size()).withArg("rpm", Microcopy.list(speeds)))
                     .withArg("reason", reason);
             }
+            case SSH_PENALTIES -> {
+                String words = finding.text("words");
+                if (words != null) {
+                    yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_ssh_penalties_refused")
+                        .withArg("since", finding.since()).withArg("words", words)
+                        .withArg("minutes", SshPenalties.RETRY.toMinutes());
+                }
+                List<String> foreign = texts(finding.figures().get("foreign"));
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_ssh_penalties_other")
+                    .withArg("since", finding.since())
+                    .withArg("exempt", SshPenalties.exemptWords(texts(finding.figures().get("exempt"))))
+                    .withArg("count", finding.whole("count"))
+                    .withArg("foreign", foreign.isEmpty() ? Microcopy.literal("")
+                        : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_ssh_penalties_foreign")
+                            .withArg("files", String.join(", ", foreign)));
+            }
         };
     }
 
@@ -927,6 +971,19 @@ public final class UsageTrouble {
             }
         }
         return fans;
+    }
+
+    /** @return the texts a figure stores as a list, none for another value */
+    private static @NonNull List<String> texts(@Nullable Object stored) {
+        List<String> texts = new ArrayList<>();
+        if (stored instanceof List<?> list) {
+            for (Object each : list) {
+                if (each instanceof String text) {
+                    texts.add(text);
+                }
+            }
+        }
+        return texts;
     }
 
     /**
@@ -1000,6 +1057,7 @@ public final class UsageTrouble {
             case DRIVE_HEAT -> HohenheimMicrocopy.ALERT.of("server_drives_cooled_subject").withArg("name", name);
             case FAN_STILL -> HohenheimMicrocopy.ALERT.of("server_fans_turn_subject").withArg("name", name);
             case FANS_UNSET -> HohenheimMicrocopy.ALERT.of("server_fans_set_subject").withArg("name", name);
+            case SSH_PENALTIES -> HohenheimMicrocopy.ALERT.of("server_ssh_penalties_set_subject").withArg("name", name);
         };
     }
 

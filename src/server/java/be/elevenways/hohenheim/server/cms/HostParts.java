@@ -40,6 +40,7 @@ import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.SystemMirror;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -277,6 +278,8 @@ public final class HostParts {
             ServerCooling.readLines(keys, access).forEach((key, cooling) -> lines.merge(key, cooling, both));
             // Its machine's processor boost: on or off as it said, left to it or held off by Hohenheim.
             ProcessorBoost.readLines(keys, access).forEach((key, boost) -> lines.merge(key, boost, both));
+            // Its machine's sshd: what it exempts from its penalties as it answered, the addresses never banned.
+            SshPenalties.readLines(keys, access).forEach((key, ssh) -> lines.merge(key, ssh, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
             // What removals left there that no app's page names: old volumes, removed shared folders' directories.

@@ -1,17 +1,23 @@
 package be.elevenways.hohenheim.server.host;
 
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -144,5 +150,55 @@ public final class ServerMachines {
             }
         }
         return ServerPrograms.nameOf(records.getFirst(), controllerId);
+    }
+
+    /** What one server's read says, from every record read once by the caller. */
+    @FunctionalInterface
+    public interface Lines {
+
+        /**
+         * @param all          every server record
+         * @param controllerId the controller's own record's id (HostModel.localHostId)
+         * @return the server's lines, none for nothing to say
+         */
+        @NonNull List<RecordReadLines.Line> of(@NonNull Row server, @NonNull List<Row> all, int controllerId);
+    }
+
+    /**
+     * THE lane of a server read's lines drawn from its records (ProcessorBoost, SshPenalties, the leftovers of
+     * removals): the servers the keys name, each with the lines it has, every record read in one query however many
+     * are asked, so a machine-wide state is judged across its records without another.
+     */
+    public static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                            @NonNull Lines lines) {
+        Map<String, List<RecordReadLines.Line>> read = new LinkedHashMap<>();
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+        if (ids.isEmpty()) {
+            return read;
+        }
+        List<Row> all = Models.get(HostModel.class).find().all();
+        int controllerId = HostModel.localHostId();
+        for (Row server : all) {
+            if (!ids.contains((Integer) server.get(HostModel.ID))) {
+                continue;
+            }
+            List<RecordReadLines.Line> said = lines.of(server, all, controllerId);
+            if (!said.isEmpty()) {
+                read.put(String.valueOf((Object) server.get(HostModel.ID)), said);
+            }
+        }
+        return read;
+    }
+
+    /** @return one read line called {@code name} saying {@code words}, none for no words */
+    public static @NonNull List<RecordReadLines.Line> line(@NonNull String name, @NonNull AccessContext access,
+                                                           @Nullable Microcopy words) {
+        return words == null ? List.of() : List.of(new RecordReadLines.Line(name, access.text(words)));
     }
 }

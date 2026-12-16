@@ -159,6 +159,24 @@ public final class IpLiterals {
 
     private static boolean matchesEntry(byte @NonNull [] address, @NonNull String entry,
                                         @NonNull String rawList) {
+        IpRanges.Range range = entryRange(entry);
+        if (range == null) {
+            // No slash and not a literal: a hostname entry, handled by the background
+            // resolver (NeverBanHostnames), never matched here.
+            if (entry.indexOf('/') >= 0) {
+                warnMalformed(entry, rawList);
+            }
+            return false;
+        }
+        return range.matches(address);
+    }
+
+    /**
+     * The range one allowlist entry names: an address alone is its own full-length range.
+     *
+     * @return the range, its address as written (host bits kept); null for a hostname or a malformed entry
+     */
+    public static IpRanges.@Nullable Range entryRange(@NonNull String entry) {
         String addressPart = entry;
         int prefix = -1;
         int slash = entry.indexOf('/');
@@ -167,28 +185,21 @@ public final class IpLiterals {
             try {
                 prefix = Integer.parseInt(entry.substring(slash + 1));
             } catch (NumberFormatException e) {
-                warnMalformed(entry, rawList);
-                return false;
+                return null;
             }
         }
         byte[] ruleBytes = parse(addressPart);
         if (ruleBytes == null) {
-            if (slash >= 0) {
-                warnMalformed(entry, rawList);
-            }
-            // No slash and not a literal: a hostname entry, handled by the background
-            // resolver (NeverBanHostnames), never matched here.
-            return false;
+            return null;
         }
         int bits = ruleBytes.length * 8;
         if (prefix < 0) {
             prefix = bits;
         }
         if (prefix > bits) {
-            warnMalformed(entry, rawList);
-            return false;
+            return null;
         }
-        return new IpRanges.Range(ruleBytes, prefix).matches(address);
+        return new IpRanges.Range(ruleBytes, prefix);
     }
 
     private static void warnMalformed(@NonNull String entry, @NonNull String rawList) {
