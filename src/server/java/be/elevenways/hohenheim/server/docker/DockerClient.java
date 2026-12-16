@@ -37,7 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -1188,6 +1188,36 @@ public class DockerClient {
         return (Map<String, Object>) parseJson(get(DockerPaths.exec(execId) + "/json").body());
     }
 
+    /**
+     * How the daemon reads one exec now: whether it still runs, its exit code once it ended, and its process id on the
+     * daemon's host while it runs.
+     *
+     * @param exitCode the exit code once it ended, null while it runs or where the daemon names none
+     * @param pid      its process id in the host's own process namespace, 0 where the daemon names none
+     */
+    public record ExecState(boolean running, @Nullable Integer exitCode, long pid) {
+    }
+
+    /**
+     * @return the exec's state, or null when the daemon no longer knows it (a daemon restart, its container removed or
+     *         made anew)
+     */
+    public @Nullable ExecState execState(String execId) throws IOException {
+        Map<String, Object> info;
+        try {
+            info = this.execInfo(execId);
+        } catch (ApiException e) {
+            if (e.isNotFound()) {
+                return null;
+            }
+            throw e;
+        }
+        boolean running = Boolean.TRUE.equals(info.get("Running"));
+        Integer exitCode = running || info.get("ExitCode") == null ? null : RawValues.intOr(info.get("ExitCode"), -1);
+        long pid = info.get("Pid") instanceof Number number ? number.longValue() : 0L;
+        return new ExecState(running, exitCode, pid);
+    }
+
     /** Result of a {@link #execStreamed} run: stdout went to the caller's stream, not the heap. */
     public record ExecStreamResult(int exitCode, String stderr, long stdoutBytes) {}
 
@@ -1261,27 +1291,29 @@ public class DockerClient {
      */
     public FramedExec execFramed(String containerId, List<String> command, @Nullable String user,
                                  @Nullable String workdir, long deadlineMs, ExecFrames frames) throws IOException {
-        return this.execFramed(containerId, command, List.of(), user, workdir, deadlineMs, frames, closer -> { });
+        return this.execFramed(containerId, command, List.of(), user, workdir, deadlineMs, frames, (id, closer) -> { });
     }
 
     /**
      * {@link #execFramed(String, List, String, String, long, ExecFrames)} with {@code env} set for the command, and
-     * a closer handed to {@code stopWith} that ends the read early from any thread, as its deadline does.
+     * the exec's id and a closer handed to {@code started} once the stream is open: the id finds the command again
+     * ({@link #execState}), and running the closer ends the read early from any thread, as its deadline does.
      *
-     * @param env      {@code "KEY=value"} entries set for the command
-     * @param stopWith takes the closer once the stream is open; running it ends the read, the command may run on
+     * @param env     {@code "KEY=value"} entries set for the command
+     * @param started takes the exec's id and the closer once the stream is open; the closer ends the read, the command
+     *                may run on
      * @return the exit code, or {@link FramedExec#timedOut} when the deadline or the closer ended the read first
      */
     public FramedExec execFramed(String containerId, List<String> command, List<String> env, @Nullable String user,
                                  @Nullable String workdir, long deadlineMs, ExecFrames frames,
-                                 Consumer<Runnable> stopWith) throws IOException {
+                                 BiConsumer<String, Runnable> started) throws IOException {
         String execId = this.createExec(containerId, command, env, false, user, workdir);
         byte[] request = execStartRequest(execId);
         boolean letGo;
         try (ContainerStream stream = ContainerStream.open(streamTransport(), request, timeoutMillis, false, false)) {
             Watchdog.Deadline deadline = Watchdog.schedule(stream::close, deadlineMs);
             AtomicBoolean stopped = new AtomicBoolean();
-            stopWith.accept(() -> {
+            started.accept(execId, () -> {
                 stopped.set(true);
                 stream.close();
             });

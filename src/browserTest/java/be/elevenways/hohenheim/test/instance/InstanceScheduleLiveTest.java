@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
+import be.elevenways.zenit.test.support.LeftRuns;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -16,6 +17,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.instance.InstanceExec;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
@@ -32,12 +34,14 @@ import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.StandIn;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRuns;
@@ -54,6 +58,7 @@ import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -65,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -75,7 +81,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Record schedules against a REAL daemon: the Pterodactyl-parity chain ("warn the
  * players, then restart"), an exec step completing on exit code 0 and failing on any other, the same command as a
- * followed background run and a stop letting go of it, live grant revocation stopping a stored schedule, the
+ * followed background run, a stop ending it and a restart of the controller during it followed again, live grant
+ * revocation stopping a stored schedule, the
  * migrated backup schedule producing a real artifact, and schedules dying with their
  * record through the SOFT-delete destroy path. Every record assertion reads the
  * database; every workload assertion reads the daemon.
@@ -203,6 +210,47 @@ class InstanceScheduleLiveTest {
         } catch (IOException e) {
             return "";
         }
+    }
+
+    /** @return Docker's id of {@code script} run by {@code sh -c} in the app, its follower letting go as it starts */
+    private static String startUnfollowed(DockerClient docker, String handle, String script) {
+        AtomicReference<String> started = new AtomicReference<>();
+        try {
+            docker.execFramed(handle, List.of("sh", "-c", script), List.of(), null, null, 15_000,
+                (stderr, data) -> { }, (exec, letGo) -> {
+                    started.set(exec);
+                    letGo.run();
+                });
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return Objects.requireNonNull(started.get(), "the exec started");
+    }
+
+    /** @return whether Docker still runs the exec */
+    private static boolean runsInDocker(DockerClient docker, String exec) {
+        try {
+            DockerClient.ExecState state = docker.execState(exec);
+            return state != null && state.running();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** @return how to find the program a background run follows again, as the run kept it */
+    private static InstanceExec.FollowedCommand keptBy(long runId) {
+        Row run = Models.get(OperationRunModel.class).find().noCache().where(OperationRunModel.ID.eq(runId)).first();
+        return InstanceExec.FollowedCommand.of(RawValues.map(Zenit.DRY.parse(Objects.requireNonNull(
+            (String) run.get(OperationRunModel.RESUME_STATE), "the run kept no state"))));
+    }
+
+    /** @return a background run of the operator's as a controller that died while following the program leaves it */
+    private static long leftBehind(int instanceId, String exec, String command) {
+        return LeftRuns.leftBehind(InstanceOperations.EXEC_IN_BACKGROUND.id(), Uuids.v7(),
+            StandIn.credited(TenantConduits.operator().principal()).reference(),
+            Objects.requireNonNull(InstanceOperations.EXEC_IN_BACKGROUND.subjectType()).id().toString(),
+            String.valueOf(instanceId), new InstanceExec.FollowedCommand(instanceId, exec, command, Now.instant())
+                .state(), 1);
     }
 
     /**
@@ -338,8 +386,9 @@ class InstanceScheduleLiveTest {
                     .as("step 3b: its error names the exit code").contains("exit code 3");
 
                 // 3c. The same program as a BACKGROUND run, the hours-long import's shape: its run answers at once,
-                //     shows the program's last line while it runs, and ends with the exit code and the end of its
-                //     output in words.
+                //     keeps how to find the program again (Docker's id of it, which Docker reads as running), shows
+                //     the program's last line while it runs, and ends with the exit code and the end of its output in
+                //     words.
                 long followedId = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(
                         InstanceOperations.EXEC_IN_BACKGROUND, McpToolSurface.MCP_TOOL)
                     .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(id)))
@@ -350,6 +399,10 @@ class InstanceScheduleLiveTest {
                         return now != null && "importing".equals(now.progressMessage()) ? now : null;
                     });
                 assertThat(importing.status().isTerminal()).as("step 3c: while it still runs").isFalse();
+                InstanceExec.FollowedCommand kept = keptBy(followedId);
+                assertThat(List.of(kept.instance(), kept.command(), runsInDocker(docker, kept.exec())))
+                    .as("step 3c: the run kept the program Docker runs")
+                    .isEqualTo(List.of(id, "sh -c 'echo importing; sleep 4; echo imported'", true));
                 OperationRun imported = RunWaits.ended(followedId, TenantConduits.operator(), "step 3c",
                     Duration.ofSeconds(15));
                 assertThat(imported.status()).as("step 3c: it succeeded").isEqualTo(OperationRunStatus.SUCCEEDED);
@@ -358,8 +411,8 @@ class InstanceScheduleLiveTest {
                     .isEqualTo("sh -c 'echo importing; sleep 4; echo imported' finished with exit code 0."
                         + " Its last output: importing\nimported");
 
-                // 3d. A stop LETS GO of the program, which Docker cannot kill: the run ends with its step undone in
-                //     words saying it may still be running, and the program still runs in the workload.
+                // 3d. A stop ENDS the program and what it started (the sleep its shell runs), signalled inside the
+                //     app: the run ends with its step undone in words saying it stopped, and neither runs any more.
                 long stoppedId = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(
                         InstanceOperations.EXEC_IN_BACKGROUND, McpToolSurface.MCP_TOOL)
                     .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(id)))
@@ -368,16 +421,45 @@ class InstanceScheduleLiveTest {
                     OperationRun now = OperationRuns.of(stoppedId, TenantConduits.operator());
                     return now != null && "waiting".equals(now.progressMessage());
                 });
+                assertThat(execRead(docker, handle, "ps -o args | grep -c '^sleep 29$' || true"))
+                    .as("step 3d: its sleep runs before the stop").isEqualTo("1");
                 assertThat(OperationRuns.requestStop(stoppedId, TenantConduits.operator()))
                     .as("step 3d: the stop is taken").isTrue();
-                OperationRun letGo = RunWaits.ended(stoppedId, TenantConduits.operator(), "step 3d",
+                OperationRun stopped = RunWaits.ended(stoppedId, TenantConduits.operator(), "step 3d",
                     Duration.ofSeconds(15));
-                assertThat(letGo.leftAnyUndone()).as("step 3d: its step is left undone").isTrue();
-                assertThat(Objects.requireNonNull(letGo.stepDetail(0)).resolve(LocaleChain.ofTags("en"),
-                        Zenit.getMessageResolver())).as("step 3d: in words saying so")
-                    .startsWith("sh -c 'echo waiting; sleep 29' was let go of on request and may still be running.");
-                assertThat(execRead(docker, handle, "ps -o args | grep -c '^sleep 29$'"))
-                    .as("step 3d: the program still runs in the workload").isEqualTo("1");
+                assertThat(stopped.leftAnyUndone()).as("step 3d: its step is left undone").isTrue();
+                assertThat(Objects.requireNonNull(stopped.stepDetail(0)).resolve(LocaleChain.ofTags("en"),
+                        Zenit.getMessageResolver())).as("step 3d: in words saying it stopped")
+                    .startsWith("sh -c 'echo waiting; sleep 29' was stopped on request: it and the programs running"
+                        + " under it have ended.");
+                assertThat(execRead(docker, handle,
+                        "ps -o args | grep -c -e '^sleep 29$' -e '^sh -c echo waiting' || true"))
+                    .as("step 3d: THE ASSERTION, neither the shell nor its sleep runs in the workload").isEqualTo("0");
+
+                // 3e. A RESTART of the controller in the middle of a followed program: the program runs on in the
+                //     app, and its run is left open with what it kept, as a controller that died leaves it. The next
+                //     sweep follows it again and ends the run with the exit code Docker establishes after the
+                //     restart; one whose program Docker no longer knows ends abandoned, saying so.
+                String unfollowed = startUnfollowed(docker, handle, "sleep 3; exit 4");
+                assertThat(runsInDocker(docker, unfollowed)).as("step 3e: the program runs on without its follower")
+                    .isTrue();
+                long resumedId = leftBehind(id, unfollowed, "sh -c 'sleep 3; exit 4'");
+                long lostId = leftBehind(id, "mb2-no-such-exec", "sh -c 'sleep 600'");
+                OperationRuns.sweepAbandoned();
+                OperationRun resumed = RunWaits.ended(resumedId, TenantConduits.operator(), "step 3e",
+                    Duration.ofSeconds(20));
+                assertThat(List.of(resumed.status(), Objects.requireNonNull(resumed.outcome()).resolve(
+                        LocaleChain.ofTags("en"), Zenit.getMessageResolver())))
+                    .as("step 3e: THE ASSERTION, followed again to Docker's own exit code")
+                    .isEqualTo(List.of(OperationRunStatus.FAILED, "sh -c 'sleep 3; exit 4' failed with exit code 4."));
+                OperationRun lost = RunWaits.ended(lostId, TenantConduits.operator(), "step 3e",
+                    Duration.ofSeconds(20));
+                assertThat(lost.status()).as("step 3e: an end nobody can establish is no success nor failure")
+                    .isEqualTo(OperationRunStatus.ABANDONED);
+                assertThat(Objects.requireNonNull(lost.outcome()).resolve(LocaleChain.ofTags("en"),
+                        Zenit.getMessageResolver())).as("step 3e: in words saying so")
+                    .startsWith("sh -c 'sleep 600' was running when Hohenheim restarted, and how it ended could not"
+                        + " be established");
 
                 // 4. REVOKE the manage grant. The stored schedule must stop working:
                 //    no console line, no restart -- host state, not a log line.

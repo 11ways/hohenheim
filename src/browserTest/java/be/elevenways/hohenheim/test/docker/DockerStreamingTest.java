@@ -450,7 +450,7 @@ class DockerStreamingTest {
             StringBuilder printed = new StringBuilder();
             FramedExec ended = docker.execFramed(id, List.of("sh", "-c", "echo \"$FOLLOW\"; echo done >&2; exit 4"),
                 List.of("FOLLOW=followed"), null, null, 15_000,
-                (stderr, data) -> printed.append(new String(data, StandardCharsets.UTF_8)), closer -> { });
+                (stderr, data) -> printed.append(new String(data, StandardCharsets.UTF_8)), (exec, closer) -> { });
             assertThat(printed.toString()).as("step 1: what it printed").isEqualTo("followed\ndone\n");
             assertThat(List.of(ended.exitCode(), ended.timedOut())).as("step 1: its exit code").isEqualTo(
                 List.of(4, false));
@@ -459,7 +459,7 @@ class DockerStreamingTest {
             //    says so (no exit code), and the daemon still runs the command.
             List<Runnable> closers = new ArrayList<>();
             FramedExec letGo = docker.execFramed(id, List.of("sh", "-c", "echo waiting; sleep 31"), List.of(), null,
-                null, 15_000, (stderr, data) -> closers.getFirst().run(), closers::add);
+                null, 15_000, (stderr, data) -> closers.getFirst().run(), (exec, closer) -> closers.add(closer));
             assertThat(List.of(letGo.exitCode(), letGo.timedOut())).as("step 2: let go of, still running")
                 .isEqualTo(List.of(-1, true));
             assertThat(docker.exec(id, List.of("sh", "-c", "ps -o args | grep -c '^sleep 31$'")).stdout().strip())
@@ -467,7 +467,7 @@ class DockerStreamingTest {
 
             // 3. The deadline lets go of it the same way.
             FramedExec late = docker.execFramed(id, List.of("sleep", "32"), List.of(), null, null, 1_000,
-                (stderr, data) -> { }, closer -> { });
+                (stderr, data) -> { }, (exec, closer) -> { });
             assertThat(List.of(late.exitCode(), late.timedOut())).as("step 3: past its deadline")
                 .isEqualTo(List.of(-1, true));
         } finally {

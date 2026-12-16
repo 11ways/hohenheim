@@ -10,19 +10,14 @@ import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
-import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
-import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
-import be.elevenways.hohenheim.server.runtime.NetworkPosture;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
-import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveRemoteHost;
-import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -33,7 +28,6 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -400,30 +394,12 @@ class KeptImageVolumesLiveTest {
         });
     }
 
-    /** A live body: it runs against the served app's database, the test's server row enrolled and pinned. */
-    @FunctionalInterface
-    private interface LiveBody {
-        void run() throws IOException;
-    }
-
-    private static void live(LiveRemoteHost remote, LiveBody body) {
-        Db.run(APP.database(), () -> {
-            try {
-                Row host = remote.enrol(SERVER);
-                assertThat(HostKeys.scanAndPin(host).fingerprint()).as("setup: the operator's key")
-                    .isEqualTo(remote.fingerprint());
-                HostKeys.confirm(Models.get(HostModel.class).findByName(SERVER));
-                body.run();
-            } catch (IOException failed) {
-                throw new UncheckedIOException(failed);
-            }
-        });
+    private static void live(LiveRemoteHost remote, RemoteDocker.Body body) {
+        RemoteDocker.live(APP, remote, SERVER, body);
     }
 
     private static DockerInstanceRuntime runtime(DockerClient docker) {
-        return new DockerInstanceRuntime(docker, new WorkloadNetworkPolicy((args, stdin) -> {
-            throw new AssertionError("a shared-bridge workload asks no nft");
-        }, () -> true), NetworkPosture.SHARED_BRIDGE, Egress.OPEN, null, SERVER);
+        return RemoteDocker.runtime(docker, SERVER);
     }
 
     private static InstanceSpec spec(String handle, int instanceId) {

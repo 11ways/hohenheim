@@ -414,14 +414,16 @@ public final class InstanceOperations {
      * {@link #EXEC} as a background run whose code answers at once, for a command that outlasts any call.
      *
      * AIDEV-NOTE: built for a database import of hours: the run's read shows the command's last line while it runs and
-     * how it ended with the end of its output, and a stop lets go of it (the command may run on).
+     * how it ended with the end of its output, and a stop ends the command (TERM, then KILL after the app's grace),
+     * saying it stopped only once that is established. Its run keeps the command's id, so a restart of Hohenheim
+     * during it follows the command again (InstanceExec.followAgain); its run's words are its answer, so it has no
+     * result of its own (a stopped command has no exit code to show).
      *
      * AIDEV-NOTE: a twin of EXEC, not EXEC made background, for the reason {@link #BACK_UP_NOW} is one: EXEC is a
      * schedule step, whose outcome is its handler's answer. Its command is keyed per verb and app, never on the app's
-     * own key, so a restart or a deploy during an import of hours is the operator's to make (InstanceExec.follow says
-     * what such a run then saw); both run the one funnel, InstanceExec.
+     * own key; both run the one funnel, InstanceExec.
      */
-    public static final Operation<Row, ExecInput, ExecRun> EXEC_IN_BACKGROUND =
+    public static final Operation<Row, ExecInput, Void> EXEC_IN_BACKGROUND =
         Operation.declare(HohenheimIds.id("exec_instance_in_background"))
             .happened(OperationSentences.of("exec_instance"))
             .label(HohenheimMicrocopy.INSTANCE_EXEC.of("run_in_background"))
@@ -431,7 +433,6 @@ public final class InstanceOperations {
             .gate(gate(HohenheimCapabilities.EXEC))
             .input(OperationInput.of(FormSpec.builder().add(EXEC_COMMAND).build(), ExecInput.class,
                 values -> new ExecInput(values.get(EXEC_COMMAND))))
-            .result(ExecRun.class)
             .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
             .facts(OperationFact.REACHES_OUTSIDE)
             .background(OperationSteps.of(

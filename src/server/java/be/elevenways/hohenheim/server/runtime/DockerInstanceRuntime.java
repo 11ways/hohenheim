@@ -1,10 +1,12 @@
 package be.elevenways.hohenheim.server.runtime;
 
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.docker.*;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -17,6 +19,8 @@ import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.hohenheim.server.util.ArchiveTree;
 import be.elevenways.hohenheim.server.util.PermissionBits;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.server.io.FileOwner;
 import be.elevenways.zenit.server.io.FilesystemNodeKind;
 
@@ -53,7 +57,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -2278,15 +2281,117 @@ public final class DockerInstanceRuntime
     @Override
     public @NonNull FramedExec followExec(@NonNull InstanceSpec spec, @NonNull List<String> command,
                                           ExecSupport.@NonNull ExecOptions options, long deadlineMs,
-                                          @NonNull ExecFrames frames, @NonNull Consumer<Runnable> stopWith)
+                                          @NonNull ExecFrames frames, ExecFollowSupport.@NonNull Started started)
             throws IOException {
         try {
             // The workload's identity, exactly as runExec decides it.
             return this.docker.execFramed(spec.handle(), command, execEnv(options), runUserOf(spec),
-                options.workdir(), deadlineMs, frames, stopWith);
+                options.workdir(), deadlineMs, frames, started::started);
         } catch (DockerClient.ApiException e) {
             throw execRefused(spec, e);
         }
+    }
+
+    @Override
+    public @NonNull ExecReading readExec(@NonNull InstanceSpec spec, @NonNull String execId) throws IOException {
+        DockerClient.ExecState state = this.docker.execState(execId);
+        return state == null ? ExecReading.UNKNOWN : new ExecReading(true, state.running(), state.exitCode());
+    }
+
+    /**
+     * AIDEV-NOTE: the Engine API has no exec kill, so the exec's processes are signalled inside the container, as its
+     * own root (the KILL capability every app carries reaches a process of another uid there), by their numbers in
+     * its namespace, which its host's {@code /proc} gives for the Pid the daemon names (HostProcesses). A runtime
+     * built without its server cannot read that host and establishes nothing. What is established is the command's
+     * own process tree as read before each signal: a program that left it (a daemon that forked away and was
+     * reparented to the app's init) is no longer the command's and is not ended here.
+     */
+    @Override
+    public boolean endExec(@NonNull InstanceSpec spec, @NonNull String execId, @NonNull Duration grace)
+            throws IOException {
+        DockerClient.ExecState state = this.docker.execState(execId);
+        if (state == null) {
+            return false;
+        }
+        if (!state.running()) {
+            return true;
+        }
+        HostShell host = this.daemonHost();
+        if (host == null || state.pid() <= 0) {
+            return false;
+        }
+        List<HostProcesses.Process> tree = new ArrayList<>(HostProcesses.treeOf(host, state.pid()));
+        if (tree.isEmpty()) {
+            DockerClient.ExecState now = this.docker.execState(execId);
+            return now != null && !now.running();
+        }
+        for (String signal : List.of("TERM", "KILL")) {
+            // A program the command started since the last read (a shell's next child) is signalled too.
+            for (HostProcesses.Process found : HostProcesses.treeOf(host, state.pid())) {
+                if (!tree.contains(found)) {
+                    tree.add(found);
+                }
+            }
+            Set<Long> running = HostProcesses.running(host, tree);
+            if (running == null) {
+                return false;
+            }
+            List<String> numbers = tree.stream().filter(process -> running.contains(process.hostPid()))
+                .map(process -> String.valueOf(process.workloadPid())).toList();
+            if (numbers.isEmpty()) {
+                return true;
+            }
+            List<String> kill = new ArrayList<>(List.of("sh", "-c", "kill -s \"$0\" \"$@\"", signal));
+            kill.addAll(numbers);
+            try {
+                this.docker.exec(spec.handle(), kill, List.of(), "0", null, EXEC_END_SIGNAL_MS);
+            } catch (DockerClient.ApiException refused) {
+                return false;
+            }
+            if (this.awaitGone(host, tree, "TERM".equals(signal) ? grace : EXEC_KILL_SETTLE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How long one signal sent inside the workload may take to be sent. */
+    private static final long EXEC_END_SIGNAL_MS = 30_000;
+
+    /** How long the processes are given to be gone after the kill: the kernel's, so seconds at most. */
+    private static final Duration EXEC_KILL_SETTLE = Duration.ofSeconds(5);
+
+    /** How often an ending command's processes are read again. */
+    private static final Duration EXEC_END_PACE = Duration.ofMillis(250);
+
+    /** @return whether every process of the tree is gone within {@code within}, read on the host */
+    private boolean awaitGone(@NonNull HostShell host, @NonNull List<HostProcesses.Process> tree,
+                              @NonNull Duration within) {
+        Now.Stopwatch waited = Now.stopwatch();
+        while (true) {
+            Set<Long> running = HostProcesses.running(host, tree);
+            if (running != null && running.isEmpty()) {
+                return true;
+            }
+            if (waited.elapsedNanos() >= within.toNanos()) {
+                return false;
+            }
+            try {
+                Pace.sleep(EXEC_END_PACE);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /** @return the shell of the machine this daemon runs on, null for a runtime built without its server */
+    private @Nullable HostShell daemonHost() {
+        if (this.serverName == null) {
+            return null;
+        }
+        Row server = Models.get(HostModel.class).findByName(this.serverName);
+        return server == null ? null : HostShell.forHost(server);
     }
 
     /** @return the run's own variables as the Engine API takes them */

@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -22,6 +23,7 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -49,8 +51,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * An app's volumes, config files and schedules through the real MCP endpoint, as an administrator's key: a volume
  * declared, changed, listed and deleted; a config file set, listed, changed and removed, and a template's and a stack
- * service's set and listed by their owner; a schedule made with steps, listed by its app, changed, run, its run read
- * and deleted, and a back up step an app cannot take refused at save; then a customer's key refused what the customer
+ * service's set and listed by their owner; a schedule made with steps, an exec step among them, listed by its app,
+ * changed, run, its run read and deleted, and a back up step an app cannot take refused at save; a command run in the
+ * background by app_exec's flag; then a customer's key refused what the customer
  * panel refuses him.
  *
  * @author Jelle De Loecker
@@ -263,6 +266,30 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .as("step 3: the console line reached its step").contains("say hi");
             assertThat((Integer) chain.get(1).get(RecordScheduleStepModel.OFFSET_SECONDS)).as("step 3: its delay")
                 .isEqualTo(5);
+
+            // 3a. (MB2) An exec step, the weekly reindex's shape, is saved with its command through the same tool; and
+            //     app_exec's background flag runs the command as the background operation, answering its run's code.
+            McpHttpSession.Answer reindex = admin.call("schedule_set", Map.of("app", appCode,
+                "name", PREFIX + "reindex-" + tag, "cron", "0 1 * * 0", "steps", List.of(
+                    Map.of("action", "exec", "command", "sh -c 'reindex artist release'"))));
+            assertThat(reindex.error()).as("step 3a: " + reindex.text()).isFalse();
+            int reindexId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(RecordScheduleModel.MODEL_ID,
+                codeIn(reindex.text(), "SC"))));
+            cleanUp.push(() -> HardDeletes.byId(Models.get(RecordScheduleModel.class), reindexId));
+            List<Row> reindexChain = Models.get(RecordScheduleStepModel.class).findChain(reindexId);
+            assertThat(reindexChain).as("step 3a: one step").hasSize(1);
+            assertThat(String.valueOf((Object) reindexChain.getFirst().get(RecordScheduleStepModel.ACTION)))
+                .as("step 3a: an exec step").isEqualTo(InstanceOperations.EXEC.id().toString());
+            assertThat(String.valueOf((Object) reindexChain.getFirst().get(RecordScheduleStepModel.INPUT)))
+                .as("step 3a: carrying its command").contains("sh -c 'reindex artist release'");
+            McpHttpSession.Answer background = admin.call("app_exec", Map.of("code", appCode,
+                "command", "sh -c 'createdb.sh -fetch'", "background", true));
+            assertThat(background.error()).as("step 3a: " + background.text()).isFalse();
+            Row backgroundRun = Models.get(OperationRunModel.class).find().noCache().where(OperationRunModel.ID.eq(
+                Long.parseLong(Objects.requireNonNull(RecordCodes.keyOfCode(OperationRunModel.MODEL_ID,
+                    codeIn(background.text(), "RUN")))))).first();
+            assertThat((String) backgroundRun.get(OperationRunModel.OPERATION)).as("step 3a: the background operation")
+                .isEqualTo(InstanceOperations.EXEC_IN_BACKGROUND.id().toString());
             McpHttpSession.Answer rechained = admin.call("schedule_set", Map.of("code", scheduleCode,
                 "cron", "30 4 * * *", "steps", List.of(Map.of("action", "stop"))));
             assertThat(rechained.error()).as("step 3: " + rechained.text()).isFalse();

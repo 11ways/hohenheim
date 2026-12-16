@@ -82,6 +82,7 @@ import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.server.operation.InputScope;
+import be.elevenways.zenit.server.operation.OperationResumer;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
@@ -95,6 +96,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Consumer;
 
 /**
  * The handlers of the instance operations and their schedule placements, attached once per JVM.
@@ -338,8 +340,10 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.EXEC).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::exec);
+        // A restart of Hohenheim during a command of hours follows it again from what its run kept.
         OperationHandlers.attach(InstanceOperations.EXEC_IN_BACKGROUND).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
+            .resumes(InstanceOperationHandlers::execFollowedAgain)
             .handle(InstanceOperationHandlers::execInBackground);
         // Only an app whose template declares an update script is offered it: a fact of the operation, so a master
         // is told it as this server's offer of its app (CarriedOperations.OFFERS), never a guess of its own.
@@ -896,27 +900,46 @@ public final class InstanceOperationHandlers {
         String command = execCommand(call);
         if (call.surface() == ZenitPlacementSurface.SCHEDULE_STEP) {
             return new InstanceExec().follow(instanceId(call), command, InstanceExec.FOLLOW_LIMIT, null,
-                closer -> { }).finished();
+                closer -> { }, null).finished();
         }
         InstanceExec.Run run = new InstanceExec().run(instanceId(call), command);
         return new ExecRun(run.exitCode(), run.output());
     }
 
     /**
-     * Follows the program in the background: its last line is the run's progress while it runs, a stop lets go of it,
-     * and an exit code other than zero fails the run in words carrying the end of its output.
+     * Follows the program in the background: its last line is the run's progress while it runs, its run keeps how to
+     * find it again after a restart, a stop ends it, and an exit code other than zero fails the run in words carrying
+     * the end of its output.
      */
-    private static @NonNull ExecRun execInBackground(@NonNull OperationCall<Row, ExecInput> call) {
+    private static @Nullable Void execInBackground(@NonNull OperationCall<Row, ExecInput> call) {
         InstanceExec.Followed run = new InstanceExec().follow(instanceId(call), execCommand(call),
-            InstanceExec.FOLLOW_LIMIT, line -> call.progress().reportProgressMessage(line), call::onStopRequested);
-        if (run.ending() == InstanceExec.Ending.STOPPED) {
-            call.reportStepUndone(run.words());
-            return run.result();
+            InstanceExec.FOLLOW_LIMIT, line -> call.progress().reportProgressMessage(line), call::onStopRequested,
+            followed -> call.keepToResume(followed.state()));
+        endFollowed(run, call::reportStepUndone, call::reportStepDone, call::reportOutcome);
+        return null;
+    }
+
+    /** Follows a background run's program again after a restart, from what its run kept, and ends it the same way. */
+    private static void execFollowedAgain(OperationResumer.@NonNull Resumed run) {
+        InstanceExec.Followed followed = new InstanceExec().followAgain(
+            InstanceExec.FollowedCommand.of(run.state()), InstanceExec.FOLLOW_LIMIT, run::onStopRequested);
+        endFollowed(followed, run::reportStepUndone, run::reportStepDone, run::reportOutcome);
+    }
+
+    /**
+     * Ends a followed run's step in its words: left undone after a stop (ended or not), done with its outcome after an
+     * exit code of zero, failed for any other ending and abandoned for one that was not established.
+     */
+    private static void endFollowed(InstanceExec.@NonNull Followed run, @NonNull Consumer<Microcopy> undone,
+                                    @NonNull Consumer<Microcopy> done, @NonNull Consumer<Microcopy> outcome) {
+        switch (run.ending()) {
+            case STOPPED, LET_GO -> undone.accept(run.words());
+            case OK, FAILED, TIMED_OUT, UNKNOWN -> {
+                run.finished();
+                done.accept(run.words());
+                outcome.accept(run.words());
+            }
         }
-        ExecRun finished = run.finished();
-        call.reportStepDone(run.words());
-        call.reportOutcome(run.words());
-        return finished;
     }
 
     private static @NonNull String execCommand(@NonNull OperationCall<Row, ExecInput> call) {

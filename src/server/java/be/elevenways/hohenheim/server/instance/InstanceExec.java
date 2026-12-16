@@ -15,12 +15,16 @@ import be.elevenways.hohenheim.server.runtime.ExecFollowSupport;
 import be.elevenways.hohenheim.server.runtime.ExecSupport;
 import be.elevenways.hohenheim.server.runtime.FramedExec;
 import be.elevenways.hohenheim.server.runtime.GuestUnreachable;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.util.CommandWords;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.time.Pace;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -28,10 +32,14 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
-import java.util.Locale;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -61,24 +69,44 @@ public final class InstanceExec {
      */
     public static final Duration FOLLOW_LIMIT = Duration.ofHours(24);
 
+    /** How often a command followed again after a restart is read: its output stream did not survive the restart. */
+    static final Duration FOLLOW_AGAIN_PACE = Duration.ofSeconds(2);
+
     /** How one exec run ended, stored as {@link #token()} under {@link HohenheimActivityAction#OUTCOME_KEY}. */
     public enum Ending {
 
         /** The command exited zero. */
-        OK,
+        OK("ok"),
 
         /** The command exited non-zero, or the runtime refused or lost it. */
-        FAILED,
+        FAILED("failed"),
 
         /** The run outlasted its limit; the command may still be running in the workload. */
-        TIMED_OUT,
+        TIMED_OUT("timed_out"),
 
-        /** A followed run's follower let go of it on request; the command may still be running in the workload. */
-        STOPPED;
+        /**
+         * A stop was asked and the command's end could not be established; it may still be running in the workload.
+         *
+         * AIDEV-NOTE: its token is "stopped" because a stop only let go of the command when that token was first
+         * stored (MB1, 2026-12-16): the words a stored fact reads with must stay true for it.
+         */
+        LET_GO("stopped"),
+
+        /** A stop was asked and the command is established gone. */
+        STOPPED("ended_on_request"),
+
+        /** Followed again after a restart, its end could not be established: its runtime no longer knows it. */
+        UNKNOWN("unknown");
+
+        private final @NonNull String token;
+
+        Ending(@NonNull String token) {
+            this.token = token;
+        }
 
         /** @return the stored token, the variant the history sentence matches on */
         public @NonNull String token() {
-            return this.name().toLowerCase(Locale.ROOT);
+            return this.token;
         }
     }
 
@@ -87,7 +115,6 @@ public final class InstanceExec {
 
     /** The most of a followed run's last output its words carry, the run's read and a step's failure included. */
     private static final int WORDS_TAIL_LIMIT = 2 * 1024;
-
     private final @NonNull InstanceService instances;
 
     public InstanceExec() {
@@ -151,31 +178,43 @@ public final class InstanceExec {
      * Runs {@code command} inside the instance's running workload as {@link #run} does, FOLLOWED: its output read as it
      * arrives, each complete line handed to {@code lines}, for up to {@code limit}, the heap holding only its end.
      *
-     * AIDEV-NOTE: letting go (the limit, or the closer handed to {@code stopWith}) ends the read only; the Engine API
-     * has no exec kill, so the ending says the command may still be running rather than claiming it stopped.
+     * AIDEV-NOTE: a stop (the closer handed to {@code stopWith}) lets go of the read, then ends the command and every
+     * process it started (TERM, then KILL after the app's grace): the ending says stopped only once that is
+     * established. The limit only lets go of the read, so a command past it may still be running.
      *
      * @param lines    takes each complete, non-blank line of output as it arrives, on this thread; null for none
-     * @param stopWith takes the closer that lets go of the command at once, from any thread
+     * @param stopWith takes the closer that stops the command, from any thread
+     * @param started  told how to find the command again once it started (a run keeps it for a restart); null for
+     *                 none
      * @throws Violations as {@link #run} does, and {@code exec_unsupported} for a runtime that cannot follow a command
      */
     public @NonNull Followed follow(int instanceId, @NonNull String command, @NonNull Duration limit,
-                                    @Nullable Consumer<String> lines, @NonNull Consumer<Runnable> stopWith) {
+                                    @Nullable Consumer<String> lines, @NonNull Consumer<Runnable> stopWith,
+                                    @Nullable Consumer<FollowedCommand> started) {
         Prepared prepared = this.prepare(instanceId, command);
         if (!(prepared.resolved().runtime() instanceof ExecFollowSupport support)) {
             throw HohenheimViolations.instanceRefusal("exec_unsupported", prepared.resolved().row(), null);
         }
         record(instanceId, Change.fact(HohenheimActivityAction.EXEC,
             Map.of(HohenheimActivityAction.COMMAND_KEY, command)));
+        Instant startedAt = Now.instant();
         AtomicBoolean asked = new AtomicBoolean();
+        AtomicReference<String> execId = new AtomicReference<>();
         Tail tail = new Tail(lines);
         CommandOutput output = new CommandOutput(Long.MAX_VALUE, (stderr, text) -> tail.add(text));
         FramedExec framed;
         try {
             framed = support.followExec(prepared.resolved().spec(), prepared.argv(), prepared.options(),
-                limit.toMillis(), output, closer -> stopWith.accept(() -> {
-                    asked.set(true);
-                    closer.run();
-                }));
+                limit.toMillis(), output, (id, letGo) -> {
+                    execId.set(id);
+                    if (started != null) {
+                        started.accept(new FollowedCommand(instanceId, id, command, startedAt));
+                    }
+                    stopWith.accept(() -> {
+                        asked.set(true);
+                        letGo.run();
+                    });
+                });
             output.finish();
         } catch (IOException e) {
             recordEnding(instanceId, command, Ending.FAILED);
@@ -184,10 +223,82 @@ public final class InstanceExec {
             recordEnding(instanceId, command, Ending.FAILED);
             throw e;
         }
-        Ending ending = !framed.timedOut() ? framed.exitCode() == 0 ? Ending.OK : Ending.FAILED
-            : asked.get() ? Ending.STOPPED : Ending.TIMED_OUT;
+        Integer exitCode = framed.timedOut() ? null : framed.exitCode();
+        Ending ending = exitCode != null ? exitCode == 0 ? Ending.OK : Ending.FAILED
+            : !asked.get() ? Ending.TIMED_OUT
+            : ended(support, prepared.resolved(), execId.get()) ? Ending.STOPPED : Ending.LET_GO;
         recordEnding(instanceId, command, ending);
-        return new Followed(command, framed.exitCode(), tail.text(), ending, limit);
+        return new Followed(command, exitCode, tail.text(), ending, limit);
+    }
+
+    /**
+     * Follows a command a run started before its process ended (a restart) again, from what the run kept: its runtime
+     * is read every {@link #FOLLOW_AGAIN_PACE} until it ended, its limit counted from its start passed, or a stop ended
+     * it; its output since the restart is not read, its exit code is the runtime's.
+     *
+     * AIDEV-NOTE: the system follows it, not its caller (no request survives a restart), so nothing is checked or
+     * started here: the command was the caller's, admitted when it started. A command its runtime no longer knows (a
+     * daemon restart, the app made anew, the app gone) ends {@link Ending#UNKNOWN}, never as success or failure.
+     *
+     * @param stopWith takes the closer that stops the command, from any thread
+     */
+    public @NonNull Followed followAgain(@NonNull FollowedCommand kept, @NonNull Duration limit,
+                                         @NonNull Consumer<Runnable> stopWith) {
+        AtomicBoolean asked = new AtomicBoolean();
+        stopWith.accept(() -> asked.set(true));
+        Integer exitCode = null;
+        Ending ending;
+        try {
+            Resolved resolved = this.instances.resolve(ApplicationReleases.requireWorkloadIdOf(kept.instance()));
+            if (!(resolved.runtime() instanceof ExecFollowSupport support)) {
+                ending = Ending.UNKNOWN;
+            } else {
+                Instant deadline = kept.started().plus(limit);
+                while (true) {
+                    ExecFollowSupport.ExecReading reading = support.readExec(resolved.spec(), kept.exec());
+                    if (!reading.known()) {
+                        ending = Ending.UNKNOWN;
+                        break;
+                    }
+                    if (!reading.running()) {
+                        exitCode = reading.exitCode();
+                        ending = exitCode == null ? Ending.UNKNOWN : exitCode == 0 ? Ending.OK : Ending.FAILED;
+                        break;
+                    }
+                    if (asked.get()) {
+                        ending = ended(support, resolved, kept.exec()) ? Ending.STOPPED : Ending.LET_GO;
+                        break;
+                    }
+                    if (!Now.instant().isBefore(deadline)) {
+                        ending = Ending.TIMED_OUT;
+                        break;
+                    }
+                    Pace.sleep(FOLLOW_AGAIN_PACE, asked::get);
+                }
+            }
+        } catch (IOException | RuntimeException unread) {
+            // The app, its workload or its daemon could not be read: where the command stands is not established.
+            ending = Ending.UNKNOWN;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Following " + kept.command() + " again was interrupted", interrupted);
+        }
+        recordEnding(kept.instance(), kept.command(), ending);
+        return new Followed(kept.command(), exitCode, "", ending, limit);
+    }
+
+    /** @return whether the command was ended and established gone, within the grace its app stops with */
+    private static boolean ended(@NonNull ExecFollowSupport support, @NonNull Resolved resolved,
+                                 @Nullable String execId) {
+        if (execId == null) {
+            return false;
+        }
+        try {
+            return support.endExec(resolved.spec(), execId,
+                Duration.ofSeconds(WorkloadStop.of(resolved.row()).graceSeconds()));
+        } catch (IOException unread) {
+            return false;
+        }
     }
 
     /** What every exec run checks and resolves before it runs: the gate, the words, the serving workload. */
@@ -223,22 +334,69 @@ public final class InstanceExec {
     }
 
     /**
+     * How to find a followed command again after the follower's process ended: what its run keeps
+     * ({@code OperationCall.keepToResume}).
+     *
+     * @param instance the app it runs in
+     * @param exec     its runtime's id
+     * @param started  when it started, which its limit counts from
+     */
+    public record FollowedCommand(int instance, @NonNull String exec, @NonNull String command,
+                                  @NonNull Instant started) {
+
+        private static final String INSTANCE = "instance";
+        private static final String EXEC = "exec";
+        private static final String COMMAND = "command";
+        private static final String STARTED = "started";
+
+        /** @return the state a run keeps */
+        public @NonNull Map<String, Object> state() {
+            Map<String, Object> state = new LinkedHashMap<>();
+            state.put(INSTANCE, this.instance);
+            state.put(EXEC, this.exec);
+            state.put(COMMAND, this.command);
+            state.put(STARTED, this.started.toString());
+            return state;
+        }
+
+        /**
+         * @return the command a run kept
+         * @throws IllegalArgumentException for a state that names none
+         */
+        public static @NonNull FollowedCommand of(@NonNull Map<String, Object> state) {
+            Integer instance = RawValues.parsedInt(state.get(INSTANCE));
+            if (instance == null || !(state.get(EXEC) instanceof String exec) || exec.isBlank()
+                    || !(state.get(COMMAND) instanceof String command) || !(state.get(STARTED) instanceof String at)) {
+                throw new IllegalArgumentException("A followed command's kept state names no command: " + state);
+            }
+            try {
+                return new FollowedCommand(instance, exec, command, Instant.parse(at));
+            } catch (DateTimeParseException malformed) {
+                throw new IllegalArgumentException("A followed command's kept start is no instant: " + at, malformed);
+            }
+        }
+    }
+
+    /**
      * One followed run as it ended.
      *
-     * @param exitCode   the command's exit code; -1 when it was let go of before it exited
-     * @param outputTail the end of what it printed, both streams in the order they arrived
+     * @param exitCode   the command's exit code; null when it was not established (let go of, stopped, unknown)
+     * @param outputTail the end of what it printed, both streams in the order they arrived; empty for a command
+     *                   followed again, whose output stream did not survive the restart
      * @param limit      how long it was followed at most
      */
-    public record Followed(@NonNull String command, int exitCode, @NonNull String outputTail, @NonNull Ending ending,
-                           @NonNull Duration limit) {
+    public record Followed(@NonNull String command, @Nullable Integer exitCode, @NonNull String outputTail,
+                           @NonNull Ending ending, @NonNull Duration limit) {
 
         /** @return how it ended in words, with the end of its output when it printed any */
         public @NonNull Microcopy words() {
             Microcopy ended = HohenheimMicrocopy.INSTANCE_EXEC.of("followed_ended")
                 .withArg("outcome", this.ending.token())
                 .withArg("command", this.command)
-                .withArg("exit", this.exitCode)
                 .withArg("hours", this.limit.toHours());
+            if (this.exitCode != null) {
+                ended = ended.withArg("exit", this.exitCode);
+            }
             String last = this.outputTail.strip();
             if (last.isEmpty()) {
                 return ended;
@@ -250,20 +408,19 @@ public final class InstanceExec {
                 .withArg("output", last);
         }
 
-        /** @return the run as the exec tab and a tool answer it */
-        public InstanceOperations.@NonNull ExecRun result() {
-            return new InstanceOperations.ExecRun(this.exitCode, this.outputTail);
-        }
-
         /**
-         * @return {@link #result()} of a command that exited zero
-         * @throws Unfinished for any other ending, in {@link #words()}: an exit code other than zero is a failure here
+         * @return the run of a command that exited zero, as the exec tab and a tool answer it
+         * @throws Unfinished for an exit code other than zero, a timeout or a stop, in {@link #words()}: anything but
+         *                    a zero exit is a failure here
+         * @throws DomainRefusal {@code OUTCOME_UNKNOWN} in {@link #words()} for an end that was not established
          */
         public InstanceOperations.@NonNull ExecRun finished() {
-            if (this.ending != Ending.OK) {
-                throw new Unfinished(this);
-            }
-            return this.result();
+            return switch (this.ending) {
+                case OK -> new InstanceOperations.ExecRun(Objects.requireNonNull(this.exitCode), this.outputTail);
+                case UNKNOWN -> throw new DomainRefusal(ZenitRefusalReason.OUTCOME_UNKNOWN,
+                    "the end of " + this.command + " could not be established", this.words());
+                case FAILED, TIMED_OUT, LET_GO, STOPPED -> throw new Unfinished(this);
+            };
         }
     }
 
@@ -276,7 +433,8 @@ public final class InstanceExec {
     public static final class Unfinished extends RuntimeException {
 
         Unfinished(@NonNull Followed run) {
-            super("the command " + run.ending().token() + " with exit code " + run.exitCode(),
+            super("the command " + run.ending().token() + (run.exitCode() == null ? ""
+                    : " with exit code " + run.exitCode()),
                 new DomainRefusal(HohenheimRefusalReason.COMMAND_UNFINISHED, "the command did not exit zero",
                     run.words()), false, false);
         }
