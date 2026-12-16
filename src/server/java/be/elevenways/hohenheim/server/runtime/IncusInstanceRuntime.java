@@ -210,7 +210,8 @@ public final class IncusInstanceRuntime
         SpecFeature.CLOUD_INIT, SpecFeature.ROOT_DISK_SIZE, SpecFeature.BANDWIDTH_LIMIT,
         SpecFeature.PREPARED_IMAGE, SpecFeature.INSTALL_MEDIA, SpecFeature.RUN_USER, SpecFeature.LOCAL_NETWORK,
         SpecFeature.FIXED_MAC, SpecFeature.NESTING, SpecFeature.IMPORTED_MACHINE,
-        SpecFeature.STORAGE_POOL, SpecFeature.TPM, SpecFeature.STANDARD_HARDWARE, SpecFeature.OWN_NETWORK));
+        SpecFeature.STORAGE_POOL, SpecFeature.TPM, SpecFeature.STANDARD_HARDWARE, SpecFeature.OWN_NETWORK,
+        SpecFeature.GUEST_SYSTEM));
 
     @Override
     public @NonNull String create(@NonNull InstanceSpec spec) throws IOException {
@@ -1713,20 +1714,25 @@ public final class IncusInstanceRuntime
     }
 
     /**
-     * The guest's interfaces out of the daemon's instance state, each with the network its NIC device names.
+     * The guest's interfaces out of the daemon's instance state, each with the network its NIC device names, and
+     * whether its own system reports anything.
      *
      * AIDEV-NOTE: a VM reports its addresses through its agent (or the bridge's leases); a stopped instance or one
      * whose guest has none yet answers an empty list, never an error. Loopback interfaces and link-local addresses are
-     * left out: nobody reaches the guest on them.
+     * left out: nobody reaches the guest on them. A VM no agent answers for is reported with {@code processes} -1
+     * (Incus 7.3 renderState, measured on daystrom 2026-12-16 for a Windows guest at its desktop): that is the one
+     * sign the daemon gives that the system inside reports nothing; a container's processes are always counted.
      */
     @Override
-    public @NonNull List<GuestInterface> guestAddresses(@NonNull String handle, long timeoutMs)
+    public @NonNull GuestReport guestAddresses(@NonNull String handle, long timeoutMs)
             throws IOException {
         Map<String, Object> state = this.incus.instanceState(handle, timeoutMs);
         if (!"Running".equalsIgnoreCase(String.valueOf(state.get("status")))
                 || !(state.get("network") instanceof Map<?, ?> network)) {
-            return List.of();
+            return new GuestReport(List.of(), false);
         }
+        boolean silent = this.type == IncusWorkloadType.VIRTUAL_MACHINE
+            && state.get("processes") instanceof Number processes && processes.longValue() < 0;
         Map<String, Object> definition = this.incus.instance(handle, timeoutMs);
         Map<?, ?> devices = definition.get("expanded_devices") instanceof Map<?, ?> map ? map : Map.of();
         Map<?, ?> config = definition.get("expanded_config") instanceof Map<?, ?> map ? map : Map.of();
@@ -1753,7 +1759,7 @@ public final class IncusInstanceRuntime
             interfaces.add(new GuestInterface(name, attached == null ? "" : String.valueOf(attached),
                 List.copyOf(addresses), IncusNetworkPolicy.NIC.equals(device)));
         }
-        return List.copyOf(interfaces);
+        return new GuestReport(interfaces, silent);
     }
 
     /**

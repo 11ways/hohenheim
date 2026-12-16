@@ -24,7 +24,9 @@ import java.util.Map;
  * AIDEV-NOTE: an Incus guest's addresses come from its guest agent, else from the lease its managed network handed it
  * (measured on daystrom 2026-12-05: a VM with no agent reads its eth0 with the lease's address in
  * /1.0/instances/NAME/state, as `incus list` shows it); the daemon merges both into one state, so this reads the one
- * state and names no source. A guest on the local network without an agent has no lease Incus knows: no address.
+ * state and names no source. A guest on the local network without an agent has no lease Incus knows: no address, and
+ * nothing else of its system either (AP18 on Gobelijn, 2026-12-16: a Windows guest spun a core for hours behind
+ * "no address"), so such a guest says that its system reports nothing and that its console shows it.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -40,7 +42,7 @@ public final class GuestAddresses {
     /**
      * What one read found: the guest's interfaces, or the {@code instance_overview} key saying why there are none.
      *
-     * @param missing null when {@code interfaces} is the answer
+     * @param missing null when {@code interfaces} is the answer, else the key saying why they give no address
      */
     public record Reading(@NonNull List<GuestAddressSupport.GuestInterface> interfaces, @Nullable String missing) {
     }
@@ -60,12 +62,19 @@ public final class GuestAddresses {
             if (!(resolved.runtime() instanceof GuestAddressSupport support)) {
                 return new Reading(List.of(), null);
             }
-            return new Reading(support.guestAddresses(resolved.spec().handle(), READ_TIMEOUT_MS), null);
+            return reading(support.guestAddresses(resolved.spec().handle(), READ_TIMEOUT_MS));
         } catch (Exception unreadable) {
             Blast.log("GUEST ADDRESSES: addresses of instance", instance.get(InstanceModel.ID), "unreadable:",
                 unreadable.getMessage());
             return new Reading(List.of(), "network_unreachable");
         }
+    }
+
+    /** @return what a report says: its interfaces, or that a guest without one address reports nothing at all */
+    private static @NonNull Reading reading(GuestAddressSupport.@NonNull GuestReport report) {
+        boolean addressed = report.interfaces().stream().anyMatch(nic -> !nic.addresses().isEmpty());
+        return report.silent() && !addressed ? new Reading(report.interfaces(), "network_guest_silent")
+            : new Reading(report.interfaces(), null);
     }
 
     /**
@@ -95,8 +104,8 @@ public final class GuestAddresses {
             try {
                 Object driver = drivers.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.KIND)),
                     kind -> handler.runtimeFor(serverName));
-                readings.put(id, driver instanceof GuestAddressSupport support ? new Reading(support.guestAddresses(
-                    ControllerScope.handle(ControllerScope.KIND_INSTANCE, id), READ_TIMEOUT_MS), null)
+                readings.put(id, driver instanceof GuestAddressSupport support ? reading(support.guestAddresses(
+                    ControllerScope.handle(ControllerScope.KIND_INSTANCE, id), READ_TIMEOUT_MS))
                     : new Reading(List.of(), null));
             } catch (Exception unreadable) {
                 Blast.log("GUEST ADDRESSES: addresses of instance", id, "unreadable:", unreadable.getMessage());

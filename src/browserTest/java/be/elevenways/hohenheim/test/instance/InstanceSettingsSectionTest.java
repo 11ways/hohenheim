@@ -224,8 +224,8 @@ class InstanceSettingsSectionTest {
             .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit", "root_disk_gb",
                 "network_limit_mbit", "process_limit");
         assertThat(sectionMembers(DockerContainerKind.SETTINGS_SCHEMA, HohenheimFormSections.LIMITS))
-            .as("and a container's, Docker's --memory-swap")
-            .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "cpu_limit");
+            .as("and a container's, Docker's --memory-swap, and its shared memory beside its memory")
+            .containsExactly("memory_reserved_mb", "memory_limit_mb", "swap_limit_mb", "shm_size_mb", "cpu_limit");
         for (Schema app : List.of(DockerContainerKind.SETTINGS_SCHEMA, SystemContainerKind.SETTINGS_SCHEMA,
                 VmKind.SETTINGS_SCHEMA, StaticSiteKind.SETTINGS_SCHEMA)) {
             assertThat(sectionMembers(app, HohenheimFormSections.SERVER_START))
@@ -240,7 +240,8 @@ class InstanceSettingsSectionTest {
             .containsExactly("image", "memory_limit_mb", "memory_reserved_mb", "cpu_limit", "root_disk_gb",
                 "network_limit_mbit", "image_origin", "storage_pool");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.GUEST))
-            .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios", "tpm", "guest_drivers");
+            .containsExactly("cloud_init", "secure_boot", "guest_agent", "legacy_bios", "tpm", "guest_drivers",
+                "guest_system");
         assertThat(sectionMembers(VmKind.SETTINGS_SCHEMA, HohenheimFormSections.NETWORK))
             .containsExactly("network_mode", "mac_address", "only_listed", "listed_ports");
 

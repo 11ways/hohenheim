@@ -158,7 +158,7 @@ class IncusLanGuestLiveTest {
         try {
             InstanceService.Resolved resolved = service.resolve(id);
             for (GuestAddressSupport.GuestInterface nic : ((GuestAddressSupport) resolved.runtime())
-                    .guestAddresses(handle, 10_000)) {
+                    .guestAddresses(handle, 10_000).interfaces()) {
                 if (!nic.primary()) {
                     continue;
                 }

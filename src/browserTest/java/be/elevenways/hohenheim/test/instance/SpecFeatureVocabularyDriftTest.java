@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import be.elevenways.hohenheim.instance.GuestDrivers;
+import be.elevenways.hohenheim.instance.GuestSystem;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
@@ -75,6 +76,7 @@ class SpecFeatureVocabularyDriftTest {
             case STORAGE_POOL -> base().storagePool("ssd");
             case TPM -> base().tpm(true);
             case STANDARD_HARDWARE -> base().guestDrivers(GuestDrivers.STANDARD);
+            case GUEST_SYSTEM -> base().guestSystem(GuestSystem.WINDOWS);
             case OWN_NETWORK -> base().networkCards(List.of(new NetworkCard("h000009drifttes", "drifttest-ownnet-9",
                 "10.10.9.10", "10.10.9.1", 24, "drift.internal", Map.of(), true, false, false)));
         }).build();

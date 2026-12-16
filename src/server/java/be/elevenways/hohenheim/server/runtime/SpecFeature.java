@@ -156,7 +156,13 @@ public enum SpecFeature {
     STANDARD_HARDWARE(
         spec -> spec.guestDrivers().standardHardware(),
         spec -> "standard hardware for a guest without virtio drivers",
-        "putting a guest's media, disks and pointer on standard hardware is an incus virtual-machine capability");
+        "putting a guest's media, disks and pointer on standard hardware is an incus virtual-machine capability"),
+
+    /** A virtual machine whose guest system is stated to its daemon (Windows: its clock in local time). */
+    GUEST_SYSTEM(
+        spec -> spec.guestSystem().imageOs() != null,
+        spec -> "the guest system " + spec.guestSystem().token(),
+        "telling the daemon a guest's system is an incus virtual-machine capability");
 
     private final @NonNull Predicate<InstanceSpec> requested;
     private final @NonNull Function<InstanceSpec, String> what;

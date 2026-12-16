@@ -413,12 +413,14 @@ no Windows 11 switch.
 | `cpu_limit` | `2` or more | the least Windows 11 installs on |
 | `memory_limit_mb` | `4096` or more | the least Windows 11 installs on |
 | `root_disk_gb` | `64` or more | the least Windows 11 installs on |
+| `guest_system` | `windows` | Incus then keeps the guest's clock in local time, as Windows expects |
 
 Incus treats a guest as Windows (the clock in local time, its own handling of the guest's IOMMU) when the
-instance's `image.os` starts with `Windows`. Hohenheim writes no `image.os` itself: a machine made from a published
-image takes it from the image's `os` property, so publish the Windows 11 image of step 7 with
-`os="Windows 11"` among its properties. A machine installed from install media has no image to take it from (not
-measured here: check `incus config show <machine>` before relying on it).
+instance's `image.os` starts with `Windows`. A machine whose `guest_system` is `windows` is given
+`image.os=Windows` (written when stated, never taken away); one that states nothing keeps what its image's `os`
+property gave it, and an imported disk or install media gives none. Measured on daystrom 2026-12-16 (Incus 7.3): with
+it the machine starts with `-rtc base=<local time>`, without it in UTC; the Hyper-V enlightenments are the same
+either way (`-cpu host,hv_passthrough` on every x86 machine).
 
 A graphics card of the server is given AFTER Windows is installed: install the card's driver over the Screen tab or
 remote desktop, and from then on the card's own outputs show the desktop while the Screen tab keeps its virtual

@@ -26874,5 +26874,9 @@
   "drive_heat_risk_near": {"text": "Een paar graden meer brengen een schijf over haar grens, waar ze sneller slijt en kan uitvallen; de warmte van een controle die elk bestand leest, of een warme dag, volstaat daarvoor.", "scope": "attention_detail"},
   "run_finished_because": {"text": "Uitvoering {$run} klaar: {$status}. {$reason}", "scope": "instance_schedule"},
   "run_busy": {"text": "Niet uitgevoerd: de keten loopt al of de planning staat uit.", "scope": "instance_schedule"},
-  "run_chain_step": {"text": "De keten uitvoeren", "scope": "instance_schedule"}
+  "run_chain_step": {"text": "De keten uitvoeren", "scope": "instance_schedule"},
+  "guest_system": [{"scope": "hohenheim_field", "text": "Systeem van de gast"}, {"scope": "help", "text": "Het systeem dat de machine draait, zoals het OS-type van Proxmox het zegt. Windows houdt zijn klok in lokale tijd bij, dus wordt dat voor een Windows-machine aan haar server gezegd; een geimporteerde schijf of een installatiemedium zegt het niet, dus vermeldt u het hier. Niet vermeld laat wat de machine al heeft. Wijzigt u het terwijl de machine draait, dan herstart ze."}],
+  "guest_system_unstated": {"scope": "hohenheim_field", "text": "Niet vermeld (Linux of een ander)"},
+  "guest_system_windows": {"scope": "hohenheim_field", "text": "Windows"},
+  "network_guest_silent": {"scope": "instance_overview", "text": "Haar systeem meldt niets aan haar server (er antwoordt geen gastagent), dus er is geen adres gemeld en of het opstartte is niet bekend; het scherm van haar console toont wat het doet"}
 }

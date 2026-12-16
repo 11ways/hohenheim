@@ -213,8 +213,9 @@ control CREATE%20settings[hohenheim:vm]/settings.storage_pool at=17 kind=zenitfo
 control CREATE%20settings[hohenheim:vm]/settings.legacy_bios at=18 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.tpm at=19 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.guest_drivers at=20 kind=zenitforms:form/select input=select required=false readonly=false options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT
-control CREATE%20settings[hohenheim:vm]/settings.start_order at=21 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:vm]/settings.start_wait_seconds at=22 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.guest_system at=21 kind=zenitforms:form/select input=select required=false readonly=false options=unstated,windows binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:workspace]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -484,8 +485,9 @@ control CREATE%20settings[hohenheim:vm]/settings.storage_pool at=17 kind=zenitfo
 control CREATE%20settings[hohenheim:vm]/settings.legacy_bios at=18 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.tpm at=19 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:vm]/settings.guest_drivers at=20 kind=zenitforms:form/select input=select required=false readonly=false options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT
-control CREATE%20settings[hohenheim:vm]/settings.start_order at=21 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control CREATE%20settings[hohenheim:vm]/settings.start_wait_seconds at=22 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.guest_system at=21 kind=zenitforms:form/select input=select required=false readonly=false options=unstated,windows binding=searchable:false,clearable:false,presentation:DEFAULT
+control CREATE%20settings[hohenheim:vm]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control CREATE%20settings[hohenheim:vm]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:workspace]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:workspace]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -699,8 +701,9 @@ control EDIT%20settings[hohenheim:vm]/settings.storage_pool at=17 kind=zenitform
 control EDIT%20settings[hohenheim:vm]/settings.legacy_bios at=18 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.tpm at=19 kind=zenitforms:control/boolean input=toggle required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:vm]/settings.guest_drivers at=20 kind=zenitforms:form/select input=select required=false readonly=false options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT
-control EDIT%20settings[hohenheim:vm]/settings.start_order at=21 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
-control EDIT%20settings[hohenheim:vm]/settings.start_wait_seconds at=22 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.guest_system at=21 kind=zenitforms:form/select input=select required=false readonly=false options=unstated,windows binding=searchable:false,clearable:false,presentation:DEFAULT
+control EDIT%20settings[hohenheim:vm]/settings.start_order at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
+control EDIT%20settings[hohenheim:vm]/settings.start_wait_seconds at=23 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:workspace]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:workspace]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true

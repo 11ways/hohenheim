@@ -66,6 +66,12 @@ public final class IncusDefinitions {
             } else if (USB_TABLET_CONF.equals(config.get(RAW_QEMU_CONF_KEY))) {
                 config.remove(RAW_QEMU_CONF_KEY);
             }
+            // AIDEV-NOTE: written only when stated and never taken away (not a managed key): a machine made from an
+            // image carries that image's own os, which a guest stating nothing keeps. The daemon reads it at a start.
+            String imageOs = spec.guestSystem().imageOs();
+            if (imageOs != null) {
+                config.put(IMAGE_OS_KEY, imageOs);
+            }
         }
         spec.ownerLabels().forEach((key, value) -> config.put(USER_PREFIX + key, value));
         spec.env().forEach((name, value) -> config.put("environment." + name, value));
@@ -331,6 +337,9 @@ public final class IncusDefinitions {
 
     /** The config key of the lines the daemon adds to the machine's own QEMU configuration. */
     static final String RAW_QEMU_CONF_KEY = "raw.qemu.conf";
+
+    /** The config key the daemon reads a guest's system from (GuestSystem). */
+    static final String IMAGE_OS_KEY = "image.os";
 
     /**
      * The USB tablet a machine on standard hardware points with, on the xHCI controller every Incus machine has.

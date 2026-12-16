@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.GuestMacAddress;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
+import be.elevenways.hohenheim.instance.GuestSystem;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.instance.StartOrder;
@@ -222,6 +223,13 @@ public final class VmKind implements InstanceKindHandler {
      */
     public static final EnumField GUEST_DRIVERS = SETTINGS_SCHEMA.addField(GuestDrivers.field());
 
+    /**
+     * The system its guest runs ({@link GuestSystem}), stated by its operator since neither an imported disk nor an
+     * install medium says it: a Windows guest is told to its daemon, which then keeps its clock in local time. A
+     * running machine takes a change by a restart, the only time the daemon reads it.
+     */
+    public static final EnumField GUEST_SYSTEM = SETTINGS_SCHEMA.addField(GuestSystem.field());
+
     /** Where it comes back after its server started ({@link StartOrder}). */
     public static final IntegerField START_ORDER = SETTINGS_SCHEMA.addField(StartOrder.orderField());
 
@@ -239,7 +247,7 @@ public final class VmKind implements InstanceKindHandler {
     static {
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.GUEST,
             List.of(CLOUD_INIT.getName(), SECURE_BOOT.getName(), GUEST_AGENT.getName(), LEGACY_BIOS.getName(),
-                TPM.getName(), GUEST_DRIVERS.getName())));
+                TPM.getName(), GUEST_DRIVERS.getName(), GUEST_SYSTEM.getName())));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.NETWORK,
             IncusSpecs.NIC_SETTINGS));
         SETTINGS_SCHEMA.addSection(HohenheimFormSections.collapsed(HohenheimFormSections.PORTS,
@@ -305,11 +313,12 @@ public final class VmKind implements InstanceKindHandler {
     /**
      * A VM takes another network mode or MAC address by a restart, which replugs its main NIC while it is off, a TPM
      * turned on or off the same way, and other guest drivers too: the daemon adds or removes that device, and changes
-     * its root disk, only while the VM is stopped.
+     * its root disk, only while the VM is stopped. Its guest system the daemon reads at a start alone.
      */
     @Override
     public @NonNull Object restartBound(@NonNull Map<String, Object> settings) {
-        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, TPM), GuestDrivers.of(settings));
+        return List.of(IncusSpecs.GuestNic.of(settings), RawValues.isOn(settings, TPM), GuestDrivers.of(settings),
+            GuestSystem.of(settings));
     }
 
     /** A TPM is emulated by swtpm on the VM's server. */
@@ -356,6 +365,7 @@ public final class VmKind implements InstanceKindHandler {
             .legacyBios(RawValues.isOn(settings, LEGACY_BIOS))
             .tpm(RawValues.isOn(settings, TPM))
             .guestDrivers(GuestDrivers.of(settings))
+            .guestSystem(GuestSystem.of(settings))
             .publications(publicationsOf(settings, ISOLATION))
             .binds(InstanceVolumes.workloadMounts(instanceId))
             .build();

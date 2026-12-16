@@ -26874,5 +26874,9 @@
   "drive_heat_risk_near": {"text": "A few degrees more take a drive over its limit, where it wears out sooner and can fail; the heat of a check reading every file, or a warm day, is enough for that.", "scope": "attention_detail"},
   "run_finished_because": {"text": "Run {$run} finished: {$status}. {$reason}", "scope": "instance_schedule"},
   "run_busy": {"text": "Not run: the chain is already running or the schedule is off.", "scope": "instance_schedule"},
-  "run_chain_step": {"text": "Run the chain", "scope": "instance_schedule"}
+  "run_chain_step": {"text": "Run the chain", "scope": "instance_schedule"},
+  "guest_system": [{"scope": "hohenheim_field", "text": "System of the guest"}, {"scope": "help", "text": "The system the machine runs, as Proxmox's OS type says it. Windows keeps its clock in local time, so a Windows machine is told so to its server; an imported disk or an install medium does not say it, so state it here. Not stated leaves what the machine already has. Changed while the machine runs, it restarts."}],
+  "guest_system_unstated": {"scope": "hohenheim_field", "text": "Not stated (Linux or another)"},
+  "guest_system_windows": {"scope": "hohenheim_field", "text": "Windows"},
+  "network_guest_silent": {"scope": "instance_overview", "text": "Its system reports nothing to its server (no guest agent answers), so no address is reported and whether it started is not known; the screen of its console shows what it does"}
 }

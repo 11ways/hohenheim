@@ -323,7 +323,9 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
             "tpm at=19" + SWITCH,
             "guest_drivers at=20 kind=zenitforms:form/select input=select required=false readonly=false"
                 + " options=virtio,standard binding=searchable:false,clearable:false,presentation:DEFAULT",
-            "start_order at=21" + NUMBER, "start_wait_seconds at=22" + DURATION),
+            "guest_system at=21 kind=zenitforms:form/select input=select required=false readonly=false"
+                + " options=unstated,windows binding=searchable:false,clearable:false,presentation:DEFAULT",
+            "start_order at=22" + NUMBER, "start_wait_seconds at=23" + DURATION),
         "hohenheim:workspace", List.of(
             "storage_pool at=21 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",

@@ -706,6 +706,25 @@ class InstanceStatusReconcileTest {
             } finally {
                 FakeNativeDaemons.GUEST_INTERFACES.remove(handle);
             }
+
+            // 10. A running guest whose own system reports nothing (no guest agent answers: AP18 on Gobelijn, a Windows
+            //     guest on the local network, spun a core for hours) and holds no address says exactly that, and where
+            //     to look: running, no address, its console's screen. Red before W1: "No address reported yet".
+            FakeNativeDaemons.GUEST_INTERFACES.put(handle, List.of(new GuestAddressSupport.GuestInterface("eth0",
+                "br-lan", List.of(), true)));
+            FakeNativeDaemons.SILENT_GUESTS.add(handle);
+            try {
+                Map<String, String> read = McpCalls.readLines(InstanceModel.MODEL_ID, id, TenantConduits.operator());
+                assertThat(read.get(InstanceModel.STATUS.getName())).as("step 10: it runs")
+                    .isEqualTo(InstanceModel.STATUS_RUNNING);
+                assertThat(read.get(InstanceOperationHandlers.ADDRESSES_LINE)).as("step 10: THE ASSERTION, its system"
+                    + " reports nothing").isEqualTo("Its system reports nothing to its server (no guest agent"
+                    + " answers), so no address is reported and whether it started is not known; the screen of its"
+                    + " console shows what it does");
+            } finally {
+                FakeNativeDaemons.GUEST_INTERFACES.remove(handle);
+                FakeNativeDaemons.SILENT_GUESTS.remove(handle);
+            }
         });
     }
 

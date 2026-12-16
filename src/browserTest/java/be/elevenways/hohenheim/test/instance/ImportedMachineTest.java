@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.test.instance;
 
+import be.elevenways.hohenheim.instance.GuestDrivers;
 import be.elevenways.hohenheim.instance.GuestStoragePool;
+import be.elevenways.hohenheim.instance.GuestSystem;
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -72,6 +74,7 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.TestAccessContexts;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
@@ -120,8 +123,8 @@ import static org.assertj.core.api.Assertions.tuple;
  * server_set, its pool judged for the data the file holds (a backup's read through by its deploy alone, never inside
  * its create's transaction) while the disk it declares past the pool's room is said as a warning, and an import in
  * flight holding nothing an assistant's read needs. The file may lie anywhere on its server's machine, a shared folder
- * named by its code; a backup is read as GNU tar writes it, sparse members included; and the router an import's name
- * server is set to is read from the server by the create itself.
+ * named by its code; a backup is read as GNU tar writes it, sparse members included; the router an import's name
+ * server is set to is read from the server by the create itself; and a Windows guest's import tells its daemon so.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -1299,6 +1302,37 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(daemon.lastRootfs).as("step 19: THE ASSERTION, the folder's file byte for byte")
                 .isEqualTo(Files.readAllBytes(inFolder));
             assertThat(daemon.instances).as("step 19: the machine is made").containsKey("imp-folder");
+
+            // 20. A Windows guest's import, as its form and tool hold it, tells the daemon its system: the made
+            //     machine's definition carries image.os=Windows beside its Secure Boot, its tablet and its TPM, its
+            //     root disk on NVMe (standard hardware). The same import stating no system writes no image.os.
+            //     Red before W1: a Windows guest was made without it, its clock an hour off (daystrom 2026-12-16).
+            Map<String, Object> windows = new LinkedHashMap<>();
+            windows.put("image", disk.toString());
+            windows.put(ImageOrigin.SETTING, ImageOrigin.IMPORTED.key());
+            windows.put("secure_boot", true);
+            windows.put("tpm", true);
+            windows.put(GuestDrivers.SETTING, GuestDrivers.STANDARD.token());
+            windows.put(GuestSystem.SETTING, GuestSystem.WINDOWS.token());
+            InstanceSpec windowsSpec = new VmKind().specFor(9021, windows);
+            vms.create(windowsSpec);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> windowsMade = (Map<String, Object>) daemon.instances.get(windowsSpec.handle());
+            assertThat(windowsMade.get("config")).as("step 20: THE ASSERTION, a Windows guest's definition")
+                .asInstanceOf(InstanceOfAssertFactories.map(String.class, Object.class))
+                .containsEntry("image.os", "Windows").containsEntry("security.secureboot", "true")
+                .containsEntry("raw.qemu.conf", "[device \"hoh_tablet\"]\ndriver = \"usb-tablet\"\n"
+                    + "bus = \"qemu_usb.0\"\n");
+            assertThat(windowsMade.get("devices")).as("step 20: its TPM, and its root disk on NVMe")
+                .asInstanceOf(InstanceOfAssertFactories.map(String.class, Object.class))
+                .containsEntry("hohtpm", Map.of("type", "tpm", "path", "/dev/tpm0"))
+                .extractingByKey("root").asInstanceOf(InstanceOfAssertFactories.map(String.class, Object.class))
+                .containsEntry("io.bus", "nvme");
+            windows.remove(GuestSystem.SETTING);
+            InstanceSpec unstatedSpec = new VmKind().specFor(9022, windows);
+            vms.create(unstatedSpec);
+            assertThat(configOf(daemon, unstatedSpec.handle())).as("step 20: a guest stating no system")
+                .doesNotContainKey("image.os").containsEntry("security.secureboot", "true");
         } finally {
             HostShell.SHELLS.restoreInstalled(shellsAtStart);
             socket.close();

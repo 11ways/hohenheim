@@ -342,6 +342,9 @@ public final class FakeNativeDaemons {
     public static final Map<String, List<GuestAddressSupport.GuestInterface>> GUEST_INTERFACES =
         new ConcurrentHashMap<>();
 
+    /** The handles of running guests whose own system reports nothing to the daemon (no guest agent answers). */
+    public static final Set<String> SILENT_GUESTS = ConcurrentHashMap.newKeySet();
+
     /** handle -> the grace the newest stop of that workload gave it, in seconds. */
     static final Map<String, Integer> STOP_GRACES = new ConcurrentHashMap<>();
 
@@ -555,6 +558,7 @@ public final class FakeNativeDaemons {
         TAIL_FAILS.clear();
         TAILS.clear();
         GUEST_INTERFACES.clear();
+        SILENT_GUESTS.clear();
         CONSOLE_ANSWERS.clear();
         exclusiveConsoles = false;
         deferredConsoles = false;
@@ -1428,8 +1432,9 @@ public final class FakeNativeDaemons {
         }
 
         @Override
-        public @NonNull List<GuestInterface> guestAddresses(@NonNull String handle, long timeoutMs) throws IOException {
-            return require(handle).running ? GUEST_INTERFACES.getOrDefault(handle, List.of()) : List.of();
+        public @NonNull GuestReport guestAddresses(@NonNull String handle, long timeoutMs) throws IOException {
+            return require(handle).running ? new GuestReport(GUEST_INTERFACES.getOrDefault(handle, List.of()),
+                SILENT_GUESTS.contains(handle)) : new GuestReport(List.of(), false);
         }
 
         @Override

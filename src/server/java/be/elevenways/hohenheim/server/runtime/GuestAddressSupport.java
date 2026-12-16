@@ -23,12 +23,26 @@ public interface GuestAddressSupport {
                           boolean primary) {}
 
     /**
-     * The guest's interfaces as the daemon reports them right now; empty when the workload is not running.
+     * What the daemon reports of a running guest right now.
+     *
+     * @param interfaces its interfaces; empty when the workload is not running
+     * @param silent     whether its own system reports nothing to the daemon (a virtual machine no guest agent answers
+     *                   for): its addresses are then only what its network's leases know, and whether its system came
+     *                   up at all is not known
+     */
+    record GuestReport(@NonNull List<GuestInterface> interfaces, boolean silent) {
+        public GuestReport {
+            interfaces = List.copyOf(interfaces);
+        }
+    }
+
+    /**
+     * The guest as the daemon reports it right now.
      *
      * @param timeoutMs how long the daemon may take, so a page that asks is never held by an unreachable host
      * @throws IOException when the daemon cannot be asked
      */
-    @NonNull List<GuestInterface> guestAddresses(@NonNull String handle, long timeoutMs) throws IOException;
+    @NonNull GuestReport guestAddresses(@NonNull String handle, long timeoutMs) throws IOException;
 
     /**
      * The guest's main card as its definition holds it: what a frame the server's bridge passes to that card is
