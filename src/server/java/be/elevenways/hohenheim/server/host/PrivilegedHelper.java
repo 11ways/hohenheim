@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 47;
+    public static final int VERSION = 48;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -209,10 +209,18 @@ public final class PrivilegedHelper {
         + "$s\"; done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
 
     /**
+     * The whole disks an operator allowed a pool since install, one serial per line, which {@link Verb#POOL_ADMIT}
+     * writes and the helper honours as it does the installer's {@code --pool-drive}; {@link #POOL_DRIVES_LINES} prints
+     * them as {@code POOL_ADMITTED=(...)}.
+     */
+    public static final String POOL_ADMITTED_FILE = "/etc/hohenheim/pool-admitted";
+
+    /**
      * The lines the helper's {@code pool-drives} arm runs, the very text a root shell runs itself: every block
      * device as {@code lsblk}'s JSON tree, the {@code /dev/disk/by-path} names, the enclosure slots, the
      * {@code /dev/md} links, the volume group of every LVM physical volume and the disks root allowed a pool at
-     * install (the helper's own {@code POOL_*} lines), each part after its own marker line ({@code HostDrives}).
+     * install (the helper's own {@code POOL_*} lines) and an operator since ({@link #POOL_ADMITTED_FILE}), each part
+     * after its own marker line ({@code HostDrives}).
      *
      * AIDEV-NOTE: read only. The helper runs with globbing off ({@code set -f}), so each glob runs in a subshell that
      * turns it on, and a part that finds nothing prints nothing; {@code pvs} is the one part only root may read. The
@@ -229,7 +237,8 @@ public final class PrivilegedHelper {
         + " printf '%s %s\\n' \"${l##*/}\" \"$(readlink -f \"$l\")\"; fi; done );"
         + " echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null"
         + " || true; fi; echo '@@allowed'; grep -E '^POOL_(DRIVES|CONTROLLERS|FAST)=' " + PATH + " 2>/dev/null"
-        + " || true";
+        + " || true; if [ -f " + POOL_ADMITTED_FILE + " ]; then printf 'POOL_ADMITTED=(%s)\\n' \"$(sed \"s/.*/'&'/\" "
+        + POOL_ADMITTED_FILE + " | tr '\\n' ' ')\"; fi";
 
     /**
      * The lines the helper's {@code pool-health} arm runs with {@code serial} and {@code kind} set, the very text a
@@ -636,7 +645,22 @@ public final class PrivilegedHelper {
          * Asked only once an operator gave a fan to the drives or the processor, so an older helper refuses that in
          * words (since 47).
          */
-        FAN_CONTROL("fan-control", 47, false, true);
+        FAN_CONTROL("fan-control", 47, false, true),
+
+        /**
+         * {@code <serial>}: one more whole disk allowed a pool, an operator's act (a making that named the drive under
+         * confirm), refused while the system, a mount, an array or a volume holds it; kept in
+         * {@link #POOL_ADMITTED_FILE}. Asked only by such a making, so an older helper refuses that in words (since 48).
+         */
+        POOL_ADMIT("pool-admit", 48, false, true),
+
+        /**
+         * {@code <pool> read <serial>... | make <serial> | state|open <uuid> | close | watch <seconds> <known|-> <uuid> |
+         * release <serial> <uuid|->}: a pool of one whole drive erased and given one XFS filesystem with project
+         * quotas, mounted at the pool's place by its own unit (since 48). Asked only of a server making or holding
+         * such a pool, so an older helper refuses it in words and no other pool lacks it.
+         */
+        POOL_ONE("pool-one", 48, false, true, false);
 
         private final String token;
         private final int since;

@@ -25,15 +25,16 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Waits on each pool of drives as they are for a member leaving or coming back and looks at that pool at once, so its
- * apps stop within seconds of a loss and the pool opens within seconds of the return, never at the server's next
- * heartbeat (an hour on a Docker server).
+ * Waits on each pool whose type is watched (DiskPoolType.watchedThrough: a pool of drives as they are, a pool of one
+ * drive) for a drive leaving or coming back and looks at that pool at once, so its apps stop within seconds of a loss
+ * and the pool opens within seconds of the return, never at the server's next heartbeat (an hour on a Docker server).
  *
- * AIDEV-NOTE: the wait is the helper's ({@code pool-join watch}): a pool's machine may be reached over ssh, where no
- * udev event reaches this controller, so the controller asks and the helper answers once what the join and the members
- * are differs from what it answered last. What follows is the narrow look the heartbeat's own reading does for every
- * pool (DiskPools.lookAt), for this pool alone; nothing is polled from here. One virtual thread per pool, ended once
- * the pool is gone; watching starts at boot ({@link #install}) and every look at a pool makes sure it is watched
+ * AIDEV-NOTE: the wait is the helper's ({@code <arm> <pool> watch}, the arm the type names): a pool's machine may be
+ * reached over ssh, where no udev event reaches this controller, so the controller asks and the helper answers once
+ * what the pool's place and its drives are differs from what it answered last. What follows is the narrow look the
+ * heartbeat's own reading does for every pool (DiskPools.lookAt), for this pool alone; nothing is polled from here.
+ * One virtual thread per pool, ended once the pool is gone; watching starts at boot ({@link #install}) and every look
+ * at a pool makes sure it is watched ({@link #ensure}), so a pool made since is watched too.
  * ({@link #ensure}), so a pool made since is watched too.
  *
  * @author Jelle De Loecker
@@ -61,7 +62,7 @@ public final class JoinedPoolWatch {
     private JoinedPoolWatch() {
     }
 
-    /** Starts watching every pool of drives as they are this controller holds, and every one a look meets from now. */
+    /** Starts watching every watched pool this controller holds, and every one a look meets from now. */
     public static void install() {
         installed = true;
         for (Row pool : Models.get(DiskPoolModel.class).find().all()) {
@@ -72,9 +73,9 @@ public final class JoinedPoolWatch {
         }
     }
 
-    /** Watches {@code pool} unless it is watched already, is of another type or watching was not installed. */
+    /** Watches {@code pool} unless it is watched already, is of a type nothing watches or watching was not installed. */
     static void ensure(@NonNull Row server, @NonNull Row pool) {
-        if (!installed || !(DiskPools.typeOf(pool) instanceof JoinedPoolType)) {
+        if (!installed || armOf(pool) == null) {
             return;
         }
         int serverId = server.get(HostModel.ID);
@@ -99,7 +100,7 @@ public final class JoinedPoolWatch {
             while (!Thread.currentThread().isInterrupted()) {
                 Row server = Models.get(HostModel.class).findById(serverId);
                 Row pool = server == null ? null : Models.get(DiskPoolModel.class).findNamed(serverId, name);
-                if (server == null || pool == null || !(DiskPools.typeOf(pool) instanceof JoinedPoolType)) {
+                if (server == null || pool == null || armOf(pool) == null) {
                     return;
                 }
                 String seen;
@@ -134,12 +135,16 @@ public final class JoinedPoolWatch {
     static @Nullable String once(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell,
                                  @NonNull String known) {
         String name = pool.get(DiskPoolModel.NAME);
+        PrivilegedHelper.Verb arm = armOf(pool);
+        if (arm == null) {
+            return null;
+        }
         List<String> args = new ArrayList<>(List.of(name, "watch", String.valueOf(WAIT_SECONDS), known));
         for (Row member : DiskPools.poolMembers(pool)) {
             args.add(member.get(DiskPoolMemberModel.FS_UUID));
         }
-        HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_JOIN,
-            args.toArray(String[]::new)), WAIT_SECONDS + HostShell.TIMEOUT_SECONDS);
+        HostShell.Result result = shell.run(PrivilegedHelper.pool(shell, arm, args.toArray(String[]::new)),
+            WAIT_SECONDS + HostShell.TIMEOUT_SECONDS);
         String seen = null;
         for (String line : result.text().split("\n")) {
             if (result.ok() && line.startsWith("@@watch ")) {
@@ -155,5 +160,11 @@ public final class JoinedPoolWatch {
             }
         }
         return seen;
+    }
+
+    /** @return the arm a pool's type is watched through, null for a type nothing watches or one this build lacks */
+    private static PrivilegedHelper.@Nullable Verb armOf(@NonNull Row pool) {
+        DiskPoolType type = DiskPools.typeOf(pool);
+        return type == null ? null : type.watchedThrough();
     }
 }

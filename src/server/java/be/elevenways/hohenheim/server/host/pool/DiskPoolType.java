@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.protoblast.common.annotation.BlastDiscoverable;
@@ -73,10 +74,23 @@ public interface DiskPoolType {
     int helperNeeded();
 
     /**
-     * @return whether its pool has pages of its own (board FO184): its making page and the pool's page; one without is
-     *         listed nowhere and its kind is not chosen in the panel
+     * @return whether its pool has a page of its own (board FO184), listed from its server; with {@link #onKindChoice}
+     *         its kind is made on a page of its own too. One without is listed nowhere and its kind is not made in the
+     *         panel
      */
     boolean hasPage();
+
+    /**
+     * @return whether its kind is a card of the panel's kind choice (board FO184 screen 1), made there or not; one that
+     *         is not is made through the tool alone until a board draws its card
+     */
+    boolean onKindChoice();
+
+    /**
+     * @return the helper arm whose {@code watch} waits on the machine for a pool of it changing (its drives leaving or
+     *         coming back), so JoinedPoolWatch looks at it at once; null for a pool nothing watches between looks
+     */
+    PrivilegedHelper.@Nullable Verb watchedThrough();
 
     /** @return the programs a pool of it runs on its server */
     @NonNull ProgramUse programs();

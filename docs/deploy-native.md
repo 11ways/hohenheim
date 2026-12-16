@@ -366,6 +366,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `btrfs` | `btrfs-progs` | btrfs | every server | app folders on its storage areas; making and keeping a disk pool |
 | `xfs_quota` | `xfsprogs` | xfs | every server | app folders on its storage areas |
 | `xfs_io` | `xfsprogs` | xfs | every server | app folders on its storage areas |
+| `mkfs.xfs` | `xfsprogs` | xfs | every server | a disk pool of one drive |
 | `incus` | `incus` | incus | every server | runtime images on Incus |
 | `zfs` | `zfsutils-linux` | with its storage | every server | app folders on its storage areas |
 | `zpool` | `zfsutils-linux` | with its storage | every server | app folders on its storage areas |

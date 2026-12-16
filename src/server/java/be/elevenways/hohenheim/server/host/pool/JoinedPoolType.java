@@ -1,14 +1,12 @@
 package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.HohenheimIds;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
-import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
@@ -21,8 +19,6 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
-import be.elevenways.hohenheim.server.instance.InstanceService;
-import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -55,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * AIDEV-NOTE: closed and open. A member away (at start or lost in use) closes the pool: the join is unmounted, its
  * mount point empty and immutable, so nothing lands on the system disk and no app takes the missing files for deleted
  * (its apps wait: DiskPools.placeAway); one alert names the drive. Back, the pool opens by itself and the apps refused
- * meanwhile start (RemoteFolders.startWaiting, the one wait of a folder whose place is away). "Open without it" is the
+ * meanwhile start (DiskPools.startWaiting, the one wait of a place that is away). "Open without it" is the
  * operator's own choice, confirmed by the drive's label (its serial when it has none): the member is left out, the
  * pool opens degraded, and once the drive is back it joins again LAST at runtime, so what apps saw meanwhile keeps
  * showing, and the paths now on two drives are counted.
@@ -119,6 +115,16 @@ public final class JoinedPoolType implements DiskPoolType {
     @Override
     public boolean hasPage() {
         return true;
+    }
+
+    @Override
+    public boolean onKindChoice() {
+        return true;
+    }
+
+    @Override
+    public PrivilegedHelper.@NonNull Verb watchedThrough() {
+        return PrivilegedHelper.Verb.POOL_JOIN;
     }
 
     @Override
@@ -419,7 +425,7 @@ public final class JoinedPoolType implements DiskPoolType {
         if (!readable.isEmpty()) {
             HostShell.Result result = readDrives(shell, request.name(), "read", readable);
             if (!result.ok()) {
-                unread = helperWords(result.text());
+                unread = helperWords(PrivilegedHelper.Verb.POOL_JOIN, result.text());
             } else {
                 reading = parseReading(result.text());
             }
@@ -445,7 +451,7 @@ public final class JoinedPoolType implements DiskPoolType {
         if (!readable.isEmpty()) {
             HostShell.Result result = readDrives(shell, request.name(), "look", readable);
             if (!result.ok()) {
-                unread = helperWords(result.text());
+                unread = helperWords(PrivilegedHelper.Verb.POOL_JOIN, result.text());
             } else {
                 now = parseReading(result.text());
             }
@@ -496,7 +502,7 @@ public final class JoinedPoolType implements DiskPoolType {
         if (!readable.isEmpty()) {
             HostShell.Result result = readDrives(shell, DiskPools.PROBE, "read", readable);
             if (!result.ok()) {
-                throw Violations.ofForm(helperWords(result.text()));
+                throw Violations.ofForm(helperWords(PrivilegedHelper.Verb.POOL_JOIN, result.text()));
             }
             text = result.text();
         }
@@ -546,10 +552,10 @@ public final class JoinedPoolType implements DiskPoolType {
         return JoinedPoolPreview.of(server, null, kept.serials(), kept.serials(), reading, null);
     }
 
-    /** @return why pool-join could not answer: a helper too old for it, or its own words */
-    private static @NonNull Microcopy helperWords(@NonNull String text) {
+    /** @return why a pool arm could not answer: a helper too old for it, or its own words */
+    static @NonNull Microcopy helperWords(PrivilegedHelper.@NonNull Verb arm, @NonNull String text) {
         return text.contains(PrivilegedHelper.TOO_OLD) || text.contains(PrivilegedHelper.MISSING)
-            ? DiskPools.words("pool_helper_needed").withArg("version", PrivilegedHelper.Verb.POOL_JOIN.since())
+            ? DiskPools.words("pool_helper_needed").withArg("version", arm.since())
             : DiskPools.words("pool_helper_unanswered").withArg("detail", Microcopy.literal(text.trim()));
     }
 
@@ -843,7 +849,7 @@ public final class JoinedPoolType implements DiskPoolType {
             // A member away: no app keeps running on the pool's folders (a media library would take the drive's files
             // for deleted, and an app running on a closed place holds a place that is gone), whether this look closes
             // the join or systemd closed it already.
-            stopUsers(server, pool);
+            DiskPools.stopUsers(server, pool);
             if (joined || wasOpen) {
                 // What serves the place lets go, and the join is unmounted, or found unmounted and left closed: its
                 // place empty and immutable, its members whose drive is gone let go of.
@@ -900,8 +906,8 @@ public final class JoinedPoolType implements DiskPoolType {
         if (opened) {
             // An app that ran across the closing holds the place let go of, never the one opened now: stopped as its
             // place closes, it starts again with those that waited.
-            stopUsers(server, pool);
-            startWaiting(server, pool, closedSince != null ? closedSince : now);
+            DiskPools.stopUsers(server, pool);
+            DiskPools.startWaiting(server, pool, closedSince != null ? closedSince : now);
             // What let go of the place before it closed takes it back (its served folders' shares).
             DiskPoolUnmountHook.runAfterMount(server, pool, pool.get(DiskPoolModel.MOUNT_POINT));
         }
@@ -1010,41 +1016,6 @@ public final class JoinedPoolType implements DiskPoolType {
         Blast.log("POOLS:", back.size(), "drive(s) joined", name, "again;", reading.conflicts(), "paths on two drives");
     }
 
-    /**
-     * Starts the apps whose start was refused, or which a drive lost in use stopped, while the pool was closed, as a
-     * folder that came back starts them.
-     */
-    private static void startWaiting(@NonNull Row server, @NonNull Row pool, @NonNull Instant since) {
-        for (Row folder : DiskPoolState.foldersOf(server, pool)) {
-            RemoteFolders.startWaiting(folder, server, since);
-        }
-    }
-
-    /**
-     * Stops every running app that uses a shared folder of the pool, as its place closes under it; one that cannot be
-     * stopped is logged and the pool closes all the same (its files are gone from it either way).
-     */
-    private static void stopUsers(@NonNull Row server, @NonNull Row pool) {
-        InstanceService instances = new InstanceService();
-        for (Row folder : DiskPoolState.foldersOf(server, pool)) {
-            for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
-                if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
-                    continue;
-                }
-                int appId = use.get(SharedFolderUseModel.INSTANCE_ID);
-                try {
-                    if (instances.stopAsItsPlaceCloses(appId)) {
-                        Blast.log("POOLS: stopped app", appId, "on", DiskPools.nameOf(server), "- a drive of",
-                            pool.get(DiskPoolModel.NAME), "went away");
-                    }
-                } catch (RuntimeException failed) {
-                    Blast.log("POOLS: app", appId, "on", DiskPools.nameOf(server), "was not stopped -",
-                        HohenheimViolations.reasonOf(failed));
-                }
-            }
-        }
-    }
-
     @Override
     public void tend(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, @NonNull HostShell shell) {
         // Its drives' checks are the hourly task's (startDue); the listing of what each holds is a later wave's.
@@ -1135,7 +1106,7 @@ public final class JoinedPoolType implements DiskPoolType {
         target.set(DiskPoolMemberModel.LEFT_OUT_AT, Now.instant());
         Models.get(DiskPoolMemberModel.class).save(target);
         pools.observeOne(server, pool, shell);
-        startWaiting(server, pool, Objects.requireNonNull(since));
+        DiskPools.startWaiting(server, pool, Objects.requireNonNull(since));
         Blast.log("POOLS:", name, "on", DiskPools.nameOf(server), "is open without", drive, "on request");
         return DiskPools.words("pool_join_opened_without").withArg("name", name).withArg("drive", named);
     }

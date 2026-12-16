@@ -80,12 +80,23 @@ public final class Raid6PoolType implements DiskPoolType {
     public boolean erasesDrives() {
         return true;
     }
+
     @Override
     public boolean hasPage() {
         // FO146 draws its pool's screens with its parts and reserve, which DiskPoolState does not hold: not built.
         return false;
     }
 
+    @Override
+    public boolean onKindChoice() {
+        return true;
+    }
+
+    /** Its arrays report a drive gone at the heartbeat's look; md itself keeps serving meanwhile. */
+    @Override
+    public PrivilegedHelper.@Nullable Verb watchedThrough() {
+        return null;
+    }
 
     @Override
     public @NonNull ProgramUse programs() {

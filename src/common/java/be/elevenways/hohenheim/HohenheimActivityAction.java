@@ -203,7 +203,13 @@ public enum HohenheimActivityAction implements ActivityAction {
      * Hohenheim stopped it because a drive of the pool its shared folder is on went away while it ran; the pool's
      * opening starts it again (JoinedPoolType).
      */
-    WORKLOAD_PLACE_CLOSED("workload_place_closed", ErrorCause.PLAIN);
+    WORKLOAD_PLACE_CLOSED("workload_place_closed", ErrorCause.PLAIN),
+    /**
+     * A whole drive the installer did not allow a pool, allowed one by an operator's making that named its serial
+     * (helper arm {@code pool-admit}): its serial under {@link #NAME_KEY}, what the helper read on it under
+     * {@link #HELD_KEY}.
+     */
+    DRIVE_ADMITTED("drive_admitted");
 
     /** A text key: a name, path, hostname or command as the act named it. */
     public static final String NAME_KEY = "name";
@@ -275,6 +281,8 @@ public enum HohenheimActivityAction implements ActivityAction {
     public static final String COUNT_KEY = "count";
     /** Whether new database servers go to an area registered as its server was admitted. */
     public static final String DATABASES_KEY = "databases";
+    /** What a drive held as the helper read it, in the read's own terms (a table, each signature with its label). */
+    public static final String HELD_KEY = "held";
 
     /** Whether a verb is the cause of a workload's ERROR status, and what its row's detail then holds. */
     public enum ErrorCause {
@@ -560,6 +568,8 @@ public enum HohenheimActivityAction implements ActivityAction {
             case REPOSITORY_DEPLOYED -> FactShape.of(FactShape.optionalKey(PATH_KEY, CoreTypes.TEXT));
             case STORAGE_AREA_ADOPTED -> FactShape.of(FactShape.key(NAME_KEY, CoreTypes.TEXT),
                 FactShape.key(PATH_KEY, CoreTypes.TEXT), FactShape.key(DATABASES_KEY, CoreTypes.BOOLEAN));
+            case DRIVE_ADMITTED -> FactShape.of(FactShape.key(NAME_KEY, CoreTypes.TEXT),
+                FactShape.key(HELD_KEY, CoreTypes.TEXT));
             case MOVE_SHARED, DYNDNS_TOKEN_MINTED, DYNDNS_TOKEN_REVOKED, ROLLED_BACK, VOLUMES_PURGED, TESTED, APPROVED,
                  UNAPPROVED, BACKUP_DOWNLOADED, APP_UPDATED, ENABLED, HTTPS_FORCED, ADMISSION_CORDONED,
                  ADMISSION_UNCORDONED, ADMISSION_ADMITTED, FORCED, RESTORE_UNDONE -> FactShape.NONE;
@@ -609,7 +619,7 @@ public enum HohenheimActivityAction implements ActivityAction {
             case MEDIA_UPLOADED, MEDIA_DELETED, MEDIA_FETCHED, REMOVED_ORPHAN, REAPED_CONTROLLER_OBJECTS, DRAINED,
                  QUARANTINED, HOST_KEY_PINNED, HOST_KEY_VERIFIED, HOST_KEY_REPINNED, HOST_IDENTITY_ROTATED,
                  POSTURE_RISK_ACCEPTED, ADMISSION_CORDONED, ADMISSION_UNCORDONED, ADMISSION_ADMITTED,
-                 STORAGE_AREA_ADOPTED ->
+                 STORAGE_AREA_ADOPTED, DRIVE_ADMITTED ->
                 List.of(HostModel.MODEL_ID);
             case FORCED -> List.of(DatabaseModel.MODEL_ID, DatabaseEngineModel.MODEL_ID);
             case PROJECT_ADDRESS_CHANGED, PROJECT_ALLOWANCE_CHANGED, PROJECT_PERSON_CHANGED ->

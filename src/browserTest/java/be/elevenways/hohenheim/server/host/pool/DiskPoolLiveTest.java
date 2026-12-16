@@ -39,6 +39,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -51,6 +52,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -113,6 +116,9 @@ class DiskPoolLiveTest {
             DISKS.put("s" + small, "768MiB");
         }
         DISKS.put("fast", "1GiB");
+        // The drives of a pool of one drive, which the installer does not allow a pool: a making admits them.
+        DISKS.put("o1", "1GiB");
+        DISKS.put("o2", "1GiB");
     }
 
     /** The pool's own five drives. */
@@ -147,7 +153,9 @@ class DiskPoolLiveTest {
     static void setUp() throws Exception {
         classStarted = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        String[] df = daystrom.hostCommand("df", "--output=avail", "-B1", "/var/lib/incus").split("\n");
+        // The drill's volumes live in the default storage pool, which may be a filesystem of its own (Daystrom's is).
+        String[] df = daystrom.hostCommand("df", "--output=avail", "-B1", "/var/lib/incus/storage-pools/default")
+            .split("\n");
         assertThat(Long.parseLong(df[df.length - 1].trim())).as("room for the drill on the test server")
             .isGreaterThan(13 * GIB);
         vm = "pxn-" + UUID.randomUUID().toString().substring(0, 8);
@@ -168,7 +176,7 @@ class DiskPoolLiveTest {
             shell = new VmShell();
             waitForAgent();
             shell.require("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq"
-                + " --no-install-recommends mdadm lvm2 btrfs-progs gdisk sudo >/dev/null", 900);
+                + " --no-install-recommends mdadm lvm2 btrfs-progs gdisk xfsprogs sudo >/dev/null", 900);
             readSerials();
             // What the operator prepares: the fast volume group on its own drive, and a filesystem on d5 to be erased;
             // and the service's own account, which the sudoers grant names and the sandboxed row runs as.
@@ -187,7 +195,7 @@ class DiskPoolLiveTest {
             StringBuilder install = new StringBuilder("bash /root/install-host.sh --helper-only --volume-root"
                 + " /srv/hoh-volumes --pool-fast hoh_fast");
             for (String disk : DISKS.keySet()) {
-                if (!disk.equals("fast")) {
+                if (!disk.equals("fast") && !disk.startsWith("o")) {
                     install.append(" --pool-drive ").append(serial(disk));
                 }
             }
@@ -1127,6 +1135,149 @@ class DiskPoolLiveTest {
         SECONDS.add("round " + number + " " + seconds(started));
     }
 
+    /**
+     * A pool of one drive on real kernel code, its drives ones the installer did not allow a pool: 1. The helper
+     * refuses to allow a pool the system's drive, a mounted drive and a volume group's drive, whatever the controller
+     * asks; the making of the volume group's drive is refused in the helper's words, nothing erased. 2. The preview
+     * names what the ext4 drive holds and its reading; made with its serial and reading: allowed, erased, XFS with
+     * project quotas at its place. 3. A folder with a size limit on its area refuses a write past the limit. 4. A
+     * restart: the boot mounts it by its own target. 5. Its drive detached under a process holding the place: closed
+     * by the look; attached again: open, the folder's file the same. 6. Taken apart: the drive given back empty.
+     */
+    @Test
+    @Order(21)
+    void aPoolOfOneDriveIsMadeOnlyOfADriveNothingHoldsAndClosesWhileItIsAway() {
+        long started = System.nanoTime();
+        // Hohenheim reaches the machine wherever it opens the server's shell (its areas' folders); every other
+        // record keeps its real shell.
+        HostShell.Shells before = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        HostShell.SHELLS.install(row -> row != null && vm.equals(row.get(HostModel.NAME)) ? shell : real.of(row));
+        try {
+            Db.run(APP.database(), () -> {
+                Row server = server();
+                DiskPools pools = new DiskPools(SMALL);
+                String o1 = serial("o1");
+                String o2 = serial("o2");
+                shell.require("mkfs.ext4 -q -L o2files /dev/" + node("o2") + " && mkdir -p /mnt/o2 && mount /dev/"
+                    + node("o2") + " /mnt/o2 && echo kept > /mnt/o2/old.txt && pvcreate -q /dev/" + node("o1")
+                    + " && vgcreate -q d1old /dev/" + node("o1"), 120);
+
+                // 1. The helper itself refuses, whatever the controller asks.
+                for (Map.Entry<String, String> asked : Map.of(rootSerial, "is mounted", o2, "is mounted", o1,
+                        "is in the volume group d1old").entrySet()) {
+                    HostShell.Result refused = shell.run(PrivilegedHelper.pool(shell, PrivilegedHelper.Verb.POOL_ADMIT,
+                        asked.getKey()), 60);
+                    System.out.println("DRILL FACT pool-admit " + asked.getKey() + ": " + refused.exitCode() + " "
+                        + refused.text());
+                    assertThat(refused.ok() + " " + refused.text()).as("step 1: pool-admit " + asked.getKey())
+                        .startsWith("false ").contains(asked.getValue());
+                }
+                String vgPlan = said(pools.preview(server, new DiskPools.Request("one", List.of(o1), List.of(o1),
+                    SingleDrivePoolType.ID.getPath()), shell));
+                System.out.println("DRILL FACT preview of the volume group's drive: " + vgPlan);
+                Matcher vgToken = Pattern.compile("give reading ([0-9a-f]{12})").matcher(vgPlan);
+                assertThat(vgToken.find()).as("step 1: the controller alone would take it: " + vgPlan).isTrue();
+                assertThatThrownBy(() -> pools.make(server, new DiskPools.Request("one", List.of(o1), List.of(o1),
+                    SingleDrivePoolType.ID.getPath(), vgToken.group(1)), shell, DiskPools.Progress.NONE))
+                    .as("step 1: the helper refuses the volume group's drive")
+                    .isInstanceOfSatisfying(Violations.class, refused -> assertThat(said(refused))
+                        .contains("The server refused to allow the drive " + o1 + " a pool, and nothing was erased")
+                        .contains("is in the volume group d1old"));
+                assertThat(shell.require("pvs --noheadings -o vg_name /dev/" + node("o1"), 30).trim())
+                    .as("step 1: nothing erased").isEqualTo("d1old");
+                assertThat(said(pools.preview(server, new DiskPools.Request("one", List.of(o2), List.of(o2),
+                    SingleDrivePoolType.ID.getPath()), shell))).as("step 1: the mounted drive, in its words")
+                    .contains("mounted at /mnt/o2");
+
+                // 2. The ext4 drive, unmounted: named in its preview, made with its serial and reading.
+                shell.require("umount /mnt/o2", 30);
+                String plan = said(pools.preview(server, new DiskPools.Request("one", List.of(o2), List.of(o2),
+                    SingleDrivePoolType.ID.getPath()), shell));
+                System.out.println("DRILL FACT preview of the ext4 drive: " + plan);
+                assertThat(plan).as("step 2: what it holds, named").contains("o2files").contains("ext4");
+                Matcher token = Pattern.compile("give reading ([0-9a-f]{12})").matcher(plan);
+                assertThat(token.find()).as("step 2: its reading").isTrue();
+                String made = said(pools.make(server, new DiskPools.Request("one", List.of(o2), List.of(o2),
+                    SingleDrivePoolType.ID.getPath(), token.group(1)), shell, DiskPools.Progress.NONE).words());
+                System.out.println("DRILL FACT made: " + made);
+                assertThat(made).as("step 2: made").startsWith("one is made on " + vm);
+                String mounted = shell.require("findmnt -n -o FSTYPE,OPTIONS /srv/pool/one; grep -cx " + o2
+                    + " /etc/hohenheim/pool-admitted; lsblk -nr -o PARTLABEL /dev/" + node("o2"), 30);
+                System.out.println("DRILL FACT the place: " + mounted);
+                assertThat(mounted).as("step 2: XFS with project quotas, the drive admitted, its partition named")
+                    .startsWith("xfs ").contains("prjquota").contains("\n1\n").contains("hoh-one-one");
+
+                // 3. A folder with a size limit of 16 MiB on its area refuses a write of 32 MiB.
+                StorageAreas.Area area = StorageAreas.named(server, "one");
+                // An app's folder lies at <root>/<owner>/<name>: the area's operations take its root from that shape.
+                String folder = area.root() + "/d1/limit";
+                StorageAreas.operations(server, area).create(folder);
+                StorageAreas.operations(server, area).setQuota(folder, 16 * MIB);
+                HostShell.Result past = shell.run("dd if=/dev/zero of=" + folder + "/fill bs=1M count=32 conv=fsync"
+                    + " status=none", 120);
+                String used = shell.require("du -sm " + folder + " | cut -f1", 30).trim();
+                System.out.println("DRILL FACT write past the limit: " + past.exitCode() + " " + past.text() + "; used "
+                    + used + " MiB");
+                assertThat(past.ok() + " " + past.text()).as("step 3: refused past the limit")
+                    .startsWith("false ").contains("No space left on device");
+                assertThat(Integer.parseInt(used)).as("step 3: at most the limit").isLessThanOrEqualTo(16);
+                shell.require("rm -f " + folder + "/fill && echo kept > " + folder + "/kept.txt", 30);
+
+                // 4. A restart: the boot mounts it through its own target.
+                restart(false);
+                String booted = shell.require("systemctl is-enabled hohenheim-pool-one.target; findmnt -n -o FSTYPE"
+                    + " /srv/pool/one; cat " + folder + "/kept.txt", 30);
+                System.out.println("DRILL FACT after the restart: " + booted);
+                assertThat(booted).as("step 4: mounted by the boot").isEqualTo("enabled\nxfs\nkept");
+                Row pool = Objects.requireNonNull(pool(server, "one"));
+                pool = pools.observeOne(server, pool, shell);
+                assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH)).as("step 4: open")
+                    .isEqualTo("ready healthy");
+
+                // 5. Its drive detached under a running service writing on the place (an app's stand-in), then
+                //    attached again once the service is stopped, as Hohenheim stops the apps on a closed place.
+                shell.require("systemd-run --quiet --unit d1-writer --working-directory=" + folder
+                    + " sh -c 'while :; do date > now.txt; sleep 1; done'; sleep 2", 30);
+                try {
+                    onDaystrom("incus", "storage", "volume", "detach", "default", vm + "-o2", vm);
+                    shell.require("udevadm settle", 60);
+                    pool = pools.observeOne(server, pool, shell);
+                    String away = shell.run("mountpoint /srv/pool/one; lsattr -d /srv/pool/one", 30).text();
+                    System.out.println("DRILL FACT the drive detached: " + pool.get(DiskPoolModel.STATE) + " "
+                        + pool.get(DiskPoolModel.HEALTH) + "; " + away);
+                    assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                        .as("step 5: closed while its drive is away").isEqualTo("not_mounted faulted");
+                    assertThat(away).as("step 5: the place empty").contains("is not a mountpoint");
+                } finally {
+                    shell.run("systemctl stop d1-writer", 60);
+                    onDaystrom("incus", "storage", "volume", "attach", "default", vm + "-o2", vm, "o2");
+                    shell.run("udevadm settle", 60);
+                    readSerials();
+                }
+                pool = pools.observeOne(server, pool, shell);
+                String back = shell.require("findmnt -n -o FSTYPE /srv/pool/one; cat " + folder + "/kept.txt", 30);
+                System.out.println("DRILL FACT the drive back: " + pool.get(DiskPoolModel.STATE) + " "
+                    + pool.get(DiskPoolModel.HEALTH) + "; " + back);
+                assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH) + " " + back)
+                    .as("step 5: open again, the file the same").isEqualTo("ready healthy xfs\nkept");
+
+                // 6. Taken apart: the drive given back empty.
+                StorageAreas.operations(server, area).setQuota(folder, null);
+                shell.require("rm -rf " + folder, 30);
+                System.out.println("DRILL FACT taken apart: " + said(pools.takeApart(server, "one", "one", shell)));
+                String empty = shell.require("lsblk -nr -o NAME /dev/" + node("o2") + " | wc -l; wipefs -n /dev/"
+                    + node("o2") + " | wc -l; test -e /srv/pool/one && echo there || echo gone; ls"
+                    + " /etc/systemd/system | grep -c hohenheim-pool-one || true", 30);
+                System.out.println("DRILL FACT the drive after: " + empty);
+                assertThat(empty).as("step 6: one device, no signature, no place, no unit").isEqualTo("1\n0\ngone\n0");
+            });
+        } finally {
+            HostShell.SHELLS.restoreInstalled(before);
+        }
+        SECONDS.add("one drive " + seconds(started));
+    }
+
     // -- the user's move --------------------------------------------------------------------------------------------
 
     /**
@@ -1746,6 +1897,15 @@ class DiskPoolLiveTest {
 
     private static @NonNull String node(@NonNull String disk) {
         return SERIALS.get(disk).split(" ")[1];
+    }
+
+    /** Runs a command on the test server; the drill fails naming it when it fails. */
+    private static void onDaystrom(@NonNull String... command) {
+        try {
+            daystrom.hostCommand(120, command);
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
     }
 
     private static void quietly(@NonNull String... command) {

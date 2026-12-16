@@ -103,6 +103,11 @@ public final class DiskPoolActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_reading"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_reading")).build();
 
+    /** The drives SMART says are failing, by serial, which the caller names to have them taken all the same. */
+    static final StringField FAILING = StringField.builder("failing")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_failing"))
+        .help(HohenheimMicrocopy.HELP.of("disk_pool_failing")).build();
+
     /** @return the pool's name as every input asks it, before what one input adds */
     private static StringField.@NonNull Builder name() {
         return StringField.builder("name").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_name"))
@@ -128,10 +133,11 @@ public final class DiskPoolActions {
      * @param drives  its drives, by serial
      * @param confirm the drives that hold something, named to be erased
      * @param type    the type it is made of, by its token; null or blank for the default type
-     * @param reading the kept reading of its drives it is confirmed against, null to read them whole
+     * @param reading the reading of its drives it is confirmed against, null to read them whole
+     * @param failing the drives SMART says are failing, named to be taken all the same
      */
     public record MakeAsked(@Nullable String name, @Nullable String drives, @Nullable String confirm,
-                            @Nullable String type, @Nullable String reading) {
+                            @Nullable String type, @Nullable String reading, @Nullable String failing) {
 
         /** @return the making this asks */
         public DiskPools.@NonNull Request request() {
@@ -139,7 +145,7 @@ public final class DiskPoolActions {
             String asked = Objects.toString(this.type, "").trim();
             String read = this.reading == null || this.reading.isBlank() ? null : this.reading.trim();
             return new DiskPools.Request(pool, serials(this.drives), serials(this.confirm),
-                asked.isEmpty() ? DiskPoolTypes.DEFAULT.getPath() : asked, read);
+                asked.isEmpty() ? DiskPoolTypes.DEFAULT.getPath() : asked, read, serials(this.failing));
         }
     }
 
@@ -193,9 +199,9 @@ public final class DiskPoolActions {
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
 
     private static final OperationInput<MakeAsked> MAKE_INPUT = OperationInput.of(
-        FormSpec.builder().add(MADE_NAME).add(DRIVES).add(CONFIRM).add(TYPE).add(READING).build(), MakeAsked.class,
-        values -> new MakeAsked(values.get(MADE_NAME), values.get(DRIVES), values.get(CONFIRM), values.get(TYPE),
-            values.get(READING)));
+        FormSpec.builder().add(MADE_NAME).add(DRIVES).add(CONFIRM).add(TYPE).add(READING).add(FAILING).build(),
+        MakeAsked.class, values -> new MakeAsked(values.get(MADE_NAME), values.get(DRIVES), values.get(CONFIRM),
+            values.get(TYPE), values.get(READING), values.get(FAILING)));
 
     private static final OperationInput<ReplaceAsked> REPLACE_INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(OLD).add(WITH).add(CONFIRM).build(), ReplaceAsked.class,

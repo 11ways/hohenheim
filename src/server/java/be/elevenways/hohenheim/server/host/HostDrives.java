@@ -166,7 +166,8 @@ public final class HostDrives {
 
     /**
      * The disks root allowed a disk pool to erase at install, as the helper's own {@code POOL_DRIVES} and
-     * {@code POOL_CONTROLLERS} lines spell them ({@code POOL_DRIVES=('S1' 'S2')}).
+     * {@code POOL_CONTROLLERS} lines spell them ({@code POOL_DRIVES=('S1' 'S2')}), and those an operator allowed since
+     * ({@code POOL_ADMITTED}, PrivilegedHelper.POOL_ADMITTED_FILE), which count as the installer's by serial.
      *
      * @param serials     the drives allowed by serial
      * @param controllers the PCI addresses every drive behind which is allowed
@@ -178,13 +179,13 @@ public final class HostDrives {
 
         /** @return the allowed disks the lines name */
         public static @NonNull Allowed parse(@NonNull String lines) {
-            List<String> serials = List.of();
+            List<String> serials = new ArrayList<>();
             List<String> controllers = List.of();
             String fast = null;
             for (String line : lines.split("\n")) {
                 String trimmed = line.trim();
-                if (trimmed.startsWith("POOL_DRIVES=")) {
-                    serials = words(trimmed);
+                if (trimmed.startsWith("POOL_DRIVES=") || trimmed.startsWith("POOL_ADMITTED=")) {
+                    serials.addAll(words(trimmed));
                 } else if (trimmed.startsWith("POOL_CONTROLLERS=")) {
                     controllers = words(trimmed);
                 } else if (trimmed.startsWith("POOL_FAST=")) {
@@ -192,7 +193,7 @@ public final class HostDrives {
                     fast = named.isEmpty() || named.get(0).isEmpty() ? null : named.get(0);
                 }
             }
-            return new Allowed(serials, controllers, fast);
+            return new Allowed(List.copyOf(serials), controllers, fast);
         }
 
         /**

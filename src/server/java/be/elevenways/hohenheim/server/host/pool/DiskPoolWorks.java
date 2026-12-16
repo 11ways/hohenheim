@@ -57,6 +57,9 @@ public final class DiskPoolWorks {
     /** A pool of drives as they are made: its drives joined as they are, its area and its shared folder (D1 2A). */
     public static final DiskPoolSteps.Work ADOPT = register(new Adopt());
 
+    /** A pool of one drive made: the drive erased, given its filesystem and mounted, then its storage area. */
+    public static final DiskPoolSteps.Work FORMAT = register(new Format());
+
     private DiskPoolWorks() {
     }
 
@@ -420,9 +423,7 @@ public final class DiskPoolWorks {
         @Override
         public DiskPoolSteps.@NonNull Decision decide(DiskPoolSteps.@Nullable Step reached, @NonNull Map<?, ?> plan,
                                                       @NonNull Collection<String> present) {
-            List<String> drives = DiskPoolKinds.stringsOf(plan.get("drives"));
-            return reached != null && !drives.isEmpty() && present.containsAll(drives)
-                ? DiskPoolSteps.Decision.FINISH : DiskPoolSteps.Decision.TAKE_APART;
+            return whileDrivesThere(reached, plan, present);
         }
 
         @Override public boolean undoneOnFailure() { return true; }
@@ -432,5 +433,51 @@ public final class DiskPoolWorks {
             return DiskPoolRun.words("pool_join_made").withArg("name", run.name())
                 .withArg("server", run.serverName()).withArg("mount", run.mount());
         }
+    }
+
+    private static final class Format implements DiskPoolSteps.Work {
+
+        @Override public @NonNull Identifier id() { return HohenheimIds.id("format"); }
+
+        @Override
+        public @NonNull List<String> stages() {
+            return List.of("format", "register");
+        }
+
+        @Override
+        public @NonNull List<DiskPoolSteps.Step> steps(@NonNull DiskPoolRun run) {
+            return List.of(new DiskPoolSteps.Step(DiskPoolKinds.FORMAT, 0),
+                new DiskPoolSteps.Step(DiskPoolKinds.REGISTER, 0));
+        }
+
+        /**
+         * Finished when its journal names a known step and its drive is there (the helper finds a filesystem it made
+         * already as it is); else taken apart, which gives the drive back empty.
+         */
+        @Override
+        public DiskPoolSteps.@NonNull Decision decide(DiskPoolSteps.@Nullable Step reached, @NonNull Map<?, ?> plan,
+                                                      @NonNull Collection<String> present) {
+            return whileDrivesThere(reached, plan, present);
+        }
+
+        @Override public boolean undoneOnFailure() { return true; }
+
+        @Override
+        public @NonNull Microcopy finished(@NonNull DiskPoolRun run) {
+            return DiskPoolRun.words("pool_one_made").withArg("name", run.name())
+                .withArg("server", run.serverName()).withArg("mount", run.mount());
+        }
+    }
+
+    /**
+     * @return a making that holds no data yet, judged after a cut: finished when its journal names a known step and
+     *         every drive of its plan is there, else taken apart
+     */
+    private static DiskPoolSteps.@NonNull Decision whileDrivesThere(DiskPoolSteps.@Nullable Step reached,
+                                                                     @NonNull Map<?, ?> plan,
+                                                                     @NonNull Collection<String> present) {
+        List<String> drives = DiskPoolKinds.stringsOf(plan.get("drives"));
+        return reached != null && !drives.isEmpty() && present.containsAll(drives)
+            ? DiskPoolSteps.Decision.FINISH : DiskPoolSteps.Decision.TAKE_APART;
     }
 }

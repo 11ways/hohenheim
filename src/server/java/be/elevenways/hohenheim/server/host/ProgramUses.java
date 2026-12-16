@@ -148,6 +148,11 @@ public final class ProgramUses {
         ServerPrograms.SYSTEMD_RUN),
         server -> aPoolRuns(server, "joined_pools"));
 
+    /** A pool of one drive on the server: its partition, its XFS filesystem with project quotas, its mount's units. */
+    public static final ProgramUse SINGLE_DRIVE_POOLS = everywhere("single_drive_pools", List.of(ServerPrograms.SGDISK,
+        ServerPrograms.MKFS_XFS, ServerPrograms.XFS_QUOTA, ServerPrograms.XFS_IO, ServerPrograms.UDEVADM,
+        ServerPrograms.SYSTEMCTL, ServerPrograms.CHATTR), server -> aPoolRuns(server, "single_drive_pools"));
+
     /**
      * @return whether a pool of the server is of a type whose programs are the use {@code path}: a server with only a
      *         pool of drives as they are is never asked for mdadm, nor one with only RAID 6 pools for mergerfs

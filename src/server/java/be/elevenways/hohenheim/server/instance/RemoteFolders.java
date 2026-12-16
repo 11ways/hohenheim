@@ -7,14 +7,17 @@ import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.RemoteMounts;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -37,6 +40,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -648,14 +652,37 @@ public final class RemoteFolders {
 
     /**
      * Refuses the start of an app while a folder it mounts is not there: one of this server whose place is a pool
-     * that is not open (DiskPools.placeAway), or one on another machine: one the watch stored away
-     * and has not found back since is refused without asking its machine; every other is read once on its server,
-     * within RemoteMounts.Shell.READ_SECONDS. One read away is marked so (its alert, its page); one whose read did not
-     * end in time is not known, refused without being marked; one there has its Kerberos ticket kept first.
+     * that is not open (DiskPools.placeAway), its own folders' area included, or one on another machine: one the watch
+     * stored away and has not found back since is refused without asking its machine; every other is read once on its
+     * server, within RemoteMounts.Shell.READ_SECONDS. One read away is marked so (its alert, its page); one whose read
+     * did not end in time is not known, refused without being marked; one there has its Kerberos ticket kept first.
      *
-     * @throws Violations {@code shared_folder_remote_away} naming the app, the folder and why
+     * @throws Violations {@code shared_folder_remote_away} naming the app, the folder and why, or
+     *                    {@code instance_place_away} naming the app, its own folder and why
      */
     public static void requireThere(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        Integer hostId = instance == null ? null : instance.get(InstanceModel.HOST_ID);
+        Row host = hostId == null ? null : Models.get(HostModel.class).findById(hostId);
+        if (instance != null && host != null) {
+            // Its own folders (a release's are its app's) on an area that is the place of a pool not open.
+            int owner = ApplicationReleases.linkOwnerOf(instance);
+            Row app = owner == instanceId ? instance
+                : Objects.requireNonNullElse(Models.get(InstanceModel.class).findById(owner), instance);
+            Set<Integer> owners = new LinkedHashSet<>(List.of(instanceId, owner));
+            for (Row volume : Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.in(List.copyOf(owners)))
+                    .where(InstanceVolumeModel.AREA_ID.isNotNull()).all()) {
+                StorageAreas.Area area = StorageAreas.byId(host, volume.get(InstanceVolumeModel.AREA_ID));
+                Microcopy away = area == null ? null : DiskPools.placeAway(host, area.root());
+                if (away != null) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_place_away")
+                        .withArg("app", InstanceModel.nameOf(app))
+                        .withArg("folder", String.valueOf((Object) volume.get(InstanceVolumeModel.NAME)))
+                        .withArg("reason", away));
+                }
+            }
+        }
         // A folder of this server whose place is a pool that is not open (closed while a drive is away): refused in
         // the pool's words, before any folder on another machine is asked.
         for (Row folder : SharedFolders.localFoldersMountedBy(instanceId)) {
@@ -851,24 +878,41 @@ public final class RemoteFolders {
     }
 
     /**
-     * Starts again each app using the folder whose start was refused, or which Hohenheim stopped, while it was away: one
-     * in error since then (an app deploying through releases by its serving release), one after another in its
-     * server's start order, each through the restart every refused start shares (InstanceStatusReconciler), which
-     * decides again under the app's claim and records a new refusal as its cause. One someone stopped stays stopped.
+     * Starts again each app using the folder whose start was refused, or which Hohenheim stopped, while it was away
+     * ({@link #startWaiting(Collection, String, Row, Instant)}).
+     */
+    public static void startWaiting(@NonNull Row folder, @NonNull Row server, @NonNull Instant awaySince) {
+        List<Integer> apps = new ArrayList<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
+            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                apps.add(use.get(SharedFolderUseModel.INSTANCE_ID));
+            }
+        }
+        startWaiting(apps, String.valueOf((Object) (isRemote(folder) ? sourceOf(folder)
+            : folder.get(SharedFolderModel.NAME))), server, awaySince);
+    }
+
+    /**
+     * Starts again each of {@code apps} whose start was refused, or which Hohenheim stopped, while a place it uses was
+     * away (a folder, a pool's place): one in error since then (an app deploying through releases by its serving
+     * release), one after another in its server's start order, each through the restart every refused start shares
+     * (InstanceStatusReconciler), which decides again under the app's claim and records a new refusal as its cause.
+     * One someone stopped stays stopped.
      *
      * AIDEV-NOTE: one background job starts them in turn, each once the one before it came up or was refused; a start
      * order's wait (StartOrder.WAIT) is ServerStarts' after a server's own start and is not held here.
+     *
+     * @param what the place that is back, as the log names it
      */
-    public static void startWaiting(@NonNull Row folder, @NonNull Row server, @NonNull Instant awaySince) {
+    public static void startWaiting(@NonNull Collection<Integer> apps, @NonNull String what, @NonNull Row server,
+                                    @NonNull Instant awaySince) {
         List<Row> waiting = new ArrayList<>();
-        for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
-            if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
-                continue;
-            }
-            Row app = InstanceService.poweredRow(use.get(SharedFolderUseModel.INSTANCE_ID));
+        Set<Object> seen = new HashSet<>();
+        for (int id : apps) {
+            Row app = InstanceService.poweredRow(id);
             Instant stopped = app == null ? null : app.get(InstanceModel.STOPPAGE_AT);
             if (app != null && InstanceModel.STATUS_ERROR.equals(app.get(InstanceModel.STATUS)) && stopped != null
-                    && !stopped.isBefore(awaySince)) {
+                    && !stopped.isBefore(awaySince) && seen.add(app.get(InstanceModel.ID))) {
                 waiting.add(app);
             }
         }
@@ -881,8 +925,6 @@ public final class RemoteFolders {
             turns.add(turn);
         }
         turns.sort(Comparator.comparing(places::get, StartOrder.STARTS_FIRST));
-        String what = String.valueOf((Object) (isRemote(folder) ? sourceOf(folder)
-            : folder.get(SharedFolderModel.NAME)));
         int serverId = server.get(HostModel.ID);
         String serverName = server.get(HostModel.NAME);
         HandlerSupport.inBackground(() -> {

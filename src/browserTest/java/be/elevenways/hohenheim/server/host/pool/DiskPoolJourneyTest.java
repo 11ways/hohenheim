@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.HostAlertLatchModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
@@ -25,6 +26,12 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.HohenheimActivityAction;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -33,6 +40,9 @@ import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.TestAccessContexts;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -81,6 +91,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * A disk pool judged, previewed, made, failed, mended, replaced and taken apart on a composed machine: every refusal
@@ -491,8 +502,9 @@ class DiskPoolJourneyTest {
                 + " privileged helper of version 15 on this server; its page says how to bring it level."),
             Arguments.of("a type this build does not know", new DiskPools.Request("tank", TANK.drives(),
                 TANK.confirmed(), "mirror"), SMALL, null, "mirror is no type of disk pool; the types known are joined"
-                + " (Drives as they are: at least 1 drive, of which 0 may fail; it keeps what the drives hold) and"
-                + " raid6 (Protected: at least 4 drives, of which 2 may fail; it erases the drives it takes)."));
+                + " (Drives as they are: at least 1 drive, of which 0 may fail; it keeps what the drives hold), raid6"
+                + " (Protected: at least 4 drives, of which 2 may fail; it erases the drives it takes) and single (One"
+                + " drive: exactly 1 drive, of which 0 may fail; it erases the drive it takes)."));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -1496,6 +1508,223 @@ class DiskPoolJourneyTest {
         }
     }
 
+    /**
+     * A pool of one drive on the local server, its drive one nobody allowed a pool at install: 1. The preview names
+     * what the drive holds (an old ZFS pool's member and its partitions), refused until its serial is named, then the
+     * plan with the reading to confirm; only read. 2. Refused in words, nothing erased: no reading, a reading the drive
+     * no longer matches, the system's drive, a drive holding a part of a pool, one holding a mounted filesystem, one
+     * no read can name, two drives, a tenant. 3. Made: allowed (pool-admit, in the server's history with what the drive
+     * held), erased and given its filesystem, a storage area of the fast kind under the pool's name; its read says no
+     * check reads its files. 4. An app's folder with a size limit lies on it and the app runs. 5. The drive away: the
+     * watch's look closes the place, stops the app, refuses its
+     * start in the pool's words and raises one alert; back, it opens and the app runs again. 6. Taken apart: refused
+     * while the folder lies there; then its drive is given back empty and the area is gone.
+     */
+    @Test
+    void aPoolOfOneDriveErasesOnlyWhatItsPreviewReadAndClosesWhileItsDriveIsAway() throws Exception {
+        FakeHostVolumes.install();
+        try (FakeApps apps = FakeApps.install(APP.database())) {
+            Db.run(APP.database(), () -> {
+                HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+                Row server = Objects.requireNonNull(Models.get(HostModel.class).findById(HostModel.localHostId()));
+                int serverId = server.get(HostModel.ID);
+                Set<Object> drivesBefore = new LinkedHashSet<>();
+                Models.get(HostDriveModel.class).findByServerId(serverId)
+                    .forEach(drive -> drivesBefore.add(drive.get(HostDriveModel.ID)));
+                List<Integer> made = new ArrayList<>();
+                DiskPools pools = new DiskPools(SMALL);
+                OneMachine machine = new OneMachine();
+                try {
+                    HostDrives.record(server, new HostStorage.Read(Map.of(), HostDrives.parse(INVENTORY.formatted(""),
+                        0)), Now.instant());
+
+                    // 1. What D9 holds, named; refused until its serial is named, then the plan and its reading.
+                    assertThat(said(pools.preview(server, one("D9", List.of(), null), machine)))
+                        .as("step 1: named, refused without its serial")
+                        .startsWith("fast1 cannot be made: The drive D9 holds a partition table with 2 partitions")
+                        .contains("part of a ZFS pool called rusty on partition 1")
+                        .contains("partition 9 (Solaris reserved 1, 8.4 MB) with no filesystem found")
+                        .contains("name D9 under confirm to have it erased");
+                    String plan = said(pools.preview(server, one("D9", List.of("D9"), null), machine));
+                    assertThat(plan).as("step 1: the plan")
+                        .startsWith("fast1: the drive (-, serial D9, 3.2 GB) becomes one storage area of that size,"
+                            + " mounted at /srv/pool/fast1")
+                        .contains("Protects against nothing: a lost drive loses what is on it.")
+                        .contains("Making it allows D9 a pool: it was not allowed when the server was installed.")
+                        .contains("Making it ERASES everything on the drive: name D9 under confirm and give reading ");
+                    Matcher token = Pattern.compile("give reading ([0-9a-f]{12})").matcher(plan);
+                    assertThat(token.find()).as("step 1: the reading is named").isTrue();
+                    String reading = token.group(1);
+                    assertThat(machine.calls).as("step 1: only read")
+                        .containsExactly("pool-one fast1 read D9", "pool-one fast1 read D9");
+
+                    // 2. Refused in words, nothing erased or allowed.
+                    machine.calls.clear();
+                    assertThat(refusedMaking(pools, server, one("D9", List.of("D9"), null), machine))
+                        .as("step 2: no reading").contains("preview the pool first and give the reading");
+                    machine.reads.put("D9", machine.reads.get("D9").replace(" rusty\n", " rusty2\n"));
+                    assertThat(refusedMaking(pools, server, one("D9", List.of("D9"), reading), machine))
+                        .as("step 2: the drive changed since").contains("What the drive D9 holds changed since its"
+                            + " preview: preview the pool again");
+                    machine.reads.put("D9", machine.reads.get("D9").replace(" rusty2\n", " rusty\n"));
+                    assertThat(refusedMaking(pools, server, one("SYS", List.of("SYS"), null), machine))
+                        .as("step 2: the system's drive").contains("The drive SYS holds").contains("is never erased");
+                    assertThat(refusedMaking(pools, server, one("D7", List.of("D7"), null), machine))
+                        .as("step 2: a part of a pool").contains("The drive D7 holds a part of one of Hohenheim's"
+                            + " pools and is never erased");
+                    assertThat(refusedMaking(pools, server, one("D10", List.of("D10"), null), machine))
+                        .as("step 2: mounted").contains("The drive D10 holds a filesystem mounted at /mnt/films and is"
+                            + " never erased while it is");
+                    assertThat(refusedMaking(pools, server, one("D11", List.of("D11"), null), machine))
+                        .as("step 2: no read names it").contains("The drive D11 holds data no read can name")
+                        .contains("It is not erased");
+                    assertThat(refusedMaking(pools, server, new DiskPools.Request("fast1", List.of("D9", "D11"),
+                        List.of("D9", "D11"), "single"), machine)).as("step 2: two drives")
+                        .contains("A pool of one drive takes exactly one drive; 2 were chosen");
+                    Throwable tenant = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                            DiskPoolActions.MAKE, CmsPlacementSurface.ADMIN_ACTION)
+                        .caller(TestAccessContexts.contextFor(new UserPrincipal(ApiSupport.user("one-tenant@hohenheim"
+                            + ".local"), "One Tenant")))
+                        .subjects(List.of(server)).form(Map.of("name", "fast1", "drives", "D9", "confirm", "D9",
+                            "type", "single", "reading", reading))).value());
+                    assertThat(tenant).as("step 2: only who manages the server makes it, never a tenant")
+                        .isInstanceOfSatisfying(DomainRefusal.class,
+                            refusal -> assertThat(refusal.is(ZenitRefusalReason.FORBIDDEN)).isTrue());
+                    assertThat(machine.calls).as("step 2: nothing but reads")
+                        .allMatch(call -> call.startsWith("pool-one fast1 read "));
+
+                    // 3. Made: allowed, erased, its filesystem made and mounted, a fast area under its name.
+                    machine.calls.clear();
+                    assertThat(said(pools.make(server, one("D9", List.of("D9"), reading), machine,
+                        DiskPools.Progress.NONE).words())).as("step 3: made")
+                        .isEqualTo("fast1 is made on " + server.get(HostModel.NAME) + ": one drive, mounted at"
+                            + " /srv/pool/fast1, a storage area under its name");
+                    assertThat(machine.calls).as("step 3: allowed, then erased under its reading")
+                        .containsSubsequence("pool-admit D9", "pool-one fast1 make D9");
+                    StorageAreas.Area area = StorageAreas.named(server, "fast1");
+                    assertThat(area.root() + " " + area.kind().supportsQuota()).as("step 3: a fast area")
+                        .isEqualTo("/srv/pool/fast1 true");
+                    assertThat(Models.get(HostDriveModel.class).findByServerId(serverId).stream().filter(drive ->
+                        "D9".equals(drive.get(HostDriveModel.SERIAL))).map(drive -> drive.get(HostDriveModel
+                        .POOL_ALLOWED)).toList()).as("step 3: D9 allowed a pool now").containsExactly(true);
+                    assertThat(RecordedChanges.withFact(Models.get(HostModel.class), serverId,
+                        HohenheimActivityAction.DRIVE_ADMITTED).getLast().fact(HohenheimActivityAction.DRIVE_ADMITTED))
+                        .as("step 3: the admission is in the server's history with its serial and what it held")
+                        .containsEntry(HohenheimActivityAction.NAME_KEY, "D9")
+                        .containsEntry(HohenheimActivityAction.HELD_KEY, "gpt[2], zfs_member rusty[1]");
+                    Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "fast1"));
+                    assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                        .as("step 3: open").isEqualTo("ready healthy");
+                    assertThat(readLines(server)).as("step 3: its read says no check reads its files")
+                        .anySatisfy(line -> assertThat(line).startsWith("pool fast1: Mounted at /srv/pool/fast1.")
+                            .contains("Healthy: its drive is there").contains("Type One drive")
+                            .contains("keeps no checksums of file content: no check reads its files"));
+
+                    // 4. An app's folder with a size limit lies on it; the app runs.
+                    // AIDEV-NOTE: volume_move refuses an app of releases (application_owns_no_container), the only
+                    // kind this world runs; the folder is placed on the area as a move's switch leaves it.
+                    int app = FakeApps.application("one-app", "v1");
+                    made.add(app);
+                    Row appRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
+                    appRow.set(InstanceModel.HOST_ID, serverId);
+                    Models.get(InstanceModel.class).save(appRow);
+                    Row volume = Models.get(InstanceVolumeModel.class).createEmptyRow();
+                    volume.set(InstanceVolumeModel.INSTANCE_ID, app);
+                    volume.set(InstanceVolumeModel.NAME, "transcodes");
+                    volume.set(InstanceVolumeModel.CONTAINER_PATH, "/transcodes");
+                    volume.set(InstanceVolumeModel.QUOTA_BYTES, 1073741824L);
+                    volume.set(InstanceVolumeModel.AREA_ID, area.id());
+                    Models.get(InstanceVolumeModel.class).save(volume);
+                    ApplicationReleases.converge(app, Map.of());
+                    assertThat(powered(List.of(app))).as("step 4: it runs").containsExactly("running -");
+
+                    // 5. The drive away: closed, the app stopped and its start refused, one alert; back: open again.
+                    String known = machine.watched();
+                    machine.away = true;
+                    machine.mounted = false;
+                    known = JoinedPoolWatch.once(server, pool, machine, known);
+                    assertThat(known).as("step 5: the wait answers").isEqualTo("closed," + OneMachine.UUID + ":away");
+                    pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "fast1"));
+                    assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                        .as("step 5: closed").isEqualTo("not_mounted faulted");
+                    assertThat(machine.calls).as("step 5: the place left closed").contains("pool-one fast1 close");
+                    assertThat(powered(List.of(app))).as("step 5: stopped as its place closed")
+                        .containsExactly("error workload_place_closed");
+                    assertThatThrownBy(() -> new InstanceService().restart(app)).as("step 5: a start refused")
+                        .isInstanceOfSatisfying(Violations.class, refused -> assertThat(said(refused))
+                            .contains("App one-app waits for its folder transcodes").contains("fast1 is closed"));
+                    assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 5: one alert")
+                        .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
+                            .startsWith("Closed: the drive D9 is not there since ").contains("Put it back: serial D9"));
+                    machine.away = false;
+                    JoinedPoolWatch.once(server, pool, machine, known);
+                    assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(20)))
+                        .as("step 5: the start settled").isTrue();
+                    pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "fast1"));
+                    assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
+                        .as("step 5: open again").isEqualTo("ready healthy");
+                    assertThat(machine.calls).as("step 5: opened").contains("pool-one fast1 open " + OneMachine.UUID);
+                    assertThat(powered(List.of(app))).as("step 5: it runs again").containsExactly("running -");
+
+                    // 6. Taken apart: refused while the folder lies there, then the drive given back empty.
+                    machine.calls.clear();
+                    assertThatThrownBy(() -> pools.takeApart(server, "fast1", "fast1", machine))
+                        .as("step 6: refused while the folder lies there").isInstanceOf(Violations.class);
+                    assertThat(machine.calls).as("step 6: nothing released").noneMatch(call -> call.contains("release"));
+                    HardDeletes.row(Models.get(InstanceVolumeModel.class), volume);
+                    assertThat(said(pools.takeApart(server, "fast1", "fast1", machine))).as("step 6: taken apart")
+                        .startsWith("fast1 on " + server.get(HostModel.NAME) + " is taken apart: its drives are empty");
+                    assertThat(machine.calls).as("step 6: released empty")
+                        .contains("pool-one fast1 release D9 " + OneMachine.UUID);
+                    assertThat(StorageAreas.of(server)).as("step 6: the area is gone")
+                        .noneMatch(known2 -> known2.root().equals("/srv/pool/fast1"));
+                } finally {
+                    for (int app : made) {
+                        ApplicationReleases.destroyFor(app);
+                        HardDeletes.where(Models.get(InstanceVolumeModel.class), InstanceVolumeModel.INSTANCE_ID.eq(app));
+                        HardDeletes.byId(Models.get(InstanceModel.class), app);
+                    }
+                    Row pool = Models.get(DiskPoolModel.class).findNamed(serverId, "fast1");
+                    if (pool != null) {
+                        DiskPools.giveUpArea(server, "/srv/pool/fast1");
+                        HardDeletes.where(Models.get(DiskPoolMemberModel.class), DiskPoolMemberModel.POOL_ID.eq(
+                            pool.get(DiskPoolModel.ID)));
+                        HardDeletes.where(Models.get(DiskPoolJournalModel.class), DiskPoolJournalModel.POOL_ID.eq(
+                            pool.get(DiskPoolModel.ID)));
+                        HardDeletes.row(Models.get(DiskPoolModel.class), pool);
+                    }
+                    HardDeletes.where(Models.get(HostAlertLatchModel.class), Criteria.and(HostAlertLatchModel.SERVER_ID
+                        .eq(serverId), HostAlertLatchModel.SUBJECT.eq(DiskPools.LATCH + "fast1")));
+                    for (Row drive : Models.get(HostDriveModel.class).findByServerId(serverId)) {
+                        if (!drivesBefore.contains(drive.get(HostDriveModel.ID))) {
+                            HardDeletes.row(Models.get(HostDriveModel.class), drive);
+                        }
+                    }
+                    local.restore();
+                }
+            });
+        } finally {
+            FakeHostVolumes.uninstall();
+        }
+    }
+
+    /** @return the making of the pool fast1 of one drive, its drives named under confirm and a preview's reading */
+    private static DiskPools.@NonNull Request one(@NonNull String serial, @NonNull List<String> confirmed,
+                                                  @Nullable String reading) {
+        return new DiskPools.Request("fast1", List.of(serial), confirmed, SingleDrivePoolType.ID.getPath(), reading);
+    }
+
+    /** @return what a making refuses, in words, nothing made */
+    private static @NonNull String refusedMaking(@NonNull DiskPools pools, @NonNull Row server,
+                                                 DiskPools.@NonNull Request request, @NonNull HostShell machine) {
+        try {
+            pools.make(server, request, machine, DiskPools.Progress.NONE);
+        } catch (Violations refused) {
+            return said(refused);
+        }
+        throw new AssertionError("the making of " + request.drives() + " was not refused");
+    }
+
     /** @return a new app of the local server writing in {@code folder} at /data, with that start order or none */
     static int poolApp(@NonNull List<Integer> made, @NonNull Row folder, @NonNull String name,
                                @Nullable Integer order) {
@@ -1539,7 +1768,7 @@ class DiskPoolJourneyTest {
     /** @return the steps the run of a making of {@code type} walks, as the panel or a tool starts it */
     private static @NonNull List<String> runSteps(@NonNull String type) {
         return Objects.requireNonNull(DiskPoolActions.MAKE.background()).forRun(new DiskPoolActions.MakeAsked("tardis",
-            "D1 D2 D3", null, type, null)).stream().map(OperationSteps.Step::id).toList();
+            "D1 D2 D3", null, type, null, null)).stream().map(OperationSteps.Step::id).toList();
     }
 
     /** @return each member of a pool as {@code <number> <serial> <partition> <label|-> <state>} */
@@ -2263,6 +2492,95 @@ class DiskPoolJourneyTest {
                 case "findings" -> new Result(0, this.kernel.getOrDefault(uuid, ""));
                 default -> new Result(64, "usage");
             };
+        }
+    }
+
+    /**
+     * The journey's server as its helper answers a pool of one drive: pool-one's read of D9 (an old ZFS pool's member,
+     * whole-disk style), D10 (ext4, mounted), D11 (no read names it), D7 (a part of a pool) and the system's drive;
+     * the drive's filesystem once made, there or away; pool-admit.
+     */
+    static final class OneMachine implements HostShell {
+
+        static final String UUID = "55555555-5555-4555-8555-555555555555";
+
+        private static final Pattern HELPER = Pattern.compile("hohenheim-helper' ([a-z-]+)((?: '[^']*')*); else");
+
+        final List<String> calls = new ArrayList<>();
+        final Map<String, String> reads = new LinkedHashMap<>(Map.of(
+            "D9", "@@disk D9 3221225472 1\n@@table gpt\n@@part 1 3212836864 - Solaris /usr & Apple ZFS\n"
+                + "@@part 9 8388608 - Solaris reserved 1\n@@sig 0 PMBR \n@@sig 0 gpt \n@@sig 1 zfs_member rusty\n",
+            "D10", "@@disk D10 3221225472 0\n@@table \n@@sig 0 ext4 films\n@@mount /mnt/films\n",
+            "D11", "@@disk D11 3221225472 0\n@@table \n@@blank no\n",
+            "D7", "@@disk D7 2147483648 0\n@@table gpt\n@@part 1 2146435072 hoh-tank-p1 Linux RAID\n"
+                + "@@sig 0 PMBR \n@@sig 0 gpt \n@@sig 1 linux_raid_member pool-journey:hoh-tank-p1\n",
+            "SYS", "@@disk SYS 10737418240 0\n@@table dos\n@@part 1 10736369664 - Linux\n@@sig 0 dos \n"
+                + "@@sig 1 ext4 \n@@mount /\n"));
+        boolean admitted;
+        boolean mounted;
+        boolean away;
+
+        @Override
+        public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
+            if (PrivilegedHelper.POOL_DRIVES_LINES.equals(script)) {
+                return new Result(0, INVENTORY.formatted(this.admitted ? " 'D9'" : ""));
+            }
+            if ("true".equals(script) || script.contains("hohenheim-volume-kept")) {
+                return new Result(0, "");
+            }
+            if (script.startsWith("p=") && script.contains("df -B1")) {
+                return new Result(0, "3221225472 1000000");
+            }
+            if (script.startsWith("p=")) {
+                return new Result(0, "/srv/pool/fast1\nxfs\nrw,noatime,attr2,inode64,logbufs=8,prjquota\n"
+                    + "target=/srv/pool/fast1");
+            }
+            if (script.startsWith("PATH=")) {
+                StringBuilder answer = new StringBuilder();
+                for (ServerProgram program : ProgramUses.SINGLE_DRIVE_POOLS.programs()) {
+                    answer.append("present ").append(program.command()).append('\n');
+                }
+                return new Result(0, answer.toString());
+            }
+            Matcher call = HELPER.matcher(script);
+            if (!call.find()) {
+                return new Result(0, "");
+            }
+            List<String> args = new ArrayList<>(List.of(call.group(2).replace("'", "").trim().split(" ")));
+            this.calls.add(call.group(1) + " " + String.join(" ", args));
+            if (call.group(1).equals("pool-admit")) {
+                this.admitted = true;
+                return new Result(0, "admitted " + args.getFirst());
+            }
+            if (!call.group(1).equals("pool-one")) {
+                return new Result(0, "");
+            }
+            return switch (args.get(1)) {
+                case "read" -> new Result(0, this.reads.getOrDefault(args.get(2), ""));
+                case "make" -> {
+                    this.mounted = true;
+                    yield new Result(0, "made " + UUID + "\n");
+                }
+                case "state" -> new Result(0, "@@member " + UUID + (this.away ? " away" : " present")
+                    + (this.mounted ? " mounted\n@@space " + UUID + " 3221225472 1000000\n@@join mounted\n"
+                    : " unmounted\n@@join closed\n"));
+                case "watch" -> new Result(0, "@@watch " + this.watched() + "\n");
+                case "open" -> {
+                    this.mounted = true;
+                    yield new Result(0, "opened");
+                }
+                case "close" -> {
+                    this.mounted = false;
+                    yield new Result(0, "closed");
+                }
+                case "release" -> new Result(0, "released empty");
+                default -> new Result(64, "usage");
+            };
+        }
+
+        /** @return what the helper's watch says of the place and its filesystem now */
+        String watched() {
+            return (this.mounted ? "mounted" : "closed") + "," + UUID + (this.away ? ":away" : ":present");
         }
     }
 }

@@ -111,7 +111,7 @@ base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fspr
 base:kmod:modprobe base:pciutils:lspci base:acl:setfacl base:acl:getfacl base:iproute2:ip
 docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
-xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
+xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io xfs:xfsprogs:mkfs.xfs
 incus:incus:incus incus:swtpm:swtpm incus:initramfs-tools:update-initramfs incus:initramfs-tools-core:lsinitramfs
 incus:grub2-common:update-grub incus:qemu-utils:qemu-img
 pool:mdadm:mdadm pool:gdisk:sgdisk pool:lvm2:pvs pool:lvm2:pvcreate pool:lvm2:pvremove pool:lvm2:vgcreate
@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=47
+HELPER_VERSION=48
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2057,6 +2057,9 @@ JOIN_MOUNT_TIMEOUT=15min
 FILES_USER=hohenheim-files
 # Where volume-repair holds one lock per folder (since 40), so two repairs of one folder never walk it at once.
 REPAIR_LOCKS=/run/hohenheim-repair
+# The whole disks an operator allowed a pool since install, one serial per line (pool-admit: a making that named the
+# drive under confirm), which pool_disk honours as it does POOL_DRIVES; the service reads it through pool-drives.
+POOL_ADMITTED=/etc/hohenheim/pool-admitted
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -3108,7 +3111,8 @@ pool_roots() {
             *) continue ;;
         esac
         name="${target#"$POOL_MOUNTS"/}"
-        if [[ "$name" =~ $plain ]] && { [ "$source" = "/dev/mapper/hoh_$name-data" ] || [ "$source" = "hoh-$name" ]; }; then
+        if [[ "$name" =~ $plain ]] && { [ "$source" = "/dev/mapper/hoh_$name-data" ] || [ "$source" = "hoh-$name" ] \
+                || [ "$(lsblk -dnr -o PARTLABEL "$source" 2>/dev/null || true)" = "hoh-$name-one" ]; }; then
             printf '%s\n' "$target"
         fi
     done || true
@@ -3753,7 +3757,8 @@ pool_number() {
 }
 
 # Sets DISK and DISK_NAME to the one whole disk with serial $1, its serial read back, refusing a disk root did not
-# allow a pool at install. With a second argument "absent-ok", a serial no disk has sets both empty instead.
+# allow a pool at install nor an operator since (POOL_ADMITTED). With a second argument "absent-ok", a serial no disk
+# has sets both empty instead; with "any" the allowance is not asked (a read that touches nothing, an admission).
 pool_disk() {
     local serial="$1" plain='^[A-Za-z0-9._-]{1,128}$' allowed="" n s c link
     [[ "$serial" =~ $plain ]] || refuse "'$serial' is not a plain serial"
@@ -3769,6 +3774,9 @@ pool_disk() {
     for s in ${POOL_DRIVES[@]+"${POOL_DRIVES[@]}"}; do
         [ "$s" != "$serial" ] || allowed=yes
     done
+    if [ -f "$POOL_ADMITTED" ] && grep -qxF -- "$serial" "$POOL_ADMITTED"; then
+        allowed=yes
+    fi
     for c in ${POOL_CONTROLLERS[@]+"${POOL_CONTROLLERS[@]}"}; do
         while read -r link; do
             case "$link" in
@@ -3779,7 +3787,8 @@ pool_disk() {
             fi
         done <<< "$(set +f; for l in /dev/disk/by-path/pci-"$c"-*; do if [ -L "$l" ]; then printf '%s\n' "$l"; fi; done)"
     done
-    [ "$allowed" = yes ] || refuse "the disk with serial $serial was not allowed a pool at install (--pool-drive)"
+    [ "$allowed" = yes ] || [ "${2:-}" = any ] \
+        || refuse "the disk with serial $serial was not allowed a pool at install (--pool-drive) nor since"
     DISK="/dev/$n"
     DISK_NAME="$n"
 }
@@ -4070,13 +4079,24 @@ join_units_current() {
 # that hold their text already are not written again, nor read again by systemd and udev. Touches no mount: a mounted
 # unit keeps its mount, and takes its new limits from systemd's next reading.
 join_units() {
-    local pool="$1" at path
-    if ! join_units_current "$@"; then
-        for ((at = 0; at < ${#JOIN_FILES[@]}; at += 2)); do
-            path="${JOIN_FILES[$at]}"
-            mkdir -p -- "${path%/*}" || refuse "${path%/*} cannot be made"
-            replace_file "$path" "${JOIN_FILES[$at + 1]}" 0644
-        done
+    join_unit_files "$@"
+    units_write "$1"
+}
+
+# Writes the unit files JOIN_FILES holds (a path, then its text) where they differ, has systemd and udev read them
+# again when one was written, and enables pool $1's target.
+units_write() {
+    local pool="$1" at path written=""
+    for ((at = 0; at < ${#JOIN_FILES[@]}; at += 2)); do
+        path="${JOIN_FILES[$at]}"
+        if [ -f "$path" ] && [ "$(cat -- "$path")" = "$(printf '%s' "${JOIN_FILES[$at + 1]}")" ]; then
+            continue
+        fi
+        mkdir -p -- "${path%/*}" || refuse "${path%/*} cannot be made"
+        replace_file "$path" "${JOIN_FILES[$at + 1]}" 0644
+        written=yes
+    done
+    if [ -n "$written" ]; then
         systemctl daemon-reload || refuse "systemd did not read the units of pool $pool"
         udevadm control --reload || refuse "udev did not read the rules of pool $pool"
     fi
@@ -4269,6 +4289,184 @@ join_conflicts() {
                 }
             }
         }'
+}
+
+# --- a pool of one drive (pool-one) ---
+
+# Prints what the whole disk with serial $1 holds, touching nothing and whether or not a pool may use it: "@@disk
+# <serial> <bytes> <rotational 0|1>", its partition table's type "@@table <type|>", each partition "@@part <number>
+# <bytes> <label|-> <type name>", each signature libblkid finds on the disk (0) or a partition "@@sig <number> <type>
+# <label>", where anything above it is mounted
+# "@@mount <mount point>", what holds it open "@@held <holder>", and for a disk with no partition and no signature
+# whether its first and last MiB read as zeros ("@@blank yes|no"). Every number is in bytes.
+one_read() {
+    local serial="$1" p k dev found=""
+    pool_disk "$serial" any
+    printf '@@disk %s %s %s\n' "$serial" "$(lsblk -bdnr -o SIZE "$DISK")" "$(lsblk -dnr -o ROTA "$DISK" | tr -d ' ')"
+    printf '@@table %s\n' "$(blkid -p -o value -s PTTYPE "$DISK" 2>/dev/null || true)"
+    while read -r k label start size; do
+        [ -n "$k" ] || continue
+        p="$(pool_partition_name "$k")"
+        printf '@@part %s %s %s %s\n' "$k" "$((size * 512))" "$label" \
+            "$(lsblk -dnr -o PARTTYPENAME "/dev/$p" 2>/dev/null | sed 's/\\x20/ /g' || true)"
+        found=yes
+    done <<< "$(pool_layout)"
+    for k in 0 $(pool_layout | cut -d ' ' -f 1); do
+        p="$DISK"
+        [ "$k" = 0 ] || p="/dev/$(pool_partition_name "$k")"
+        while read -r type label; do
+            [ -n "$type" ] || continue
+            printf '@@sig %s %s %s\n' "$k" "$type" "$label"
+            found=yes
+        done <<< "$(wipefs --no-act --noheadings --output TYPE,LABEL -- "$p" 2>/dev/null || true)"
+        if pool_held "$p"; then
+            dev="$(readlink -f "$p")"
+            printf '@@held %s\n' "$(set +f; ls -A "/sys/class/block/${dev##*/}/holders" | tr '\n' ' ')"
+        fi
+    done
+    lsblk -nr -o MOUNTPOINTS "$DISK" 2>/dev/null | sed 's/\\x0a/\n/g' | while read -r p; do
+        [ -z "$p" ] || printf '@@mount %s\n' "$p"
+    done
+    if [ -z "$found" ]; then
+        if [ "$(one_zeros 0)" = 0 ] && [ "$(one_zeros $(($(lsblk -bdnr -o SIZE "$DISK") / 1048576 - 1)))" = 0 ]; then
+            echo '@@blank yes'
+        else
+            echo '@@blank no'
+        fi
+    fi
+}
+
+# Prints how many bytes of the MiB at MiB $1 of DISK are not zero, read past every cache (0 or 1: it stops at one).
+one_zeros() {
+    dd if="$DISK" bs=1M count=1 skip="$1" iflag=direct status=none | tr -d '\000' | head -c 1 | wc -c
+}
+
+# Refuses DISK while anything holds it or one of its partitions: a mount, an array, a volume, a mapping.
+one_free() {
+    local k mounts
+    mounts="$(lsblk -nr -o MOUNTPOINTS "$DISK")" || refuse "what is mounted from $DISK could not be read"
+    [ -z "$(printf '%s' "$mounts" | tr -d '[:space:]')" ] || refuse "$DISK is mounted"
+    ! pool_held "$DISK" || refuse "$DISK is in use"
+    for k in $(pool_layout | cut -d ' ' -f 1); do
+        ! pool_held "/dev/$(pool_partition_name "$k")" || refuse "partition $k of $DISK is in use"
+    done
+}
+
+# Refuses DISK while a volume group or a ZFS pool this system knows names it or one of its partitions, whether or not
+# it is active now: a disk only an old, foreign pool's labels name is not refused here (the controller names those).
+one_unowned() {
+    local k names pv vg dev rest listed
+    names=" $(readlink -f "$DISK") "
+    for k in $(pool_layout | cut -d ' ' -f 1); do
+        names+="$(readlink -f "/dev/$(pool_partition_name "$k")") "
+    done
+    if command -v pvs >/dev/null 2>&1; then
+        listed="$(pvs --noheadings -o pv_name,vg_name 2>/dev/null)" || refuse "the volume groups could not be read"
+        while read -r pv vg; do
+            if [ -n "$vg" ] && [[ "$names" == *" $(readlink -f "$pv") "* ]]; then
+                refuse "$pv is in the volume group $vg"
+            fi
+        done <<< "$listed"
+    fi
+    # Without /dev/zfs the ZFS module is not loaded, so no pool is imported.
+    if command -v zpool >/dev/null 2>&1 && [ -e /dev/zfs ]; then
+        listed="$(zpool list -vHPL 2>/dev/null)" || refuse "the ZFS pools could not be read"
+        while read -r dev rest; do
+            if [ -b "$dev" ] && [[ "$names" == *" $(readlink -f "$dev") "* ]]; then
+                refuse "$dev is in a ZFS pool of this system"
+            fi
+        done <<< "$listed"
+    fi
+}
+
+# Sets JOIN_FILES to pool $1's unit files over its XFS filesystem with UUID $2: the device waited for 15 s at most, the
+# mount at the pool's place with project quotas (its folders' size limits), and the pool's target wanting it at boot,
+# never local-fs.target (a drive away does not hold the boot). A drive gone can leave its mount behind, every stat of
+# it an I/O error (seen live): close lets go of it (one_source).
+one_unit_files() {
+    local pool="$1" uuid="$2"
+    JOIN_FILES=()
+    join_unit "/dev/disk/by-uuid/$uuid"
+    JOIN_FILES+=("/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf" "[Unit]
+JobRunningTimeoutSec=15s
+")
+    join_unit "$POOL_MOUNTS/$pool"
+    JOIN_UNIT="$UNIT"
+    JOIN_FILES+=("/etc/systemd/system/$JOIN_UNIT" "[Unit]
+Description=Hohenheim pool $pool
+
+[Mount]
+What=/dev/disk/by-uuid/$uuid
+Where=$POOL_MOUNTS/$pool
+Type=xfs
+Options=noatime,prjquota
+TimeoutSec=$JOIN_MOUNT_TIMEOUT
+")
+    JOIN_FILES+=("/etc/systemd/system/hohenheim-pool-$pool.target" "[Unit]
+Description=Hohenheim pool $pool
+Wants=$JOIN_UNIT
+After=$JOIN_UNIT
+
+[Install]
+WantedBy=multi-user.target
+")
+}
+
+# Sets MEMBER to the partition holding pool $1's XFS filesystem with UUID $2, refusing one that is not XFS, not the
+# first partition labelled hoh-<pool>-one, or on a disk no pool may use; empty while no device holds it (the drive
+# away).
+one_member() {
+    local dev parent
+    MEMBER=""
+    [ -L "/dev/disk/by-uuid/$2" ] || return 0
+    dev="$(readlink -f "/dev/disk/by-uuid/$2")"
+    [ -b "$dev" ] || return 0
+    [ "$(blkid -p -o value -s TYPE "$dev" 2>/dev/null || true)" = xfs ] || refuse "$dev holds no XFS filesystem"
+    [ "$(lsblk -dnr -o PARTLABEL "$dev")" = "hoh-$1-one" ] || refuse "$dev is not the partition of pool $1"
+    parent="$(lsblk -dnr -o PKNAME "$dev")"
+    [ -n "$parent" ] || refuse "$dev is no partition"
+    pool_disk "$(lsblk -dnr -o SERIAL "/dev/$parent")"
+    MEMBER="$dev"
+}
+
+# Sets SOURCE to what is mounted at place $1 as the mount table says, empty for nothing. Never a stat of the place: a
+# filesystem whose drive is gone answers every stat with an I/O error, so mountpoint would call it no mount.
+one_source() {
+    SOURCE="$(findmnt -rn -o SOURCE,TARGET | awk -v t="$1" '$2 == t { print $1 }' | tail -n 1)" \
+        || refuse "the mount table could not be read"
+}
+
+# Mounts pool $1's filesystem with UUID $2 at its place through its unit, written first where it differs.
+one_open() {
+    one_unit_files "$1" "$2"
+    units_write "$1"
+    join_point "$POOL_MOUNTS/$1"
+    systemctl reset-failed "$JOIN_UNIT" >/dev/null 2>&1 || true
+    systemctl start "$JOIN_UNIT" || refuse "the filesystem of pool $1 could not be mounted"
+    mountpoint -q -- "$POOL_MOUNTS/$1" || refuse "the filesystem of pool $1 is not mounted at $POOL_MOUNTS/$1"
+}
+
+# The controller's wait (the watch actions): returns once what pool $pool's place and its filesystems $3... are
+# (join_watched) differs from $2, as this printed it last ("-" for never), or once $1 seconds passed, printing
+# "@@watch <what they are>". Touches nothing and takes no lock.
+join_wait() {
+    local seconds known end uuid
+    [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] || refuse "'$1' is no number of seconds from 1 to 999"
+    seconds="$1"
+    known="$2"
+    shift 2
+    for uuid in "$@"; do
+        join_uuid "$uuid"
+    done
+    end=$((SECONDS + seconds))
+    while :; do
+        join_watched "$@"
+        if [ "$WATCHED" != "$known" ] || [ "$SECONDS" -ge "$end" ]; then
+            break
+        fi
+        sleep 1
+    done
+    printf '@@watch %s\n' "$WATCHED"
 }
 
 # Fetches the release of mergerfs pinned above (MERGERFS_VERSION) into MERGERFS_FILE, its SHA-256 checked against
@@ -5758,7 +5956,7 @@ case "$verb" in
         # Read only: every whole disk with what is on it, the drive inventory of the storage sweep. The line below is
         # PrivilegedHelper.POOL_DRIVES_LINES, the very text a root controller runs itself (PrivilegedHelperDriftTest).
         [ $# -eq 0 ] || usage
-        echo '@@lsblk'; lsblk -J -b -o NAME,TYPE,SIZE,SERIAL,WWN,MODEL,ROTA,PHY-SEC,LOG-SEC,FSTYPE,LABEL,MOUNTPOINT; echo '@@paths'; ( set +f; for l in /dev/disk/by-path/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@slots'; ( set +f; for d in /sys/class/enclosure/*/*/device/block/*; do if [ -e "$d" ]; then printf '%s\t%s\n' "${d##*/}" "$(basename "$(dirname "$(dirname "$(dirname "$d")")")")"; fi; done ); echo '@@md'; ( set +f; for l in /dev/md/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null || true; fi; echo '@@allowed'; grep -E '^POOL_(DRIVES|CONTROLLERS|FAST)=' /usr/local/libexec/hohenheim/hohenheim-helper 2>/dev/null || true
+        echo '@@lsblk'; lsblk -J -b -o NAME,TYPE,SIZE,SERIAL,WWN,MODEL,ROTA,PHY-SEC,LOG-SEC,FSTYPE,LABEL,MOUNTPOINT; echo '@@paths'; ( set +f; for l in /dev/disk/by-path/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@slots'; ( set +f; for d in /sys/class/enclosure/*/*/device/block/*; do if [ -e "$d" ]; then printf '%s\t%s\n' "${d##*/}" "$(basename "$(dirname "$(dirname "$(dirname "$d")")")")"; fi; done ); echo '@@md'; ( set +f; for l in /dev/md/*; do if [ -L "$l" ]; then printf '%s %s\n' "${l##*/}" "$(readlink -f "$l")"; fi; done ); echo '@@pvs'; if command -v pvs >/dev/null 2>&1; then pvs --noheadings -o pv_name,vg_name 2>/dev/null || true; fi; echo '@@allowed'; grep -E '^POOL_(DRIVES|CONTROLLERS|FAST)=' /usr/local/libexec/hohenheim/hohenheim-helper 2>/dev/null || true; if [ -f /etc/hohenheim/pool-admitted ]; then printf 'POOL_ADMITTED=(%s)\n' "$(sed "s/.*/'&'/" /etc/hohenheim/pool-admitted | tr '\n' ' ')"; fi
         ;;
     pool-health)
         # Starts the short or long SMART self-test of the one whole disk with that serial, read back first; a
@@ -6861,22 +7059,7 @@ case "$verb" in
                 # named are (join_watched) differs from <known>, as this arm printed it last ("-" for never), or once
                 # <seconds> passed, printing "@@watch <what they are>". Touches nothing and takes no lock.
                 [ $# -ge 3 ] || usage
-                [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] || refuse "'$1' is no number of seconds from 1 to 999"
-                seconds="$1"
-                known="$2"
-                shift 2
-                for uuid in "$@"; do
-                    join_uuid "$uuid"
-                done
-                end=$((SECONDS + seconds))
-                while :; do
-                    join_watched "$@"
-                    if [ "$WATCHED" != "$known" ] || [ "$SECONDS" -ge "$end" ]; then
-                        break
-                    fi
-                    sleep 1
-                done
-                printf '@@watch %s\n' "$WATCHED"
+                join_wait "$@"
                 ;;
             units)
                 # An open pool's units brought to this helper's text (their mount time limit) without touching a mount:
@@ -6893,6 +7076,183 @@ case "$verb" in
                     join_units "$pool" "$@"
                     echo "units written"
                 fi
+                ;;
+            *) usage ;;
+        esac
+        ;;
+    pool-admit)
+        # An operator's allowance of one more whole disk for a pool, by serial: what a making that named the drive under
+        # confirm asks first. The disk is read back and refused while the system, a mount, an array or a volume holds
+        # it; its serial is then kept in POOL_ADMITTED, which pool_disk honours as it does the installer's --pool-drive.
+        # Nothing on the disk is touched.
+        [ $# -eq 1 ] || usage
+        serial="$1"
+        pool_disk "$serial" any
+        one_free
+        one_unowned
+        while read -r k label start size; do
+            case "$label" in
+                hoh-*) refuse "partition $k of $DISK is a part of one of Hohenheim's pools ($label)" ;;
+            esac
+        done <<< "$(pool_layout)"
+        if [ -f "$POOL_ADMITTED" ] && grep -qxF -- "$serial" "$POOL_ADMITTED"; then
+            printf 'already %s\n' "$serial"
+            exit 0
+        fi
+        exec 8>/run/hohenheim-pool-admitted.lock || refuse "the lock of the allowed disks cannot be opened"
+        flock -w 30 8 || refuse "another arm writes the allowed disks now"
+        mkdir -p -m 0755 -- "${POOL_ADMITTED%/*}" || refuse "${POOL_ADMITTED%/*} cannot be made"
+        held=""
+        [ ! -f "$POOL_ADMITTED" ] || held="$(cat -- "$POOL_ADMITTED")"
+        replace_file "$POOL_ADMITTED" "${held:+$held$'\n'}$serial"$'\n' 0644
+        printf 'admitted %s\n' "$serial"
+        ;;
+    pool-one)
+        # A pool of one whole drive: erased, one partition hoh-<pool>-one over all of it, XFS on that, mounted with
+        # project quotas at $POOL_MOUNTS/<pool> by the pool's own unit (one_unit_files). read says what a drive holds,
+        # touching nothing and whether or not a pool may use it (one_read); make erases a drive a pool may use and
+        # nothing holds, makes the filesystem and mounts it, and finds one it made already as it is ("already"); state
+        # reads the filesystem (by UUID) and the place; open mounts it; close unmounts it (lazily while its drive is
+        # gone), the place left empty and immutable; watch is the controller's wait for the drive leaving or coming back;
+        # release takes the units and the place away and gives the drive back empty. Prints "made|already <uuid>",
+        # "opened", "closed" and "released empty|away".
+        [ $# -ge 2 ] || usage
+        pool_name "$1"
+        pool="$1"
+        action="$2"
+        shift 2
+        join="$POOL_MOUNTS/$pool"
+        case "$action" in
+            read)
+                [ $# -ge 1 ] || usage
+                for serial in "$@"; do
+                    one_read "$serial"
+                done
+                ;;
+            make)
+                [ $# -eq 1 ] || usage
+                pool_lock "$pool"
+                pool_disk "$1"
+                part=""
+                k="$(pool_layout)"
+                if [ "$(printf '%s\n' "$k" | cut -d ' ' -f 1,2)" = "1 hoh-$pool-one" ]; then
+                    part="/dev/$(pool_partition_name 1)"
+                    [ "$(blkid -p -o value -s TYPE "$part" 2>/dev/null || true)" = xfs ] || part=""
+                fi
+                if [ -n "$part" ]; then
+                    said=already
+                else
+                    one_free
+                    one_unowned
+                    while read -r k label start size; do
+                        case "$label" in
+                            hoh-*) [ "$label" = "hoh-$pool-one" ] || refuse "$DISK carries a part of another pool ($label)" ;;
+                        esac
+                    done <<< "$(pool_layout)"
+                    (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
+                        if [ -f "$p" ]; then d="${p%/partition}"; wipefs --all --quiet "/dev/${d##*/}"; fi
+                    done)
+                    wipefs --all --quiet "$DISK"
+                    sgdisk --zap-all "$DISK" >/dev/null
+                    sgdisk --new=1:0:0 --typecode=1:8300 --change-name=1:"hoh-$pool-one" "$DISK" >/dev/null
+                    udevadm settle
+                    [ "$(pool_layout | cut -d ' ' -f 1,2)" = "1 hoh-$pool-one" ] || refuse "$DISK was not cut as asked"
+                    part="/dev/$(pool_partition_name 1)"
+                    for ((i = 0; i < 20; i++)); do [ -b "$part" ] && break; sleep 0.5; done
+                    [ -b "$part" ] || refuse "$part did not appear"
+                    mkfs.xfs -f -q -- "$part" >/dev/null || refuse "no XFS filesystem could be made on $part"
+                    udevadm settle
+                    said=made
+                fi
+                uuid="$(blkid -p -o value -s UUID "$part")"
+                join_uuid "$uuid"
+                for ((i = 0; i < 20; i++)); do [ -L "/dev/disk/by-uuid/$uuid" ] && break; sleep 0.5; done
+                one_open "$pool" "$uuid"
+                printf '%s %s\n' "$said" "$uuid"
+                ;;
+            state)
+                [ $# -eq 1 ] || usage
+                join_uuid "$1"
+                there=away
+                if [ -L "/dev/disk/by-uuid/$1" ] && [ -b "$(readlink -f "/dev/disk/by-uuid/$1")" ]; then
+                    there=present
+                fi
+                one_source "$join"
+                if [ -n "$SOURCE" ]; then
+                    printf '@@member %s %s mounted\n' "$1" "$there"
+                    line="$(df -B1 --output=size,used -- "$join" 2>/dev/null | tail -n 1 | tr -s ' ' | sed 's/^ //' || true)"
+                    [ -z "$line" ] || printf '@@space %s %s\n' "$1" "$line"
+                    printf '@@join mounted\n'
+                else
+                    printf '@@member %s %s unmounted\n' "$1" "$there"
+                    printf '@@join closed\n'
+                fi
+                ;;
+            open)
+                [ $# -eq 1 ] || usage
+                join_uuid "$1"
+                pool_lock "$pool"
+                one_member "$pool" "$1"
+                [ -n "$MEMBER" ] || refuse "the filesystem $1 of pool $pool is not there"
+                one_open "$pool" "$1"
+                echo opened
+                ;;
+            close)
+                [ $# -eq 0 ] || usage
+                pool_lock "$pool"
+                join_unit "$join"
+                systemctl stop "$UNIT" >/dev/null 2>&1 || true
+                one_source "$join"
+                if [ -n "$SOURCE" ]; then
+                    # The device gone, the filesystem is let go of lazily; -c, as its place answers no stat.
+                    umount -c -- "$join" 2>/dev/null || { [ ! -b "$SOURCE" ] && umount -l -c -- "$join"; } \
+                        || refuse "$join is in use, so pool $pool stays open"
+                fi
+                join_point "$join"
+                echo closed
+                ;;
+            watch)
+                [ $# -eq 3 ] || usage
+                join_wait "$@"
+                ;;
+            release)
+                [ $# -eq 2 ] || usage
+                [ "$2" = - ] || join_uuid "$2"
+                pool_lock "$pool"
+                # Nothing is forgotten before the mount let go: a mount that does not leaves the units as they were.
+                join_unit "$join"
+                systemctl stop "$UNIT" >/dev/null 2>&1 || true
+                one_source "$join"
+                [ -z "$SOURCE" ] || refuse "$join is in use, so pool $pool stays"
+                systemctl disable "hohenheim-pool-$pool.target" >/dev/null 2>&1 || true
+                rm -f -- "/etc/systemd/system/$UNIT" "/etc/systemd/system/hohenheim-pool-$pool.target"
+                if [ "$2" != - ]; then
+                    join_unit "/dev/disk/by-uuid/$2"
+                    rm -f -- "/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf"
+                    rmdir -- "/etc/systemd/system/${UNIT%.mount}.device.d" 2>/dev/null || true
+                fi
+                systemctl daemon-reload || true
+                if [ -d "$join" ]; then
+                    chattr -i -- "$join" 2>/dev/null || true
+                    rmdir -- "$join" 2>/dev/null || true
+                fi
+                pool_disk "$1" absent-ok
+                if [ -z "$DISK" ]; then
+                    echo "released away"
+                    exit 0
+                fi
+                one_free
+                while read -r k label start size; do
+                    [ -n "$k" ] || continue
+                    [ "$label" = "hoh-$pool-one" ] || refuse "partition $k of $DISK is not pool $pool's ($label)"
+                done <<< "$(pool_layout)"
+                (set +f; for p in /sys/block/"$DISK_NAME"/*/partition; do
+                    if [ -f "$p" ]; then d="${p%/partition}"; wipefs --all --quiet "/dev/${d##*/}"; fi
+                done)
+                wipefs --all --quiet "$DISK"
+                sgdisk --zap-all "$DISK" >/dev/null
+                udevadm settle
+                echo "released empty"
                 ;;
             *) usage ;;
         esac
@@ -7940,9 +8300,12 @@ case "$verb" in
                 module="$FAN_MODULE"
                 connectors=()
                 values=()
+                # A pattern with groups is held in a word, as the helper's other patterns are: a reader of the text
+                # (ServerProgramsDriftTest) takes its parentheses for the shell's own.
+                fan_pair='^([1-9]):(0|[1-9][0-9]{0,2})$'
                 for pair in "$@"; do
                     if [ "$action" = set ]; then
-                        [[ "$pair" =~ ^([1-9]):(0|[1-9][0-9]{0,2})$ ]] || usage
+                        [[ "$pair" =~ $fan_pair ]] || usage
                         [ "${BASH_REMATCH[2]}" -le 255 ] || usage
                         connector="${BASH_REMATCH[1]}"
                         values+=("${BASH_REMATCH[2]}")

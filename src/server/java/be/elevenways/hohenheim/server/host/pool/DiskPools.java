@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.host.pool;
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.pool.DiskPoolPlanner;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
@@ -11,7 +12,10 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDrives;
@@ -27,6 +31,8 @@ import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -206,11 +212,12 @@ public final class DiskPools {
      * @param drives    its drives, by serial
      * @param confirmed the drives that hold something which the caller names to have them erased
      * @param type      the token of the type a making asks for; an addition names none
-     * @param reading   the kept reading a making is confirmed against (JoinedPoolReadings), null to read the drives
-     *                  whole now
+     * @param reading   the reading a making is confirmed against: the kept reading of a pool of drives as they are
+     *                  (JoinedPoolReadings), the preview's of a pool of one drive; null to read the drives whole now
+     * @param failing   the drives whose SMART says failing which the caller names to have them taken all the same
      */
     public record Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed,
-                          @NonNull String type, @Nullable String reading) {
+                          @NonNull String type, @Nullable String reading, @NonNull List<String> failing) {
 
         /** A request of the default type ({@link DiskPoolTypes#DEFAULT}). */
         public Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed) {
@@ -221,6 +228,12 @@ public final class DiskPools {
         public Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed,
                        @NonNull String type) {
             this(name, drives, confirmed, type, null);
+        }
+
+        /** A request of a type confirmed against a reading, no failing drive named. */
+        public Request(@NonNull String name, @NonNull List<String> drives, @NonNull List<String> confirmed,
+                       @NonNull String type, @Nullable String reading) {
+            this(name, drives, confirmed, type, reading, List.of());
         }
     }
 
@@ -1842,6 +1855,65 @@ public final class DiskPools {
             }
         }
         return false;
+    }
+
+    /**
+     * @return the apps of the server that use the pool's place, by id, each once: those its shared folders are given
+     *         to, and those whose own folders (an app's, a database server's) lie on its area
+     */
+    static @NonNull List<Integer> usersOf(@NonNull Row server, @NonNull Row pool) {
+        Set<Integer> apps = new LinkedHashSet<>();
+        for (Row folder : DiskPoolState.foldersOf(server, pool)) {
+            for (Row use : Models.get(SharedFolderUseModel.class).findOf(folder.get(SharedFolderModel.ID))) {
+                if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                    apps.add(use.get(SharedFolderUseModel.INSTANCE_ID));
+                }
+            }
+        }
+        List<Integer> owners = new ArrayList<>();
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            if (area.root().equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
+                for (Row volume : Models.get(InstanceVolumeModel.class).find()
+                        .where(InstanceVolumeModel.AREA_ID.eq(area.id())).all()) {
+                    owners.add(volume.get(InstanceVolumeModel.INSTANCE_ID));
+                }
+            }
+        }
+        if (!owners.isEmpty()) {
+            // A folder whose app moved to another server since names this area no more: only those here use it.
+            for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(owners))
+                    .where(InstanceModel.HOST_ID.eq(server.get(HostModel.ID))).all()) {
+                apps.add(app.get(InstanceModel.ID));
+            }
+        }
+        return List.copyOf(apps);
+    }
+
+    /**
+     * Stops every running app that uses the pool's place ({@link #usersOf}), as its place closes under it; one that
+     * cannot be stopped is logged and the place closes all the same (its files are gone from it either way).
+     */
+    static void stopUsers(@NonNull Row server, @NonNull Row pool) {
+        InstanceService instances = new InstanceService();
+        for (int appId : usersOf(server, pool)) {
+            try {
+                if (instances.stopAsItsPlaceCloses(appId)) {
+                    Blast.log("POOLS: stopped app", appId, "on", nameOf(server), "- a drive of",
+                        pool.get(DiskPoolModel.NAME), "went away");
+                }
+            } catch (RuntimeException failed) {
+                Blast.log("POOLS: app", appId, "on", nameOf(server), "was not stopped -",
+                    HohenheimViolations.reasonOf(failed));
+            }
+        }
+    }
+
+    /**
+     * Starts the apps using the pool's place whose start was refused, or which its closing stopped, since
+     * {@code since}, as a folder that came back starts them.
+     */
+    static void startWaiting(@NonNull Row server, @NonNull Row pool, @NonNull Instant since) {
+        RemoteFolders.startWaiting(usersOf(server, pool), pool.get(DiskPoolModel.NAME), server, since);
     }
 
     /**

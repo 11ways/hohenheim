@@ -95,13 +95,16 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
     public @NonNull ActionResult<?> render(@NonNull PanelRequest request, @NonNull Row server) {
         String serverId = String.valueOf((Object) server.get(HostModel.ID));
         DiskPoolType chosen = DiskPoolTypes.ofToken(request.address().queryParam(KIND));
-        if (chosen != null && chosen.hasPage()) {
+        if (chosen != null && chosen.hasPage() && chosen.onKindChoice()) {
             return new RedirectResult(CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, serverId,
                 slugOf(chosen.token())).toUrl());
         }
         List<MakePoolView.Kind> kinds = new ArrayList<>();
         String first = null;
         for (DiskPoolType type : DiskPoolTypes.byProtection()) {
+            if (!type.onKindChoice()) {
+                continue;
+            }
             kinds.add(new MakePoolView.Kind(type.token(), said(request, type.words()), said(request, type.protects()),
                 type.takes(), type.hasPage() ? null : said(request, words("pool_make_not_here"))));
             if (first == null && type.hasPage()) {
@@ -190,6 +193,7 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
                 Map<String, @Nullable Object> fixed = new HashMap<>();
                 fixed.put("type", JoinedPoolType.ID.getPath());
                 fixed.put("confirm", null);
+                fixed.put("failing", null);
                 return fixed;
             })
             .transport("drives", "reading")

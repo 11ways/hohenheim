@@ -158,6 +158,11 @@ public final class DiskPoolKinds {
         (run, part) -> "make the shared folder " + run.name() + " at " + run.mount() + "/shared/" + run.name(),
         JoinedPoolType::folder);
 
+    /** A pool of one drive: the drive erased, its one XFS filesystem made and mounted at the pool's place. */
+    public static final DiskPoolSteps.Kind FORMAT = declare("format", "format",
+        (run, part) -> "erase " + String.join(" ", run.plannedList("drives")) + ", make XFS on it and mount it at "
+            + run.mount(), SingleDrivePoolType::format);
+
     private DiskPoolKinds() {
     }
 

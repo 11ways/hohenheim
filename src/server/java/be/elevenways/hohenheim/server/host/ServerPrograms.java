@@ -108,6 +108,9 @@ public final class ServerPrograms {
     /** A folder's project on XFS. */
     public static final ServerProgram XFS_IO = server("xfs_io", "xfsprogs", InstallerStep.XFS);
 
+    /** The filesystem of a pool of one drive. */
+    public static final ServerProgram MKFS_XFS = server("mkfs.xfs", "xfsprogs", InstallerStep.XFS);
+
     /** The Incus client on an Incus server: importing a runtime image. */
     public static final ServerProgram INCUS = server("incus", "incus", InstallerStep.INCUS);
 
