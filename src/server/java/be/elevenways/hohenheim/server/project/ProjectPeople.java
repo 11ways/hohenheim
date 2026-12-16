@@ -16,6 +16,7 @@ import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.AccountAddresses;
 import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.auth.server.GrantableModel;
@@ -325,7 +326,7 @@ public final class ProjectPeople {
         return fenced(project, () -> {
             Invitations.Invited person = WRITER.invite(actor, email);
             boolean invited = give(actor, project, new SubjectTag(GrantSubjectType.USER, person.userId()),
-                EmailAddresses.normalize(email), role, picks);
+                EmailAddresses.typed(email), role, picks);
             // An unknown address is told by its account invitation; an account of it is told here, once committed.
             if (invited && !person.invited()) {
                 String projectName = String.valueOf((Object) project.get(ProjectModel.NAME));
@@ -401,8 +402,7 @@ public final class ProjectPeople {
 
     /** @return the person of the project an address names, as People lists him; null when he is none of them */
     public static @Nullable Person personByAddress(@NonNull Row project, @Nullable String email) {
-        String address = EmailAddresses.normalize(email);
-        Row account = address == null ? null : Models.get(UserModel.class).findFirst(UserModel.EMAIL, address);
+        Row account = AccountAddresses.holder(email);
         SubjectTag subject = account == null ? null : new SubjectTag(GrantSubjectType.USER, account.get(UserModel.ID));
         for (Person person : peopleOf(List.of(project)).getFirst()) {
             if (person.subject().equals(subject)) return person;

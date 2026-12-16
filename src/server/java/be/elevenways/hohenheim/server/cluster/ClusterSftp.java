@@ -150,7 +150,7 @@ public final class ClusterSftp implements SftpVoucher {
      */
     static @Nullable Map<String, Object> answer(@NonNull Conduit conduit, @NonNull Row server,
                                                 @NonNull Map<String, Object> body) {
-        String address = body.get(ADDRESS) instanceof String typed ? EmailAddresses.normalize(typed) : null;
+        String address = body.get(ADDRESS) instanceof String typed ? EmailAddresses.typed(typed) : null;
         if (address == null || !(body.get(CREDENTIAL) instanceof Map<?, ?> credential) || credential.size() != 1) {
             return null;
         }
