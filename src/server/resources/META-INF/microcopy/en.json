@@ -26833,6 +26833,8 @@
   "pool_page_damage_unnamed": {"text": ".match {$count :integer}\none {{1 damaged block could not be tied to a file.}}\n* {{{$count :integer} damaged blocks could not be tied to a file.}}", "scope": "disk_pool"},
   "check_disk_pool_drive": [{"text": "Check a drive of a pool", "scope": "hohenheim"}, {"text": "{$actor} started a check of a pool's drive on {$subject}", "scope": "hohenheim", "target": "happened"}],
   "stop_disk_pool_check": [{"text": "Stop the check of a pool's drive", "scope": "hohenheim"}, {"text": "{$actor} stopped the check of a pool's drive on {$subject}", "scope": "hohenheim", "target": "happened"}],
+  "preview_system_mirror": [{"text": "Preview the system mirror's second half", "scope": "hohenheim"}, {"text": "{$actor} previewed giving the system mirror of {$subject} its second half", "scope": "hohenheim", "target": "happened"}],
+  "give_system_mirror_half": [{"text": "Give the system mirror its second half", "scope": "hohenheim"}, {"text": "{$actor} gave the system mirror of {$subject} its second half", "scope": "hohenheim", "target": "happened"}],
   "pool_check_not_stopped": {"text": "The check of {$drive} did not stop: {$reason}", "scope": "disk_pool"},
   "shm_size_mb": [
     {"scope": "hohenheim_field", "text": "Shared memory"},

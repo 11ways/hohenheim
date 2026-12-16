@@ -26833,6 +26833,8 @@
   "pool_page_damage_unnamed": {"text": ".match {$count :integer}\none {{1 beschadigd blok kon aan geen bestand gekoppeld worden.}}\n* {{{$count :integer} beschadigde blokken konden aan geen bestand gekoppeld worden.}}", "scope": "disk_pool"},
   "check_disk_pool_drive": [{"text": "Een schijf van een pool controleren", "scope": "hohenheim"}, {"text": "{$actor} startte een controle van een schijf van een pool op {$subject}", "scope": "hohenheim", "target": "happened"}],
   "stop_disk_pool_check": [{"text": "De controle van een schijf van een pool stoppen", "scope": "hohenheim"}, {"text": "{$actor} stopte de controle van een schijf van een pool op {$subject}", "scope": "hohenheim", "target": "happened"}],
+  "preview_system_mirror": [{"text": "Tweede helft van de systeemspiegel bekijken", "scope": "hohenheim"}, {"text": "{$actor} bekeek het geven van een tweede helft aan de systeemspiegel van {$subject}", "scope": "hohenheim", "target": "happened"}],
+  "give_system_mirror_half": [{"text": "De systeemspiegel haar tweede helft geven", "scope": "hohenheim"}, {"text": "{$actor} gaf de systeemspiegel van {$subject} haar tweede helft", "scope": "hohenheim", "target": "happened"}],
   "pool_check_not_stopped": {"text": "De controle van {$drive} is niet gestopt: {$reason}", "scope": "disk_pool"},
   "shm_size_mb": [
     {"scope": "hohenheim_field", "text": "Gedeeld geheugen"},
