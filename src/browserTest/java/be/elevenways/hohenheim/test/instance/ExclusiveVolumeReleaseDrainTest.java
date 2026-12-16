@@ -12,12 +12,17 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.OperationStatus;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -44,6 +49,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -51,7 +57,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * An application's release over its folders: an exclusive one swaps stop-before-start, the prior release stopped while
  * it still serves, so its drain finds it already settled and still frees its port claims; one not kept is in no
- * release's snapshot, and a kept one no release could snapshot is refused before anything is built or stopped.
+ * release's snapshot, and a kept one no release could snapshot is refused before anything is built or stopped; a
+ * folder declared, moved or taken away is a change the next deploy releases, its nested mount point given to the app's
+ * user.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -316,6 +324,186 @@ class ExclusiveVolumeReleaseDrainTest {
             }
         });
     }
+
+    /**
+     * A folder declared, moved or taken away after an app's release is a change its next deploy releases, and a deploy
+     * that changes nothing names what it compared (ReleaseInputs); a nested folder's mount point, now and as a former
+     * release bound it, is given to the app's user before the container is made (its truth on a real daemon:
+     * NestedFolderMountPointLiveTest). Red before: Gobelijn 2026-12-16, AP26's VO18, declared after its release,
+     * stayed unmounted behind RUN66's "Nothing changed".
+     */
+    @Test
+    void aFolderDeclaredMovedOrTakenAwayIsAChangeTheNextDeployReleasesJourney() {
+        Db.run(datasource, () -> {
+            setBackend(HostFixtures.btrfs());
+            int applicationId = application("folder-changes", "v1");
+            Row app = Models.get(InstanceModel.class).findById(applicationId);
+            Map<String, Object> ownUser = new LinkedHashMap<>(settingsFor("v1"));
+            ownUser.put(ApplicationKind.RUNS_AS_OWN_USER.getName(), true);
+            app.set(InstanceModel.SETTINGS, ownUser);
+            Models.get(InstanceModel.class).save(app);
+            Integer uid = ApplicationKind.runUserOf(Models.get(InstanceModel.class).findById(applicationId));
+            InstanceVolumes.declare(applicationId, "data", "/home/site/data", null, false);
+            String dataPath = InstanceVolumes.hostPathFor(applicationId, "data");
+            String analysisPath = InstanceVolumes.hostPathFor(applicationId, "analysis");
+            int filmsId = 0;
+            try {
+                // 1. v1 serves with data; deployed again nothing changed, and the words name what was compared.
+                ApplicationReleases.converge(applicationId, Map.of());
+                int first = servingId(applicationId);
+                InstanceService.Deployed same = new InstanceService().deployTelling(applicationId,
+                    DeployTrigger.MANUAL);
+                assertThat(servingId(applicationId)).as("step 1: the same release").isEqualTo(first);
+                assertThat(MicrocopyText.say(same.unchanged()))
+                    .as("step 1: its words naming the folders among what it compared")
+                    .startsWith("Nothing changed: folder-changes already runs this image with the same settings,"
+                        + " variables, databases, folders at their paths, shared folders, host ports")
+                    .endsWith("network role, so it was not restarted");
+
+                // 2. THE ASSERTION (VO18): analysis declared inside data after v1 is a change the next deploy releases,
+                //    and the panel reads it as a change not live yet before that deploy (the same comparison);
+                //    the new release binds it, its log names why, it runs as the app's user, and its binds hold the
+                //    mount point inside data the Docker driver gives that user before the container is made (this
+                //    world's daemon has a runtime of its own, so the giving itself is NestedFolderMountPointLiveTest's).
+                InstanceVolumes.declare(applicationId, "analysis", "/home/site/data/analysis", null, false);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 2: the declared folder reads as a change not live yet").isTrue();
+                InstanceService.Deployed declared = new InstanceService().deployTelling(applicationId,
+                    DeployTrigger.MANUAL);
+                int second = servingId(applicationId);
+                assertThat(List.of(declared.unchanged() == null, second != first,
+                        String.valueOf(daemon.bindsOf(FakeDockerDaemon.handleOf(second)).get(analysisPath)),
+                        stepLog(applicationId).contains("changed beside its source: folders")))
+                    .as("step 2: released, the new release binds analysis, its log says why")
+                    .containsExactly(true, true, "/home/site/data/analysis", true);
+                assertThat(List.of(String.valueOf(ApplicationReleases.storedSettings(
+                        Models.get(InstanceModel.class).findById(second)).get(ApplicationReleases.RUN_USER)),
+                        DockerInstanceRuntime.mountPointsWithin(daemon.bindsOf(FakeDockerDaemon.handleOf(second)),
+                            List.of())))
+                    .as("step 2: it runs as the app's user, and data holds the mount point it is given")
+                    .containsExactly(String.valueOf(uid),
+                        List.of(new DockerInstanceRuntime.MountPoint(dataPath, "analysis")));
+
+                // 3. Deployed again with nothing changed: the same release, and no change reads as not live.
+                drained(applicationId, "step 3");
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 3: nothing changed").isNotNull();
+                assertThat(servingId(applicationId)).as("step 3: the same release").isEqualTo(second);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 3: nothing reads as not live").isFalse();
+
+                // 4. Its mount path moved out of data: released, bound at the new path. A release other than the one
+                //    serving reads its former mount points off the serving one, and the mount point the release before
+                //    had inside data is among those the driver gives.
+                drained(applicationId, "step 4");
+                InstanceVolumes.declare(applicationId, "analysis", "/home/site/analysis", null, false);
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 4: a moved path is a change").isNull();
+                int third = servingId(applicationId);
+                assertThat(List.of(third != second,
+                        String.valueOf(daemon.bindsOf(FakeDockerDaemon.handleOf(third)).get(analysisPath))))
+                    .as("step 4: a new release binds it at its new path").containsExactly(true, "/home/site/analysis");
+                assertThat(List.of(Set.copyOf(InstanceVolumes.formerMountTargets(second)),
+                        DockerInstanceRuntime.mountPointsWithin(daemon.bindsOf(FakeDockerDaemon.handleOf(third)),
+                            daemon.bindsOf(FakeDockerDaemon.handleOf(second)).values())))
+                    .as("step 4: THE ASSERTION, the serving release's paths, and the former mount point inside data")
+                    .containsExactly(Set.of("/home/site/data", "/home/site/analysis"),
+                        List.of(new DockerInstanceRuntime.MountPoint(dataPath, "analysis")));
+
+                // 5. Taken away: released, the new release binds data alone.
+                drained(applicationId, "step 5");
+                InstanceVolumes.forget(applicationId, "analysis");
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 5: a folder taken away is a change").isNull();
+                int fourth = servingId(applicationId);
+                assertThat(List.of(fourth != third, daemon.bindsOf(FakeDockerDaemon.handleOf(fourth)).keySet()))
+                    .as("step 5: a new release binds data alone").containsExactly(true, Set.of(dataPath));
+
+                // 6. A new memory limit (AP26's 8192 MB) is a change of its settings: released with it.
+                drained(applicationId, "step 6");
+                Map<String, Object> limited = new LinkedHashMap<>(ownUser);
+                limited.put("memory_limit_mb", 768);
+                Row withLimit = Models.get(InstanceModel.class).findById(applicationId);
+                withLimit.set(InstanceModel.SETTINGS, limited);
+                Models.get(InstanceModel.class).save(withLimit);
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 6: a limit is a change").isNull();
+                int fifth = servingId(applicationId);
+                assertThat(List.of(fifth != fourth, String.valueOf(ApplicationReleases.storedSettings(
+                        Models.get(InstanceModel.class).findById(fifth)).get("memory_limit_mb"))))
+                    .as("step 6: a new release carries the limit").containsExactly(true, "768");
+
+                // 7. A shared folder given while it runs: its container was made without it, so the next deploy
+                //    releases, its log naming the shared folders, and the new release binds it.
+                drained(applicationId, "step 7");
+                Row films = Models.get(SharedFolderModel.class).createEmptyRow();
+                films.set(SharedFolderModel.SERVER_ID, HostModel.localHostId());
+                films.set(SharedFolderModel.NAME, "folder-changes-films");
+                Models.get(SharedFolderModel.class).save(films);
+                filmsId = films.get(SharedFolderModel.ID);
+                Row use = Models.get(SharedFolderUseModel.class).createEmptyRow();
+                use.set(SharedFolderUseModel.FOLDER_ID, filmsId);
+                use.set(SharedFolderUseModel.INSTANCE_ID, applicationId);
+                use.set(SharedFolderUseModel.CONTAINER_PATH, "/films");
+                use.set(SharedFolderUseModel.WRITES, true);
+                Models.get(SharedFolderUseModel.class).save(use);
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 7: a shared folder given is a change").isNull();
+                int sixth = servingId(applicationId);
+                assertThat(List.of(sixth != fifth, String.valueOf(daemon.bindsOf(FakeDockerDaemon.handleOf(sixth))
+                        .get(SharedFolders.hostPathOf(films))), stepLog(applicationId).contains(
+                        "changed beside its source: shared_folders")))
+                    .as("step 7: released, bound, its log naming why").containsExactly(true, "/films", true);
+
+                // 8. Rolled back to the fifth release, then a folder declared: a plain converge keeps the rolled-back
+                //    release (the pin) and names the folders it did not release, never "Nothing changed"; a person's
+                //    deploy releases them.
+                drained(applicationId, "step 8");
+                ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                int rolledBack = servingId(applicationId);
+                drained(applicationId, "step 8, the roll back");
+                InstanceVolumes.declare(applicationId, "cache", "/home/site/cache", null, false);
+                String cachePath = InstanceVolumes.hostPathFor(applicationId, "cache");
+                ApplicationReleases.Release pinned = ApplicationReleases.converge(applicationId, Map.of());
+                assertThat(List.of(servingId(applicationId) == rolledBack, MicrocopyText.say(pinned.unchanged())))
+                    .as("step 8: THE ASSERTION, the rolled-back release stays and the words name the folders")
+                    .containsExactly(true, "folder-changes stays on the release it was rolled back to, which already"
+                        + " runs, so it was not restarted; its folders at their paths differ from what is declared now"
+                        + " and are released by a deploy a person asks for");
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 8: a person's deploy releases").isNull();
+                assertThat(String.valueOf(daemon.bindsOf(FakeDockerDaemon.handleOf(servingId(applicationId)))
+                        .get(cachePath)))
+                    .as("step 8: the new release binds cache").isEqualTo("/home/site/cache");
+            } finally {
+                ApplicationReleases.destroyFor(applicationId);
+                Models.get(SharedFolderUseModel.class).find()
+                    .where(SharedFolderUseModel.INSTANCE_ID.eq(applicationId)).delete();
+                if (filmsId != 0) {
+                    Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(filmsId)).delete();
+                }
+                Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();
+                setBackend(VolumeBackend.UNCHECKED);
+            }
+        });
+    }
+
+    /** Waits for the latest release operation's drain: a person's deploy is refused while one holds the app. */
+    private static void drained(int applicationId, String step) {
+        Poll.until(step + ": the release before drains", Duration.ofSeconds(30), Duration.ofMillis(20),
+            () -> ReleaseOperationModel.LIFECYCLE.is(latestOp(applicationId).get(ReleaseOperationModel.STATUS),
+                OperationStatus.SUCCEEDED));
+    }
+
+    private static int servingId(int applicationId) {
+        return ApplicationReleases.ownedServing(applicationId).get(InstanceModel.ID);
+    }
+
+    private static String stepLog(int applicationId) {
+        return String.valueOf((Object) latestOp(applicationId).get(ReleaseOperationModel.STEP_LOG));
+    }
+
 
     private static int application(String name, String tag) {
         Row application = Models.get(InstanceModel.class).createEmptyRow();

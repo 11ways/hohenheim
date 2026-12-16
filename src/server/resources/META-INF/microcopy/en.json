@@ -15414,11 +15414,11 @@
     "scope": "deployments"
   },
   "deploy_unchanged": {
-    "text": "Nothing changed: {$name} already runs this image with these settings, so it was not restarted",
+    "text": "Nothing changed: {$name} already runs this image with the same {$compared}, so it was not restarted",
     "scope": "deployments"
   },
   "deploy_unchanged_commit": {
-    "text": "Nothing changed: {$name} already runs commit {$commit} with these settings, so it was not restarted",
+    "text": "Nothing changed: {$name} already runs commit {$commit} with the same {$compared}, so it was not restarted",
     "scope": "deployments"
   },
   "deploy_pinned": {
@@ -21635,7 +21635,7 @@
   "run_schedule_description": {"text": "Runs an enabled schedule's chain now, as its Run now button does.", "scope": "hohenheim"},
   "delete_schedule_description": {"text": "Deletes a schedule with its chain of steps and the history of its runs; it no longer fires.", "scope": "hohenheim"},
   "volume_thing": {"text": "a volume", "scope": "hohenheim"},
-  "mcp_tool_volume_set": {"text": "Declares a volume of an app (AP12) or changes one (VO5). Its name is its directory on the host, so it never changes and a volume never moves to another app; its mount path and exclusivity can change, reaching the app at its next deploy, and a size limit reaches its folder at once. Whether its files are overwritten in place (in_place) is said when it is made and stays: a volume asked another mark is refused with what to do. A new volume's folder is made on the storage area named under area (its name or mount point, as the server's read lists them), else beside the app's other folders; afterwards only volume_move changes its area. Whether Hohenheim keeps its files (kept, default true) is said when it is made: a folder that is not kept (transcodes, downloads, caches) is in no snapshot, release snapshot or backup, a roll back leaves it as it is, and it may live on an area that takes no instant snapshot, where a kept folder of an app is refused; a folder that is not kept can later be made kept, never the other way. Remove one with delete VO5, which destroys its data. Administrators only. Answers the volume's code (VO5).", "scope": "hohenheim"},
+  "mcp_tool_volume_set": {"text": "Declares a volume of an app (AP12) or changes one (VO5). Its name is its directory on the host, so it never changes and a volume never moves to another app; its mount path can change, reaching the app at its next deploy; its exclusivity can change, deciding how each deploy after it swaps the app's releases; a size limit reaches its folder at once. Whether its files are overwritten in place (in_place) is said when it is made and stays: a volume asked another mark is refused with what to do. A new volume's folder is made on the storage area named under area (its name or mount point, as the server's read lists them), else beside the app's other folders; afterwards only volume_move changes its area. Whether Hohenheim keeps its files (kept, default true) is said when it is made: a folder that is not kept (transcodes, downloads, caches) is in no snapshot, release snapshot or backup, a roll back leaves it as it is, and it may live on an area that takes no instant snapshot, where a kept folder of an app is refused; a folder that is not kept can later be made kept, never the other way. Remove one with delete VO5, which destroys its data. Administrators only. Answers the volume's code (VO5).", "scope": "hohenheim"},
   "mcp_code_volume_set": {"text": "The volume's code; leave out to create one.", "scope": "hohenheim"},
   "mcp_tool_config_file_set": {"text": "Sets a configuration file Hohenheim writes into a container before every start: of an app (AP12), of a template (TP3; apps made from it afterwards get it) or of a stack service (SS12). A file is named by its owner and path: the same path again changes it, remove takes it away. The content is stored encrypted and never read back; its \\{\\{KEY\\}\\} placeholders are filled from the variables. A change reaches a running app at its next deploy. A file whose keys the app's game package names as Hohenheim's (a proxy's velocity.toml) is its owner's file in the app's volume: a set writes it there at once, Hohenheim's keys carried in, and a running proxy is asked to read it again, unless the file there already reads so, which is said; the stored copy gives every start only Hohenheim's keys, and the whole file only to a volume that lacks it. A file in a volume Hohenheim does not manage is file_write.", "scope": "hohenheim"},
   "mcp_code_config_file_owner": {"text": "The app, template or stack service the file belongs to, by its code.", "scope": "hohenheim"},
@@ -27184,5 +27184,13 @@
   "server_ssh_penalties_set_subject": {"text": "The SSH of {$name} exempts the addresses Hohenheim never bans from its penalties again", "scope": "alert"},
   "ssh_penalties_unset": {"text": "SSH may lock out addresses never banned", "scope": "notification_event"},
   "ssh_penalties_set": {"text": "SSH exempts the addresses never banned again", "scope": "notification_event"},
-  "shared_folder_area": {"text": "The storage area the folder is made on, by its name or its mount point, as the server's read lists them. Left out, the server's first area. Only when it is made.", "scope": "help"}
+  "shared_folder_area": {"text": "The storage area the folder is made on, by its name or its mount point, as the server's read lists them. Left out, the server's first area. Only when it is made.", "scope": "help"},
+  "release_input_settings": {"text": "settings", "scope": "deployments"},
+  "release_input_variables": {"text": "variables", "scope": "deployments"},
+  "release_input_databases": {"text": "databases", "scope": "deployments"},
+  "release_input_folders": {"text": "folders at their paths", "scope": "deployments"},
+  "release_input_shared_folders": {"text": "shared folders", "scope": "deployments"},
+  "release_input_host_ports": {"text": "host ports", "scope": "deployments"},
+  "release_input_network_role": {"text": "network role", "scope": "deployments"},
+  "deploy_pinned_changed": {"text": "{$name} stays on the release it was rolled back to, which already runs, so it was not restarted; its {$changed} differ from what is declared now and are released by a deploy a person asks for", "scope": "deployments"}
 }

@@ -518,7 +518,13 @@ public final class ReleaseEngine {
                 throw e;
             }
 
-            if (protecting && specMadeAs(applicationId, desired, serving)
+            // What changed beside the source is named in the log; a running container made otherwise than its app
+            // is declared now is no drift to adopt, it is released (ReleaseInputs).
+            List<ReleaseInputs.Input> beyond = ReleaseInputs.changedBeyondSource(applicationId, serving, protecting);
+            if (!beyond.isEmpty()) {
+                step(op, "changed beside its source: " + ReleaseInputs.keysOf(beyond));
+            }
+            if (protecting && beyond.isEmpty() && specMadeAs(applicationId, desired, serving)
                     && serverId == HostModel.canonicalHostId(
                         serving.get(InstanceModel.HOST_ID))) {
                 try {

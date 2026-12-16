@@ -27,6 +27,15 @@ public final class PosixPaths {
         return trimmed.substring(trimmed.lastIndexOf('/') + 1);
     }
 
+    /** @return the path without surrounding blanks and every trailing slash; {@code /} stays itself */
+    public static @NonNull String trimmed(@NonNull String path) {
+        String trimmed = path.trim();
+        while (trimmed.length() > 1 && trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
     private static @NonNull String withoutTrailingSlash(@NonNull String path) {
         return path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }

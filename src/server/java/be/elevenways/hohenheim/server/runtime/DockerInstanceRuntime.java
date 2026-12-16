@@ -237,9 +237,14 @@ public final class DockerInstanceRuntime
             : null;
         this.docker.ensureImage(spec.image(), null);
         Map<String, String> kept = keptImageVolumes(spec);
+        // Read before the remake removes it: where the container this create replaces had folders bound, beside where
+        // another container of the same app did (a release's predecessor), so a folder bound there no more leaves no
+        // mount point its app cannot use.
+        Set<String> former = this.formerTargetsLogged(spec.handle(), owner);
         // The container it replaces goes keeping its volumes: what they hold at the kept paths is carried into the
         // kept ones and proven first, and every other anonymous one of it is kept and noted (remake).
         remake(this.docker, spec, kept, this::dockerRoom, this.serverName);
+        this.giveMountPointsLogged(spec, owner, former);
         boolean freshVolume = false;
         for (String volume : spec.volumes().keySet()) {
             try {
@@ -2677,7 +2682,9 @@ public final class DockerInstanceRuntime
         /** The never-started container of the workload's image a remake carries an old volume's files through. */
         CARRY("carry"),
         /** The never-started container a file on the workload's mounts is read through while it is written. */
-        READER("reader");
+        READER("reader"),
+        /** The sleeping container of the workload's image its folders' nested mount points are given through. */
+        MOUNT_POINTS("mountpoints");
 
         private final String suffix;
 
@@ -2688,6 +2695,189 @@ public final class DockerInstanceRuntime
         /** @return the sibling's container name beside the workload {@code handle} */
         String beside(String handle) {
             return handle + "-" + this.suffix;
+        }
+    }
+
+    // -- nested mount points ------------------------------------------------------
+
+    /** Where the mount point sibling binds each folder it reaches: side by side, so none is nested in another. */
+    private static final String MOUNT_POINT_ROOT = "/hh-folder-";
+
+    /** How long the mount point sibling sleeps at most: it is removed right after its scripts. */
+    private static final int MOUNT_POINT_SECONDS = 300;
+
+    /**
+     * Walks {@code $HH_MP_PATH} below {@code $HH_MP_ROOT} as the container's root: makes each directory that is not
+     * there and gives each that belongs to root (never what it holds) to {@code $HH_MP_OWNER}; a symbolic link on the
+     * way is refused (exit 3) and nothing below it is touched.
+     */
+    private static final String MOUNT_POINT_SCRIPT = "set -f; d=\"$HH_MP_ROOT\"; IFS=/; for part in $HH_MP_PATH; do"
+        + " [ -n \"$part\" ] || continue; d=\"$d/$part\"; if [ -L \"$d\" ]; then echo \"$d is a symbolic link\" >&2;"
+        + " exit 3; fi; [ -d \"$d\" ] || mkdir \"$d\" || exit 4; if [ \"$(stat -c %u \"$d\")\" = 0 ]; then"
+        + " chown -h \"$HH_MP_OWNER\" \"$d\" || exit 5; fi; done";
+
+    /**
+     * A directory inside one of the workload's own folders at which Docker makes, or made, a nested folder's mount
+     * point.
+     *
+     * @param source   the host directory of the folder it lies in
+     * @param relative its path below that folder, without a leading slash
+     */
+    public record MountPoint(@NonNull String source, @NonNull String relative) {
+    }
+
+    /**
+     * The nested mount points of a workload's folders, now and as a former container bound them.
+     *
+     * @param binds  host directory to path inside, as a spec carries them
+     * @param former paths inside at which a previous container of the workload's app bound a folder
+     * @return each path inside one of the workload's own folders (never a shared folder) that is a mount point now, a
+     *         folder bound below another, or was one and is bound no more; held by the deepest folder enclosing it
+     */
+    public static @NonNull List<MountPoint> mountPointsWithin(@NonNull Map<String, String> binds,
+                                                              @NonNull Collection<String> former) {
+        Map<String, String> folders = new LinkedHashMap<>();
+        Set<String> asked = new LinkedHashSet<>();
+        binds.forEach((source, target) -> {
+            if (target != null && !target.isBlank()) {
+                asked.add(PosixPaths.trimmed(target));
+                if (InstanceVolumes.instanceOfHostPath(source) != null) {
+                    folders.put(PosixPaths.trimmed(target), source);
+                }
+            }
+        });
+        for (String target : former) {
+            if (target != null && !target.isBlank()) {
+                asked.add(PosixPaths.trimmed(target));
+            }
+        }
+        List<MountPoint> points = new ArrayList<>();
+        for (String path : asked) {
+            String enclosing = null;
+            for (String folder : folders.keySet()) {
+                if (path.startsWith(folder + "/") && (enclosing == null || folder.length() > enclosing.length())) {
+                    enclosing = folder;
+                }
+            }
+            String relative = enclosing == null ? null : path.substring(enclosing.length() + 1);
+            if (relative != null && !List.of(relative.split("/")).contains("..")) {
+                points.add(new MountPoint(folders.get(enclosing), relative));
+            }
+        }
+        return points;
+    }
+
+    /**
+     * Where the container this create replaces had folders bound, beside where the release serving the same app did
+     * ({@link InstanceVolumes#formerMountTargets}); a read that fails is logged and gives none, as a mount point that
+     * cannot be given never fails the create.
+     */
+    private @NonNull Set<String> formerTargetsLogged(@NonNull String handle, OwnerLabels.@NonNull Owner owner) {
+        Set<String> former = new LinkedHashSet<>();
+        try {
+            former.addAll(this.boundTargets(handle));
+            former.addAll(InstanceVolumes.formerMountTargets(OwnerLabels.instanceIdOf(owner)));
+        } catch (IOException | RuntimeException unread) {
+            Blast.log("FILES: where the former container of", handle, "bound its folders could not be read -",
+                unread.getMessage());
+        }
+        return former;
+    }
+
+    /** @return the paths inside at which the container under {@code handle} binds a host directory; none when absent */
+    private @NonNull List<String> boundTargets(@NonNull String handle) throws IOException {
+        Map<String, Object> inspect;
+        try {
+            inspect = this.docker.inspectContainer(handle);
+        } catch (DockerClient.ApiException e) {
+            if (e.isNotFound()) {
+                return List.of();
+            }
+            throw e;
+        }
+        List<String> targets = new ArrayList<>();
+        if (RawValues.map(inspect.get("HostConfig")).get("Mounts") instanceof List<?> mounts) {
+            for (Object each : mounts) {
+                if (each instanceof Map<?, ?> mount && "bind".equals(mount.get("Type"))
+                        && mount.get("Target") != null) {
+                    targets.add(String.valueOf(mount.get("Target")));
+                }
+            }
+        }
+        return targets;
+    }
+
+    /**
+     * {@link #giveMountPoints}; a sibling that cannot run or a script that refuses is logged, and the workload is made
+     * as it always was, as a fresh volume's root is (create).
+     */
+    private void giveMountPointsLogged(@NonNull InstanceSpec spec, OwnerLabels.@NonNull Owner owner,
+                                       @NonNull Collection<String> former) {
+        try {
+            this.giveMountPoints(spec, owner, former);
+        } catch (IOException | RuntimeException ungiven) {
+            Blast.log("FILES: could not give the nested mount points of", spec.handle(), "to its user -",
+                ungiven.getMessage());
+        }
+    }
+
+    /**
+     * Gives each nested mount point of a workload that runs as its own user ({@link #mountPointsWithin}) to that
+     * user before its container is made, through a sleeping sibling of its image that binds only the enclosing
+     * folders, side by side.
+     *
+     * AIDEV-NOTE: Docker (runc) makes a missing mount target itself at the container's start: a folder bound below
+     * another gets its mount point made in the outer folder as root, 0755 (measured on Daystrom, Docker 29.7.1,
+     * 2026-12-16). Hidden under the nested mount while it is bound, it is an empty directory the app cannot write once
+     * that folder is taken away (Gobelijn, AP26's removed VO17 at /home/site/data/analysis). Made here first, Docker
+     * finds it there and leaves it; a root-owned one left by an earlier container is given (the directory only, never
+     * what it holds), so one that is not empty keeps its files and their owners. Nothing is removed: the container it
+     * replaces may still run with a folder bound there, and a removal would take that mount from it.
+     */
+    private void giveMountPoints(@NonNull InstanceSpec spec, OwnerLabels.@NonNull Owner owner,
+                                 @NonNull Collection<String> former) throws IOException {
+        Integer user = spec.runUser();
+        List<MountPoint> points = user == null ? List.of() : mountPointsWithin(spec.binds(), former);
+        if (points.isEmpty()) {
+            return;
+        }
+        Map<String, String> reached = new LinkedHashMap<>();
+        List<Map<String, Object>> mounts = new ArrayList<>();
+        for (MountPoint point : points) {
+            if (!reached.containsKey(point.source())) {
+                String at = MOUNT_POINT_ROOT + reached.size();
+                reached.put(point.source(), at);
+                mounts.add(Map.of("Type", "bind", "Source", point.source(), "Target", at));
+            }
+        }
+        String sibling = OneShot.MOUNT_POINTS.beside(spec.handle());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("Image", spec.image());
+        body.put("Labels", spec.ownerLabels());
+        body.put("User", String.valueOf(user));
+        body.put("Entrypoint", List.of("sleep"));
+        body.put("Cmd", List.of(String.valueOf(MOUNT_POINT_SECONDS)));
+        body.put("HostConfig", new LinkedHashMap<>(Map.of("NetworkMode", "none", "Mounts", mounts)));
+        OwnerLabels.removeHelperIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+        try {
+            this.docker.createContainer(sibling, body, spec.hardening());
+            this.docker.startContainer(sibling);
+            for (MountPoint point : points) {
+                DockerClient.ExecResult given = this.docker.exec(sibling, List.of("/bin/sh", "-c", MOUNT_POINT_SCRIPT),
+                    List.of("HH_MP_ROOT=" + reached.get(point.source()), "HH_MP_PATH=" + point.relative(),
+                        "HH_MP_OWNER=" + user + ":" + user), "0", null, FILE_SCRIPT_TIMEOUT_MS);
+                if (given.exitCode() != 0) {
+                    throw new IOException("the mount point " + point.relative() + " in " + point.source()
+                        + " was not given (exit " + given.exitCode() + "): " + given.stderr().trim());
+                }
+            }
+        } finally {
+            try {
+                OwnerLabels.removeHelperIfOwnedBy(this.docker, sibling, owner.model(), owner.id());
+            } catch (IOException | RuntimeException kept) {
+                Blast.log("FILES: the mount point sibling", sibling, "stays until the next create -",
+                    kept.getMessage());
+            }
         }
     }
 

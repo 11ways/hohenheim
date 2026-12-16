@@ -283,28 +283,34 @@ public final class ApplicationReleases {
                 boolean fingerprintable = trimmed(settings.get("build_context")).isEmpty()
                     || !trimmed(settings.get("commit_sha")).isEmpty();
 
-                // Unchanged source reuses its immutable release without resolving a new
-                // spec or rebuilding. A stopped workload restarts from that same image.
+                // Unchanged source reuses its immutable release without resolving a new spec or rebuilding, once
+                // nothing else it is made of changed either (ReleaseInputs): a folder declared, moved or taken away
+                // since, or a running container made otherwise than the app is declared now, takes the release lane
+                // below. A stopped workload restarts from that same image, its container made anew as declared.
                 if (fingerprintable && serving != null
                         && serverId == HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID))
                         && source.madeFromRecording(serving)) {
                     int servingId = serving.get(InstanceModel.ID);
                     InstanceStatus live =
                         reusableStatus(docker, servingId, storedSettings(serving));
-                    if (live != null) {
-                        ReleaseEngine.requireHealthy(live, storedSettings(serving), serverId);
-                        return new Release(servingId, live, null, unchangedWords(applicationName, serving));
+                    if (ReleaseInputs.changedBeyondSource(applicationId, serving, live != null).isEmpty()) {
+                        if (live != null) {
+                            ReleaseEngine.requireHealthy(live, storedSettings(serving), serverId);
+                            return new Release(servingId, live, null, unchangedWords(applicationName, serving));
+                        }
+                        // The immutable image and encrypted variable snapshot still represent
+                        // this source; restarting needs neither a checkout nor a rebuild.
+                        InstanceStatus restarted = new InstanceService().deploy(servingId);
+                        ReleaseEngine.requireHealthy(restarted, storedSettings(serving), serverId);
+                        return new Release(servingId, restarted);
                     }
-                    // The immutable image and encrypted variable snapshot still represent
-                    // this source; restarting needs neither a checkout nor a rebuild.
-                    InstanceStatus restarted = new InstanceService().deploy(servingId);
-                    ReleaseEngine.requireHealthy(restarted, storedSettings(serving), serverId);
-                    return new Release(servingId, restarted);
                 }
 
                 // Rollback pin: the operator rejected exactly this source, so converge
                 // on the ROLLED-BACK release instead of re-releasing the rejected spec --
-                // unless the operator now deliberately asks for that source again.
+                // unless the operator now deliberately asks for that source again. What changed beside the source
+                // since (ReleaseInputs) is named, never answered as nothing changed: a release of it would be one of
+                // the rejected source, which only a person's deploy makes.
                 if (!liftRollbackPin && serving != null
                         && ReleaseEngine.pinnedByRollback(applicationId, source)) {
                     int servingId = serving.get(InstanceModel.ID);
@@ -314,9 +320,14 @@ public final class ApplicationReleases {
                         if (live != null) {
                             ReleaseEngine.requireHealthy(live, storedSettings(serving),
                                 HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID)));
+                            List<ReleaseInputs.Input> beyond =
+                                ReleaseInputs.changedBeyondSource(applicationId, serving, true);
                             // Nothing restarted: said in its own words, never "Deployed" (S2).
-                            return new Release(servingId, live, null, HohenheimMicrocopy.DEPLOYMENTS
-                                .of("deploy_pinned").withArg("name", applicationName));
+                            return new Release(servingId, live, null, beyond.isEmpty()
+                                ? HohenheimMicrocopy.DEPLOYMENTS.of("deploy_pinned").withArg("name", applicationName)
+                                : HohenheimMicrocopy.DEPLOYMENTS.of("deploy_pinned_changed")
+                                    .withArg("name", applicationName)
+                                    .withArg("changed", ReleaseInputs.wordsOf(beyond)));
                         }
                     }
                     InstanceStatus restarted = new InstanceService().deploy(servingId);
@@ -490,11 +501,19 @@ public final class ApplicationReleases {
     /**
      * Whether the application's stored configuration differs from the one its serving release was produced from, so a
      * saved change is not live until the next deploy; false while nothing serves or the release names no fingerprint.
+     *
+     * AIDEV-NOTE: the same comparison a deploy makes (ReleaseInputs), read from the records alone: a folder declared,
+     * moved or taken away since the release reads as a change not live, as the deploy releases it. How the container
+     * was made (shared folders, host ports, network role) is the daemon's to tell and is no part of this read; a
+     * shared folder's change has its own notice (AppHealth.foldersWaitingOr).
      */
     public static boolean configPending(@NonNull Row application) {
         Row serving = ownedServing(application.get(InstanceModel.ID));
         if (serving == null) {
             return false;
+        }
+        if (!ReleaseInputs.changedInRecords(application.get(InstanceModel.ID), serving).isEmpty()) {
+            return true;
         }
         String built = trimmed(storedSettings(serving).get("source_fingerprint"));
         return !built.isEmpty() && !ReleaseEngine.sourceIdentity(application.get(InstanceModel.ID),
@@ -949,14 +968,15 @@ public final class ApplicationReleases {
 
     /**
      * @return why a deploy that found {@code serving} already running this source and these settings changed nothing:
-     *         its commit when it names one, else its image
+     *         its commit when it names one, else its image, and every input it compared ({@link ReleaseInputs#ALL})
      */
     private static @NonNull Microcopy unchangedWords(@NonNull String applicationName, @NonNull Row serving) {
         String commit = storedCommit(serving);
-        return commit.isEmpty()
+        Microcopy words = commit.isEmpty()
             ? HohenheimMicrocopy.DEPLOYMENTS.of("deploy_unchanged").withArg("name", applicationName)
             : HohenheimMicrocopy.DEPLOYMENTS.of("deploy_unchanged_commit").withArg("name", applicationName)
                 .withArg("commit", commit.substring(0, Math.min(SHORT_COMMIT, commit.length())));
+        return words.withArg("compared", ReleaseInputs.compared());
     }
 
     public static @NonNull Map<String, Object> storedSettings(@NonNull Row instance) {

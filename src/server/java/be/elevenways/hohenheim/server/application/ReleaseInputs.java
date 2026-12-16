@@ -1,0 +1,152 @@
+package be.elevenways.hohenheim.server.application;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.util.EnvVars;
+import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import org.checkerframework.checker.nullness.qual.NonNull;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/**
+ * THE comparison a deploy of a release-managed app makes before it answers that nothing changed: each thing a release
+ * is made of, judged against the release that serves, and the words the answer names it by.
+ *
+ * AIDEV-NOTE: whatever Hohenheim says reaches an app "at its next deploy" is one of these, or a deploy leaves it out
+ * and says nothing changed: on Gobelijn (2026-12-16, RUN66) AP26's folder VO18, declared after its release, stayed
+ * unmounted behind "Nothing changed". That miss is older than the runtime images (RI1): the fast lane has compared the
+ * source fingerprint alone since 2026-09-08, while the folders were resolved only when a release was made.
+ * {@link #SETTINGS}, {@link #VARIABLES} and {@link #DATABASES} are judged together by that fingerprint
+ * (ReleaseEngine.sourceIdentity: settings with their limits and runtime image, variables, secret files, database
+ * links), the others here. ReleaseInputsVocabularyDriftTest holds every such promise of the microcopy to one of them.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ReleaseInputs {
+
+    /**
+     * One thing a release is made of.
+     *
+     * @param key   its stable name
+     * @param words what a deploy's answer calls it
+     */
+    public record Input(@NonNull String key, @NonNull Microcopy words) {
+    }
+
+    /** Its settings, their limits and its runtime image included. */
+    public static final Input SETTINGS = new Input("settings",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_settings"));
+
+    /** Its variables and secret files, its environment's included. */
+    public static final Input VARIABLES = new Input("variables",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_variables"));
+
+    /** Its attached databases and the credentials they inject. */
+    public static final Input DATABASES = new Input("databases",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_databases"));
+
+    /** Its own folders, each at its mount path: what its release stored against what it declares now. */
+    public static final Input FOLDERS = new Input("folders",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_folders"));
+
+    /** The shared folders its container was made with. */
+    public static final Input SHARED_FOLDERS = new Input("shared_folders",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_shared_folders"));
+
+    /** The host ports its container was made on. */
+    public static final Input HOST_PORTS = new Input("host_ports",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_host_ports"));
+
+    /** Whether its container was made as a network's way out. */
+    public static final Input NETWORK_ROLE = new Input("network_role",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_network_role"));
+
+    /** Every input, in the order a deploy's answer names them. */
+    public static final List<Input> ALL = List.of(SETTINGS, VARIABLES, DATABASES, FOLDERS, SHARED_FOLDERS, HOST_PORTS,
+        NETWORK_ROLE);
+
+    /** The inputs of how the serving container was made, each with the words its remake tells (InstanceService). */
+    private static final Map<Input, Microcopy> MADE_AGAIN = madeAgain();
+
+    private ReleaseInputs() {
+    }
+
+    private static @NonNull Map<Input, Microcopy> madeAgain() {
+        Map<Input, Microcopy> made = new LinkedHashMap<>();
+        made.put(SHARED_FOLDERS, InstanceService.MADE_AGAIN_FOLDERS);
+        made.put(HOST_PORTS, InstanceService.MADE_AGAIN_PORTS);
+        made.put(NETWORK_ROLE, InstanceService.MADE_AGAIN_GATEWAY);
+        return made;
+    }
+
+    /** @return the words naming every input, as a list: what a deploy that changed nothing compared */
+    public static @NonNull Microcopy compared() {
+        return wordsOf(ALL);
+    }
+
+    /** @return the words naming {@code inputs}, as a list */
+    public static @NonNull Microcopy wordsOf(@NonNull List<Input> inputs) {
+        return Microcopy.list(inputs.stream().map(Input::words).toList());
+    }
+
+    /**
+     * The inputs beside its source in which {@code serving} differs from what the application's records declare now,
+     * read from the records alone: what a screen asking whether a change is live yet reads (ApplicationReleases
+     * .configPending), where asking the daemon how each container was made is no read to make per listed app.
+     *
+     * @return empty when none differs
+     */
+    public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving) {
+        Map<String, String> stored =
+            EnvVars.toMap(InstanceModel.settingsOf(serving).get(ApplicationReleases.VOLUME_MOUNTS));
+        return stored.equals(InstanceVolumes.declaredMounts(applicationId)) ? List.of() : List.of(FOLDERS);
+    }
+
+    /**
+     * The inputs beside its source in which {@code serving} differs from a release made of the application now.
+     *
+     * AIDEV-NOTE: a daemon that cannot tell how the running container was made answers every input of the container
+     * as changed: a deploy then releases, health-gated, rather than claim nothing changed on no evidence.
+     *
+     * @param containerRuns whether its container runs, so how it was made counts; one that does not is made anew from
+     *                      its release's spec by the deploy that starts it
+     * @return empty when none differs
+     */
+    public static @NonNull List<Input> changedBeyondSource(int applicationId, @NonNull Row serving,
+                                                           boolean containerRuns) {
+        List<Input> changed = new ArrayList<>(changedInRecords(applicationId, serving));
+        if (!containerRuns) {
+            return changed;
+        }
+        List<Microcopy> otherwise;
+        try {
+            otherwise = new InstanceService().madeOtherwiseThanDeclared(serving.get(InstanceModel.ID));
+        } catch (IOException | RuntimeException unknown) {
+            Blast.log("RELEASE: how the container of release", serving.get(InstanceModel.ID),
+                "was made could not be read; judged changed -", unknown.getMessage());
+            changed.addAll(MADE_AGAIN.keySet());
+            return changed;
+        }
+        MADE_AGAIN.forEach((input, told) -> {
+            if (otherwise.stream().anyMatch(words -> told.key().equals(words.key()))) {
+                changed.add(input);
+            }
+        });
+        return changed;
+    }
+
+    /** @return the inputs' keys, comma-separated: how a release's step log names them */
+    static @NonNull String keysOf(@NonNull List<Input> inputs) {
+        return inputs.stream().map(Input::key).collect(Collectors.joining(", "));
+    }
+}

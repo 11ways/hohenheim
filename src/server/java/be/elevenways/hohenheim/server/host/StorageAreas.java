@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.i18n.PlantedNames;
 import be.elevenways.protoblast.common.i18n.LocaleContext;
@@ -222,7 +223,7 @@ public final class StorageAreas {
      */
     public static @NonNull Area named(@NonNull Row server, @NonNull String wanted) {
         String asked = wanted.trim();
-        String root = trimmed(asked);
+        String root = PosixPaths.trimmed(asked);
         LocaleContext reader = PlantedNames.caller();
         List<Area> areas = of(server);
         for (Area area : areas) {
@@ -444,7 +445,7 @@ public final class StorageAreas {
     public static @NonNull Area register(@NonNull Row server, @Nullable String name, @NonNull String root,
                                          @NonNull HostShell shell) {
         String named = requireName(server, name, -1);
-        String wanted = trimmed(root);
+        String wanted = PosixPaths.trimmed(root);
         String serverName = String.valueOf((Object) server.get(HostModel.NAME));
         if ("/".equals(wanted)) {
             // The server's own root is a plain path; it is refused for what it is, never called malformed (R18B P6).
@@ -788,14 +789,6 @@ public final class StorageAreas {
     /** @return whether one root lies in, over or at the other */
     private static boolean overlaps(@NonNull String first, @NonNull String second) {
         return first.equals(second) || first.startsWith(second + "/") || second.startsWith(first + "/");
-    }
-
-    private static @NonNull String trimmed(@NonNull String root) {
-        String trimmed = root.trim();
-        while (trimmed.length() > 1 && trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed;
     }
 
     /** The name of a server read's lines saying its storage areas. */

@@ -951,6 +951,28 @@ public final class InstanceService {
         PortPublications.verifyPublished(resolved, spec, resolved.runtime().status(handle));
     }
 
+    /** Why a container is made again: it was made on other host ports than its claims. */
+    public static final Microcopy MADE_AGAIN_PORTS = HohenheimMicrocopy.INSTANCE.of("container_made_again");
+
+    /** Why a container is made again: a shared folder was given, changed or taken away since it was made. */
+    public static final Microcopy MADE_AGAIN_FOLDERS = HohenheimMicrocopy.INSTANCE.of("container_made_again_folders");
+
+    /** Why a container is made again: its app became or stopped being a network's way out since it was made. */
+    public static final Microcopy MADE_AGAIN_GATEWAY = HohenheimMicrocopy.INSTANCE.of("container_made_again_gateway");
+
+    /**
+     * {@link #madeOtherwise} of an instance's container, its host ports as it holds them now: what a caller deciding
+     * whether it may be left running as it is reads.
+     *
+     * @return the words of each difference, among {@link #MADE_AGAIN_PORTS}, {@link #MADE_AGAIN_FOLDERS} and
+     *         {@link #MADE_AGAIN_GATEWAY}; empty when none
+     * @throws IOException when the daemon could not tell
+     */
+    public @NonNull List<Microcopy> madeOtherwiseThanDeclared(int instanceId) throws IOException {
+        Resolved resolved = resolve(instanceId);
+        return madeOtherwise(resolved, PortPublications.heldSpec(resolved, instanceId));
+    }
+
     /**
      * What an unmoved app's own container was made otherwise than it is declared now, each as the words its remake
      * tells: its host ports (an older build's {@code "HostPort":""}, R16 B1), its host folders and groups (a
@@ -963,13 +985,13 @@ public final class InstanceService {
             throws IOException {
         List<Microcopy> otherwise = new ArrayList<>();
         if (!PortPublications.holdsClaims(resolved.runtime(), spec)) {
-            otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again"));
+            otherwise.add(MADE_AGAIN_PORTS);
         }
         if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdWithBinds(spec)) {
-            otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again_folders"));
+            otherwise.add(MADE_AGAIN_FOLDERS);
         }
         if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdInRole(spec)) {
-            otherwise.add(HohenheimMicrocopy.INSTANCE.of("container_made_again_gateway"));
+            otherwise.add(MADE_AGAIN_GATEWAY);
         }
         return otherwise;
     }

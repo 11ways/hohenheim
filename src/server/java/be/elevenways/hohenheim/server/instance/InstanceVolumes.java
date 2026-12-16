@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageNeed;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
+import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -1928,6 +1929,24 @@ public final class InstanceVolumes {
             .where(InstanceVolumeModel.INSTANCE_ID.eq(ownerInstanceId))
             .where(InstanceVolumeModel.NAME.eq(name))
             .delete();
+    }
+
+    /**
+     * The paths inside at which the release serving an app had its folders bound, asked by the create of another
+     * container of that app (the release replacing it): where a folder no longer bound left its mount point.
+     *
+     * @param instanceId the workload being made, null for none
+     * @return none for a workload that is no release of an app, or that is the one serving
+     */
+    public static @NonNull List<String> formerMountTargets(@Nullable Integer instanceId) {
+        Row instance = instanceId == null ? null : Models.get(InstanceModel.class).findById(instanceId);
+        int owner = instance == null ? 0 : ApplicationReleases.linkOwnerOf(instance);
+        Row serving = instance == null || owner == instanceId ? null : ApplicationReleases.ownedServing(owner);
+        if (serving == null || instanceId.equals(serving.get(InstanceModel.ID))) {
+            return List.of();
+        }
+        return List.copyOf(EnvVars.toMap(InstanceModel.settingsOf(serving).get(ApplicationReleases.VOLUME_MOUNTS))
+            .values());
     }
 
     // -- internals -------------------------------------------------------------

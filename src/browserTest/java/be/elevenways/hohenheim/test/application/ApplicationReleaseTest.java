@@ -179,7 +179,7 @@ class ApplicationReleaseTest {
                     .as("step 1: the release container really runs at the daemon").isTrue();
 
                 // 1b. (S1) Deployed again with nothing changed: the release that serves keeps serving, is not started
-                //     again, and the deploy says so in words, naming why: the same image and settings.
+                //     again, and the deploy says so in words, naming what it compared (ReleaseInputs).
                 List<String> actsBefore = daemon.callsFor(FakeDockerDaemon.handleOf(firstId));
                 assertThat(actsBefore).as("step 1b: the first deploy's acts on its release are recorded").isNotEmpty();
                 InstanceService.Deployed again = new InstanceService().deployTelling(applicationId,
@@ -191,8 +191,9 @@ class ApplicationReleaseTest {
                     .isEqualTo(actsBefore);
                 assertThat(again.unchanged()).as("step 1b: THE ASSERTION, the deploy says nothing changed").isNotNull();
                 assertThat(MicrocopyText.say(again.unchanged()))
-                    .isEqualTo("Nothing changed: shop already runs this image with these settings, so it was not"
-                        + " restarted");
+                    .startsWith("Nothing changed: shop already runs this image with the same settings, variables,"
+                        + " databases, folders at their paths, shared folders, host ports")
+                    .endsWith("network role, so it was not restarted");
 
                 // 2. READINESS: the release published a loopback port and the health gate
                 //    round-tripped against it (the fake really listens).
