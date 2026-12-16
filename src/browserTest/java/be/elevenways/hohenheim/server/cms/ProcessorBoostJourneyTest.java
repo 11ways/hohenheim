@@ -156,9 +156,10 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             assertThat(box.take()).as("step 5: set off at once").containsExactly("set " + row + " off");
             assertThat(box.values(read)).as("step 5: every file of the way off").containsOnly(way.offValue());
             assertThat(held.text()).as("step 5: the answer says it").contains("Processor boost: off, held off by");
-            assertThat(boostLine(id, operator)).as("step 5: off since the call, by whom").singleElement().asString()
-                .startsWith("Processor boost: off, held off by Hohenheim since ")
-                .contains(", as ").endsWith(" chose (processor_boost=off).");
+            assertThat(boostLine(id, operator)).as("step 5: off since the call, by whom, in the house form")
+                .singleElement().asString()
+                .matches("Processor boost: off, held off by Hohenheim since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, as .+"
+                    + " chose \\(processor_boost=off\\)\\.");
             minutes.readWith(id, 3, box.read());
             assertThat(box.take()).as("step 5: nothing written").isEmpty();
 
@@ -167,7 +168,8 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             minutes.readWith(id, 4, box.read());
             assertThat(box.take()).as("step 6: set again").containsExactly("set " + row + " off");
             assertThat(boostLine(id, operator)).as("step 6: counted").singleElement().asString()
-                .contains("held off by Hohenheim since").contains("The machine changed it back once, at ")
+                .contains("held off by Hohenheim since")
+                .containsPattern("The machine changed it back once, at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2};")
                 .endsWith("; Hohenheim set it again.");
 
             // 7. It starts again with a helper older than processor-boost: not set, in the helper's words, and not
@@ -200,11 +202,11 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
                 .startsWith("Processor boost: on, held on by Hohenheim since")
                 .contains("The machine changed it back 2 times");
 
-            // 9. Given back to the machine at once, set to what it said when Hohenheim took it (on, step 5): it says
-            //    on already, so nothing is written, now or after.
+            // 9. Given back to the machine at once, set in the call to what it said when Hohenheim took it (on, step 5)
+            //    though it says on already: a switch always acts on the machine. Nothing is written after.
             McpHttpSession.Answer back = admin.call("server_set", Map.of("code", code, "processor_boost", "machine"));
             assertThat(back.error()).as("step 9: given back: " + back.text()).isFalse();
-            assertThat(box.take()).as("step 9: nothing to write").isEmpty();
+            assertThat(box.take()).as("step 9: set as found, in the call").containsExactly("set " + row + " on");
             assertThat(boostLine(id, operator)).as("step 9: the machine's")
                 .containsExactly("Processor boost: on, left to the machine (processor_boost=machine).");
             minutes.readWith(id, 8, box.read());
@@ -218,6 +220,40 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
                 .as("step 10: given back on").isTrue();
             assertThat(box.take()).as("step 10: set as found").containsExactly("set " + row + " on");
             assertThat(box.values(read)).as("step 10: on").containsOnly(way.onValue());
+
+            // 11. Gobelijn on 2026-12-16 19:04: held off, then turned on by hand between two minutes. Held off again,
+            //     the call writes it off and answers what the helper read back, never the last minute's reading; the
+            //     next minute finds it off: nothing written, no change back counted.
+            ProcessorBoost.switchTo(CoolingWorld.server(id), ProcessorBoost.HELD_OFF);
+            minutes.readWith(id, 9, box.read());
+            box.take();
+            box.write(read, way.onValue());
+            ProcessorBoost.Boost again = ProcessorBoost.switchTo(CoolingWorld.server(id), ProcessorBoost.HELD_OFF);
+            assertThat(List.of(box.take(), box.values(read), String.valueOf(again.on())))
+                .as("step 11: THE ASSERTION, written off in the call and answered from the machine")
+                .containsExactly(List.of("set " + row + " off"), read.stream().map(file -> way.offValue()).toList(),
+                    "false");
+            minutes.readWith(id, 10, box.read());
+            assertThat(box.take()).as("step 11: the next minute writes nothing").isEmpty();
+            assertThat(boostLine(id, operator)).as("step 11: no change back counted").singleElement().asString()
+                .startsWith("Processor boost: off, held off by Hohenheim since").doesNotContain("changed it back");
+
+            // 12. A benchmark switches on and off inside one minute: each switch is true on the machine when it
+            //     answers. The machine then turned on by hand is a change back, Hohenheim's read-back having held it.
+            ProcessorBoost.Boost fast = ProcessorBoost.switchTo(CoolingWorld.server(id), ProcessorBoost.HELD_ON);
+            List<String> fastValues = box.values(read);
+            ProcessorBoost.Boost cool = ProcessorBoost.switchTo(CoolingWorld.server(id), ProcessorBoost.HELD_OFF);
+            assertThat(List.of(String.valueOf(fast.on()), fastValues, String.valueOf(cool.on()), box.values(read),
+                    box.take()))
+                .as("step 12: THE ASSERTION, on and then off on the machine, each as it answered")
+                .containsExactly("true", read.stream().map(file -> way.onValue()).toList(), "false",
+                    read.stream().map(file -> way.offValue()).toList(),
+                    List.of("set " + row + " on", "set " + row + " off"));
+            box.write(read, way.onValue());
+            minutes.readWith(id, 11, box.read());
+            assertThat(box.take()).as("step 12: set off again").containsExactly("set " + row + " off");
+            assertThat(boostLine(id, operator)).as("step 12: counted once").singleElement().asString()
+                .contains("The machine changed it back once, at ");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();

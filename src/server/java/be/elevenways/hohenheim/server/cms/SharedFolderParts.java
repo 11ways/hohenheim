@@ -47,6 +47,7 @@ import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.common.edit.EditContext;
 import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSpec;
@@ -100,18 +101,26 @@ public final class SharedFolderParts {
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_keytab_from"))
         .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_keytab_from_help")).build();
 
+    /**
+     * The storage area a new folder is made on, named as volume_set names one (StorageAreas#named): its name or its
+     * mount point, as the server's read lists them; the panel's picker posts the area's row itself.
+     */
+    static final StringField AREA = StringField.builder("area")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
+        .help(HohenheimMicrocopy.HELP.of("shared_folder_area")).build();
+
     /** A shared folder's make and change, through the form made under its server. */
     public static final PanelRecordWrites WRITES = PanelRecordWrites.of("shared_folder", SharedFolderModel.MODEL_ID,
             FOLDER, SharedFolderModel.ID, HohenheimSlugs.SHARED_FOLDERS)
         .parent("server", HohenheimMicrocopy.HELP.of("shared_folder_server"), SharedFolderModel.SERVER_ID,
             HostModel.MODEL_ID)
-        .createOnly(List.of(SharedFolderModel.NAME, SharedFolderModel.AREA_ID, SharedFolderModel.REMOTE_KIND,
+        .createOnly(List.of(SharedFolderModel.NAME, SharedFolderModel.REMOTE_KIND,
             SharedFolderModel.REMOTE_ADDRESS, SharedFolderModel.REMOTE_IP, SharedFolderModel.REMOTE_PATH,
             SharedFolderModel.REMOTE_VERSION, SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
             SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID, SharedFolderModel.HOST_USER_TICKETS))
         .settings(List.of(SharedFolderModel.QUOTA_BYTES, SharedFolderModel.REMOTE_PASSWORD,
             SharedFolderModel.REMOTE_KEYTAB, SharedFolderModel.KEEPS_ACCESS))
-        .fillsOnCreate(List.of(Plain.of(KEYTAB_FROM)), SharedFolderParts::keytabFrom)
+        .fillsOnCreate(List.of(Plain.of(KEYTAB_FROM), Plain.of(AREA)), SharedFolderParts::filled)
         .build();
 
     /** A shared folder's removal, refused while an app uses it (SharedFolders). */
@@ -125,7 +134,8 @@ public final class SharedFolderParts {
     static final Role ROLE = Role.INSTANCES;
 
     static {
-        RecordReadLines.register(SharedFolderModel.MODEL_ID, SharedFolderParts.class, SharedFolderParts::readLines);
+        RecordReadLines.register(SharedFolderModel.MODEL_ID, SharedFolderParts.class,
+            Set.of(SharedFolderModel.AREA_ID.getName()), SharedFolderParts::readLines);
     }
 
     private SharedFolderParts() {
@@ -404,6 +414,19 @@ public final class SharedFolderParts {
             .withArg("machine", machine).withArg("at", seenAt);
     }
 
+    /** @return what a create fills from the entries of its own: the keytab ({@link #keytabFrom}) and the area */
+    private static @NonNull Map<String, Object> filled(OperationInput.@NonNull Values input, @NonNull Set<String> sent,
+                                                       @Nullable Object serverKey, @NonNull AccessContext caller) {
+        Map<String, Object> filled = new LinkedHashMap<>(keytabFrom(input, sent, serverKey, caller));
+        Object area = input.get(AREA.getName());
+        Row server = serverKey == null ? null
+            : Models.get(HostModel.class).findById(Integer.valueOf(String.valueOf(serverKey)));
+        if (sent.contains(AREA.getName()) && area != null && !String.valueOf(area).isBlank() && server != null) {
+            filled.put(SharedFolderModel.AREA_ID.getName(), StorageAreas.named(server, String.valueOf(area)).id());
+        }
+        return filled;
+    }
+
     /** @return the folder's keytab taken from where a KDC app keeps it, when the create named that; else nothing */
     private static @NonNull Map<String, Object> keytabFrom(OperationInput.@NonNull Values input,
                                                            @NonNull Set<String> sent, @Nullable Object serverKey,
@@ -510,8 +533,12 @@ public final class SharedFolderParts {
         RelationPick server = RelationPick.of(SharedFolderModel.SERVER_ID, HostModel.MODEL_ID).build();
         RelationPick owner = RelationPick.of(SharedFolderModel.OWNER_APP_ID, InstanceModel.MODEL_ID).build();
         // AIDEV-NOTE: no record source serves storage areas (they are a server's facts, StorageAreas), so where it
-        // lives is a pick of every server's areas, each offered while its own server is the one chosen beside it.
-        Select<Integer> area = Select.of(SharedFolderModel.AREA_ID).options(OptionSource.dynamic(context -> areas()))
+        // lives is a pick of the areas of the server a create is made under. Its server is a FIXED parent, which a
+        // create never posts (ChildCreates), so an option offered only beside a server_id value was refused at every
+        // submit, the form's and shared_folder_set's (Gobelijn 2026-12-16); away from a create, every server's areas,
+        // each offered while its own server is the one chosen beside it.
+        Select<Integer> area = Select.of(SharedFolderModel.AREA_ID)
+            .options(OptionSource.dynamic(SharedFolderParts::areas))
             .presentation(Select.Presentation.CARDS).clearable(true).build();
         // Another machine's folder (board FO153 screen 5): how it gives it out, then where, each of its kind's
         // versions offered under it; an area and a size limit only for a folder on this server.
@@ -673,13 +700,19 @@ public final class SharedFolderParts {
         return DeleteConfirmation.body(shared.isEmpty() ? body : body.withArg("people", shared));
     }
 
-    /** @return every storage area as a card, offered under its own server; none holds the first area's place */
-    private static @NonNull List<FieldOption<Integer>> areas() {
+    /**
+     * @return the storage areas of the server a create is made under as cards; elsewhere every server's, each offered
+     *         under its own server
+     */
+    private static @NonNull List<FieldOption<Integer>> areas(@NonNull EditContext context) {
+        Integer under = CmsSupport.requestedParentId(context.conduit(), HohenheimSlugs.HOSTS);
         List<FieldOption<Integer>> options = new ArrayList<>();
-        StorageAreas.ofAll().forEach((serverId, areas) -> {
+        (under == null ? StorageAreas.ofAll() : StorageAreas.ofServers(List.of(under))).forEach((serverId, areas) -> {
             for (StorageAreas.Area each : areas) {
-                options.add(FieldOption.of(each.id(), each.name()).withDescription(Microcopy.literal(each.root()))
-                    .offeredWhen(SharedFolderModel.SERVER_ID.getName(), String.valueOf(serverId)));
+                FieldOption<Integer> option = FieldOption.of(each.id(), each.name())
+                    .withDescription(Microcopy.literal(each.root()));
+                options.add(under != null ? option
+                    : option.offeredWhen(SharedFolderModel.SERVER_ID.getName(), String.valueOf(serverId)));
             }
         });
         return options;

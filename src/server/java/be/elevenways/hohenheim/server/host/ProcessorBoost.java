@@ -36,9 +36,16 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * ServerCooling's. What the read says is what the machine said last, never what was asked: the minute's own script
  * reads the files of every way ({@link #READ}, no root needed), the helper's set prints them after it wrote.
  *
+ * AIDEV-NOTE: a switch ALWAYS acts on the machine in its call, never judged from the last minute's reading (Gobelijn
+ * 2026-12-16: a boost turned on by hand after the minute read it off was answered "off" and nothing written): a hold
+ * is written through the helper, whose read-back is the answer; a machine's own choice is read afresh. So a benchmark
+ * switching twice inside one minute finds each switch true on the machine when it answers.
+ *
  * AIDEV-NOTE: left to the machine (the default) Hohenheim writes nothing, whatever the machine says: a boost turned off
- * by hand stays off. Held, the kernel forgets it at every start: a machine that says otherwise a minute after it said
- * what is held is set again and counted. Given back, it is set once to what it said when Hohenheim took it, then never
+ * by hand stays off. Held, the kernel forgets it at every start: a machine that says otherwise once the helper's own
+ * read-back last established what is held is set again and counted; a reading Hohenheim never established (the first
+ * minute after a hold that wrote nothing, or one after a refused set) is set again uncounted. Given back, it is set
+ * once to what it said when Hohenheim took it, then never
  * written again. The kernel's ways differ in their files: one row of {@link #WAYS} each, the helper's BOOST_WAYS bound
  * to them (PrivilegedHelperDriftTest); the first row whose files the machine has is its way. A way of several files
  * (one per policy) reads on while any of them is on, and is set whole, one value for all.
@@ -150,17 +157,20 @@ public final class ProcessorBoost {
     /**
      * A machine's boost as it was last read or set.
      *
-     * @param way     its way's token, null for a processor that offers none
-     * @param on      whether it boosts, as the machine last said it; null for not known
-     * @param taken   what it said when Hohenheim took it ({@link #ON} or {@link #OFF}), null while not taken
-     * @param since   when Hohenheim took it
-     * @param again   how often the machine said otherwise a minute after it said what is held (a start), each time
-     *                set again; a minute the helper refused is no such minute, so a start then is not counted
-     * @param againAt the last time it did
-     * @param refusal why it was not set as chosen at the last try, null where it was
+     * @param way         its way's token, null for a processor that offers none
+     * @param on          whether it boosts, as the machine last said it; null for not known
+     * @param taken       what it said when Hohenheim took it ({@link #ON} or {@link #OFF}), null while not taken
+     * @param since       when Hohenheim took it
+     * @param again       how often the machine said otherwise after the helper's read-back established what is held,
+     *                    each time set again
+     * @param againAt     the last time it did
+     * @param refusal     why it was not set as chosen at the last try, null where it was
+     * @param established whether the helper's own read-back last established what is held, and no reading since said
+     *                    otherwise: only then is a reading that differs a change back
      */
     public record State(@Nullable String way, @Nullable Boolean on, @Nullable String taken, @Nullable Instant since,
-                        int again, @Nullable Instant againAt, @Nullable Refusal refusal, @NonNull Instant at) {
+                        int again, @Nullable Instant againAt, @Nullable Refusal refusal, @NonNull Instant at,
+                        boolean established) {
     }
 
     /**
@@ -279,58 +289,94 @@ public final class ProcessorBoost {
         if (found == null || through == null || !Objects.equals(through.get(HostModel.ID), server.get(HostModel.ID))) {
             return;
         }
-        State state = settled(server, found.way(), found.on(), chosenOf(server).choice(), stateOf(server), at);
+        State state = settled(server, found.way(), found.on(), chosenOf(server).choice(), stateOf(server), at, false);
         HostPreflight.recordKeyed(server, Map.of(KEY, toMap(state)), at);
     }
 
-    /** @return the machine's state once Hohenheim did what {@code chosen} asks of what it says, through the helper */
+    /**
+     * @param switching whether a switch made in a call asks it: a hold or a give back is then written whatever
+     *                  {@code on} says, and a set the helper refused leaves the machine's boost not known
+     * @return the machine's state once Hohenheim did what {@code chosen} asks of what it says, through the helper
+     */
     private static @NonNull State settled(@NonNull Row through, @Nullable Way way, @Nullable Boolean on,
-                                          @NonNull Choice chosen, @Nullable State before, @NonNull Instant at) {
+                                          @NonNull Choice chosen, @Nullable State before, @NonNull Instant at,
+                                          boolean switching) {
         String taken = before == null ? null : before.taken();
         Instant since = before == null ? null : before.since();
         int again = before == null ? 0 : before.again();
         Instant againAt = before == null ? null : before.againAt();
         Instant refusedSince = before != null && before.refusal() != null ? before.refusal().since() : at;
+        boolean established = before != null && before.established();
         Refusal refusal = null;
         Boolean holds = chosen.holds();
         if (way != null && holds != null) {
             if (taken == null && on != null) {
                 taken = on ? ON : OFF;
                 since = at;
+                established = false;
             }
-            if (taken != null && !holds.equals(on)) {
-                boolean changedBack = on != null && before != null && before.taken() != null
-                    && holds.equals(before.on());
+            if (taken != null && (switching || !holds.equals(on))) {
+                boolean changedBack = !switching && established && on != null;
                 HostShell.Result result = set(through, way, holds ? ON : OFF);
                 if (result.ok()) {
                     on = said(result.text(), way);
+                    established = holds.equals(on);
                     if (changedBack) {
                         again++;
                         againAt = at;
                     }
                 } else {
                     refusal = new Refusal(refused(result), refusedSince);
+                    established = false;
+                    on = switching ? null : on;
                 }
+            } else if (taken == null) {
+                established = false;
             }
-        } else if (way != null && taken != null) {
-            boolean given = Objects.equals(on, ON.equals(taken));
-            if (!given) {
-                HostShell.Result result = set(through, way, taken);
-                if (result.ok()) {
-                    on = said(result.text(), way);
-                    given = true;
-                } else {
-                    refusal = new Refusal(refused(result), refusedSince);
+        } else {
+            established = false;
+            if (way != null && taken != null) {
+                boolean given = !switching && Objects.equals(on, ON.equals(taken));
+                if (!given) {
+                    HostShell.Result result = set(through, way, taken);
+                    if (result.ok()) {
+                        on = said(result.text(), way);
+                        given = true;
+                    } else {
+                        refusal = new Refusal(refused(result), refusedSince);
+                        on = switching ? null : on;
+                    }
                 }
-            }
-            if (given) {
-                taken = null;
-                since = null;
-                again = 0;
-                againAt = null;
+                if (given) {
+                    taken = null;
+                    since = null;
+                    again = 0;
+                    againAt = null;
+                }
             }
         }
-        return new State(way == null ? null : way.token(), on, taken, since, again, againAt, refusal, at);
+        return new State(way == null ? null : way.token(), on, taken, since, again, againAt, refusal, at,
+            established);
+    }
+
+    /**
+     * @return the machine's state once a switch to {@code asked} acted on it in the call: a hold or a give back set
+     *         through the helper, the answer its read-back; what it says read afresh where nothing is taken yet, which
+     *         a first hold takes it at
+     */
+    private static @NonNull State switched(@NonNull Row through, @NonNull Choice asked, @NonNull State before,
+                                           @NonNull Instant at) {
+        Way way = wayOf(before.way());
+        Boolean on = null;
+        if (before.taken() == null) {
+            HostShell.Result read = HostShell.forHost(through).run(READ, 30);
+            if (read.ok()) {
+                Found found = found(read.text().lines().toList());
+                way = found.way();
+                on = found.on();
+            }
+        }
+        return settled(through, way, on, asked, before, at, true);
     }
 
     private static HostShell.@NonNull Result set(@NonNull Row server, @NonNull Way way, @NonNull String value) {
@@ -376,9 +422,9 @@ public final class ProcessorBoost {
 
     /**
      * Switches the server's machine to {@code asked} at once: the choice stored with who made it, the machine set
-     * through the helper where what it said last differs, and saved.
+     * through the helper (or read afresh, left to it) in this call, and saved.
      *
-     * @return the machine's boost as it is now
+     * @return the machine's boost as it is now, as the machine said it in this call
      * @throws Violations naming {@link #BOOST} with {@link #refusal}'s words
      */
     public static @NonNull Boost switchTo(@NonNull Row server, @NonNull Choice asked) {
@@ -412,7 +458,7 @@ public final class ProcessorBoost {
         return () -> apply(server, asked);
     }
 
-    /** Stores the choice on the machine's record with who made it, sets the machine where it says otherwise, saves. */
+    /** Stores the choice on the machine's record with who made it, acts on the machine in the call, saves. */
     private static void apply(@NonNull Row server, @NonNull Choice asked) {
         Row known = ServerMachines.shellRecord(ServerMachines.recordsOf(server));
         if (known == null) {
@@ -429,7 +475,7 @@ public final class ProcessorBoost {
         keyed.put(CHOSEN_KEY, chosen);
         State before = stateOf(through);
         if (before != null) {
-            keyed.put(KEY, toMap(settled(through, wayOf(before.way()), before.on(), asked, before, at)));
+            keyed.put(KEY, toMap(switched(through, asked, before, at)));
         }
         HostPreflight.recordKeyed(through, keyed, at);
         servers.save(through);
@@ -463,7 +509,7 @@ public final class ProcessorBoost {
         Integer again = stored.get("again") instanceof Number number ? number.intValue() : null;
         return new State(way == null ? null : way.token(), stored.get("on") instanceof Boolean on ? on : null,
             taken, taken == null ? null : instant(stored.get("since")), again == null ? 0 : again,
-            instant(stored.get("again_at")), refusal, at);
+            instant(stored.get("again_at")), refusal, at, Boolean.TRUE.equals(stored.get("established")));
     }
 
     private static @NonNull Map<String, Object> toMap(@NonNull State state) {
@@ -481,6 +527,7 @@ public final class ProcessorBoost {
             map.put("refusal", refusal);
         }
         map.put("at", state.at().toString());
+        map.put("established", state.established());
         return map;
     }
 

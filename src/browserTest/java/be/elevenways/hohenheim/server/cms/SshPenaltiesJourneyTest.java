@@ -73,9 +73,10 @@ class SshPenaltiesJourneyTest extends HohenheimHttpTestBase {
             minutes.readWith(id, 0, "");
             List<String> wanted = BanService.protectedRanges();
             assertThat(box.take()).as("step 1: asked with the set").containsExactly(String.join(",", wanted));
-            assertThat(sshLine(id, operator)).as("step 1: sshd's answer").singleElement().asString()
-                .startsWith("SSH: sshd never penalises the " + wanted.size() + " address ranges Hohenheim never bans,"
-                    + " as it answered at ").endsWith(": " + String.join(", ", wanted) + ".");
+            assertThat(sshLine(id, operator)).as("step 1: sshd's answer, its time in the house form").singleElement()
+                .asString().startsWith("SSH: sshd never penalises the " + wanted.size() + " address ranges Hohenheim"
+                    + " never bans, as it answered at ").endsWith(": " + String.join(", ", wanted) + ".")
+                .containsPattern(" at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}: ");
             assertThat(lines(id)).as("step 1: nothing wrong").isEmpty();
 
             // 2. The next minute, nothing changed: the helper is not asked.

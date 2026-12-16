@@ -78,6 +78,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.registry.Registry;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
+import be.elevenways.zenit.ai.server.mcp.host.McpCoverage;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -510,6 +511,48 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     releaseRecorded(vanishedPath)))
                 .as("step 2h: THE ASSERTION, said gone before, its number given back: " + removedVanished.text())
                 .containsExactly(true, false, false);
+
+            times.step("2i");
+            // 2i. (Gobelijn 2026-12-16: area_id 7 to 12 refused with no way to learn the options) The area is named
+            //     as volume_set names one: an unknown one is refused listing the server's areas; an XFS area by its
+            //     name takes the folder, and the folder's read names the area, never its row's number. A preview
+            //     carrying request is refused naming the choice it does not apply with, never the code it was given.
+            String rusty = "rusty-" + tag;
+            int rustyId = HostFixtures.plantArea(serverId, rusty, "/srv/" + rusty, HostFixtures.xfs());
+            cleanUp.push(() -> HardDeletes.byId(Models.get(StorageAreaModel.class), rustyId));
+            McpHttpSession.Answer nowhere = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                "music-" + tag, "area", "nowhere"));
+            assertThat(List.of(nowhere.error(), nowhere.text().contains("nowhere names no storage area of "
+                    + serverName + "; its areas are "), nowhere.text().contains("/srv/" + rusty)))
+                .as("step 2i: THE ASSERTION, an unknown area refused with the server's areas: " + nowhere.text())
+                .containsExactly(true, true, true);
+            McpHttpSession.Answer music = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                "music-" + tag, "area", rusty.toUpperCase(Locale.ROOT)));
+            assertThat(music.error()).as("step 2i: made on the area named: " + music.text()).isFalse();
+            Row musicRow = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId,
+                "music-" + tag), "step 2i: the folder");
+            int musicId = musicRow.get(SharedFolderModel.ID);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(SharedFolderModel.class), musicId));
+            String musicRead = admin.call("read", Map.of("codes", List.of(McpCalls.code(SharedFolderModel.MODEL_ID,
+                musicId, operator)))).text();
+            assertThat(List.of(String.valueOf((Object) musicRow.get(SharedFolderModel.AREA_ID)),
+                    SharedFolders.hostPathOf(musicRow), musicRead.contains(operator.text(Objects.requireNonNull(
+                        StorageAreas.byId(serverRow, rustyId)).words())),
+                    Pattern.compile("(?m)^\\s*area\\b").matcher(musicRead).find()))
+                .as("step 2i: THE ASSERTION, on the XFS area by name, its read naming it, no number: " + musicRead)
+                .containsExactly(String.valueOf(rustyId), "/srv/" + rusty + "/shared/music-" + tag, true, false);
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderModel.MODEL_ID, musicId,
+                operator))).error()).as("step 2i: removed").isFalse();
+            Map<?, ?> folderArguments = (Map<?, ?>) McpCoverage.offered(server, operator).stream()
+                .filter(tool -> tool.name().equals("shared_folder_set")).findFirst().orElseThrow()
+                .inputSchema(operator).get("properties");
+            assertThat(List.of(admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access", "preview",
+                    "request", UUID.randomUUID().toString())).text(),
+                    String.valueOf(((Map<?, ?>) folderArguments.get("request")).get("description"))))
+                .as("step 2i: THE ASSERTION, request said by the choice it does not apply with")
+                .satisfiesExactly(
+                    refused -> assertThat(refused).contains("request does not apply with repair_access=preview."),
+                    described -> assertThat(described).endsWith("Not with repair_access=preview."));
 
             times.step("3");
             // 3. One app writes in it at /media/films, another only reads it at /films; a place that is no full path

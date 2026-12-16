@@ -176,8 +176,8 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
             assertThat(argon.get(HostDriveModel.OUT_OF_USE_SINCE)).as("step 3: since").isNotNull();
             assertThat(argon.get(HostDriveModel.STOPPED_AT)).as("step 3: stopped").isNotNull();
             assertThat(argon.get(HostDriveModel.WOKEN_COUNT)).as("step 3: the first stop counts nothing").isNull();
-            assertThat(read(gobelijn, operator)).as("step 3: the read").contains("Out of use since ")
-                .contains(", stopped. Last read: Healthy");
+            assertThat(read(gobelijn, operator)).as("step 3: the read, its time in the house form")
+                .containsPattern("Out of use since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, stopped\\. Last read: Healthy");
 
             // 4. The next minutes: the helper finds it asleep; the fans follow botany, 10 under its 70: pwm 204; the
             //    temperatures say argon out of use, not followed. Nothing else is sent to the machine.
@@ -222,8 +222,8 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
             minutes.read(gobelijn, 4, 62, FANS);
             assertThat(machine.take("drive-stop")).as("step 7: stopped again").containsExactly("drive-stop " + ARGON);
             assertThat(drive(gobelijn, ARGON).get(HostDriveModel.WOKEN_COUNT)).as("step 7: counted").isEqualTo(1);
-            assertThat(read(gobelijn, operator)).as("step 7: said")
-                .contains("stopped; found spinning and stopped again 1 times in all, the last at ");
+            assertThat(read(gobelijn, operator)).as("step 7: said once, in the house form").containsPattern(
+                "stopped; found spinning and stopped again once, at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}(?!:)");
 
             // 8. Pulled from its bay: no mail, no attention item, its latch forgotten quietly; the read says it went
             //    as expected, and the minute asks nothing.
@@ -233,7 +233,8 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
             assertThat(attention(name)).as("step 8: no attention item").isEmpty();
             assertThat(HostAlerts.of(CoolingWorld.server(gobelijn)).judged(StorageHealthSources.SMART.id() + "/" + ARGON))
                 .as("step 8: latch gone").isNull();
-            assertThat(read(gobelijn, operator)).as("step 8: as expected").contains(", as expected");
+            assertThat(read(gobelijn, operator)).as("step 8: as expected")
+                .containsPattern("not there since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, as expected");
             minutes.read(gobelijn, 5, 62, FANS);
             assertThat(machine.take("drive-stop")).as("step 8: nothing asked of a drive not there").isEmpty();
 
