@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
+import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.DeployTrigger;
@@ -130,6 +131,29 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
                 .as("step 2: seeded with its release steps so far").contains("running release steps")
                 .as("step 2: no rollback while a release runs").doesNotContain("data-hh-rollback");
 
+            // 2b. (LE5) A release that took over serves while its operation still drains the one before it: its row is
+            //     the live release, said with that drain, never "Draining" as if it were the one going, on the tab and
+            //     in what app_deploy_list reads.
+            AccessContext operator = AccessContext.of(TenantConduits.stubFor(
+                new UserPrincipal(admin.get(UserModel.ID), "Releases Admin")));
+            running.set(ReleaseOperationModel.STATUS, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.DRAINING));
+            running.set(ReleaseOperationModel.CANDIDATE_INSTANCE_ID, live);
+            Models.get(ReleaseOperationModel.class).save(running);
+            String draining = adminGet(url(shop)).body();
+            assertThat(draining.substring(draining.indexOf("data-hh-release-mark=\"live\""),
+                    draining.indexOf("data-hh-release-mark=\"live\"") + 2000))
+                .as("step 2b: THE ASSERTION, the newest row is the live release, its predecessor draining")
+                .contains("5555eeee").contains("Live, the one before it draining");
+            assertThat(draining).as("step 2b: nowhere said as draining itself").doesNotContain(">Draining<");
+            InstanceLogOperations.Deploys listed = Objects.requireNonNull(OperationPipeline.invoke(OperationRequest
+                .of(InstanceLogOperations.LIST_DEPLOYS, ZenitPlacementSurface.HTTP_API).caller(operator)
+                .subjects(List.of(Models.get(InstanceModel.class).findById(shop))).form(Map.of())).value());
+            InstanceLogOperations.Deploy newest = listed.deploys().getFirst();
+            assertThat(newest.commit()).as("step 2b: the newest deploy listed is that release").startsWith("5555eeee");
+            assertThat(newest.status()).as("step 2b: THE ASSERTION, app_deploy_list says the same")
+                .isEqualTo("Live, the one before it draining");
+            running.set(ReleaseOperationModel.CANDIDATE_INSTANCE_ID, null);
+
             // 3. Once it ends, the live log closes and every past release opens its stored logs on its own row.
             running.set(ReleaseOperationModel.STATUS, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED));
             running.set(ReleaseOperationModel.FAILURE_REASON, "Did not answer on port 8080 within 60 s");
@@ -175,8 +199,6 @@ class ReleasesTabJourneyTest extends HohenheimTestBase {
             // 5. The same operation refuses an application with nothing kept before any run starts: the operation's
             //    availability asks what the engine would refuse, so no run and no release operation is minted.
             long otherOps = operationsOf(other);
-            AccessContext operator = AccessContext.of(TenantConduits.stubFor(
-                new UserPrincipal(admin.get(UserModel.ID), "Releases Admin")));
             HttpResponse<String> refused = adminPostForm(invokePath(HohenheimSlugs.ADMIN, other), invokeBody());
             assertThat(refused.statusCode()).as("step 5: refused as unavailable, the framework's answer")
                 .isEqualTo(409);

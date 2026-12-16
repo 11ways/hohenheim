@@ -87,14 +87,23 @@ public final class FolderReach {
     /**
      * One app's reach of the folder.
      *
-     * @param app     the app's code
-     * @param verdict the worst of its programs'
-     * @param program the program that verdict is of, null when none was read
-     * @param held    the folder's groups that program holds
-     * @param reason  why its programs could not be read, null when they were
+     * @param app      the app's code
+     * @param verdict  the worst of its programs'
+     * @param program  its own program ({@link #reach}), null when none was read
+     * @param held     the folder's groups the program that verdict is of holds
+     * @param reason   why its programs could not be read, null when they were
+     * @param other    another of its processes that stands worse than its own program, that verdict's; null for none
+     * @param started  whether {@code other} is a process its own program started (that program is its first process)
      */
     public record Reach(@NonNull String app, @NonNull Verdict verdict, HostProcesses.@Nullable Program program,
-                        @NonNull Set<Integer> held, @Nullable Microcopy reason) {
+                        @NonNull Set<Integer> held, @Nullable Microcopy reason,
+                        HostProcesses.@Nullable Program other, boolean started) {
+
+        /** A reach said of its own program alone. */
+        public Reach(@NonNull String app, @NonNull Verdict verdict, HostProcesses.@Nullable Program program,
+                     @NonNull Set<Integer> held, @Nullable Microcopy reason) {
+            this(app, verdict, program, held, reason, null, false);
+        }
     }
 
     /** @return the folder's groups: its own and a pool's inner groups, empty for a folder whose files take none */
@@ -223,10 +232,11 @@ public final class FolderReach {
             .withArg("groups", list(groups)).withArg("held", list(reach.held()));
         HostProcesses.Program program = reach.program();
         if (program != null) {
-            said = said.withArg("who", HohenheimMicrocopy.SHARED_FOLDER.of("sf_reach_who")
-                .withArg("name", program.name()).withArg("uid", String.valueOf(program.uid()))
-                .withArg("gid", String.valueOf(program.gid()))
-                .withArg("also", program.groups().isEmpty() ? "-" : list(program.groups())));
+            Microcopy who = who(program);
+            HostProcesses.Program other = reach.other();
+            said = said.withArg("who", other == null ? who : HohenheimMicrocopy.SHARED_FOLDER
+                .of(reach.started() ? "sf_reach_who_started" : "sf_reach_who_other").withArg("own", who)
+                .withArg("other", who(other)));
         }
         if (reach.verdict() == Verdict.UNREAD) {
             said = said.withArg("reason", Objects.requireNonNull(reach.reason()));
@@ -236,6 +246,13 @@ public final class FolderReach {
                 ? "sf_reach_why_join" : takesGroupsByName == null ? "sf_reach_why_unknown" : "sf_reach_why_walk"));
         }
         return said;
+    }
+
+    /** @return who one program runs as: its name, user, group and other groups */
+    private static @NonNull Microcopy who(HostProcesses.@NonNull Program program) {
+        return HohenheimMicrocopy.SHARED_FOLDER.of("sf_reach_who").withArg("name", program.name())
+            .withArg("uid", String.valueOf(program.uid())).withArg("gid", String.valueOf(program.gid()))
+            .withArg("also", program.groups().isEmpty() ? "-" : list(program.groups()));
     }
 
     /** @return the words of a closing repair held by these apps: why, then each one's reach */
@@ -248,7 +265,15 @@ public final class FolderReach {
         return CmsMicrocopy.sentences(said);
     }
 
-    /** @return the reach of one app whose workload is the runtime row {@code runtimeId} */
+    /**
+     * The reach of one app whose workload is the runtime row {@code runtimeId}: the worst verdict of its processes,
+     * said of its own program, and of another process only where that one stands worse.
+     *
+     * AIDEV-NOTE: its own program is the first process of the tree not run as root, else its first process: an image
+     * that starts as root hands the app to its own user (s6, gosu), and a program the app starts itself (Ampcove's
+     * ffmpeg, 2026-12-16) is no more the app than its first process is. The tree is read breadth first, so the first
+     * of them is the shallowest; until 2026-12-17 the LAST of a verdict was said, which named the helper.
+     */
     private static @NonNull Reach reach(@NonNull String app, int runtimeId, @NonNull Set<Integer> groups,
                                         @NonNull BooleanSupplier named) {
         List<HostProcesses.Program> programs;
@@ -266,22 +291,42 @@ public final class FolderReach {
         if (programs == null || programs.isEmpty()) {
             return new Reach(app, Verdict.STOPPED, null, Set.of(), null);
         }
-        // Of programs standing alike the last read wins: the tree lists the first process first, its app's own after.
-        Reach worst = null;
+        HostProcesses.Program own = programs.stream().filter(program -> program.uid() != 0).findFirst()
+            .orElse(programs.getFirst());
+        Set<Integer> ownHeld = held(own, groups);
+        Verdict ownVerdict = verdict(ownHeld, groups, named);
+        HostProcesses.Program worst = null;
+        Set<Integer> worstHeld = Set.of();
+        Verdict worstVerdict = ownVerdict;
         for (HostProcesses.Program program : programs) {
-            Set<Integer> held = new TreeSet<>();
-            for (long group : program.allGroups()) {
-                if (group <= Integer.MAX_VALUE && groups.contains((int) group)) {
-                    held.add((int) group);
-                }
-            }
-            Verdict verdict = held.isEmpty() ? Verdict.NONE : held.size() == groups.size() ? Verdict.ALL
-                : named.getAsBoolean() ? Verdict.NAMED : Verdict.PART;
-            if (worst == null || verdict.ordinal() <= worst.verdict().ordinal()) {
-                worst = new Reach(app, verdict, program, held, null);
+            Set<Integer> held = held(program, groups);
+            Verdict verdict = verdict(held, groups, named);
+            if (verdict.ordinal() < worstVerdict.ordinal()) {
+                worst = program;
+                worstHeld = held;
+                worstVerdict = verdict;
             }
         }
-        return Objects.requireNonNull(worst);
+        return worst == null ? new Reach(app, ownVerdict, own, ownHeld, null)
+            : new Reach(app, worstVerdict, own, worstHeld, null, worst, own == programs.getFirst());
+    }
+
+    /** @return the folder's groups one program holds */
+    private static @NonNull Set<Integer> held(HostProcesses.@NonNull Program program, @NonNull Set<Integer> groups) {
+        Set<Integer> held = new TreeSet<>();
+        for (long group : program.allGroups()) {
+            if (group <= Integer.MAX_VALUE && groups.contains((int) group)) {
+                held.add((int) group);
+            }
+        }
+        return held;
+    }
+
+    /** @return how far a program holding {@code held} of the folder's groups reaches it */
+    private static @NonNull Verdict verdict(@NonNull Set<Integer> held, @NonNull Set<Integer> groups,
+                                            @NonNull BooleanSupplier named) {
+        return held.isEmpty() ? Verdict.NONE : held.size() == groups.size() ? Verdict.ALL
+            : named.getAsBoolean() ? Verdict.NAMED : Verdict.PART;
     }
 
     /** @return numbers as the words list them, "8002, 8003" */

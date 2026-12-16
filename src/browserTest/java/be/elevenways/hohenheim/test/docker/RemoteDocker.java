@@ -18,6 +18,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -73,17 +75,54 @@ public final class RemoteDocker {
     public static void removeApps(@NonNull DockerInstanceRuntime runtime, @NonNull InstanceSpec... apps) {
         Cleanups removals = new Cleanups();
         for (InstanceSpec app : apps) {
-            removals.add(() -> removing(() -> runtime.removeImageVolumes(app)));
-            removals.add(() -> removing(() -> runtime.destroy(app.handle())));
+            removals.add(removal(() -> runtime.removeImageVolumes(app)));
+            removals.add(removal(() -> runtime.destroy(app.handle())));
         }
         removals.runReversed();
     }
 
-    private static void removing(@NonNull Body removal) {
-        try {
-            removal.run();
-        } catch (IOException failed) {
-            throw new UncheckedIOException(failed);
+    /**
+     * The images among {@code refs} the daemon lacks now, as the removal of each once the class is done: what its run
+     * pulls goes with it, an image that was there before it stays.
+     *
+     * AIDEV-NOTE: {@code postgres:18-alpine} (449 MB) stayed on Daystrom after every run of DockerAppRuntimeLiveTest
+     * until 2026-12-17. A removal is never forced: an image a container still uses is refused, and that refusal fails
+     * the class rather than taking the image from under it.
+     *
+     * @return the removals, every one tried whatever another threw
+     * @throws UncheckedIOException when the daemon could not say whether an image is there
+     */
+    public static @NonNull Runnable imagesPulledBy(@NonNull DockerClient docker, @NonNull String... refs) {
+        List<String> absent = new ArrayList<>();
+        for (String ref : refs) {
+            try {
+                docker.inspectImage(ref);
+            } catch (DockerClient.ApiException missing) {
+                if (!missing.isNotFound()) {
+                    throw new UncheckedIOException(missing);
+                }
+                absent.add(ref);
+            } catch (IOException unread) {
+                throw new UncheckedIOException(unread);
+            }
         }
+        return () -> {
+            Cleanups removals = new Cleanups();
+            for (String ref : absent) {
+                removals.add(removal(() -> docker.removeImage(ref, false)));
+            }
+            removals.runReversed();
+        };
+    }
+
+    /** @return {@code removal} as a cleanup, its IOException unchecked */
+    public static @NonNull Runnable removal(@NonNull Body removal) {
+        return () -> {
+            try {
+                removal.run();
+            } catch (IOException failed) {
+                throw new UncheckedIOException(failed);
+            }
+        };
     }
 }

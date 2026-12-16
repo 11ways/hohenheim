@@ -1468,6 +1468,23 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
                 assertThat(admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access", "preview"))
                         .text()).as("step 13j: nothing holds the closing").doesNotContain("would be refused");
+                //  (LE5) An app whose own program starts a helper (Ampcove's java and its ffmpeg): the read names the
+                //  app's own program, and the helper only where it stands otherwise, as a process it started.
+                String inGroup = "|8004 8004 8004 8004|" + group + " " + group + " " + group + " " + group + "|1000\n";
+                proc[0] = pid + "|java|S (sleeping)" + inGroup + (pid + 1) + "|ffmpeg|R (running)" + inGroup;
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: THE ASSERTION, its own program, never the helper it started")
+                    .contains(mediaCode + ": its program runs as java as user 8004, group " + group + ", other groups"
+                        + " 1000, in every group of the folder (" + group + "); it changes all of it.")
+                    .doesNotContain("ffmpeg");
+                proc[0] = pid + "|java|S (sleeping)" + inGroup + (pid + 1)
+                    + "|ffmpeg|R (running)|8005 8005 8005 8005|8005 8005 8005 8005|\n";
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: THE ASSERTION, a helper in none of the groups is said, as a process it started")
+                    .contains(mediaCode + ": its program runs as java as user 8004, group " + group + ", other groups"
+                        + " 1000, and a process it started runs as ffmpeg as user 8005, group 8005, other groups -, in"
+                        + " none of the folder's groups (" + group + "); it changes only what it owns and what anyone"
+                        + " may.");
                 //  No process under its first any more (it ended meanwhile): not known, never "reaches".
                 proc[0] = "";
                 assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())

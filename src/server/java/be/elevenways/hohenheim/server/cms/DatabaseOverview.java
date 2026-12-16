@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -25,6 +26,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.i18n.wording.Reader;
 import be.elevenways.protoblast.common.i18n.wording.Wording;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -211,7 +213,10 @@ final class DatabaseOverview {
                 .withArg("address", place.address()).withArg("port", String.valueOf(engine.port()));
     }
 
-    /** The complete dumps on the backup target, newest first, under the retention they are kept to. */
+    /**
+     * The complete dumps on the backup target, newest first, under the retention they are kept to, and when the
+     * nightly dump runs next and the last one was taken.
+     */
     private static @NonNull List<WidgetFact> backupFacts(@NonNull Row database, @NonNull LocaleChain locales,
                                                          @Nullable MessageResolver resolver) {
         List<WidgetFact> facts = new ArrayList<>();
@@ -228,6 +233,9 @@ final class DatabaseOverview {
             .withArg("target", target != null ? target : "-")
             .resolve(locales, resolver)));
         List<DatabaseBackups.Stored> dumps = DatabaseBackups.stored(database.get(DatabaseModel.ID));
+        facts.add(WidgetFact.of(text("nightly_dump", locales, resolver), DatabaseParts.nightlyDumpWords(
+            BackupDatabases.nextRuns().apply(Now.instant()), dumps.isEmpty() ? null : dumps.getFirst())
+            .resolve(locales, resolver)));
         for (DatabaseBackups.Stored dump : dumps) {
             facts.add(WidgetFact.instant(Wording.bytes(Reader.of(locales, resolver), dump.bytes(), resolver),
                 dump.at().toString()));

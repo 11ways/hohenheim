@@ -422,7 +422,14 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             String ownCommit = row.get(ReleaseOperationModel.COMMIT_SHA);
             boolean succeeded = ReleaseOperationModel.LIFECYCLE.is(
                     row.get(ReleaseOperationModel.STATUS), OperationStatus.SUCCEEDED);
-            ReleaseMark mark = !succeeded || candidate == null ? null
+            // AIDEV-NOTE: a release that switched serves while its operation still drains the one before it (DRAINING
+            // lasts the drain window, and until the drain gets the app's lock): its row is the live release, said with
+            // that drain, never "Draining" as if it were the one going (Ampcove RL11, 2026-12-16).
+            boolean draining = ReleaseOperationModel.LIFECYCLE.is(
+                    row.get(ReleaseOperationModel.STATUS), OperationStatus.DRAINING);
+            ReleaseMark mark = candidate == null ? null
+                : draining && candidate.equals(servingId) ? ReleaseMark.LIVE
+                : !succeeded ? null
                 : candidate.equals(servingId) ? ReleaseMark.LIVE
                 : candidate.equals(keptId) ? ReleaseMark.KEPT
                 : ReleaseMark.REPLACED;
@@ -432,10 +439,12 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
             // log of a build row: without it a release that runs the wrong thing cannot be traced to its build.
             Row build = builtImages.get(Objects.toString(row.get(ReleaseOperationModel.IMAGE_ID), ""));
             Started started = startedBy(row, triggerers);
+            Microcopy markWords = mark == null ? null : draining ? HohenheimMicrocopy.DEPLOYMENTS
+                .of("mark_live_draining") : mark.label;
             deployments.add(new Entry(ReleaseOperationModel.MODEL_ID, row.get(ReleaseOperationModel.ID),
                 deploy("release-" + row.get(ReleaseOperationModel.ID),
                 mark == null ? status : new InstanceDeploys.Status(status.value(),
-                    CmsSupport.resolvedTextOrDefault(mark.label), status.variant(), status.colorSet(), status.known()),
+                    CmsSupport.resolvedTextOrDefault(markWords), status.variant(), status.colorSet(), status.known()),
                 ownCommit != null ? ownCommit : candidate == null ? null : commits.get(candidate),
                 releaseDurationMs(row, ranBuilds.get(row.get(ReleaseOperationModel.ID))),
                 row.get(ReleaseOperationModel.STARTED_AT),

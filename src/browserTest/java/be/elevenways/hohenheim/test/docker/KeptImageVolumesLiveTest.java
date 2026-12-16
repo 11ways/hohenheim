@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveRemoteHost;
+import be.elevenways.protoblast.common.util.Cleanups;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.test.support.ServedApp;
@@ -73,10 +74,13 @@ class KeptImageVolumesLiveTest {
         live(remote, () -> {
             DockerClient docker = remote.docker();
             DockerInstanceRuntime runtime = runtime(docker);
+            // What this run pulls goes with it: an image that was there before it stays.
+            Runnable images = RemoteDocker.imagesPulledBy(docker, IMAGE);
             InstanceSpec spec = spec("sf2e-kept-999301", 999_301);
             InstanceSpec moved = spec("sf2e-moved-999304", 999_304);
             String handle = spec.handle();
             String kept = DockerInstanceRuntime.keptImageVolumeName(handle, "/data");
+            List<String> siblings = new ArrayList<>();
             try {
                 // 1. Made and started: /data is the kept volume of the workload's own name, no anonymous one.
                 runtime.start(runtime.create(spec));
@@ -104,6 +108,7 @@ class KeptImageVolumesLiveTest {
                 //     the file the app wrote is listed, and a file written there is the app's once it starts again.
                 runtime.stop(handle, 5);
                 String sibling = runtime.browsableHandle(spec);
+                siblings.add(sibling);
                 assertThat(sibling).as("step 3b: a sibling, the app being stopped").isNotEqualTo(handle);
                 assertThat(volumeMountsOf(docker, sibling)).as("step 3b: the sibling mounts the kept volume")
                     .containsExactly("/data=" + kept);
@@ -160,10 +165,11 @@ class KeptImageVolumesLiveTest {
                     .doesNotContain(kept)
                     .contains(DockerInstanceRuntime.keptImageVolumeName(moved.handle(), "/data"));
             } finally {
-                runtime.destroy(handle);
-                runtime.destroy(moved.handle());
-                runtime.removeImageVolumes(spec);
-                runtime.removeImageVolumes(moved);
+                Cleanups removals = Cleanups.of(List.of(images, () -> RemoteDocker.removeApps(runtime, spec, moved)));
+                for (String sibling : siblings) {
+                    removals.add(RemoteDocker.removal(() -> removeContainer(docker, sibling)));
+                }
+                removals.runReversed();
             }
         });
     }
@@ -180,6 +186,7 @@ class KeptImageVolumesLiveTest {
             CutArchiveReads transport = new CutArchiveReads(remote.dockerTransport());
             DockerClient docker = new DockerClient(transport);
             DockerInstanceRuntime runtime = runtime(docker);
+            Runnable images = RemoteDocker.imagesPulledBy(docker, IMAGE);
             InstanceSpec spec = spec("sf2e-carry-999302", 999_302);
             String handle = spec.handle();
             String kept = DockerInstanceRuntime.keptImageVolumeName(handle, "/data");
@@ -191,7 +198,7 @@ class KeptImageVolumesLiveTest {
             InstanceSpec stopped = spec("sf2h-service-999309", 999_309);
             String rerun = "sf2h-stack-999310-web";
             InstanceSpec beside = spec("sf2h-beside-999311", 999_311);
-            List<String> helpers = List.of("sf2h-seed-999311", "sf2h-read-999311");
+            List<String> helpers = new ArrayList<>(List.of("sf2h-seed-999311", "sf2h-read-999311"));
             try {
                 // 1. Made as a Hohenheim before kept volumes made it (no mount at /data, a volume of its own at
                 //    /data/nested), started, and written to in both.
@@ -211,6 +218,7 @@ class KeptImageVolumesLiveTest {
                 // 1b. Stopped, its files view reaches the anonymous volume it still runs on, never an empty kept one.
                 docker.stopContainer(handle, 5);
                 String sibling = runtime.browsableHandle(spec);
+                helpers.add(sibling);
                 assertThat(mountsByPath(docker, sibling)).as("step 1b: THE ASSERTION, the sibling mounts that volume")
                     .containsEntry("/data", before.get("/data"));
                 assertThat(runtime.listDirectory(sibling, "/data", 100)).extracting(InstanceFileSupport.Entry::name)
@@ -366,30 +374,20 @@ class KeptImageVolumesLiveTest {
                         + " kept with its file and noted")
                     .containsExactly(besideKept, "kept", true, "old", true);
             } finally {
-                for (String helper : helpers) {
-                    if (exists(docker, helper)) {
-                        docker.removeContainer(helper, true);
-                    }
-                }
-                if (exists(docker, rerun)) {
-                    docker.removeContainer(rerun, true);
-                }
-                runtime.destroy(handle);
-                runtime.removeImageVolumes(spec);
-                for (InstanceSpec each : List.of(moving, landed, service, stopped, beside)) {
-                    runtime.destroy(each.handle());
-                    runtime.removeImageVolumes(each);
-                }
-                if (exists(docker, preLowered)) {
-                    docker.removeContainer(preLowered, true);
-                }
+                // Every removal is tried whatever another threw, newest added first: the helpers and the stack's
+                // containers, the apps, then the anonymous volumes they held, then what the run pulled.
+                Cleanups removals = new Cleanups();
+                removals.add(images);
                 for (String volume : anonymous) {
-                    try {
-                        docker.removeVolume(volume, true);
-                    } catch (DockerClient.ApiException gone) {
-                        // removed by the remake already
-                    }
+                    removals.add(RemoteDocker.removal(() -> removeVolume(docker, volume)));
                 }
+                removals.add(RemoteDocker.removal(() -> removeContainer(docker, preLowered)));
+                removals.add(() -> RemoteDocker.removeApps(runtime, spec, moving, landed, service, stopped, beside));
+                removals.add(RemoteDocker.removal(() -> removeContainer(docker, rerun)));
+                for (String helper : helpers) {
+                    removals.add(RemoteDocker.removal(() -> removeContainer(docker, helper)));
+                }
+                removals.runReversed();
             }
         });
     }
@@ -400,6 +398,24 @@ class KeptImageVolumesLiveTest {
 
     private static DockerInstanceRuntime runtime(DockerClient docker) {
         return RemoteDocker.runtime(docker, SERVER);
+    }
+
+    /** Removes a container this class made directly on the daemon, when it is there. */
+    private static void removeContainer(DockerClient docker, String container) throws IOException {
+        if (exists(docker, container)) {
+            docker.removeContainer(container, true);
+        }
+    }
+
+    /** Removes a volume, unless a remake removed it already. */
+    private static void removeVolume(DockerClient docker, String volume) throws IOException {
+        try {
+            docker.removeVolume(volume, true);
+        } catch (DockerClient.ApiException gone) {
+            if (!gone.isNotFound()) {
+                throw gone;
+            }
+        }
     }
 
     private static InstanceSpec spec(String handle, int instanceId) {

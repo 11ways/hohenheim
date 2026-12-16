@@ -67,6 +67,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.stack.StackInstances;
 import be.elevenways.hohenheim.server.stack.StackSpec;
+import be.elevenways.hohenheim.server.task.BackupDatabases;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -74,6 +75,8 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -171,6 +174,27 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(databasesEntry.requiredPermission());
             assertThat(admin.accessPermission()).as("step 3: the admin panel's, which admits operators only")
                 .isEqualTo(HohenheimPanel.ACCESS);
+
+            // 3b. (LE5) When the nightly dump runs next, from the nightly backup's own schedule (03:00 office time
+            //     unless an operator moved it), and when the last one was taken: on the Backups card, beside how many
+            //     are kept, and in the database's read; a time that is not known is said as not known.
+            Instant next = BackupDatabases.nextRuns().apply(Now.instant());
+            assertThat(next).as("step 3b: the nightly backup is scheduled on this server").isNotNull();
+            assertThat(List.of(next.isAfter(now), next.atZone(ZoneId.of("Europe/Brussels")).toLocalTime()))
+                .as("step 3b: THE ASSERTION, the next run is ahead, at the hour its schedule says")
+                .containsExactly(true, LocalTime.of(3, 0));
+            assertThat(overview.body()).as("step 3b: THE ASSERTION, the Backups card says both moments")
+                .contains("Nightly dump").contains("Next: ").contains(". Last: ").doesNotContain("none yet");
+            McpHttpSession reader = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            assertThat(reader.call("read", Map.of("codes", List.of(McpCalls.code(DatabaseModel.MODEL_ID,
+                    shop.get(DatabaseModel.ID), TenantConduits.operator())))).text())
+                .as("step 3b: THE ASSERTION, and the database's read").contains(DatabaseParts.NIGHTLY_DUMP_LINE)
+                .contains("Next: ").contains(". Last: ");
+            assertThat(say(DatabaseParts.nightlyDumpWords(null, null)))
+                .as("step 3b: THE ASSERTION, a moment not known is said as not known")
+                .isEqualTo("Next: not known, no nightly backup is scheduled on this server. Last: none yet.");
 
             // 4. The front door: a database row opens its overview, and the overview is the landing tab.
             assertThat(list.body()).as("step 4: a row opens the overview")

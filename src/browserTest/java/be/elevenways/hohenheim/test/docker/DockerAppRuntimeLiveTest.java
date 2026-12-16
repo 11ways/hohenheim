@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveRemoteHost;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Cleanups;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.Tag;
@@ -69,6 +70,7 @@ class DockerAppRuntimeLiveTest {
         RemoteDocker.live(APP, remote, SERVER, () -> {
             DockerClient docker = remote.docker();
             DockerInstanceRuntime runtime = RemoteDocker.runtime(docker, SERVER);
+            Runnable images = RemoteDocker.imagesPulledBy(docker, TestImages.ALPINE);
             InstanceSpec spec = InstanceSpec.builder("mb2-follow-999401", TestImages.ALPINE, ResourceLimits.none(),
                 DockerContainerKind.HARDENING, OwnerLabels.of(InstanceModel.MODEL_ID, 999_401))
                 .command(List.of("sleep", "600")).build();
@@ -133,7 +135,7 @@ class DockerAppRuntimeLiveTest {
                     dockerSaid == 126 ? "no exit code" : "the command's own").isEqualTo(new ExecFollowSupport
                     .ExecReading(true, false, dockerSaid == 126 ? null : 5, ""));
             } finally {
-                RemoteDocker.removeApps(runtime, spec);
+                Cleanups.of(List.of(images, () -> RemoteDocker.removeApps(runtime, spec))).runReversed();
             }
         });
     }
@@ -144,6 +146,8 @@ class DockerAppRuntimeLiveTest {
         RemoteDocker.live(APP, remote, SERVER, () -> {
             DockerClient docker = remote.docker();
             DockerInstanceRuntime runtime = RemoteDocker.runtime(docker, SERVER);
+            // What this run pulls goes with it: an image that was there before it stays.
+            Runnable images = RemoteDocker.imagesPulledBy(docker, POSTGRES);
             // PostgreSQL's image declares a VOLUME, which an app keeps by its handle over every remake: a handle of
             // this run's own, its kept volumes removed after it, so no earlier run's database is found again.
             String run = Long.toString(Now.instant().toEpochMilli(), 36);
@@ -164,7 +168,7 @@ class DockerAppRuntimeLiveTest {
                 assertThat(psql(docker, sized)).as("step 2: THE ASSERTION, at 256 MB").contains("(1 row)")
                     .doesNotContain("ERROR");
             } finally {
-                RemoteDocker.removeApps(runtime, sized, plain);
+                Cleanups.of(List.of(images, () -> RemoteDocker.removeApps(runtime, sized, plain))).runReversed();
             }
         });
     }

@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimSources;
+import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
@@ -32,6 +33,7 @@ import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationFact;
@@ -44,20 +46,26 @@ import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.routing.RouteScope;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.Availability;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.OperationRuns;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -92,11 +100,24 @@ public final class DatabaseDumpParts {
         .help(HohenheimMicrocopy.DATABASE_DUMP.of("dump_new_name_help"))
         .build();
 
-    /** @param name the new database's name */
-    public record RestoreInput(@Nullable String name) {
+    /**
+     * Where the new database goes: left out, where {@link DatabaseRestores#landingsOf} puts it asked nothing, which
+     * the confirmation and the dump's read say before anything is made.
+     */
+    public static final FormEntry NEW_PLACEMENT = Plain.of(DatabaseModel.PLACEMENT)
+        .withHelp(record -> HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_placement_help"));
+
+    /**
+     * @param name      the new database's name
+     * @param placement where it goes ({@link DatabaseModel#PLACEMENT}), null for where it lands asked nothing
+     */
+    public record RestoreInput(@Nullable String name, @Nullable String placement) {
     }
 
-    /** Restores the dump into a new dedicated database of its kind and image; answers the new database's id. */
+    /**
+     * Restores the dump into a new database where {@link DatabaseRestores#landingsOf} puts it, of its kind and image;
+     * answers the new database's id.
+     */
     public static final Operation<Row, RestoreInput, Integer> RESTORE_TO_NEW =
         Operation.declare(HohenheimIds.id("restore_database_dump"))
             .happened(OperationSentences.of("restore_database_dump"))
@@ -106,13 +127,23 @@ public final class DatabaseDumpParts {
             .one(DUMP)
             .verb(HohenheimVerbs.RESTORE_TO_NEW)
             .gate(HohenheimSources.OPERATOR)
-            .input(OperationInput.of(FormSpec.builder().add(NEW_NAME).build(), RestoreInput.class,
-                values -> new RestoreInput(values.get(NEW_NAME.getName()) instanceof String name ? name : null)))
+            .input(OperationInput.of(FormSpec.builder().add(NEW_NAME).add(NEW_PLACEMENT).build(), RestoreInput.class,
+                values -> new RestoreInput(values.get(NEW_NAME.getName()) instanceof String name ? name : null,
+                    placement(text(values.get(NEW_PLACEMENT.name()))))))
             .result(Integer.class)
             .command(COMMAND)
             .background(OperationSteps.of(
                 OperationSteps.step("restore", HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_new_step"))))
             .register();
+
+    /**
+     * @return a caller's placement, refused at the call when it names none there is, before a run starts
+     * @throws Violations {@code database_placement_unknown}
+     */
+    private static @Nullable String placement(@Nullable String chosen) {
+        DatabaseRestores.requirePlacement(chosen);
+        return chosen;
+    }
 
     /** Stores a fresh dump of the dump's database, then restores the dump into it; answers the fresh dump's id. */
     public static final Operation<Row, Void, Integer> RESTORE_IN_PLACE =
@@ -225,13 +256,15 @@ public final class DatabaseDumpParts {
             // A host with no room refuses the call before a run starts, in the words its booking would refuse with.
             .availability(Availability.batch((dumps, access) -> DatabaseRestores.newDatabaseRefusals(dumps)))
             .handle(call -> {
-                String name = Objects.requireNonNull(call.input(), "the restore names its database").name();
+                RestoreInput input = Objects.requireNonNull(call.input(), "the restore names its database");
+                // Where it goes is settled before anything is made, and said with what was made.
+                DatabaseRestores.Landing landing = DatabaseRestores.landingOf(call.subject(), input.placement());
                 DatabaseRestores.Restored restored = DatabaseRestores.restoreToNew(new DatabaseService(),
-                    call.subject().get(DatabaseDumpModel.ID), Objects.requireNonNullElse(name, ""));
+                    call.subject().get(DatabaseDumpModel.ID), Objects.requireNonNullElse(input.name(), ""), landing);
                 Row created = restored.record();
                 call.attachSubject(DATABASE, created);
                 call.reportStepDone(restored.line(HohenheimMicrocopy.DATABASE_DUMP.of("dump_restored_new")
-                    .withArg("name", TenantDatabases.shownName(created))));
+                    .withArg("name", TenantDatabases.shownName(created)).withArg("where", landing.words())));
                 return created.get(DatabaseModel.ID);
             });
         OperationHandlers.attach(RESTORE_IN_PLACE)
@@ -278,6 +311,36 @@ public final class DatabaseDumpParts {
                 DatabaseBackups.delete(call.subject());
                 return 1;
             });
+        // A dump's read says where a restore of it into a new database lands asked nothing, as its confirmation does.
+        RecordReadLines.register(DatabaseDumpModel.MODEL_ID, DatabaseDumpParts.class, DatabaseDumpParts::readLines);
+    }
+
+    /** The name of a dump's read line saying where a restore of it into a new database lands. */
+    public static final String LANDS_LINE = "restore_new_lands";
+
+    /** @return per restorable dump among a read's keys, where a restore of it into a new database lands */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
+                                                                             @NonNull AccessContext access) {
+        List<Integer> ids = new ArrayList<>();
+        for (String key : keys) {
+            Integer id = RawValues.parsedInt(key);
+            if (id != null) ids.add(id);
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<Row> dumps = Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.in(ids)).all()
+            .stream().filter(DatabaseDumpModel::isRestorable).toList();
+        List<DatabaseRestores.@Nullable Landing> landings = DatabaseRestores.landingsOf(dumps, null);
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        for (int at = 0; at < dumps.size(); at++) {
+            DatabaseRestores.Landing landing = landings.get(at);
+            if (landing != null) {
+                lines.put(String.valueOf((Object) dumps.get(at).get(DatabaseDumpModel.ID)),
+                    List.of(new RecordReadLines.Line(LANDS_LINE, access.text(landing.words()))));
+            }
+        }
+        return lines;
     }
 
     private DatabaseDumpParts() {
@@ -369,15 +432,24 @@ public final class DatabaseDumpParts {
         return value == null || String.valueOf(value).isBlank() ? null : String.valueOf(value);
     }
 
-    /** Restore into a new database: creative, so confirmed without a typed phrase; the run opens the new database. */
+    /**
+     * Restore into a new database: creative, so confirmed without a typed phrase, saying where it lands asked nothing;
+     * the run opens the new database.
+     */
     private static @NonNull PanelAction<Row> restoreToNew() {
         Microcopy verb = HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_new");
+        ConfirmationSpec confirm = ConfirmationSpec.verb(verb,
+            HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_new_confirm"), ActionStyle.DEFAULT);
         return PanelAction.<Row, Integer>placesRun(RESTORE_TO_NEW, ActionPlacement.ROW)
             .label(verb)
             .icon(Icon.of("clone"))
             .inlineInRow(false)
-            .confirmation(ConfirmationSpec.verb(verb, HohenheimMicrocopy.DATABASE_DUMP.of("dump_restore_new_confirm"),
-                ActionStyle.DEFAULT))
+            .confirmation(confirm)
+            .dynamicConfirmation(dump -> {
+                DatabaseRestores.Landing landing = DatabaseRestores.landingsOf(List.of(dump), null).getFirst();
+                return landing == null ? confirm : confirm.withBody(HohenheimMicrocopy.DATABASE_DUMP
+                    .of("dump_restore_new_confirm_lands").withArg("where", landing.words()));
+            })
             .build();
     }
 

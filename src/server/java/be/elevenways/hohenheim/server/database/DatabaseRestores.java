@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.Secrets;
@@ -46,6 +47,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipException;
 
@@ -73,8 +75,8 @@ import java.util.zip.ZipException;
  * ({@link DatabaseBackups#openVerified}) BEFORE anything is created or overwritten, and every load goes through
  * {@link DatabaseService#restoreFromFile}, which refuses a tenant-originated call: restores are operator acts. The
  * verified artifact is decrypted again as the load reads it ({@link DumpSource.Sealed}): no plaintext of a stored dump
- * is ever staged. A restore into a new database is DEDICATED on the dump's image, so the same engine version serves
- * it; the operator moves it onto a shared engine afterwards if wanted. Its cleanup acts on the record id its own
+ * is ever staged. A restore into a new database lands where {@link #landingsOf} says, on the dump's image's line, so
+ * the same engine version serves it. Its cleanup acts on the record id its own
  * insert created, never on the name: a name another record holds is refused by that insert, and a refused insert
  * removes nothing.
  *
@@ -114,36 +116,65 @@ public final class DatabaseRestores {
     }
 
     /**
-     * Creates a new dedicated database {@code newName} of the dump's engine and image, on the source's host (this
-     * one when the source is gone), and loads the dump into it; a failed provision or load destroys the record this
-     * call created.
+     * Where a restore of a dump into a new database lands, said before anything is made.
      *
-     * @return the new database's record, with what the engine's client said
-     * @throws Violations    {@code database_name_taken} when a record holds the name; nothing is created or removed
-     * @throws DomainRefusal {@code database_dump_unusable} when the dump is not complete, missing or tampered with;
-     *                       {@code database_dump_whole_server} for a dump of more than one database;
-     *                       {@code database_restore_failed} when the failed restore's database could not be removed
+     * @param placement {@link DatabaseModel#PLACEMENT_SHARED} or {@link DatabaseModel#PLACEMENT_DEDICATED}
+     * @param engine    the database server it lands on; null for a container of its own, or for a server of its
+     *                  line the insert makes on the host as none runs there ({@link DatabaseEngines#findOrCreateShared})
+     * @param serverId  the host it lands on: the source's, this one once the source is gone
+     * @param words     where it lands, and why where that is not as the database the dump was taken from lives
      */
+    public record Landing(@NonNull String placement, @Nullable Row engine, int serverId, @NonNull Microcopy words) {
+    }
+
+    /** {@link #restoreToNew(DatabaseService, int, String, Landing)} where {@link #landingsOf} puts it asked nothing. */
     public static @NonNull Restored restoreToNew(@NonNull DatabaseService service, int dumpId,
                                                  @NonNull String newName) {
+        return restoreToNew(service, dumpId, newName, landingOf(requireDump(dumpId), null));
+    }
+
+    /**
+     * Creates a new database {@code newName} of the dump's engine and image where {@code landing} says (a logical
+     * database on a database server, named and signed in as its own name says, or a container of its own with the
+     * source's names), and loads the dump into it; a failed provision or load destroys the record this call created.
+     *
+     * @return the new database's record, with what the engine's client said
+     * @throws Violations    {@code database_name_taken} when a record holds the name,
+     *                       {@code database_logical_name_taken} or {@code database_logical_user_taken} when the
+     *                       server holds its names; nothing is created or removed
+     * @throws DomainRefusal {@code database_dump_unusable} when the dump is not complete, missing or tampered with;
+     *                       {@code database_dump_whole_server} for a dump of more than one database;
+     *                       {@code database_restore_memory_short} when the server it lands on has too little memory
+     *                       for it, before anything is made; {@code database_restore_failed} when the failed restore's
+     *                       database could not be removed
+     */
+    public static @NonNull Restored restoreToNew(@NonNull DatabaseService service, int dumpId,
+                                                 @NonNull String newName, @NonNull Landing landing) {
         DatabaseModel.requireValidName(DatabaseModel.NAME.getName(), newName);
         Row dump = requireDump(dumpId);
         ManagedDatabase.Engine engine = engineOf(dump);
         Row source = sourceOf(dump);
+        boolean shared = DatabaseModel.PLACEMENT_SHARED.equals(landing.placement());
         Path work = null;
         try {
             work = workDirectory(dumpId);
             DumpSource plain = fetch(dump, work);
             requireOneDatabase(engine, newName, plain);
-            String user = source != null ? source.get(DatabaseModel.DB_USER) : null;
-            String database = dump.get(DatabaseDumpModel.DB_NAME);
-            String server = HostModel.nameOf(source != null ? source.get(DatabaseModel.HOST_ID) : null);
+            if (landing.engine() != null) {
+                requireMemoryFor(EngineHost.ofEngine(landing.engine()), newName, engine, plain);
+            }
+            // A logical database is named and signed in as a new one on a server is (TenantDatabases): the source's
+            // names are its own on that server. A container of its own keeps the source's.
+            String user = shared ? TenantDatabases.userNameFor(newName)
+                : source != null ? source.get(DatabaseModel.DB_USER) : null;
+            String database = shared ? TenantDatabases.logicalNameFor(newName) : dump.get(DatabaseDumpModel.DB_NAME);
             // The insert refuses a taken name before any record exists; from here on the record is this call's own. A
             // dump naming no image was taken before dumps stored one: of a database running the unnamed image.
             Row inserted = service.insertRecord(newName, engine, engine.imageOf(dump.get(DatabaseDumpModel.IMAGE)),
                 user == null || user.isBlank() ? "appuser" : user, Secrets.generatePassword(),
-                database == null || database.isBlank() ? "app" : database, false, server, ResourceLimits.none(),
-                DatabaseModel.STATUS_PROVISIONING, DatabaseModel.PLACEMENT_DEDICATED, null);
+                database == null || database.isBlank() ? "app" : database, false, HostModel.nameOf(landing.serverId()),
+                ResourceLimits.none(), DatabaseModel.STATUS_PROVISIONING, landing.placement(),
+                landing.engine() == null ? null : landing.engine().get(DatabaseEngineModel.ID));
             int createdId = inserted.get(DatabaseModel.ID);
             try {
                 service.provisionInserted(inserted);
@@ -152,7 +183,7 @@ public final class DatabaseRestores {
                 // Under the new database's own content lock: no dump of it may capture the half-loaded state.
                 String said = DatabaseContentLock.exclusive(createdId, InstanceOperationLock.Contention.REFUSE,
                     () -> load(service, dump, created, plain));
-                Blast.log("RESTORE: dump", dumpId, "restored into new database", newName);
+                Blast.log("RESTORE: dump", dumpId, "restored into new", landing.placement(), "database", newName);
                 return new Restored(created, said);
             } catch (IOException | RuntimeException failed) {
                 removeHalfRestored(service, createdId, newName, failed);
@@ -168,34 +199,163 @@ public final class DatabaseRestores {
     }
 
     /**
-     * Why each of these dumps cannot be restored into a new database now, in dump order (null where it can): the host
-     * each would land on (its source's, else this one) judged for a new dedicated engine of the dump's engine and
-     * image by the create pick's own verdict ({@link InstancePlacement#createRefusalOn}), so a host without room
-     * refuses the call in the words its booking would.
-     *
-     * AIDEV-NOTE: the restore's operation asks this BEFORE its run starts (its availability); the run's booking stays
-     * the arbiter of a host that filled since. One read of the sources and one verdict per host, engine and image,
-     * however many dumps a list asks about. A dump of an unknown engine is not judged here: its run refuses it.
+     * @param chosen the caller's placement, null for none
+     * @return where a restore of this dump into a new database lands ({@link #landingsOf})
+     * @throws DomainRefusal {@code database_dump_unusable} for a dump of an engine this build does not know
+     * @throws Violations    {@code database_placement_unknown}, {@code database_placement_unsupported}
      */
-    public static @NonNull List<@Nullable Microcopy> newDatabaseRefusals(@NonNull List<? extends Row> dumps) {
+    public static @NonNull Landing landingOf(@NonNull Row dump, @Nullable String chosen) {
+        engineOf(dump);
+        return Objects.requireNonNull(landingsOf(List.of(dump), chosen).getFirst(), "a dump of a known engine lands");
+    }
+
+    /**
+     * Where a restore of each of these dumps into a new database lands, on the host of the database it was taken from
+     * (this one once that is gone): asked nothing, as that database lives, on its database server when that one can
+     * hold it (it serves and runs the dump's line), else in a container of its own, saying why; asked shared, on that
+     * server when it can hold it, else on the host's general server of the dump's line (made when none runs); asked
+     * dedicated, in a container of its own.
+     *
+     * AIDEV-NOTE: until 2026-12-17 every restore into a new database was dedicated, unasked and unsaid: Ampcove's
+     * database on its PostgreSQL server came back as a database container of its own on the fast area. One read of
+     * the sources and one of their servers however many dumps are asked about (a list's availability asks this).
+     *
+     * @param chosen the caller's placement, null for none
+     * @return per dump in order, its landing; null for a dump of an engine this build does not know (its run refuses)
+     * @throws Violations {@code database_placement_unknown}, {@code database_placement_unsupported}
+     */
+    public static @NonNull List<@Nullable Landing> landingsOf(@NonNull List<? extends Row> dumps,
+                                                             @Nullable String chosen) {
+        requirePlacement(chosen);
         Set<Integer> sourceIds = new HashSet<>();
         for (Row dump : dumps) {
             Integer databaseId = dump.get(DatabaseDumpModel.DATABASE_ID);
             if (databaseId != null) sourceIds.add(databaseId);
         }
-        Map<Integer, @Nullable Integer> storedHosts = new HashMap<>();
+        Map<Integer, Row> sources = new HashMap<>();
+        Set<Integer> serverIds = new HashSet<>();
         if (!sourceIds.isEmpty()) {
             for (Row source : Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(sourceIds)).all()) {
-                storedHosts.put(source.get(DatabaseModel.ID), source.get(DatabaseModel.HOST_ID));
+                sources.put(source.get(DatabaseModel.ID), source);
+                Integer engineId = source.get(DatabaseModel.ENGINE_ID);
+                if (DatabaseModel.isShared(source) && engineId != null) serverIds.add(engineId);
             }
         }
-        // A gone source, and a source on no stored host, land on this host, as restoreToNew places them.
-        List<@Nullable Integer> landings = new ArrayList<>();
-        for (Row dump : dumps) {
-            Integer databaseId = dump.get(DatabaseDumpModel.DATABASE_ID);
-            landings.add(databaseId == null ? null : storedHosts.get(databaseId));
+        Map<Integer, Row> servers = new HashMap<>();
+        if (!serverIds.isEmpty()) {
+            for (Row server : Models.get(DatabaseEngineModel.class).find()
+                    .where(DatabaseEngineModel.ID.in(serverIds)).all()) {
+                servers.put(server.get(DatabaseEngineModel.ID), server);
+            }
         }
-        Map<@Nullable Integer, Integer> hosts = HostModel.canonicalHostIds(landings);
+        List<@Nullable Integer> storedHosts = new ArrayList<>();
+        for (Row dump : dumps) {
+            Row source = sources.get((Integer) dump.get(DatabaseDumpModel.DATABASE_ID));
+            storedHosts.add(source == null ? null : source.get(DatabaseModel.HOST_ID));
+        }
+        Map<@Nullable Integer, Integer> hosts = HostModel.canonicalHostIds(storedHosts);
+        Map<Integer, String> hostNames = new HashMap<>();
+        Function<Row, String> names = TenantDatabases.shownNamesOf(List.copyOf(sources.values()));
+        List<@Nullable Landing> landings = new ArrayList<>();
+        for (int at = 0; at < dumps.size(); at++) {
+            Row dump = dumps.get(at);
+            ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(dump.get(DatabaseDumpModel.ENGINE));
+            if (engine == null) {
+                landings.add(null);
+                continue;
+            }
+            Row source = sources.get((Integer) dump.get(DatabaseDumpModel.DATABASE_ID));
+            int serverId = hosts.get(storedHosts.get(at));
+            String host = hostNames.computeIfAbsent(serverId, HostModel::nameOf);
+            landings.add(landing(dump, engine, source, source == null ? null : names.apply(source), source == null
+                ? null : servers.get((Integer) source.get(DatabaseModel.ENGINE_ID)), serverId, host, chosen));
+        }
+        return landings;
+    }
+
+    /**
+     * @throws Violations {@code database_placement_unknown} for a placement other than shared or dedicated; none
+     *                    (null) is where it lands asked nothing
+     */
+    public static void requirePlacement(@Nullable String placement) {
+        if (placement != null && !DatabaseModel.PLACEMENT_SHARED.equals(placement)
+                && !DatabaseModel.PLACEMENT_DEDICATED.equals(placement)) {
+            throw Violations.ofField(DatabaseModel.PLACEMENT.getName(), placement,
+                HohenheimMicrocopy.VIOLATIONS.of("database_placement_unknown").withArg("placement", placement));
+        }
+    }
+
+    /** @return one dump's landing ({@link #landingsOf}), its source, that one's name and server read by the caller */
+    private static @NonNull Landing landing(@NonNull Row dump, ManagedDatabase.@NonNull Engine engine,
+                                            @Nullable Row source, @Nullable String sourceName, @Nullable Row server,
+                                            int serverId, @NonNull String host, @Nullable String chosen) {
+        String image = engine.imageOf(dump.get(DatabaseDumpModel.IMAGE));
+        boolean fromShared = source != null && DatabaseModel.isShared(source);
+        if (DatabaseModel.PLACEMENT_DEDICATED.equals(chosen) || chosen == null && !fromShared) {
+            Microcopy words = chosen != null ? lands("dump_lands_own_chosen")
+                : source == null ? lands("dump_lands_own_source_gone")
+                : lands("dump_lands_own_as_source").withArg("source", sourceName);
+            return new Landing(DatabaseModel.PLACEMENT_DEDICATED, null, serverId, words.withArg("server", host));
+        }
+        if (DatabaseModel.PLACEMENT_SHARED.equals(chosen) && !engine.supportsLogicalDatabases()) {
+            throw Violations.ofField(DatabaseModel.PLACEMENT.getName(), chosen,
+                HohenheimMicrocopy.VIOLATIONS.of("database_placement_unsupported").withArg("engine", engine.token()));
+        }
+        Microcopy refusal = fromShared ? holdRefusal(server, engine, image) : null;
+        String serverName = !fromShared ? "" : server == null ? "#" + source.get(DatabaseModel.ENGINE_ID)
+            : String.valueOf((Object) server.get(DatabaseEngineModel.NAME));
+        if (fromShared && refusal == null) {
+            return new Landing(DatabaseModel.PLACEMENT_SHARED, server, serverId, lands("dump_lands_beside")
+                .withArg("engine", serverName).withArg("source", sourceName));
+        }
+        if (chosen == null) {
+            return new Landing(DatabaseModel.PLACEMENT_DEDICATED, null, serverId, lands("dump_lands_own_because")
+                .withArg("server", host).withArg("engine", serverName).withArg("why", Objects.requireNonNull(refusal)));
+        }
+        Row general = DatabaseEngines.sharedFor(serverId, engine, image);
+        Microcopy words = general != null ? lands("dump_lands_server_chosen")
+            .withArg("engine", String.valueOf((Object) general.get(DatabaseEngineModel.NAME)))
+            : lands("dump_lands_server_new").withArg("server", host);
+        return new Landing(DatabaseModel.PLACEMENT_SHARED, general, serverId, refusal == null ? words
+            : lands("dump_lands_instead").withArg("lands", words).withArg("engine", serverName)
+                .withArg("why", refusal));
+    }
+
+    /**
+     * @return why the database server a dump's source lives on cannot hold its restore into a new database: gone, not
+     *         serving, or running another line than the dump's; null when it can
+     */
+    private static @Nullable Microcopy holdRefusal(@Nullable Row server, ManagedDatabase.@NonNull Engine engine,
+                                                   @NonNull String image) {
+        if (server == null) {
+            return lands("dump_holds_gone");
+        }
+        if (!DatabaseModel.STATUS_ACTIVE.equals(server.get(DatabaseEngineModel.STATUS))) {
+            return lands("dump_holds_not_serving");
+        }
+        String running = DatabaseEngines.runningImage(server);
+        return engine.lineOf(running).equals(engine.lineOf(image)) ? null
+            : lands("dump_holds_other_line").withArg("running", running).withArg("image", image);
+    }
+
+    private static @NonNull Microcopy lands(@NonNull String key) {
+        return HohenheimMicrocopy.DATABASE_DUMP.of(key);
+    }
+
+    /**
+     * Why each of these dumps cannot be restored into a new database now, in dump order (null where it can): one that
+     * lands on a database server that runs books nothing; one that lands in a container of its own, or on a server
+     * its insert makes, is judged on its host for a new engine of the dump's engine and image by the create pick's
+     * own verdict ({@link InstancePlacement#createRefusalOn}), so a host without room refuses the call in the words
+     * its booking would.
+     *
+     * AIDEV-NOTE: the restore's operation asks this BEFORE its run starts (its availability), of where it lands asked
+     * nothing; the run's booking stays the arbiter of a host that filled since, and of a placement the caller chose.
+     * One verdict per host, engine and image however many dumps a list asks about. A dump of an unknown engine is not
+     * judged here: its run refuses it.
+     */
+    public static @NonNull List<@Nullable Microcopy> newDatabaseRefusals(@NonNull List<? extends Row> dumps) {
+        List<@Nullable Landing> landings = landingsOf(dumps, null);
         InstanceKindHandler kind = Objects.requireNonNull(
             InstanceKinds.getHandler(DatabaseContainerKind.ID.toString()), "the database container kind");
         String bucket = InstanceQuota.creationBucket();
@@ -203,12 +363,14 @@ public final class DatabaseRestores {
         List<@Nullable Microcopy> refusals = new ArrayList<>();
         for (int at = 0; at < dumps.size(); at++) {
             Row dump = dumps.get(at);
-            ManagedDatabase.Engine engine = ManagedDatabase.Engine.forToken(dump.get(DatabaseDumpModel.ENGINE));
-            if (engine == null) {
+            Landing landing = landings.get(at);
+            if (landing == null || landing.engine() != null) {
                 refusals.add(null);
                 continue;
             }
-            NewEngine wanted = new NewEngine(hosts.get(landings.get(at)), engine,
+            ManagedDatabase.Engine engine = Objects.requireNonNull(
+                ManagedDatabase.Engine.forToken(dump.get(DatabaseDumpModel.ENGINE)), "a landing's engine");
+            NewEngine wanted = new NewEngine(landing.serverId(), engine,
                 engine.imageOf(dump.get(DatabaseDumpModel.IMAGE)));
             refusals.add(verdicts.computeIfAbsent(wanted, each -> Optional.ofNullable(
                 InstancePlacement.createRefusalOn(each.serverId(), kind, bucket,
@@ -500,18 +662,22 @@ public final class DatabaseRestores {
      */
     private static void requireMemoryFor(@NonNull Row database, ManagedDatabase.@Nullable Engine engine,
                                          @NonNull DumpSource plain) {
+        requireMemoryFor(EngineHost.serving(database), database.get(DatabaseModel.NAME), engine, plain);
+    }
+
+    /** {@link #requireMemoryFor(Row, ManagedDatabase.Engine, DumpSource)} of the engine {@code name} lands on. */
+    private static void requireMemoryFor(@NonNull EngineHost host, @NonNull String name,
+                                         ManagedDatabase.@Nullable Engine engine, @NonNull DumpSource plain) {
         long size = plain.size();
         Integer need = engine == null ? null : engine.restoreMemoryNeedMb(size);
         if (need == null) {
             return;
         }
-        EngineHost host = EngineHost.serving(database);
         Row instance = DatabaseInstances.ownedByRecord(host.ownerModel(), host.ownerId());
         long cap = instance == null ? 0 : InstanceCapacity.maximumMbOf(instance);
         if (cap <= 0 || cap >= need) {
             return;
         }
-        String name = database.get(DatabaseModel.NAME);
         throw new DomainRefusal(HohenheimRefusalReason.DATABASE_RESTORE_MEMORY_SHORT,
             "the engine of " + name + " runs with " + cap + " MB; a restore of this " + size + " byte dump needs "
                 + need + " MB", HohenheimMicrocopy.VIOLATIONS.of("database_restore_memory_short_detail")

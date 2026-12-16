@@ -55,6 +55,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.project.ProjectAllowances;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.task.BackupDatabases;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.key.IdentifierKey;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -628,11 +629,18 @@ public final class DatabaseParts {
         Map<Integer, List<OwnNetworks.Place>> places = !HohenheimAccess.isAdmin(access) ? Map.of()
             : OwnNetworks.placesOf(serving.values().stream().map(engine -> (Integer) engine.get(InstanceModel.ID))
                 .toList());
+        // When the nightly dump runs next, the schedules read once for them all.
+        Function<Instant, @Nullable Instant> nextRuns = BackupDatabases.nextRuns();
+        Instant now = Now.instant();
         for (Row database : databases) {
             int id = database.get(DatabaseModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
             said.add(statusLine(verdicts.apply(database), access));
             said.add(backupLine(backupOf(database, newest.get(id), attempts.get(id)), database, access));
+            if (!Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
+                said.add(new RecordReadLines.Line(NIGHTLY_DUMP_LINE,
+                    access.text(nightlyDumpWords(nextRuns.apply(now), newest.get(id)))));
+            }
             Microcopy signsIn = DatabaseEnvInjection.signsInAt(database);
             if (signsIn != null) said.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.DATABASE_OVERVIEW
                 .of("signs_in")), access.text(signsIn)));
@@ -1657,6 +1665,22 @@ public final class DatabaseParts {
 
     /** The name of a database's backup line in a read. */
     public static final String BACKUP_LINE = "backup";
+
+    /** The name of a database's read line saying when its nightly dump runs next and when the last one was taken. */
+    public static final String NIGHTLY_DUMP_LINE = "nightly_dump";
+
+    /**
+     * @param next when the nightly backup runs next, null when that is not known
+     * @param last its newest complete dump, null for none
+     * @return when a database's nightly dump runs next and when its last complete one was taken, in words
+     */
+    static @NonNull Microcopy nightlyDumpWords(@Nullable Instant next, DatabaseBackups.@Nullable Stored last) {
+        return HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_value")
+            .withArg("next", next == null ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_next_unknown")
+                : HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_at").withArg("at", next))
+            .withArg("last", last == null ? HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_last_none")
+                : HohenheimMicrocopy.DATABASE_OVERVIEW.of("nightly_dump_at").withArg("at", last.at()));
+    }
 
     private static @NonNull String ago(DatabaseBackups.@NonNull Stored dump, @NonNull Conduit conduit) {
         return Wording.relative(conduit.getReader(), dump.at(), conduit.getMessageResolver());

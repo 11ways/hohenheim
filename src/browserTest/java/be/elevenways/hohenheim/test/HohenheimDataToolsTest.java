@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DatabaseEngineModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
@@ -14,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.DatabaseRestores;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
@@ -197,6 +199,53 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(Models.get(DatabaseModel.class).findByName(PREFIX + "unplaced-" + tag))
                 .as("step 5b: nothing created").isNull();
             HostFixtures.makeLocalPlaceable(16L * 1024);
+
+            // 5b'. (LE5) Where a restore into a new database lands is said by the dump's read before anything is made:
+            //      from a database of its own container, in a container of its own; from a database on a database
+            //      server that can hold it, beside it there; from one whose server cannot (it runs another version),
+            //      in a container of its own, saying why. A placement is chosen by name; one of no such name is
+            //      refused before any run starts.
+            String sourceName = PREFIX + "db-" + tag;
+            String localName = HostModel.nameOf(HostModel.localHostId());
+            assertThat(admin.call("read", Map.of("codes", List.of(dumpCode))).text())
+                .as("step 5b': THE ASSERTION, as its source lives").contains("in a database container of its own on "
+                    + localName + ", as " + sourceName + " has");
+            String engineName = PREFIX + "pg-" + tag;
+            int pgServerId = record(DatabaseEngineModel.class, cleanUp, row -> {
+                row.set(DatabaseEngineModel.NAME, engineName);
+                row.set(DatabaseEngineModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+                row.set(DatabaseEngineModel.HOST_ID, HostModel.localHostId());
+                row.set(DatabaseEngineModel.ROOT_USER, "postgres");
+                row.set(DatabaseEngineModel.ROOT_PASSWORD, "fixture-root-" + tag);
+                row.set(DatabaseEngineModel.STATUS, DatabaseModel.STATUS_ACTIVE);
+            });
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId))
+                .assign(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_SHARED)
+                .assign(DatabaseModel.ENGINE_ID, pgServerId).updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(dumpCode))).text())
+                .as("step 5b': THE ASSERTION, beside its source on the server that holds it")
+                .contains("on database server " + engineName + ", beside " + sourceName);
+            Models.get(DatabaseEngineModel.class).find().where(DatabaseEngineModel.ID.eq(pgServerId))
+                .assign(DatabaseEngineModel.IMAGE, "pgvector/pgvector:pg19").updateAll();
+            assertThat(admin.call("read", Map.of("codes", List.of(dumpCode))).text())
+                .as("step 5b': THE ASSERTION, a server of another version cannot hold it, said with why")
+                .contains("in a database container of its own on " + localName + ", since database server "
+                    + engineName + " cannot hold it: it runs pgvector/pgvector:pg19, and the dump was taken from"
+                    + " postgres:17-alpine");
+            Row dumpRow = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(dumpId));
+            assertThat(MicrocopyText.say(DatabaseRestores.landingOf(dumpRow, DatabaseModel.PLACEMENT_SHARED).words()))
+                .as("step 5b': asked shared, a server of the dump's version, made on its host, saying why not there")
+                .isEqualTo("on a new database server of its kind and version on " + localName + ", as chosen;"
+                    + " database server " + engineName + " cannot hold it: it runs pgvector/pgvector:pg19, and the dump"
+                    + " was taken from postgres:17-alpine");
+            McpHttpSession.Answer sideways = admin.call("database_dump_restore",
+                Map.of("code", dumpCode, "name", PREFIX + "sideways-" + tag, "placement", "sideways"));
+            assertThat(sideways.error()).as("step 5b': a placement of no such name is refused " + sideways.text())
+                .isTrue();
+            assertThat(RUN_CODE.matcher(sideways.text()).find()).as("step 5b': no run started").isFalse();
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(databaseId))
+                .assign(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED)
+                .assign(DatabaseModel.ENGINE_ID, null).updateAll();
 
             // 5c. A database's code loads a dump file into it in place only: without in_place it is refused naming
             //     the choice, and no run starts.
