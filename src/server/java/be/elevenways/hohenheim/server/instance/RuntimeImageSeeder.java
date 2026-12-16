@@ -163,6 +163,16 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("java-25-browsing",
             "Temurin JDK 25 with Sketerm's headless browser, for a Zenit app that prints PDFs or drives web pages.",
             "flask", "hohenheim/java-25-browsing:1", "images/java-25-browsing",
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096),
+
+        // AIDEV-NOTE: java-25-media is java-25-browsing plus ffmpeg, fpcalc and Python with venv, for a Zenit app that
+        // reads, fingerprints and converts audio (Ampcove, RULINGS 2026-12-16 01:20). Its own image for the reason
+        // java-25-browsing is one: ffmpeg's libraries are several hundred MB more (1.42 GB in all, measured on aeor).
+        // 4096 MiB follows java-25-browsing, whose layers it holds plus one apt layer more; its peak was not measured.
+        new Builtin("java-25-media",
+            "Temurin JDK 25 with Sketerm's headless browser, ffmpeg, fpcalc and Python, for a Zenit app that works"
+                + " with audio and video.",
+            "flask", "hohenheim/java-25-media:1", "images/java-25-media",
             "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096));
 
     public RuntimeImageSeeder() {
