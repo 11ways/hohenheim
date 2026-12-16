@@ -530,21 +530,25 @@ class ServerProgramsJourneyTest {
                 assertThat(words(Objects.requireNonNull(unknown))).as("step 15b: in the stored words")
                     .contains("A finding of a newer Hohenheim");
 
-                // 16. (H1 point 4) Nothing is missing and the helper is version 8, which does all this server's work
-                //     needs but not the drive reads of its heartbeat (9): the read says so, never "nothing this server
-                //     uses needs it". Brought level, the next read asks the heartbeat once, so the drive lines the old
-                //     helper could not fill are read again; so does a passing helper whose version rose since.
+                // 16. (H1 point 4) Nothing is missing and the helper is one version older than the drive reads of its
+                //     heartbeat answer whole (43: each drive's own temperature limit), though it does all this
+                //     server's work needs: the read says so, never "nothing this server uses needs it" (Gobelijn, a
+                //     helper 36 beside a jar of 44, 2026-12-16). Brought level, the next read asks the heartbeat once,
+                //     so the drive lines the old helper could not fill are read again; so does a passing helper whose
+                //     version rose since.
                 missing.clear();
                 heartbeat(local);
                 assertThat(StorageAreas.helperNeeded(hosts.findById(localId))).as("step 16: this server's work needs no"
                     + " more than 8").isLessThanOrEqualTo(8);
+                assertThat(PrivilegedHelper.heartbeatWanted()).as("step 16: its drive reads whole need 43")
+                    .isEqualTo(PrivilegedHelper.TEMPERATURE_LIMIT_SINCE);
                 helperAt[0] = PrivilegedHelper.heartbeatWanted() - 1;
                 PrivilegedHelperCheck.askAndStore(hosts.findById(localId));
                 assertThat(words(Objects.requireNonNull(HostPreflight.storedFinding(hosts.findById(localId),
                     PrivilegedHelperCheck.NAME)))).as("step 16: the read says what the older helper cannot read")
-                    .startsWith("Its privileged helper is version 8, which does all this Hohenheim's work here needs,"
-                        + " but reading this server's drives and their health needs version 9: until it is level they"
-                        + " read as not known.");
+                    .startsWith("Its privileged helper is version 42, which does all this Hohenheim's work here needs,"
+                        + " but reading this server's drives and their health whole needs version 43: until it is level"
+                        + " some of it reads as not known or assumed.");
                 helperAt[0] = PrivilegedHelper.VERSION;
                 List<Integer> readAgain = new ArrayList<>();
                 Predicate<Row> counting = server -> {

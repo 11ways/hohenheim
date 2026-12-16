@@ -32,6 +32,7 @@ public final class BtrfsVolumeKind implements VolumeBackendKind {
     @Override public boolean supportsOverwriteInPlace() { return true; }
     @Override public boolean putsBackKeepingSnapshots() { return true; }
     @Override public boolean fastSynchronousWrites() { return false; }
+    @Override public boolean installerArea() { return true; }
     @Override public @NonNull String filesystem() { return "btrfs"; }
 
     @Override

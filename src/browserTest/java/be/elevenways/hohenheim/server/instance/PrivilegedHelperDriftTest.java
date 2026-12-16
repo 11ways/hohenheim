@@ -103,7 +103,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("44 519467b66b7f0947f7e5a0cf12f41c1b51583363979a4aedaf82ab1c3fed8785");
+            .isEqualTo("45 10d118e9257c701bec5f6568dd752ab447c022bc6d9fec695589bd20009a08e3");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -167,8 +167,8 @@ class PrivilegedHelperDriftTest {
                 PrivilegedHelper.Verb.POOL_VOLUME, PrivilegedHelper.Verb.PROGRAMS_INSTALL)) {
             assertThat(verb.since()).as("step 11: %s is since 15", verb.token()).isEqualTo(15);
         }
-        assertThat(PrivilegedHelper.heartbeatWanted()).as("step 11: a heartbeat's drive reads want helper 9")
-            .isEqualTo(9);
+        assertThat(PrivilegedHelper.heartbeatWanted()).as("step 11: a heartbeat's drive reads are whole from helper 43,"
+            + " which asks each drive for its own temperature limit").isEqualTo(43);
 
         // 12. (P2) A card given whole and a restart of the server: three arms of helper 16, each asked only by an
         //     operator's act, so no server is told to bring its helper level for them; the files the heartbeat reads as

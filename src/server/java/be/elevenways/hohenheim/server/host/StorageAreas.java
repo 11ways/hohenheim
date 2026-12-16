@@ -15,6 +15,8 @@ import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.incus.IncusClients;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -357,11 +359,15 @@ public final class StorageAreas {
         return roots;
     }
 
-    /** @return the roots of a server's areas beside its first, what its helper must confine verbs to */
+    /**
+     * @return the roots of a server's areas beside its first that its helper confines verbs to: its installer's
+     *         {@code --area} roots, each of a kind that is one ({@link VolumeBackend#installerArea}); a pool of drives
+     *         as they are is reached through the pool's own mounts and never named
+     */
     public static @NonNull List<String> registeredRoots(@NonNull Row server) {
         List<String> roots = new ArrayList<>();
         for (Area area : of(server)) {
-            if (!area.first()) {
+            if (!area.first() && area.kind().installerArea()) {
                 roots.add(area.root());
             }
         }
@@ -405,12 +411,17 @@ public final class StorageAreas {
             }
         }
         // AIDEV-NOTE: the pool arms are optional to every other server, so a helper without them read "does all this
-        // Hohenheim asks" on a server with pool drives (Starfleet, 2026-12-05); here they count where pools may be.
+        // Hohenheim asks" on a server with pool drives (Starfleet, 2026-12-05); here they count where pools may be,
+        // each pool by what its own type asks (a pool of drives as they are read so beside helper 36, Gobelijn
+        // 2026-12-16); a pool of a type this build does not know needs the newest.
         int id = server.get(HostModel.ID);
-        if (Models.get(DiskPoolModel.class).find().where(DiskPoolModel.SERVER_ID.eq(id)).first() != null
-                || Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(id))
-                    .where(HostDriveModel.POOL_ALLOWED.eq(true)).first() != null) {
+        if (Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(id))
+                .where(HostDriveModel.POOL_ALLOWED.eq(true)).first() != null) {
             needed = Math.max(needed, PrivilegedHelper.poolNeeded());
+        }
+        for (Row pool : Models.get(DiskPoolModel.class).find().where(DiskPoolModel.SERVER_ID.eq(id)).all()) {
+            DiskPoolType type = DiskPoolTypes.of(pool);
+            needed = Math.max(needed, type == null ? PrivilegedHelper.VERSION : type.helperNeeded());
         }
         return needed;
     }

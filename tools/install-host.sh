@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=44
+HELPER_VERSION=45
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2884,7 +2884,7 @@ usage() {
     printf '       hohenheim-helper pool-join <pool> read|look <serial>... | state|conflicts <uuid>...\n' >&2
     printf '       hohenheim-helper pool-join <pool> adopt <folder> <group> <uuid>... | open <uuid>... | close\n' >&2
     printf '       hohenheim-helper pool-join <pool> release <uuid>... | lost <uuid>\n' >&2
-    printf '       hohenheim-helper pool-join <pool> watch <seconds> <known|-> <uuid>...\n' >&2
+    printf '       hohenheim-helper pool-join <pool> watch <seconds> <known|-> <uuid>... | units <uuid>...\n' >&2
     printf '       hohenheim-helper programs-install <program>...\n' >&2
     printf '       hohenheim-helper device-aside add|remove <address> <vendor>:<device>\n' >&2
     printf '       hohenheim-helper device-start\n' >&2
@@ -3878,22 +3878,24 @@ join_point() {
     chattr +i -- "$point" 2>/dev/null || refuse "$point cannot be made immutable"
 }
 
-# Writes pool $1's units over the members with UUIDs $2..., in that order, and sets JOIN_UNIT: a mount unit per member,
-# the join's mount unit requiring and ordered after every one of them (a member away fails it, so the pool stays
-# closed, D1 E7), and the pool's target, enabled, wanting the join at boot; never local-fs.target, which held the boot
-# for a member away. A member's device is waited for 15 s at most, so a member away does not hold the boot's end.
-join_units() {
+# Sets JOIN_FILES to pool $1's unit files over the members with UUIDs $2..., in that order, each path followed by its
+# text, and JOIN_UNIT: a mount unit per member, the join's mount unit requiring and ordered after every one of them (a
+# member away fails it, so the pool stays closed, D1 E7), and the pool's target, wanting the join at boot; never
+# local-fs.target, which held the boot for a member away. A member's device is waited for 15 s at most, so a member away
+# does not hold the boot's end. A member leaving while the join is in use: udev runs this helper's lost arm for it at
+# once (D1 E7: 0.007 s), so nothing new is written to the pool from then on, long before the next look closes it.
+join_unit_files() {
     local pool="$1" uuid where branches="" requires="" rules=""
     shift
+    JOIN_FILES=()
     for uuid in "$@"; do
         where="$POOL_MOUNTS/.$pool/$uuid"
         join_unit "/dev/disk/by-uuid/$uuid"
-        mkdir -p -- "/etc/systemd/system/${UNIT%.mount}.device.d" || refuse "the wait for $uuid cannot be written"
-        replace_file "/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf" "[Unit]
+        JOIN_FILES+=("/etc/systemd/system/${UNIT%.mount}.device.d/hohenheim-pool.conf" "[Unit]
 JobRunningTimeoutSec=15s
-" 0644
+")
         join_unit "$where"
-        replace_file "/etc/systemd/system/$UNIT" "[Unit]
+        JOIN_FILES+=("/etc/systemd/system/$UNIT" "[Unit]
 Description=Hohenheim pool $pool, member $uuid
 
 [Mount]
@@ -3902,13 +3904,15 @@ Where=$where
 Type=btrfs
 Options=noatime
 TimeoutSec=$JOIN_MOUNT_TIMEOUT
-" 0644
+")
         branches="${branches:+$branches:}$where"
         requires="${requires:+$requires }$UNIT"
+        rules="${rules}ACTION==\"remove\", SUBSYSTEM==\"block\", ENV{ID_FS_UUID}==\"$uuid\", RUN+=\"$(readlink -f -- "$0") pool-join $pool lost $uuid\"
+"
     done
     join_unit "$POOL_MOUNTS/$pool"
     JOIN_UNIT="$UNIT"
-    replace_file "/etc/systemd/system/$JOIN_UNIT" "[Unit]
+    JOIN_FILES+=("/etc/systemd/system/$JOIN_UNIT" "[Unit]
 Description=Hohenheim pool $pool
 Requires=$requires
 After=$requires
@@ -3919,26 +3923,45 @@ Where=$POOL_MOUNTS/$pool
 Type=fuse.mergerfs
 Options=$JOIN_OPTIONS,fsname=hoh-$pool
 TimeoutSec=$JOIN_MOUNT_TIMEOUT
-" 0644
-    replace_file "/etc/systemd/system/hohenheim-pool-$pool.target" "[Unit]
+")
+    JOIN_FILES+=("/etc/systemd/system/hohenheim-pool-$pool.target" "[Unit]
 Description=Hohenheim pool $pool
 Wants=$JOIN_UNIT
 After=$JOIN_UNIT
 
 [Install]
 WantedBy=multi-user.target
-" 0644
-    systemctl daemon-reload || refuse "systemd did not read the units of pool $pool"
+")
+    JOIN_FILES+=("/etc/udev/rules.d/90-hohenheim-pool-$pool.rules" "$rules")
+}
+
+# Whether every unit file of pool $1 over the members $2... holds the text join_units writes; sets what
+# join_unit_files sets.
+join_units_current() {
+    local at
+    join_unit_files "$@"
+    for ((at = 0; at < ${#JOIN_FILES[@]}; at += 2)); do
+        [ -f "${JOIN_FILES[$at]}" ] && [ "$(cat -- "${JOIN_FILES[$at]}")" = "$(printf '%s' "${JOIN_FILES[$at + 1]}")" ] \
+            || return 1
+    done
+}
+
+# Writes pool $1's units over the members with UUIDs $2..., in that order (join_unit_files), and sets JOIN_UNIT; units
+# that hold their text already are not written again, nor read again by systemd and udev. Touches no mount: a mounted
+# unit keeps its mount, and takes its new limits from systemd's next reading.
+join_units() {
+    local pool="$1" at path
+    if ! join_units_current "$@"; then
+        for ((at = 0; at < ${#JOIN_FILES[@]}; at += 2)); do
+            path="${JOIN_FILES[$at]}"
+            mkdir -p -- "${path%/*}" || refuse "${path%/*} cannot be made"
+            replace_file "$path" "${JOIN_FILES[$at + 1]}" 0644
+        done
+        systemctl daemon-reload || refuse "systemd did not read the units of pool $pool"
+        udevadm control --reload || refuse "udev did not read the rules of pool $pool"
+    fi
     systemctl enable "hohenheim-pool-$pool.target" >/dev/null 2>&1 \
         || refuse "the target of pool $pool could not be enabled"
-    # A member leaving while the join is in use: udev runs this helper's lost arm for it at once (D1 E7: 0.007 s), so
-    # nothing new is written to the pool from then on, long before the next look closes it.
-    for uuid in "$@"; do
-        rules="${rules}ACTION==\"remove\", SUBSYSTEM==\"block\", ENV{ID_FS_UUID}==\"$uuid\", RUN+=\"$(readlink -f -- "$0") pool-join $pool lost $uuid\"
-"
-    done
-    replace_file "/etc/udev/rules.d/90-hohenheim-pool-$pool.rules" "$rules" 0644
-    udevadm control --reload || refuse "udev did not read the rules of pool $pool"
 }
 
 # Whether a member of pool $1 left while the pool was in use (a mark of the lost arm is there).
@@ -6458,6 +6481,7 @@ case "$verb" in
         # release takes every unit, rule and mount point away, the files on the drives untouched; lost is udev's, run
         # when a member leaves (join_units); watch is the controller's wait for a member leaving or coming back. Only a
         # filesystem on a disk root allowed a pool, whole or on its first partition, is ever mounted.
+        # units writes an open pool's units again where they differ from this helper's text, never touching a mount.
         [ $# -ge 2 ] || usage
         pool_name "$1"
         pool="$1"
@@ -6721,6 +6745,22 @@ case "$verb" in
                     sleep 1
                 done
                 printf '@@watch %s\n' "$WATCHED"
+                ;;
+            units)
+                # An open pool's units brought to this helper's text (their mount time limit) without touching a mount:
+                # written only where they differ (join_units), the members named in the join's order. Prints "units
+                # current" or "units written".
+                [ $# -ge 1 ] || usage
+                for uuid in "$@"; do
+                    join_uuid "$uuid"
+                done
+                pool_lock "$pool"
+                if join_units_current "$pool" "$@"; then
+                    echo "units current"
+                else
+                    join_units "$pool" "$@"
+                    echo "units written"
+                fi
                 ;;
             *) usage ;;
         esac

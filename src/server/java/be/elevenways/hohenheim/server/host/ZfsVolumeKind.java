@@ -31,6 +31,7 @@ public final class ZfsVolumeKind implements VolumeBackendKind {
     @Override public boolean supportsOverwriteInPlace() { return false; }
     @Override public boolean putsBackKeepingSnapshots() { return false; }
     @Override public boolean fastSynchronousWrites() { return false; }
+    @Override public boolean installerArea() { return true; }
     @Override public @NonNull String filesystem() { return "zfs"; }
 
     @Override

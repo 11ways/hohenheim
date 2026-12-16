@@ -132,6 +132,13 @@ public interface VolumeBackend extends WordedKind {
     }
 
     /**
+     * @return whether an area of this kind is one the host installer confines the privileged helper to, by its
+     *         {@code --area} root: a filesystem keeping folders with a size limit; a pool of drives as they are is
+     *         reached through the pool's own mounts instead, and the installer refuses it as an area
+     */
+    boolean installerArea();
+
+    /**
      * The stored tokens of every kind a quota-demanding workload may be placed on, so a picker narrows on the SAME fact
      * placement refuses on.
      */
@@ -208,6 +215,11 @@ public interface VolumeBackend extends WordedKind {
 
         @Override
         public boolean fastSynchronousWrites() {
+            return false;
+        }
+
+        @Override
+        public boolean installerArea() {
             return false;
         }
     }

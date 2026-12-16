@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 44;
+    public static final int VERSION = 45;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -163,6 +163,19 @@ public final class PrivilegedHelper {
      * helper refuses that in its words and every other pool keeps its checks.
      */
     public static final int MEMBER_CHECK_SINCE = 42;
+
+    /**
+     * The lowest helper whose {@link Verb#SMART_HEALTH} asks each drive for its own temperature limit; an older one is
+     * still asked, and its drives are judged against the assumed limit, so its read is no whole one.
+     */
+    public static final int TEMPERATURE_LIMIT_SINCE = 43;
+
+    /**
+     * The lowest helper whose {@link Verb#POOL_JOIN} {@code units} writes an open pool of drives as they are its units
+     * again where they differ from its own text (the members' mount time limit), touching no mount; asked only of a
+     * server holding such a pool, so an older helper refuses that in its words and the pool stays open as it is.
+     */
+    public static final int JOIN_UNITS_SINCE = 45;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -381,7 +394,7 @@ public final class PrivilegedHelper {
          * judged by smartctl's word as before, until the server's page has its helper brought level. Version 9 asks
          * every other drive for its attributes and self-test log as JSON too; a helper 8's answers are judged as before.
          */
-        SMART_HEALTH("smart-health", 7, false, true, false, true),
+        SMART_HEALTH("smart-health", 7, false, true, false, true, TEMPERATURE_LIMIT_SINCE),
 
         /**
          * Print every whole disk of the host with what is on it ({@link #POOL_DRIVES_LINES}): the inventory of the
@@ -448,7 +461,8 @@ public final class PrivilegedHelper {
          * marked by udev and the join closed while a reader still holds a file of it (since 34); the controller's wait
          * for a member leaving or coming back, each member's folder read in its state, the moves of an adoption
          * written out and each member given minutes to mount (since 37); read's one walk also sizing each top folder
-         * and saying which drives each path on two of them lies on, and look judging without that walk (since 44).
+         * and saying which drives each path on two of them lies on, and look judging without that walk (since 44);
+         * {@code units <uuid>...} writing an open pool's units again where they differ ({@link #JOIN_UNITS_SINCE}).
          * Asked only of a server making or holding such a pool, so an older helper refuses it in words and no other
          * pool lacks it.
          */
@@ -620,6 +634,8 @@ public final class PrivilegedHelper {
 
         private final boolean heartbeat;
 
+        private final int whole;
+
         Verb(@NonNull String token, int since) {
             this(token, since, false, false, false);
         }
@@ -634,12 +650,26 @@ public final class PrivilegedHelper {
 
         Verb(@NonNull String token, int since, boolean forAreas, boolean optional, boolean forPools,
              boolean heartbeat) {
+            this(token, since, forAreas, optional, forPools, heartbeat, since);
+        }
+
+        Verb(@NonNull String token, int since, boolean forAreas, boolean optional, boolean forPools,
+             boolean heartbeat, int whole) {
             this.token = token;
             this.since = since;
             this.forAreas = forAreas;
             this.optional = optional;
             this.forPools = forPools;
             this.heartbeat = heartbeat;
+            this.whole = Math.max(since, whole);
+        }
+
+        /**
+         * @return the lowest helper version answering this verb whole, as this Hohenheim reads it now: above
+         *         {@link #since} for a read an older helper still answers in part
+         */
+        public int whole() {
+            return this.whole;
         }
 
         /**
@@ -716,7 +746,7 @@ public final class PrivilegedHelper {
         int wanted = 1;
         for (Verb verb : Verb.values()) {
             if (verb.heartbeat()) {
-                wanted = Math.max(wanted, verb.since());
+                wanted = Math.max(wanted, verb.whole());
             }
         }
         return wanted;

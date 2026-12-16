@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.HostPreflightReportView;
 import be.elevenways.hohenheim.host.PreflightCheckView;
 import be.elevenways.hohenheim.host.PreflightStatus;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.host.HostAdmission;
@@ -22,6 +23,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
+import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
@@ -269,17 +271,23 @@ class HostCheckAndAdmitJourneyTest extends HohenheimTestBase {
         // 5d. (H2) A deploy levels this install's own helper with the words the page gives, without a running server:
         //     the jar's --helper-level prints the shipped and installed versions and the installer's arguments from
         //     the same builder the page's command takes them from, for a server with two further areas and for one
-        //     with none. Red before H2: no command told a deploy which arguments level the helper.
+        //     with none. Red before H2: no command told a deploy which arguments level the helper. A pool of drives as
+        //     they are beside them is never an --area: the installer refuses its filesystem, and the helper reaches it
+        //     through the pool's own mounts (Gobelijn 2026-12-16: the printed arguments named /srv/pool/tardis and
+        //     the installer changed nothing).
         String root = VolumeBackends.volumeRoot();
         int fast = HostFixtures.plantArea(localId, "Fast", "/mnt/h2-fast", HostFixtures.xfs());
         int slow = HostFixtures.plantArea(localId, "Slow", "/mnt/h2-slow", HostFixtures.btrfs());
+        int joined = HostFixtures.plantArea(localId, "Tardis", "/srv/pool/tardis",
+            VolumeBackendRegistry.require(JoinedVolumeKind.ID));
         List<String> withAreas;
         String pageWithAreas;
         try {
             withAreas = helperLevel();
             pageWithAreas = PrivilegedHelperCheck.levelCommand(Models.get(HostModel.class).findById(localId));
         } finally {
-            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.in(List.of(fast, slow))).delete();
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.in(List.of(fast, slow, joined)))
+                .delete();
         }
         assertThat(withAreas).as("step 5d: THE ASSERTION, the versions, each argument and the page's own command")
             .containsExactly("shipped " + PrivilegedHelper.VERSION, "installed " + PrivilegedHelper.installedHere(),

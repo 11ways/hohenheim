@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The pool of drives as they are (design D1 2A, board FO184): Btrfs drives taken with the files they hold, nothing
@@ -101,6 +102,13 @@ public final class JoinedPoolType implements DiskPoolType {
     @Override
     public int mayFail() {
         return 0;
+    }
+
+    /** Its own arm as it answers now, each member's check in a unit of its own, and its units brought level. */
+    @Override
+    public int helperNeeded() {
+        return Math.max(Math.max(PrivilegedHelper.Verb.POOL_JOIN.since(), PrivilegedHelper.MEMBER_CHECK_SINCE),
+            PrivilegedHelper.JOIN_UNITS_SINCE);
     }
 
     @Override
@@ -849,6 +857,9 @@ public final class JoinedPoolType implements DiskPoolType {
                 open(shell, name, in);
                 joined = true;
                 opened = true;
+                UNITS_LEVEL.add(pool.get(DiskPoolModel.ID));
+            } else if (UNITS_LEVEL.add(pool.get(DiskPoolModel.ID))) {
+                unitsLevel(shell, name, in);
             }
             if (!back.isEmpty()) {
                 this.joinAgain(shell, pool, in, back, now);
@@ -936,6 +947,31 @@ public final class JoinedPoolType implements DiskPoolType {
             args.add(member.get(DiskPoolMemberModel.FS_UUID));
         }
         DiskPools.arm(shell, armSeconds(in.size()), PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new));
+    }
+
+    /** The pools whose units this process brought to its helper's text, or opened with them: asked once per process. */
+    private static final Set<Integer> UNITS_LEVEL = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Writes an open pool's units again where they differ from the helper's text, never touching a mount, so a pool
+     * made by an older helper gains its members' mount time limit before its next boot, not at it.
+     *
+     * AIDEV-NOTE: once per process and pool (the first look that finds it open, after a restart that came with a newer
+     * helper too); an older helper refuses in its words, logged once, and the pool stays open as it is.
+     */
+    private static void unitsLevel(@NonNull HostShell shell, @NonNull String name, @NonNull List<Row> in) {
+        List<String> args = new ArrayList<>(List.of(name, "units"));
+        for (Row member : in) {
+            args.add(member.get(DiskPoolMemberModel.FS_UUID));
+        }
+        HostShell.Result result = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.JOIN_UNITS_SINCE,
+            PrivilegedHelper.Verb.POOL_JOIN, args.toArray(String[]::new)), armSeconds(in.size()));
+        Blast.log("POOLS: the units of", name, result.ok() ? "-" : "were not brought level -", result.text().trim());
+    }
+
+    /** Forgets which pools' units this process brought level, as a restart does, for a journey. */
+    static void forgetUnitsLevelForTest() {
+        UNITS_LEVEL.clear();
     }
 
     /**

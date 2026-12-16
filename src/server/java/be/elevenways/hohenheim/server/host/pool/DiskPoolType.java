@@ -67,6 +67,12 @@ public interface DiskPoolType {
     boolean erasesDrives();
 
     /**
+     * @return the lowest privileged helper version doing all a pool of it asks of its server, every arm it calls as it
+     *         answers now: what a server holding one needs ({@code StorageAreas.helperNeeded})
+     */
+    int helperNeeded();
+
+    /**
      * @return whether its pool has pages of its own (board FO184): its making page and the pool's page; one without is
      *         listed nowhere and its kind is not chosen in the panel
      */

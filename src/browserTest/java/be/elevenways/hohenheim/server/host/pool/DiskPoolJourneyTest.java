@@ -1022,6 +1022,30 @@ class DiskPoolJourneyTest {
                 pools.observe(server, machine);
                 assertThat((String) Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
                     .get(DiskPoolModel.HEALTH)).as("step 8: healthy again").isEqualTo("healthy");
+
+                // 9. (Gobelijn 2026-12-16) Open, its units written by an older helper without their mount time limit:
+                //    the first look of a process whose helper is level writes them again in the join's order, never
+                //    a mount verb; the next look of that process asks nothing, and a later process finding them
+                //    carrying the text writes nothing.
+                machine.unitsCurrent = false;
+                JoinedPoolType.forgetUnitsLevelForTest();
+                machine.calls.clear();
+                pools.observe(server, machine);
+                assertThat(machine.calls).as("step 9: the units written again, no mount touched")
+                    .contains("pool-join tardis units " + JoinMachine.U1 + " " + JoinMachine.U2 + " " + JoinMachine.U3)
+                    .noneMatch(call -> call.startsWith("pool-join tardis open") || call.equals("pool-join tardis close")
+                        || call.startsWith("pool-join tardis adopt") || call.startsWith("pool-join tardis release"));
+                assertThat(machine.unitsWritten).as("step 9: written once").isEqualTo(1);
+                machine.calls.clear();
+                pools.observe(server, machine);
+                assertThat(machine.calls).as("step 9: asked once a process")
+                    .noneMatch(call -> call.startsWith("pool-join tardis units"));
+                JoinedPoolType.forgetUnitsLevelForTest();
+                pools.observe(server, machine);
+                assertThat(machine.unitsWritten).as("step 9: units carrying the text are not written again")
+                    .isEqualTo(1);
+                assertThat((String) Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
+                    .get(DiskPoolModel.STATE)).as("step 9: open throughout").isEqualTo("ready");
             } finally {
                 HardDeletes.row(Models.get(HostModel.class), server);
                 FakeHostVolumes.uninstall();
@@ -2034,6 +2058,10 @@ class DiskPoolJourneyTest {
         final Set<String> away = new LinkedHashSet<>();
         final List<String> joined = new ArrayList<>();
         int conflicts = 3;
+        /** Whether the pool's units on the machine carry this helper's text; units writes them when they do not. */
+        boolean unitsCurrent = true;
+        /** How often units wrote them. */
+        int unitsWritten;
         /** Per member, how many folders lie at its root beside the pool's own. */
         final Map<String, Integer> outside = new LinkedHashMap<>();
         /** Per member, the epoch second of its udev mark of a loss. */
@@ -2185,6 +2213,14 @@ class DiskPoolJourneyTest {
                     yield new Result(0, "closed");
                 }
                 case "conflicts" -> new Result(0, "@@conflicts " + this.conflicts + "\n");
+                case "units" -> {
+                    if (this.unitsCurrent) {
+                        yield new Result(0, "units current");
+                    }
+                    this.unitsCurrent = true;
+                    this.unitsWritten++;
+                    yield new Result(0, "units written");
+                }
                 case "release" -> {
                     this.joined.clear();
                     yield new Result(0, "released");

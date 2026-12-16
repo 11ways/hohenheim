@@ -72,6 +72,11 @@ public final class Raid6PoolType implements DiskPoolType {
     }
 
     @Override
+    public int helperNeeded() {
+        return PrivilegedHelper.poolNeeded();
+    }
+
+    @Override
     public boolean erasesDrives() {
         return true;
     }

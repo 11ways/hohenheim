@@ -35,6 +35,7 @@ public final class JoinedVolumeKind implements VolumeBackendKind {
     @Override public boolean putsBackKeepingSnapshots() { return false; }
     @Override public boolean fastSynchronousWrites() { return false; }
     @Override public boolean sharedFoldersOnly() { return true; }
+    @Override public boolean installerArea() { return false; }
     @Override public @NonNull String filesystem() { return "fuse.mergerfs"; }
 
     /** Its folders are made and shared through the helper's join branches since {@link PrivilegedHelper#VERSION} 33. */

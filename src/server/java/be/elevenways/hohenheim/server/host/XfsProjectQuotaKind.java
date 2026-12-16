@@ -40,6 +40,7 @@ public final class XfsProjectQuotaKind implements VolumeBackendKind {
     @Override public boolean supportsOverwriteInPlace() { return true; }
     @Override public boolean putsBackKeepingSnapshots() { return true; }
     @Override public boolean fastSynchronousWrites() { return true; }
+    @Override public boolean installerArea() { return true; }
     @Override public @NonNull String filesystem() { return "xfs"; }
     @Override public @NonNull List<String> mountOptions() { return List.of("prjquota", "pquota"); }
 
