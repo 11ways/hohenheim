@@ -515,7 +515,8 @@ public class ManagedDatabase {
                 case POSTGRES, MYSQL, REDIS -> null;
             };
             return created == null || ephemeral || given.memoryMb() != null ? given
-                : new ResourceLimits(created, given.cpus(), given.reservedMb(), given.swapMb(), given.processes());
+                : new ResourceLimits(created, given.cpus(), given.reservedMb(), given.swapMb(), given.processes(),
+                    given.shmMb());
         }
 
         /**

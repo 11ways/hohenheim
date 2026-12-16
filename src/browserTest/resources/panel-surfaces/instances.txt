@@ -146,6 +146,7 @@ control CREATE%20settings[hohenheim:docker_container]/settings.swap_limit_mb at=
 control CREATE%20settings[hohenheim:docker_container]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.capabilities at=21 kind=zenitforms:form/array input=text required=false readonly=false options=NET_RAW,IPC_LOCK,SYS_CHROOT,KILL,AUDIT_WRITE,NET_BIND_SERVICE binding=min:0,max:-1,tags:true,closed:false
+control CREATE%20settings[hohenheim:docker_container]/settings.shm_size_mb at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -414,6 +415,7 @@ control CREATE%20settings[hohenheim:docker_container]/settings.swap_limit_mb at=
 control CREATE%20settings[hohenheim:docker_container]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:docker_container]/settings.capabilities at=21 kind=zenitforms:form/array input=text required=false readonly=false options=NET_RAW,IPC_LOCK,SYS_CHROOT,KILL,AUDIT_WRITE,NET_BIND_SERVICE binding=min:0,max:-1,tags:true,closed:false
+control CREATE%20settings[hohenheim:docker_container]/settings.shm_size_mb at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control CREATE%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control CREATE%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true
@@ -626,6 +628,7 @@ control EDIT%20settings[hohenheim:docker_container]/settings.swap_limit_mb at=18
 control EDIT%20settings[hohenheim:docker_container]/settings.start_order at=19 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.start_wait_seconds at=20 kind=zenitforms:control/duration input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:docker_container]/settings.capabilities at=21 kind=zenitforms:form/array input=text required=false readonly=false options=NET_RAW,IPC_LOCK,SYS_CHROOT,KILL,AUDIT_WRITE,NET_BIND_SERVICE binding=min:0,max:-1,tags:true,closed:false
+control EDIT%20settings[hohenheim:docker_container]/settings.shm_size_mb at=22 kind=zenitforms:control/number input=number required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.repository_url at=0 kind=zenitforms:control/string input=text required=false readonly=false options= binding=
 control EDIT%20settings[hohenheim:static_site]/settings.git_connection at=1 kind=zenitforms:form/select input=number required=false readonly=false options= binding=searchable:false,clearable:true,presentation:DEFAULT
 control EDIT%20settings[hohenheim:static_site]/settings.repository at=2 kind=zenitforms:form/provider-pick input=text required=false readonly=false options= binding=provider:,siblings:provider_id,resolver:be.elevenways.hohenheim.source.GitRepositoryResolver#35e141c07927,clearable:true,free:true

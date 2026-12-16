@@ -100,6 +100,7 @@ public final class InstanceDeclarations {
         collect(refused, () -> requirePoolOnIncus(row, stored));
         collect(refused, () -> requireProgramsOnItsServer(row, stored));
         collect(refused, () -> requireSwapBesideMemory(RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
+        collect(refused, () -> requireShmWithinMemory(row, stored));
         collect(refused, () -> requirePortsApart(row, stored));
         collect(refused, () -> requireConfinement(row.get(InstanceModel.ID),
             RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored))));
@@ -161,6 +162,31 @@ public final class InstanceDeclarations {
         }
         if (RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)) == null) {
             throw Violations.ofField(field, swap, HohenheimMicrocopy.VIOLATIONS.of("swap_without_memory_limit"));
+        }
+    }
+
+    /**
+     * A shared memory size is at least 1 MB and at most the app's maximum memory (its kind's footprint where it sets
+     * none): refused in words before anything is stored, since Docker charges what /dev/shm holds to the container's
+     * memory and a larger one could never be filled. An empty value is no declaration and is never judged.
+     */
+    static void requireShmWithinMemory(@NonNull Row row, @Nullable Row stored) {
+        Map<String, Object> settings = RawValues.map(row.afterWrite(InstanceModel.SETTINGS, stored));
+        Integer shm = RawValues.parsedInt(settings.get(InstanceKindFields.SHM_SIZE_MB));
+        if (shm == null) {
+            return;
+        }
+        String field = InstanceModel.SETTINGS.getName() + "." + InstanceKindFields.SHM_SIZE_MB;
+        if (shm < 1) {
+            throw Violations.ofField(field, shm, HohenheimMicrocopy.VIOLATIONS.of("shm_size_below_one"));
+        }
+        InstanceKindHandler kind = InstanceKinds.getHandler(String.valueOf((Object) row.afterWrite(InstanceModel.KIND,
+            stored)));
+        Integer memory = RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB));
+        int cap = memory != null ? memory : kind == null ? 0 : kind.defaultFootprintMb(settings);
+        if (cap > 0 && shm > cap) {
+            throw Violations.ofField(field, shm, HohenheimMicrocopy.VIOLATIONS.of("shm_size_above_memory")
+                .withArg("shm", shm).withArg("memory", cap));
         }
     }
 

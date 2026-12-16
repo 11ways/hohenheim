@@ -11,8 +11,10 @@ import java.util.Objects;
 
 /**
  * Optional, OPERATOR-CONFIGURED cgroup caps: memory in MiB and CPUs as a decimal
- * (1.5 = one and a half cores), the memory reserved below the memory cap, and the most processes it may hold. Null or
- * non-positive members mean "unlimited"; a reservation that is absent, or not below the cap, is the cap.
+ * (1.5 = one and a half cores), the memory reserved below the memory cap, the most processes it may hold, and the
+ * size of a Docker container's {@code /dev/shm} inside that memory. Null or
+ * non-positive members mean "unlimited" (for shared memory: Docker's own 64 MB); a reservation that is absent, or not
+ * below the cap, is the cap.
  *
  * AIDEV-NOTE: this type is cgroup knobs (a memory cap, its soft reservation, CPUs) and NOTHING
  * about isolation -- the name once read as though a container carrying a ResourceLimits was
@@ -43,27 +45,28 @@ import java.util.Objects;
  * container's process cap is the hardening's, which an operator does not set.
  */
 public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, @Nullable Integer reservedMb,
-                             @Nullable Integer swapMb, @Nullable Integer processes) {
+                             @Nullable Integer swapMb, @Nullable Integer processes, @Nullable Integer shmMb) {
 
-    private static final ResourceLimits NONE = new ResourceLimits(null, null, null, null, null);
+    private static final ResourceLimits NONE = new ResourceLimits(null, null, null, null, null, null);
 
     public static ResourceLimits none() {
         return NONE;
     }
 
-    /** The caps alone, reserving the whole memory cap and leaving swap to the runtime. */
+    /** The caps alone, reserving the whole memory cap and leaving swap and shared memory to the runtime. */
     public static ResourceLimits of(@Nullable Integer memoryMb, @Nullable Double cpus) {
-        return new ResourceLimits(memoryMb, cpus, null, null, null);
+        return new ResourceLimits(memoryMb, cpus, null, null, null, null);
     }
 
-    /** Read the memory cap, CPU, memory reservation, swap and process settings ({@link InstanceKindFields}). */
+    /** Read the memory cap, CPU, memory reservation, swap, process and shared memory settings (InstanceKindFields). */
     public static ResourceLimits fromSettings(Map<String, Object> settings) {
         return new ResourceLimits(
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_LIMIT_MB)),
             RawValues.parsedDouble(settings.get(InstanceKindFields.CPU_LIMIT)),
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)),
             swapOf(settings),
-            RawValues.positiveInt(settings.get(InstanceKindFields.PROCESS_LIMIT)));
+            RawValues.positiveInt(settings.get(InstanceKindFields.PROCESS_LIMIT)),
+            RawValues.positiveInt(settings.get(InstanceKindFields.SHM_SIZE_MB)));
     }
 
     /** @return the declared swap in MB, 0 for none, null for none declared (the runtime's own default) */
@@ -94,7 +97,8 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
             RawValues.parsedDouble(settings.get(InstanceKindFields.CPU_LIMIT)),
             RawValues.positiveInt(settings.get(InstanceKindFields.MEMORY_RESERVED_MB)),
             swapOf(settings),
-            RawValues.positiveInt(settings.get(InstanceKindFields.PROCESS_LIMIT)));
+            RawValues.positiveInt(settings.get(InstanceKindFields.PROCESS_LIMIT)),
+            RawValues.positiveInt(settings.get(InstanceKindFields.SHM_SIZE_MB)));
     }
 
     /**
@@ -152,4 +156,22 @@ public record ResourceLimits(@Nullable Integer memoryMb, @Nullable Double cpus, 
             hostConfig.put("NanoCpus", (long) (cpus * 1_000_000_000L));
         }
     }
+
+    /**
+     * The RAM-backed mount of a Docker container's {@code /dev/shm} at the size set, which Docker uses instead of its
+     * own 64 MB one; none when no size is set.
+     *
+     * AIDEV-NOTE: a declared tmpfs (InstanceSpec.tmpfs, a Mounts entry ContainerHardening already permits), never
+     * HostConfig.ShmSize, which ContainerHardening refuses as an unbounded host-impact knob. What it holds is charged
+     * to the container's memory, so a write judges its size against the memory cap (InstanceDeclarations). Measured on
+     * daystrom 2026-12-16: a parallel hash join of PostgreSQL 18 that failed at Docker's 64 MB ("could not resize
+     * shared memory segment") ran at 256 MB, and a tmpfs mount at /dev/shm replaces Docker's own one there.
+     */
+    public @NonNull Map<String, Long> sharedMemory() {
+        return this.shmMb == null || this.shmMb <= 0 ? Map.of()
+            : Map.of(SHARED_MEMORY_PATH, ByteUnit.MEGABYTE.bytes(this.shmMb));
+    }
+
+    /** Where a Docker container's shared memory is mounted. */
+    public static final String SHARED_MEMORY_PATH = "/dev/shm";
 }

@@ -59,13 +59,19 @@ public final class ContainerSettings {
         return spec(instanceId, imageReference(settings), settings, defaultFootprintMb, hardening);
     }
 
-    /** {@link #spec(int, Map, int, ContainerHardening.Profile)} for a kind that resolves its image itself. */
+    /**
+     * {@link #spec(int, Map, int, ContainerHardening.Profile)} for a kind that resolves its image itself.
+     *
+     * AIDEV-NOTE: the container's /dev/shm at its set size is its declared tmpfs here; a kind that declares tmpfs
+     * mounts of its own (a database's) declares no shared memory setting, and its {@code tmpfs} replaces this map.
+     */
     public static InstanceSpec.@NonNull Builder spec(int instanceId, @NonNull String image,
                                                      @NonNull Map<String, Object> settings, int defaultFootprintMb,
                                                      ContainerHardening.@NonNull Profile hardening) {
         return InstanceSpec.forInstance(instanceId, image, settings, defaultFootprintMb, hardening)
             .command(commandLine(settings))
             .env(EnvVars.toMap(settings.get(InstanceKindFields.ENVIRONMENT_VARIABLES)))
-            .tty(ConsoleKind.requireDeclared(settings).interactive());
+            .tty(ConsoleKind.requireDeclared(settings).interactive())
+            .tmpfs(ResourceLimits.fromSettings(settings).sharedMemory());
     }
 }

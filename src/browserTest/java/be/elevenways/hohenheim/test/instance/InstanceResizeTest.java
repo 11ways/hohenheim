@@ -367,10 +367,10 @@ class InstanceResizeTest {
 
         // 8. The in-place lane writes the ceiling keys and nothing else: nesting and the NIC stay as they are, and a
         //    fractional core count is a time quota (a percentage would only be a weight).
-        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null, null, null));
+        InstanceSpec before = containerSpec(new ResourceLimits(512, 1.0, null, null, null, null));
         lxc.create(before);
         Object nic = devicesOf(daemon, before.handle()).get("eth0");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 256, null)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 256, null, null)));
         Map<String, Object> config = configOf(daemon, before.handle());
         assertThat(config).as("step 8: the new memory ceiling").containsEntry("limits.memory", "1024MiB")
             .as("step 8: a hard quota of one and a half cores").containsEntry("limits.cpu.allowance", "150ms/100ms")
@@ -378,20 +378,20 @@ class InstanceResizeTest {
             .as("step 8: nesting untouched").containsEntry("security.nesting", "true")
             .as("step 8: the swap beside the memory, measured to apply at once").containsEntry("limits.memory.swap",
                 "256MiB");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 0, null)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, 0, null, null)));
         assertThat(configOf(daemon, before.handle())).as("step 8: no swap at all is the daemon's false")
             .containsEntry("limits.memory.swap", "false");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, null)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, null, null)));
         assertThat(configOf(daemon, before.handle())).as("step 8: an undeclared swap leaves the key off, as before")
             .doesNotContainKey("limits.memory.swap");
         assertThat(devicesOf(daemon, before.handle()).get("eth0")).as("step 8: the NIC untouched").isEqualTo(nic);
 
         // 9. A process limit is a ceiling the in-place lane writes too (measured to apply at once), and an undeclared
         //    one leaves the key off again, so a guest stored before the setting is as it was.
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, 1024)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, 1024, null)));
         assertThat(configOf(daemon, before.handle())).as("step 9: the process limit")
             .containsEntry("limits.processes", "1024");
-        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, null)));
+        lxc.updateCeilings(containerSpec(new ResourceLimits(1024, 1.5, null, null, null, null)));
         assertThat(configOf(daemon, before.handle())).as("step 9: undeclared, the key is gone")
             .doesNotContainKey("limits.processes");
 
@@ -399,12 +399,12 @@ class InstanceResizeTest {
         //     the converge of one that no longer declares them; the same key set on a guest by hand is not this
         //     driver's and stays (taking it away would renumber the guest's disk at its next start); a VM is refused
         //     a process limit in words.
-        InstanceSpec isolated = containerSpec(new ResourceLimits(512, null, null, null, null),
+        InstanceSpec isolated = containerSpec(new ResourceLimits(512, null, null, null, null, null),
             SystemContainerKind.ISOLATED);
         lxc.create(isolated);
         assertThat(configOf(daemon, isolated.handle())).as("step 10: own user numbers")
             .containsEntry("security.idmap.isolated", "true");
-        InstanceSpec plain = containerSpec(new ResourceLimits(512, null, null, null, null),
+        InstanceSpec plain = containerSpec(new ResourceLimits(512, null, null, null, null, null),
             SystemContainerKind.UNPRIVILEGED);
         lxc.create(plain);
         assertThat(configOf(daemon, isolated.handle())).as("step 10: converged without them, the key is gone")
@@ -414,7 +414,7 @@ class InstanceResizeTest {
         assertThat(configOf(daemon, plain.handle())).as("step 10: a key set by hand survives the converge")
             .containsEntry("security.idmap.isolated", "true");
         InstanceSpec machine = InstanceSpec.builder(PREFIX + "machine", "debian/12",
-            new ResourceLimits(512, null, null, null, 1024), SystemContainerKind.UNPRIVILEGED,
+            new ResourceLimits(512, null, null, null, 1024, null), SystemContainerKind.UNPRIVILEGED,
             OwnerLabels.of(InstanceModel.MODEL_ID, 4722)).build();
         String refused = "";
         try {

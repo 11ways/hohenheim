@@ -62,6 +62,12 @@ public final class InstanceKindFields {
     public static final String SWAP_LIMIT_MB = "swap_limit_mb";
 
     /**
+     * The size in MiB of a Docker container's {@code /dev/shm}; absent keeps Docker's 64 MB. What it holds counts
+     * inside the container's memory limit (shared memory is charged to its memory cgroup), so it is never above it.
+     */
+    public static final String SHM_SIZE_MB = "shm_size_mb";
+
+    /**
      * Whether the app opens on its Play page: its console with the address players type and its live gauges.
      *
      * AIDEV-NOTE: a template declares it in its settings baseline, so every app made from it does; absent or anything
@@ -150,6 +156,13 @@ public final class InstanceKindFields {
         return IntegerField.builder().name(SWAP_LIMIT_MB)
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(SWAP_LIMIT_MB))
             .help(HohenheimMicrocopy.HELP.of(SWAP_LIMIT_MB)).byteSize(ByteUnit.MEGABYTE).build();
+    }
+
+    /** @return the size of a Docker container's shared memory, empty by default ({@link #SHM_SIZE_MB}) */
+    public static @NonNull IntegerField shmSize() {
+        return IntegerField.builder().name(SHM_SIZE_MB)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of(SHM_SIZE_MB))
+            .help(HohenheimMicrocopy.HELP.of(SHM_SIZE_MB)).byteSize(ByteUnit.MEGABYTE).build();
     }
 
     public static @NonNull DoubleField cpuLimit() {
