@@ -278,7 +278,8 @@ public final class HostOverviewState {
         // (board FO146 screen 1).
         if (!drives.isEmpty()) {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
-                .withData(drivesView(server, drives, locales, resolver))))));
+                .withData(drivesView(server, drives, locales, resolver)
+                    .withPools(DiskPoolParts.links(server, panelSlug)))))));
         }
         // What waits for its restart, right above its devices (board FO157 screen 4): a fact its devices' read derives,
         // shown while it holds and gone with the read after the restart; the restart itself is the record's own action.

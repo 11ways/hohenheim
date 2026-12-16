@@ -1071,6 +1071,30 @@
         gap: var(--pl-space-md);
         max-inline-size: 48rem;
     }
+
+    // A pool's own page (disk-pool-page.hwk, board FO184): its facts side by side, each label over its value, the
+    // room's bar as wide as the board draws it.
+    .hh-pool-facts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--pl-space-xl);
+    }
+
+    .hh-pool-fact {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-2xs);
+        min-inline-size: 0;
+    }
+
+    .hh-pool-fact-room {
+        inline-size: 12.5rem;
+    }
+
+    .hh-pool-fact-label {
+        color: var(--pl-color-text-muted);
+        font-size: var(--pl-font-size-sm);
+    }
 }
 
 @layer overrides {

@@ -1,5 +1,6 @@
 {# A server's drives (board FO146 screen 1, FO158 screen 1): bay, size, model, serial and what each holds; their health
-   said once under the heading; a mark and its reason only on a drive that is not fine, whose own line stands open;
+   said once under the heading; under them the pools on them that have a page, each opening it (FO184); a mark and its
+   reason only on a drive that is not fine, whose own line stands open;
    every drive's line opens to its self-tests. #}
 {% declare widget: WidgetInstance %}
 {% declare data: DrivesView = null %}
@@ -44,5 +45,8 @@
         </pl-table-body>
         {% /each %}
     </pl-table>
+    {% if data.pools %}
+    <p class="text-muted" data-hh-drives-pools>{{ t("drives_pools", scope: "server_overview") }} {% each data.pools as pool %}<a href={% pool.href %} data-hh-drives-pool={% pool.name %}>{{ pool.name }}</a> {% /each %}</p>
+    {% /if %}
 </section>
 {% /if %}

@@ -1,0 +1,274 @@
+package be.elevenways.hohenheim.server.host.pool;
+
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.DiskPoolModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.test.HardDeletes;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.hohenheim.test.application.FakeApps;
+import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
+import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
+import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
+import com.microsoft.playwright.Page;
+import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A pool of drives as they are, seen on its own page (board FO184 screens 3, 4 and 5) as whoever manages its server
+ * opens it, over DiskPoolJourneyTest's fake machine: open, closed by a drive lost in use, "Open without it" refusing
+ * the wrong word and taking the drive's label, the drive back, a drive away at the server's start, someone without
+ * rights refused alike by the tool and the page, a pool of a kind this build does not know, and one whose server row
+ * is gone.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+class DiskPoolPageJourneyTest extends HohenheimTestBase {
+
+    private static final Path SHOTS = Path.of("build", "disk-pool-page");
+
+    @Test
+    void anOperatorSeesThePoolOpenClosedOpenedWithoutItsDriveAndTheDriveBack() throws Exception {
+        FakeHostVolumes.install();
+        HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        Row server = DiskPoolJourneyTest.server();
+        int serverId = server.get(HostModel.ID);
+        DiskPoolJourneyTest.JoinMachine machine = new DiskPoolJourneyTest.JoinMachine();
+        HostShell.SHELLS.install(row -> row != null && Objects.equals(row.get(HostModel.ID), serverId) ? machine
+            : real.of(row));
+        FakeHostVolumes.SHARED_GROUPS.put(DiskPoolJourneyTest.SERVER, new LinkedHashMap<>(Map.of(
+            "/srv/pool/tardis/shared/tardis", 8002)));
+        try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
+                .getResolvedDatasource())) {
+            DiskPools pools = new DiskPools(DiskPoolJourneyTest.SMALL);
+
+            // 1. Three drives as they are made into tardis through the operation; two apps are given its folder.
+            Row pool = pools.make(server, new DiskPools.Request("tardis", List.of("D1", "D2", "D3"), List.of(),
+                "joined"), machine, DiskPools.Progress.NONE).pool();
+            Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, "tardis"));
+            List<Integer> made = new ArrayList<>();
+            DiskPoolJourneyTest.poolApp(made, folder, "pool-films", null);
+            DiskPoolJourneyTest.poolApp(made, folder, "pool-music", null);
+            String poolPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DISK_POOLS,
+                pool.get(DiskPoolModel.ID), HohenheimSlugs.Tab.SUMMARY).toUrl();
+
+            // 2. Board 3: from the server's drives its one line opens the pool's page, calm and nearly empty.
+            page.setViewportSize(1500, 1000);
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId,
+                RecordOverview.SLUG).toUrl());
+            waitForHydration();
+            assertThat(page.locator("[data-hh-drives-pools]").textContent()).as("step 2: the one line under the"
+                + " drives").contains("Pools on these drives:").contains("tardis");
+            page.locator("[data-hh-drives-pool='tardis']").click();
+            page.waitForURL("**" + poolPage + "**");
+            waitForHydration();
+            assertContainsText("[data-cms-record-lead]", "Pool of drives as they are, on pool-journey",
+                "step 2: the page's lead");
+            assertThat(page.locator("[data-hh-pool-state]").textContent()).as("step 2: its health")
+                .isEqualTo("Healthy: all 3 drives are there");
+            assertThat(page.locator("[data-hh-pool-protects]").textContent()).as("step 2: the honest sentence")
+                .isEqualTo("This pool protects against nothing: a lost drive loses the files on it.");
+            assertThat(page.locator("[data-hh-pool-facts]").textContent()).as("step 2: room, folder, users")
+                .contains("Used").contains("3.3 of 6.4 GB").contains("Shared folder").contains("tardis")
+                .contains("Used by 2 apps");
+            assertThat(page.locator("[data-hh-pool-on-two-drives]").textContent()).as("step 2: on two drives")
+                .contains("3 files are on two drives with different content. The drive higher in the list shows.");
+            assertThat(page.locator("[data-hh-pool-in-no-folder]").textContent()).as("step 2: in no folder")
+                .contains("1 file lies beside the folders. It stays on its drive; no app sees it.");
+            assertThat(page.locator("[data-hh-pool-drive]").allTextContents()).as("step 2: its drives, quiet")
+                .hasSize(3).satisfies(rows -> {
+                    assertThat(rows.get(0)).contains("D1").contains("botany");
+                    assertThat(rows.get(1)).contains("D2").contains("None");
+                    assertThat(rows.get(2)).contains("D3").contains("argon").doesNotContain("Not there");
+                });
+            assertThat(page.locator("[data-hh-pool-alert], [data-hh-pool-open-without]").count())
+                .as("step 2: nothing loud, nothing offered").isZero();
+            assertThat(page.getByText("Details", new Page.GetByTextOptions().setExact(true)).count())
+                .as("step 2: no tab the board does not draw").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-pool.png")).setFullPage(true));
+
+            // 3. Board 4: argon goes away while tardis is in use: closed, the drive named, the apps said to wait.
+            machine.away.add(DiskPoolJourneyTest.JoinMachine.U3);
+            pools.observe(server, machine);
+            navigateToApp(poolPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-alert-title]").textContent().strip()).as("step 3: the alert's title")
+                .startsWith("Closed: argon is not there since ");
+            assertThat(page.locator("[data-hh-pool-alert-line]").allTextContents()).as("step 3: what it means")
+                .containsExactly("The 2 apps that use tardis wait: with a drive missing they would take its files"
+                        + " for deleted.",
+                    "It went away while tardis was in use: what was written to it in its last 30 seconds may be lost.",
+                    "Put the drive back: serial D3, label argon. The pool then opens by itself and its apps start."
+                        + " Or open it without the drive.");
+            assertThat(page.locator("[data-hh-pool-waiting]").textContent()).as("step 3: the waiting apps")
+                .contains("2 apps: ").contains("pool-films").contains("pool-music");
+            assertThat(page.locator("[data-hh-pool-drive='D3'] [data-hh-pool-drive-away]").textContent().strip())
+                .as("step 3: the drive marked").isEqualTo("Not there");
+            assertThat(page.locator("[data-hh-pool-alert] pl-emphasis").allTextContents())
+                .as("step 3: where to put it back, stressed").containsExactly("D3", "argon");
+            assertThat(page.locator("[data-hh-pool-state], [data-hh-pool-protects], [data-hh-pool-facts]").count())
+                .as("step 3: no quiet facts while closed").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-closed.png")).setFullPage(true));
+
+            // 4. "Open without it": the dialog names the drive and asks its label in the board's words; a wrong word
+            //    (its serial) is refused in the operation's words with the dialog open again, the label opens it:
+            //    board 5's standing line.
+            page.locator("[data-hh-pool-open-without]").click();
+            assertThat(page.locator("[data-hh-pool-open-without-title]").textContent().strip()).as("step 4: the dialog")
+                .isEqualTo("Open tardis without argon");
+            assertThat(page.locator("[data-hh-pool-open-without-body]").textContent()).as("step 4: what it means")
+                .contains("The apps start and find its files gone: 1.1 GB when it was last read.")
+                .contains("When the drive is back it joins again by itself. Nothing on it is changed.")
+                .contains("Type argon to open without it");
+            assertThat(page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]")
+                .getAttribute("variant")).as("step 4: the board's confirm button").isEqualTo("destructive-outline");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-open-without-dialog.png")));
+            page.locator("[data-hh-pool-open-without-body] input[name='label']").fill("D3");
+            page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]").click();
+            page.waitForLoadState();
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-open-without-body]").textContent())
+                .as("step 4: refused in its words").contains("Type argon to open tardis without it");
+            assertThat(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
+                .get(DiskPoolModel.STATE)).as("step 4: still closed").isEqualTo("not_mounted");
+            page.locator("[data-hh-pool-open-without-body] input[name='label']").fill("argon");
+            page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]").click();
+            page.waitForLoadState();
+            navigateToApp(poolPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-alert-title]").textContent().strip()).as("step 4: the standing line")
+                .startsWith("Open without argon since ");
+            assertThat(page.locator("[data-hh-pool-alert-line]").allTextContents()).as("step 4: what it means")
+                .containsExactly("Its files are missing from tardis, and the apps take them for deleted.",
+                    "Put the drive back: serial D3, label argon. It joins again by itself.");
+            assertThat(page.locator("[data-hh-pool-facts]").textContent()).as("step 4: the room of the drives there")
+                .contains("2.2 of 4.3 GB");
+            assertThat(page.locator("[data-hh-pool-open-without]").count()).as("step 4: offered no more").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-open-without.png"))
+                .setFullPage(true));
+
+            // 5. Board 5, the drive back: it joined again by itself, said once; the paths on two drives counted.
+            machine.away.clear();
+            machine.conflicts = 4;
+            pools.observe(server, machine);
+            navigateToApp(poolPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-alert-line]").allTextContents()).as("step 5: said once")
+                .singleElement().satisfies(line -> assertThat(line).startsWith("The drive argon is back in tardis"
+                    + " since ").endsWith(": it joined again by itself. Nothing on it was changed."));
+            assertThat(page.locator("[data-hh-pool-state]").textContent()).as("step 5: healthy again")
+                .isEqualTo("Healthy: all 3 drives are there");
+            assertThat(page.locator("[data-hh-pool-on-two-drives]").textContent()).as("step 5: counted")
+                .contains("4 files are on two drives");
+            assertThat(page.locator("[data-hh-pool-drive]").allTextContents().getLast()).as("step 5: argon last")
+                .contains("argon");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-back.png")).setFullPage(true));
+
+            // 6. Board 4, at the server's start: the join was not mounted and argon is not there: the same page
+            //    without the sentence about the last 30 seconds.
+            machine.joined.clear();
+            machine.away.add(DiskPoolJourneyTest.JoinMachine.U3);
+            pools.observe(server, machine);
+            navigateToApp(poolPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-alert-title]").textContent().strip()).as("step 6: closed")
+                .startsWith("Closed: argon is not there since ");
+            assertThat(page.locator("[data-hh-pool-alert-line]").allTextContents()).as("step 6: nothing said of the"
+                + " last seconds").hasSize(2).noneSatisfy(line -> assertThat(line).contains("30 seconds"));
+            String invoke = Objects.requireNonNull(page.locator("[data-hh-pool-open-without-body]"
+                + " [data-cms-page-action-form]").getAttribute("action"), "step 6: the page's own form");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-closed-at-start.png"))
+                .setFullPage(true));
+
+            // 7. Someone without rights over the server (an account managing nothing here) gets the same refusal
+            //    through the tool and through the page's own form, and the pool stays closed.
+            UUID stranger = ApiSupport.user("pool-page-" + McpCalls.letters() + "@hohenheim.local", "Pool stranger");
+            try {
+                McpHttpSession tool = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
+                    HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/"
+                    + HohenheimMcpModule.SERVER_NAME), stranger, "Pool stranger");
+                McpHttpSession.Answer refused = tool.call("server_pool_set", Map.of("code", McpCalls.code(
+                    HostModel.MODEL_ID, serverId, TenantConduits.operator()), "action", "open_without", "name",
+                    "tardis", "drive", "D3", "label", "argon"));
+                TestSession session = sessionFor(stranger);
+                HttpResponse<String> posted = httpPostForm(invoke, "label=argon", session.token(), session.csrf());
+                assertThat(refused.error()).as("step 7: the tool refuses him: " + refused.text()).isTrue();
+                assertThat(refused.text()).as("step 7: as nothing he may reach")
+                    .contains("Nothing here is named");
+                assertThat(posted.statusCode()).as("step 7: the page's form refuses him as nothing he may reach: "
+                    + posted.body()).isEqualTo(404);
+                assertThat(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
+                    .get(DiskPoolModel.STATE)).as("step 7: still closed").isEqualTo("not_mounted");
+            } finally {
+                Models.get(UserModel.class).delete(stranger);
+            }
+
+            // 8. A pool of a kind this build does not know: its one calm line, nothing offered.
+            Row later = DiskPools.newPool(server, "later", Objects.requireNonNull(DiskPoolTypes.ofToken("joined")));
+            later.set(DiskPoolModel.PART_MIB, 0L);
+            later.set(DiskPoolModel.JOURNAL_MIB, 0L);
+            later.set(DiskPoolModel.TYPE, "mystery");
+            later.set(DiskPoolModel.MOUNT_POINT, "/srv/pool/later");
+            later.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
+            Models.get(DiskPoolModel.class).save(later);
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.DISK_POOLS,
+                later.get(DiskPoolModel.ID), HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertContainsText("[data-cms-record-lead]", "Pool on pool-journey", "step 8: the page's lead");
+            assertThat(page.locator("[data-hh-pool-unknown]").textContent()).as("step 8: its one line")
+                .isEqualTo("This version of Hohenheim does not know this kind of pool and leaves it as it is.");
+            assertThat(page.locator("[data-hh-pool-alert], [data-hh-pool-drives], [data-hh-pool-open-without]")
+                .count()).as("step 8: nothing else").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-unknown-kind.png"))
+                .setFullPage(true));
+
+            // 9. A pool whose server row is gone answers as its rows hold it, never an error: closed, its drives,
+            //    nothing offered.
+            Row orphan = Objects.requireNonNull(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID)));
+            orphan.set(DiskPoolModel.SERVER_ID, serverId + 1_000_000);
+            Models.get(DiskPoolModel.class).save(orphan);
+            try {
+                HttpResponse<String> gone = adminGet(poolPage);
+                assertThat(gone.statusCode()).as("step 9: answered").isEqualTo(200);
+                assertThat(gone.body()).as("step 9: as its rows hold it").contains("data-hh-pool-alert")
+                    .contains("data-hh-pool-drive=\"D3\"").doesNotContain("data-hh-pool-open-without");
+            } finally {
+                orphan.set(DiskPoolModel.SERVER_ID, serverId);
+                Models.get(DiskPoolModel.class).save(orphan);
+            }
+        } finally {
+            HostShell.SHELLS.restoreInstalled(shellsBefore);
+            // Its apps first: a server holding apps is not deleted.
+            for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.HOST_ID.eq(serverId)).all()) {
+                HardDeletes.row(Models.get(InstanceModel.class), app);
+            }
+            HardDeletes.row(Models.get(HostModel.class), server);
+            FakeHostVolumes.uninstall();
+        }
+    }
+}

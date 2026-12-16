@@ -1,6 +1,9 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolWorks;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
@@ -320,7 +323,9 @@ public final class DiskPoolActions {
             return set;
         });
         OperationHandlers.attach(PREVIEW_OPEN_WITHOUT).handle(call -> openWithout(call, true));
-        OperationHandlers.attach(OPEN_WITHOUT).handle(call -> {
+        // A pool's page places it over the pool's own server, read through this source (DiskPoolPage.OPEN_WITHOUT).
+        OperationHandlers.attach(OPEN_WITHOUT).source(RecordSource.of(HostModel.REF)
+            .id(HohenheimIds.id("pool_servers")).project(HostModel.ID).build()).handle(call -> {
             Microcopy opened = openWithout(call, false);
             call.reportOutcome(opened);
             return opened;

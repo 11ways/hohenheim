@@ -86,10 +86,10 @@ class DiskPoolJourneyTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    private static final String SERVER = "pool-journey";
+    static final String SERVER = "pool-journey";
 
     /** Parts of 256 MiB and journals of 64 MiB: the rule at the scale of small disks. */
-    private static final DiskPools.Sizing SMALL = new DiskPools.Sizing(256, 64);
+    static final DiskPools.Sizing SMALL = new DiskPools.Sizing(256, 64);
 
     private static final LocaleChain ENGLISH = LocaleChain.ofTags("en");
 
@@ -1130,7 +1130,7 @@ class DiskPoolJourneyTest {
     }
 
     /** @return a new app of the local server writing in {@code folder} at /data, with that start order or none */
-    private static int poolApp(@NonNull List<Integer> made, @NonNull Row folder, @NonNull String name,
+    static int poolApp(@NonNull List<Integer> made, @NonNull Row folder, @NonNull String name,
                                @Nullable Integer order) {
         int id = FakeApps.application(name, "v1");
         made.add(id);
@@ -1140,6 +1140,8 @@ class DiskPoolJourneyTest {
             settings.put(StartOrder.ORDER, order);
         }
         app.set(InstanceModel.SETTINGS, settings);
+        // On the folder's own server, as a folder is given only to the apps there.
+        app.set(InstanceModel.HOST_ID, folder.get(SharedFolderModel.SERVER_ID));
         Models.get(InstanceModel.class).save(app);
         Row use = Models.get(SharedFolderUseModel.class).createEmptyRow();
         use.set(SharedFolderUseModel.FOLDER_ID, folder.get(SharedFolderModel.ID));
@@ -1237,7 +1239,7 @@ class DiskPoolJourneyTest {
     }
 
     /** @return the journey's server, made anew with its drives as a sweep read them */
-    private static @NonNull Row server() {
+    static @NonNull Row server() {
         HostModel hosts = Models.get(HostModel.class);
         Row old = hosts.findByName(SERVER);
         if (old != null) {
@@ -1359,7 +1361,7 @@ class DiskPoolJourneyTest {
             }
         }
 
-        private final List<String> calls = new ArrayList<>();
+        final List<String> calls = new ArrayList<>();
         private final Map<String, String> disks = new LinkedHashMap<>();
         private final Map<String, Set<String>> partitions = new LinkedHashMap<>();
         private final Map<Integer, Array> arrays = new TreeMap<>();
@@ -1647,7 +1649,7 @@ class DiskPoolJourneyTest {
      * (D1 a whole disk labelled botany, D2 on partition 1, D3 labelled argon, D4 holding a snapshot) and of D5's ext4,
      * its state while drives come and go, and the shared folder's group from the machine's ledger.
      */
-    private static final class JoinMachine implements HostShell {
+    static final class JoinMachine implements HostShell {
 
         static final String U1 = "11111111-1111-4111-8111-111111111111";
         static final String U2 = "22222222-2222-4222-8222-222222222222";
@@ -1669,10 +1671,10 @@ class DiskPoolJourneyTest {
                 + "@@top D4 0 0 755 snap-2024\n@@loose D4 0\n",
             "D5", "@@drive D5 0 ext4 3221225472\n");
 
-        private final List<String> calls = new ArrayList<>();
-        private final Set<String> away = new LinkedHashSet<>();
-        private final List<String> joined = new ArrayList<>();
-        private int conflicts = 3;
+        final List<String> calls = new ArrayList<>();
+        final Set<String> away = new LinkedHashSet<>();
+        final List<String> joined = new ArrayList<>();
+        int conflicts = 3;
 
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {

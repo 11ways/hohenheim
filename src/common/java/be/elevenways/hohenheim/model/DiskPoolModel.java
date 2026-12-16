@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.model;
 
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
@@ -54,7 +55,8 @@ public class DiskPoolModel extends Model {
     public static final IntegerField SERVER_ID = SCHEMA.addField(IntegerField.builder().name("server_id").build());
 
     /** What its maker typed, unique per server and never translated: the {@code hoh-<name>-p<part>} of its arrays. */
-    public static final StringField NAME = SCHEMA.addField(StringField.builder().name("name").build());
+    public static final StringField NAME = SCHEMA.addField(StringField.builder().name("name")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_name")).build());
 
     /** Where its filesystem is mounted on the server. */
     public static final StringField MOUNT_POINT = SCHEMA.addField(StringField.builder().name("mount_point").build());

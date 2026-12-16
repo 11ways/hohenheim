@@ -128,6 +128,9 @@ public final class HohenheimSlugs {
     /** The names a server keeps pointing at its own address: a related page of Servers (DynamicDnsNameModel). */
     public static final String DYNAMIC_DNS_NAMES = "dynamic-dns-names";
 
+    /** A server's disk pools: each opened from its server's drives (DiskPoolModel, board FO184). */
+    public static final String DISK_POOLS = "disk-pools";
+
     private HohenheimSlugs() {
     }
 

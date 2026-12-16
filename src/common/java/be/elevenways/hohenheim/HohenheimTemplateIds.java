@@ -141,6 +141,8 @@ public final class HohenheimTemplateIds {
     public static final Identifier CELL_SPEED_MACHINE = Identifier.of("hohenheim", "cms/cell/speed-machine");
     /** What is known of a machine of the speed view in words, the Measured column's second line. */
     public static final Identifier CELL_SPEED_KNOWN = Identifier.of("hohenheim", "cms/cell/speed-known");
+    /** A pool's own page (DiskPoolPage, board FO184 screens 3, 4 and 5). */
+    public static final Identifier DISK_POOL_PAGE = Identifier.of("hohenheim", "cms/disk-pool-page");
 
     private HohenheimTemplateIds() {
     }
