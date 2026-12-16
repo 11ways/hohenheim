@@ -1,9 +1,10 @@
-{# A server's shared folders on its overview (board FO153 screen 1, FO183 screen 1): each with where it lives, how
-   many apps use it and what it holds as last measured (nothing where no measure says it), Make a shared folder beside
-   the heading; then, for whoever manages the server, its "Serve shared folders to computers" switch (board FO183
-   screen 1) with what it installs, its refusal while the firewall rules are off and that it installs now, and above
-   the card the warning that it does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP
-   switch beside it, in the same shape (no board draws it yet). #}
+{# A server's shared folders on its overview (board FO153 screen 1, FO183 screen 1): its heading row with Make a shared
+   folder at its end, then the folders on a card table, each with where it lives (the column taking the free width),
+   how many apps use it and what it holds as last measured (nothing where no measure says it); then, for whoever
+   manages the server, its "Serve shared folders to computers" switch (board FO183 screen 1) with what it installs,
+   its refusal while the firewall rules are off and that it installs now, and above the section the warning that it
+   does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP switch beside it, in the same
+   shape (no board draws it yet). #}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerSharedFoldersView = null %}
 
@@ -11,73 +12,71 @@
 {% if data.serving != null && data.serving.notAsSet != null %}
 <pl-alert variant="warning" data-hh-serve-folders-not-as-set><pl-alert-title>{{ data.serving.notAsSet }}</pl-alert-title>{% if data.serving.notAsSetMeans != null %}<pl-alert-description>{{ data.serving.notAsSetMeans }}</pl-alert-description>{% /if %}{% if data.serving.notAsSetWhy != null %}<pl-alert-description data-hh-serve-folders-why>{{ data.serving.notAsSetWhy }}</pl-alert-description>{% /if %}</pl-alert>
 {% /if %}
-<pl-card class="widget hh-overview-card" data-hh-server-shared-folders>
-    <pl-card-header toolbar={% data.make != "" %}>
-        <pl-card-title>{{ t("sf_plural", scope: "shared_folder") }}</pl-card-title>
+<section class="widget hh-overview-card hh-shared-folders" data-hh-server-shared-folders>
+    <pl-section-header>
+        <h2>{{ t("sf_plural", scope: "shared_folder") }}</h2>
         {% if data.make != "" %}
-        <pl-card-header-actions>
-            <pl-button variant="secondary" size="sm" href={% data.make %} data-hh-shared-folder-make>{{ t("sf_make", scope: "shared_folder") }}</pl-button>
-        </pl-card-header-actions>
+        <pl-section-header-actions>
+            <pl-button variant="secondary" href={% data.make %} data-hh-shared-folder-make>{{ t("sf_make", scope: "shared_folder") }}</pl-button>
+        </pl-section-header-actions>
         {% /if %}
-    </pl-card-header>
-    <pl-card-content>
-        {% if data.folders %}
-        <pl-table>
-            <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("sf_folder", scope: "shared_folder") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_lives_on", scope: "shared_folder") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_used_by", scope: "shared_folder") }}</pl-table-head>
-                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_holds", scope: "shared_folder") }}</pl-table-head>
-            </pl-table-row></pl-table-header>
-            <pl-table-body>
-                {% each data.folders as folder key folder.key %}
-                <pl-table-row attr:data-hh-server-shared-folder={% folder.key %}>
-                    <pl-table-cell nowrap={% true %}><a href={% folder.href %}>{{ folder.name }}</a></pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{{ folder.livesOn }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-apps>{{ t("sf_apps_count", scope: "shared_folder", count: folder.apps) }}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-holds>{% if folder.holds != null %}{{ folder.holds }}{% /if %}</pl-table-cell>
-                </pl-table-row>
-                {% /each %}
-            </pl-table-body>
-        </pl-table>
-        {% else %}
-        <p class="text-muted" data-hh-server-shared-folders-empty>{{ t("sf_empty", scope: "shared_folder") }}</p>
-        {% /if %}
-        {% if data.serving != null %}
-        {% let serving = data.serving %}
+    </pl-section-header>
+    {% if data.folders %}
+    <pl-table variant="card">
+        <pl-table-header><pl-table-row>
+            <pl-table-head columnWidth="lg" nowrap={% true %}>{{ t("sf_folder", scope: "shared_folder") }}</pl-table-head>
+            <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("sf_lives_on", scope: "shared_folder") }}</pl-table-head>
+            <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("sf_used_by", scope: "shared_folder") }}</pl-table-head>
+            <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("sf_holds", scope: "shared_folder") }}</pl-table-head>
+        </pl-table-row></pl-table-header>
+        <pl-table-body>
+            {% each data.folders as folder key folder.key %}
+            <pl-table-row attr:data-hh-server-shared-folder={% folder.key %}>
+                <pl-table-cell nowrap={% true %}><a href={% folder.href %}>{{ folder.name }}</a></pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{{ folder.livesOn }}</pl-table-cell>
+                <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-apps>{{ t("sf_apps_count", scope: "shared_folder", count: folder.apps) }}</pl-table-cell>
+                <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-holds>{% if folder.holds != null %}{{ folder.holds }}{% /if %}</pl-table-cell>
+            </pl-table-row>
+            {% /each %}
+        </pl-table-body>
+    </pl-table>
+    {% else %}
+    <p class="text-muted" data-hh-server-shared-folders-empty>{{ t("sf_empty", scope: "shared_folder") }}</p>
+    {% /if %}
+    {% if data.serving != null %}
+    {% let serving = data.serving %}
+    {% if serving.press != "" %}
+    <form id="hh-serve-folders-form" method="post" action={% serving.press %}>
+        {% csrf() %}
+    </form>
+    {% /if %}
+    <pl-field layout="inline" data-hh-serve-folders attr:data-on={% serving.on ? true : null %}>
         {% if serving.press != "" %}
-        <form id="hh-serve-folders-form" method="post" action={% serving.press %}>
-            {% csrf() %}
-        </form>
+        <pl-switch size="sm" checked={% serving.on %} event:change={% Browser.submitForm("hh-serve-folders-form") %}></pl-switch>
+        {% else %}
+        <pl-switch size="sm" checked={% serving.on %} disabled={% true %}></pl-switch>
         {% /if %}
-        <pl-field layout="inline" data-hh-serve-folders attr:data-on={% serving.on ? true : null %}>
-            {% if serving.press != "" %}
-            <pl-switch size="sm" checked={% serving.on %} event:change={% Browser.submitForm("hh-serve-folders-form") %}></pl-switch>
-            {% else %}
-            <pl-switch size="sm" checked={% serving.on %} disabled={% true %}></pl-switch>
-            {% /if %}
-            <pl-label>{{ t("sf_serve", scope: "shared_folder") }}</pl-label>
-            {% if serving.refused != null %}
-            <pl-field-description data-hh-serve-folders-refused>{{ serving.refused }} {{ t("sf_serve_refused_go", scope: "shared_folder") }} <a href={% serving.settingsHref %}>{{ t("sf_serve_refused_settings", scope: "shared_folder") }}</a>{{ t("sf_serve_refused_go_after", scope: "shared_folder") }}</pl-field-description>
-            {% else %}
-            <pl-field-description data-hh-serve-folders-where>{{ serving.where }}</pl-field-description>
-            {% if serving.installs != null %}<pl-field-description data-hh-serve-folders-installs>{{ serving.installs }}</pl-field-description>{% /if %}
-            {% if serving.installing != null %}<pl-field-description data-hh-serve-folders-installing><pl-spinner size="sm"></pl-spinner> {{ serving.installing }}</pl-field-description>{% /if %}
-            {% /if %}
-        </pl-field>
+        <pl-label>{{ t("sf_serve", scope: "shared_folder") }}</pl-label>
+        {% if serving.refused != null %}
+        <pl-field-description data-hh-serve-folders-refused>{{ serving.refused }} {{ t("sf_serve_refused_go", scope: "shared_folder") }} <a href={% serving.settingsHref %}>{{ t("sf_serve_refused_settings", scope: "shared_folder") }}</a>{{ t("sf_serve_refused_go_after", scope: "shared_folder") }}</pl-field-description>
+        {% else %}
+        <pl-field-description data-hh-serve-folders-where>{{ serving.where }}</pl-field-description>
+        {% if serving.installs != null %}<pl-field-description data-hh-serve-folders-installs>{{ serving.installs }}</pl-field-description>{% /if %}
+        {% if serving.installing != null %}<pl-field-description data-hh-serve-folders-installing><pl-spinner size="sm"></pl-spinner> {{ serving.installing }}</pl-field-description>{% /if %}
         {% /if %}
-        {% if data.sftp != null %}
-        {% let sftp = data.sftp %}
-        <form id="hh-serve-sftp-form" method="post" action={% sftp.press %}>
-            {% csrf() %}
-        </form>
-        <pl-field layout="inline" data-hh-serve-sftp attr:data-on={% sftp.on ? true : null %}>
-            <pl-switch size="sm" checked={% sftp.on %} event:change={% Browser.submitForm("hh-serve-sftp-form") %}></pl-switch>
-            <pl-label>{{ t("sf_sftp", scope: "shared_folder") }}</pl-label>
-            <pl-field-description data-hh-serve-sftp-where>{{ sftp.where }}</pl-field-description>
-            {% if sftp.failed != null %}<pl-field-description data-hh-serve-sftp-failed>{{ sftp.failed }}</pl-field-description>{% /if %}
-        </pl-field>
-        {% /if %}
-    </pl-card-content>
-</pl-card>
+    </pl-field>
+    {% /if %}
+    {% if data.sftp != null %}
+    {% let sftp = data.sftp %}
+    <form id="hh-serve-sftp-form" method="post" action={% sftp.press %}>
+        {% csrf() %}
+    </form>
+    <pl-field layout="inline" data-hh-serve-sftp attr:data-on={% sftp.on ? true : null %}>
+        <pl-switch size="sm" checked={% sftp.on %} event:change={% Browser.submitForm("hh-serve-sftp-form") %}></pl-switch>
+        <pl-label>{{ t("sf_sftp", scope: "shared_folder") }}</pl-label>
+        <pl-field-description data-hh-serve-sftp-where>{{ sftp.where }}</pl-field-description>
+        {% if sftp.failed != null %}<pl-field-description data-hh-serve-sftp-failed>{{ sftp.failed }}</pl-field-description>{% /if %}
+    </pl-field>
+    {% /if %}
+</section>
 {% /if %}

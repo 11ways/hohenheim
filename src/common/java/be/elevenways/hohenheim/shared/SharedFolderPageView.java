@@ -16,7 +16,8 @@ import java.util.List;
  * @param livesOn    the storage area it lives on, or the other machine's folder, in words
  * @param holds      what it holds as last measured, "Not measured" where its area cannot say
  * @param roomLeft   the room left under its size limit, or of its area for one without a limit
- * @param group      the line saying whose its files are: the group its writers share, or the other machine's
+ * @param group      the line saying whose its files are: the group its writers share, or the other machine's; null
+ *                   for a folder of this server whose row holds no group
  * @param away       the warning that the other machine's folder is away, null while it is there or on this server
  * @param awayDetail what that means for its apps, null with no warning
  * @param computers  where a computer opens a folder on another machine, null for one on this server
@@ -34,7 +35,7 @@ import java.util.List;
  */
 @HawkeyeClass
 public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcopy holds, @NonNull Microcopy roomLeft,
-                                   @NonNull List<Use> uses, @NonNull Microcopy group, @Nullable Microcopy away,
+                                   @NonNull List<Use> uses, @Nullable Microcopy group, @Nullable Microcopy away,
                                    @Nullable Microcopy awayDetail, @Nullable Microcopy computers,
                                    @Nullable Microcopy seen, @Nullable Microcopy refused, boolean manages,
                                    @Nullable FromComputers fromComputers, @Nullable MadePassword madePassword,

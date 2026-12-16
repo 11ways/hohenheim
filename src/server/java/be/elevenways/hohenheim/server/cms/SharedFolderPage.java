@@ -168,9 +168,12 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                 : HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_limit").withArg("left",
                     Math.max(0L, quota - (used == null ? 0L : used))).withArg("size", quota);
             String refused = folder.get(SharedFolderModel.LEDGER_REFUSAL);
-            view = new SharedFolderPageView(livesOn, holds, roomLeft, rows,
-                HohenheimMicrocopy.SHARED_FOLDER.of(refused == null ? "sf_group_line" : "sf_group_line_refused")
-                    .withArg("group", String.valueOf((Object) folder.get(SharedFolderModel.GROUP_ID)))
+            // A folder of this server has its group from its make on; a row written past that make (a hand-seeded dev
+            // row) has none, and its line is left out as its read leaves the field out, never "group null".
+            Integer group = folder.get(SharedFolderModel.GROUP_ID);
+            view = new SharedFolderPageView(livesOn, holds, roomLeft, rows, group == null ? null
+                : HohenheimMicrocopy.SHARED_FOLDER.of(refused == null ? "sf_group_line" : "sf_group_line_refused")
+                    .withArg("group", String.valueOf(group))
                     .withArg("reason", refused == null ? "" : refused), null, null, null, null, null, manages,
                 ServedFolderScreens.fromComputers(request, folder,
                     CmsSupport.tabAction(request, ServedFolderScreens.MAKE_PASSWORD_PLACED,

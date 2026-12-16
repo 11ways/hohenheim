@@ -26753,5 +26753,6 @@
   "sf_sftp_where_here": {"text": "Ieder opent de gedeelde mappen en app-bestanden die hij mag van overal, op poort {$port} van het adres van {$server}, met een eigen bestandswachtwoord of SSH-sleutel.", "scope": "shared_folder"},
   "sf_sftp_failed": {"text": "Het staat aan maar draait niet: {$reason}", "scope": "shared_folder"},
   "sf_from_sftp_off": {"text": "Niet per SFTP: het staat uit. Dat is een schakelaar op", "scope": "shared_folder"},
-  "sftp_open_switch": {"text": "Zet het aan", "scope": "instance_files"}
+  "sftp_open_switch": {"text": "Zet het aan", "scope": "instance_files"},
+  "sh_only_manager_shares": {"text": "Alleen wie {$server} beheert, deelt deze map.", "scope": "shared_folder"}
 }

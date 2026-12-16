@@ -631,6 +631,14 @@
         }
     }
 
+    // A server's shared folders (FO183 screen 1): the heading row, the card table and the switches a large step
+    // apart, as the board's page column sets them.
+    .hh-shared-folders {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-lg);
+    }
+
     .hh-migrate-source {
         margin: var(--pl-space-xs) 0 0;
     }

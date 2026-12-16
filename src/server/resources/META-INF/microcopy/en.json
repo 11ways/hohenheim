@@ -26753,5 +26753,6 @@
   "sf_sftp_where_here": {"text": "Each person opens the shared folders and app files they may from anywhere, on port {$port} of {$server}'s address, with a file password or an SSH key of their own.", "scope": "shared_folder"},
   "sf_sftp_failed": {"text": "It is on but does not run: {$reason}", "scope": "shared_folder"},
   "sf_from_sftp_off": {"text": "Not by SFTP: it is off. That is one switch on", "scope": "shared_folder"},
-  "sftp_open_switch": {"text": "Switch it on", "scope": "instance_files"}
+  "sftp_open_switch": {"text": "Switch it on", "scope": "instance_files"},
+  "sh_only_manager_shares": {"text": "Only whoever manages {$server} shares this folder.", "scope": "shared_folder"}
 }

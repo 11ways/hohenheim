@@ -94,7 +94,7 @@
     {% if view.madePassword != null %}
     {% let made = view.madePassword %}
     <pl-dialog open={% true %} data-hh-file-password-made>
-        <pl-dialog-content>
+        <pl-dialog-content showCloseButton={% false %}>
             <pl-dialog-header>
                 <pl-dialog-title>{{ made.title }}</pl-dialog-title>
                 <pl-dialog-description>{{ made.may }}</pl-dialog-description>
@@ -117,7 +117,7 @@
         <pl-section-header>
             <h2>{{ t("sf_files", scope: "shared_folder") }}</h2>
         </pl-section-header>
-        <p class="text-muted" data-hh-shared-folder-group>{{ view.group }}</p>
+        {% if view.group != null %}<p class="text-muted" data-hh-shared-folder-group>{{ view.group }}</p>{% /if %}
         {% if view.computers != null %}<p class="text-muted" data-hh-shared-folder-computers>{{ view.computers }}</p>{% /if %}
         {% if view.repaired != null %}<p class="text-muted" data-hh-shared-folder-repaired>{{ view.repaired }}</p>{% /if %}
     </section>

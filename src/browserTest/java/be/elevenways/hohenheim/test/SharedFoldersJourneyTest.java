@@ -843,8 +843,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .toUrl());
             waitForHydration();
             String row = "[data-hh-server-shared-folder='" + folderId + "']";
-            assertThat(page.locator("[data-hh-server-shared-folders] pl-card-title").textContent())
-                .as("step 7: the overview's Shared folders").contains("Shared folders");
+            assertThat(page.locator("[data-hh-server-shared-folders] > pl-section-header h2").textContent())
+                .as("step 7: the overview's Shared folders, a heading row as the board draws it")
+                .contains("Shared folders");
+            assertThat(page.locator("[data-hh-server-shared-folders] pl-card-title").count())
+                .as("step 7: on no card of its own").isZero();
             assertThat(page.locator(row).textContent()).as("step 7: the folder's row").contains(name)
                 .contains("2 apps");
             assertContainsText("[data-hh-shared-folder-make]", "Make a shared folder", "step 7: Make beside it");
@@ -873,6 +876,21 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .contains("group " + group);
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-folder-page.png"))
                 .setFullPage(true));
+            // 9b. A row written past the folder's make (a hand-seeded dev row) holds no group: its page leaves the
+            //     group's line out, never "group null".
+            Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
+                .assign(SharedFolderModel.GROUP_ID, null).updateAll();
+            try {
+                page.reload();
+                waitForHydration();
+                assertThat(List.of(page.locator("[data-hh-shared-folder-files]").count(),
+                        page.locator("[data-hh-shared-folder-group]").count(),
+                        page.locator("main").textContent().contains("group null")))
+                    .as("step 9b: its files' part drawn, without a group line").containsExactly(1, 0, false);
+            } finally {
+                Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
+                    .assign(SharedFolderModel.GROUP_ID, group).updateAll();
+            }
 
             times.step("10");
             // 10. Board screen 4: the writer's Folders tab lists its own folders, then its shared folders.
@@ -2183,6 +2201,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-server-shared-folders] pl-table-head").allTextContents().stream()
                 .map(String::trim).toList()).as("step 2: the board's columns")
                 .containsExactly("Folder", "Lives on", "Used by", "Holds");
+            assertThat(page.locator("[data-hh-server-shared-folders] pl-table-head")
+                .evaluateAll("heads => heads.map(head => head.getAttribute('column-width'))"))
+                .as("step 2: Lives on takes the free width, as the board's columns").isEqualTo(
+                    List.of("lg", "fill", "md", "md"));
             assertThat(page.locator(holds).textContent().trim()).as("step 2: what Music holds, as measured")
                 .isEqualTo("3 MB");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-off.png")).setFullPage(true));
@@ -2384,6 +2406,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 + " - note.previousElementSibling.getBoundingClientRect().bottom - large); }");
             assertThat(((Number) noteStep).intValue()).as("step 5: the closing note a large step under the list")
                 .isZero();
+            assertThat(page.locator(dialog + " [data-cms-confirm-close]").count()).as("step 5: no X: Close closes it")
+                .isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s4-shared.png")).setFullPage(true));
             page.locator(dialog + " [data-cms-confirm-done]").click();
             page.waitForCondition(() -> page.locator(dialog).count() == 0);
@@ -2414,10 +2438,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 6: Share is offered to whoever manages the server alone").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s2-roel.png")).setFullPage(true));
 
-            // 6b. Through his assistant he shares Music on with Mira: refused, and no grant is written. His key reads
-            //     no code of Music (a holder of a folder reads none), so the tool finds nothing by the one he was told;
-            //     signed in himself and asking over Music itself, the share finds no record he may share: Read on a
-            //     folder never shares it on, whoever manages its server alone shares it.
+            // 6b. Through his assistant he shares Music on with Mira: refused in words saying who alone shares it,
+            //     never "not found" for a folder he sees, and no grant is written; signed in himself and asking over
+            //     Music itself, the same refusal in the same words, in Dutch too. Read on a folder never shares it on.
             McpHttpSession roels = McpCalls.presetSession(server, endpoint, roel, "Roel " + tag);
             String miraEmail = PREFIX + "mira-screens-" + tag + "@example.org";
             ApiSupport.user(miraEmail, "Mira " + tag);
@@ -2425,17 +2448,20 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             McpHttpSession.Answer sharedOn = roels.call("share_set", Map.of("record", musicCode, "to", miraEmail,
                 "access", HohenheimCapabilities.FILES_READ));
             assertThat(sharedOn.error()).as("step 6b: refused: " + sharedOn.text()).isTrue();
-            assertThat(sharedOn.text()).as("step 6b: in words").isEqualTo("Not found: Nothing here is named "
-                + musicCode + ".");
+            assertThat(sharedOn.text()).as("step 6b: THE ASSERTION, in words that are true")
+                .isEqualTo("Refused (forbidden): Only whoever manages " + serverName + " shares this folder.");
             Throwable roelShares = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
                     SharingOperations.SHARE, CmsPlacementSurface.ADMIN_ACTION)
                 .caller(AccessContext.detached(TestAccessContexts.authenticated(roel, "Roel " + tag)))
                 .subjects(List.of(GrantMatrixOperations.SharedRecord.of(SharedFolderModel.MODEL_ID,
                     String.valueOf(musicId))))
                 .form(Map.of("to", miraEmail, "access", HohenheimCapabilities.FILES_READ))));
-            assertThat(roelShares).as("step 6b: signed in, refused").isInstanceOf(DomainRefusal.class);
-            assertThat(said(((DomainRefusal) roelShares).shown())).as("step 6b: in its words")
-                .isEqualTo("The page you are looking for does not exist");
+            assertThat(roelShares).as("step 6b: signed in, refused").isInstanceOfSatisfying(DomainRefusal.class,
+                refused -> assertThat(List.of(refused.reason().code(), said(refused.shown()),
+                        refused.shown().resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver())))
+                    .as("step 6b: forbidden, in its words, en and nl")
+                    .containsExactly("FORBIDDEN", "Only whoever manages " + serverName + " shares this folder.",
+                        "Alleen wie " + serverName + " beheert, deelt deze map."));
             assertThat(DeleteImpact.folderSharedWith(musicId)).as("step 6b: no grant written")
                 .containsExactly("Roel " + tag);
 
@@ -2464,6 +2490,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 7: It may carries no required mark, as the board draws it").isNull();
             assertThat(page.locator("[data-hh-shared-folder-sign-in] pl-tooltip").count())
                 .as("step 7: Make a file password carries no tooltip").isZero();
+            assertThat(page.locator(dialog + " [data-cms-confirm-close]").count())
+                .as("step 7: no X beside the title: Cancel closes it, as the board draws it").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-form.png")).setFullPage(true));
             page.locator(dialog + " pl-input[name='computer'] input").fill("laptop");
             page.locator(dialog + " pl-button[data-cms-confirm-ok]").click();
@@ -2482,6 +2510,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .isEqualTo(name);
             assertThat(page.locator("[data-hh-file-password-value]").getAttribute("value"))
                 .as("step 7: the password").startsWith("znit_");
+            assertThat(page.locator(passwordShown + " .pl-close-btn").count())
+                .as("step 7: shown once with Done alone, no X").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-shown.png")).setFullPage(true));
             ServedFolders.settleAll();
             assertThat(serving.written.getLast()).as("step 7: served as his account, reading Music")

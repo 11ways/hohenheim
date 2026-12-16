@@ -204,6 +204,12 @@ public final class ServedFolderScreens {
                         .of("sh_manager").withArg("server", SharedFolderParts.serverNameOf(folderOf(recordId))),
                         HohenheimCapabilities.FILES_WRITE));
                 }
+
+                @Override
+                public @NonNull Microcopy sharedOnlyBy(@NonNull Object recordId) {
+                    return HohenheimMicrocopy.SHARED_FOLDER.of("sh_only_manager_shares").withArg("server",
+                        SharedFolderParts.serverNameOf(folderOf(recordId)));
+                }
             });
     }
 
