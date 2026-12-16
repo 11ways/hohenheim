@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=48
+HELPER_VERSION=49
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3029,7 +3029,7 @@ usage() {
     printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
-    printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds>\n' >&2
+    printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]\n' >&2
     printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
     exit 64
 }
@@ -3157,10 +3157,16 @@ shared_group() {
     if [ "$1" -lt "$SHARED_GROUP_FIRST" ] || [ "$1" -gt "$SHARED_GROUP_LAST" ]; then
         refuse "group $1 is outside $SHARED_GROUP_FIRST..$SHARED_GROUP_LAST"
     fi
-    # The name files-serve gives a served folder's group, so its accounts can be members, is no group of the machine's.
+    ! machine_group "$1" || refuse "group $1 is one of this machine's own groups"
+}
+
+# Whether the machine's own group database names group $1. The name files-serve gives a served folder's group, so its
+# accounts can be members, is no group of the machine's (since 49 for a pool's inner groups too: volume-files and
+# volume-repair dropped an inner group once files-serve had named it, so its top folders went unreached).
+machine_group() {
     local named
     named="$(getent group "$1" 2>/dev/null | cut -d: -f1)" || true
-    [ -z "$named" ] || [ "$named" = "$SERVE_GROUP_PREFIX$1" ] || refuse "group $1 is one of this machine's own groups"
+    [ -n "$named" ] && [ "$named" != "$SERVE_GROUP_PREFIX$1" ]
 }
 
 # Replaces the file $1 whole with the text $2 and the mode $3, crash-safe: the text goes to a new file beside it,
@@ -3239,7 +3245,7 @@ files_groups() {
         [ -n "$group" ] && [ "$group" != "$FILES_GROUP" ] || continue
         [ "$group" -ge "$SHARED_GROUP_FIRST" ] && [ "$group" -le "$SHARED_GROUP_LAST" ] || continue
         case "$taken" in *" $group "*) continue ;; esac
-        ! getent group "$group" >/dev/null 2>&1 || continue
+        ! machine_group "$group" || continue
         FILES_GROUPS="$FILES_GROUPS,$group"
     done <<< "$(find "$folder" -mindepth 1 -maxdepth 1 -type d -printf '%G\n' 2>/dev/null | sort -un)"
 }
@@ -3314,24 +3320,31 @@ files_as() {
 # directory handle it lies in, never by a path, so no link raced in is ever followed. Arguments: preview|repair, 1 for
 # a join (each top folder keeps its own group when it is one of the folder's groups, any other is left alone and
 # named), the folder's group, the folder's groups (comma separated), the one top folder or "", where an earlier call
-# stopped (hex) or "", the most entries and seconds this call walks, the folder as the join shows it, then each place
-# walked as <key>=<path> (a join's drive by its UUID, "-" for a plain folder). A directory gets its group, the setgid
-# bit, group rwx and a default ACL giving that group rwx; a file its group and group rw; owners and other's bits never
-# change; links, set-id files, other kinds and what lies on another filesystem are counted and left. A file of several
-# names keeps any of the folder's groups it has (two top folders link one file: neither takes it from the other).
-# Prints @@<count> lines, @@top/@@foreign <hex name> <group>, up to ten @@sample lines, @@absent for a top folder that
-# is not there, then @@next <hex> (where to go on) or @@done; a failure prints them too, then refuses in words.
+# stopped (hex) or "", the most entries and seconds this call walks, the epoch second from which on an entry changed
+# is judged or "" for every entry (since 49), the folder as the join shows it, then each place walked as <key>=<path>
+# (a join's drive by its UUID, "-" for a plain folder). A directory gets its group, the setgid bit, group rwx and a
+# default ACL giving that group rwx and others at most what they have without write; a file its group and group rw;
+# owners and other's bits never change; links, set-id files, other kinds and what lies on another filesystem are
+# counted and left. A file of several names keeps any of the folder's groups it has (two top folders link one file:
+# neither takes it from the other). Prints @@<count> lines, @@top/@@foreign <hex name> <group>, up to ten @@sample
+# lines, @@absent for a top folder that is not there, then @@next <hex> (where to go on) or @@done; a failure prints
+# them too, then refuses in words.
 # AIDEV-NOTE: the default ACLs are read and set in batches by getfacl and setfacl on /proc/<pid>/fd/<n> of the
 # walker's own open directories (measured on daystrom 2026-12-16: both follow that link to the very directory), so
 # no process is started per entry and no path is followed. A file is opened (O_NOFOLLOW, O_NONBLOCK) only when it
 # needs a change, and changed only when what was opened is the regular file lstat saw.
+# AIDEV-NOTE: the default ACL is what makes a new entry right whatever its writer's umask (Btrfs, through the join,
+# Samba and an Incus VM's virtiofs alike: measured on daystrom 2026-12-16, NA1); its "other" entry never carries
+# write, or every file made in a 0777 folder would be writable by anyone. With a since, an entry whose ctime is older
+# is walked and left unjudged: a chmod, a chown and a rename all set ctime, so what a writer set wrong, or moved in
+# from another top folder, is met by the next walk from the folder's keeping (AccessRepairs.keep).
 access_walk() {
     perl - "$@" <<'ACCESSWALK'
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK O_NOCTTY S_ISDIR S_ISREG S_ISLNK);
 use Errno;
-my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $view, @roots) = @ARGV;
+my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $since, $view, @roots) = @ARGV;
 my $repair = $mode eq 'repair';
 my %in = map { $_ => 1 } split /,/, $groups;
 my $deadline = time + $seconds;
@@ -3395,13 +3408,17 @@ sub flush {
     for my $i (0 .. $#batch) {
         my ($fh, $gid, $path, $og, $om, $nm, $changed) = @{ $batch[$i] };
         my $has = $lines{$paths[$i]} || {};
-        my $acl = !($has->{"group:$gid:rwx"} && $has->{'mask::rwx'});
-        if ($acl) { $n{acls}++; push @{ $wanted{$gid} }, $paths[$i]; }
+        my ($others) = map { substr($_, 7) } grep { /^other::/ } keys %$has;
+        $others = join('', map { $nm & $_->[0] ? $_->[1] : '-' } [4, 'r'], [2, 'w'], [1, 'x']) unless defined $others;
+        (my $kept = $others) =~ tr/w/-/;
+        my $acl = !($has->{"group:$gid:rwx"} && $has->{'mask::rwx'} && $has->{"other::$kept"});
+        if ($acl) { $n{acls}++; push @{ $wanted{"$gid:$kept"} }, $paths[$i]; }
         if ($changed || $acl) { $n{entries}++; sample($path, $og, $gid, $om, $nm, $acl); }
     }
     if ($repair) {
-        for my $gid (sort keys %wanted) {
-            system('setfacl', '-m', "d:g:$gid:rwx", '--', @{ $wanted{$gid} }) == 0
+        for my $want (sort keys %wanted) {
+            my ($gid, $kept) = split /:/, $want;
+            system('setfacl', '-m', "d:g:$gid:rwx,d:o::$kept", '--', @{ $wanted{$want} }) == 0
                 or do { $last = $from; fail('the default access of the folders walked could not be set'); };
         }
     }
@@ -3453,6 +3470,12 @@ sub fix_file {
     sample($path, $st->[5], $ch_g ? $gid : $st->[5], $mode, $want, 0);
 }
 
+# Whether the entry stat gave was last changed before the since asked for: walked, not judged.
+sub unchanged {
+    my ($st) = @_;
+    return length $since && $st->[10] < $since;
+}
+
 # The entry $name of the directory $pfh (the working directory), $resume defined once it was handled before.
 sub entry {
     my ($pfh, $name, $path, $gid, $resume, $dev, $depth) = @_;
@@ -3467,7 +3490,7 @@ sub entry {
     if (!defined $resume) {
         return if over();
         if (S_ISLNK($st[2])) { $n{links}++; }
-        elsif (S_ISREG($st[2])) { fix_file($name, \@st, $gid, $path); }
+        elsif (S_ISREG($st[2])) { fix_file($name, \@st, $gid, $path) unless unchanged(\@st); }
         elsif (!S_ISDIR($st[2])) { $n{other}++; }
         elsif ($st[0] != $dev) { $n{elsewhere}++; }
         if (!S_ISDIR($st[2]) || $st[0] != $dev) {
@@ -3485,7 +3508,7 @@ sub entry {
     my @fs = stat($fh);
     return unless @fs && $fs[0] == $st[0] && $fs[1] == $st[1];
     if (!defined $resume) {
-        fix_dir($fh, \@fs, $gid, $path);
+        fix_dir($fh, \@fs, $gid, $path) unless unchanged(\@fs);
         $n{walked}++;
         $last = $key;
     }
@@ -3575,7 +3598,7 @@ for my $root (sort { $a->[0] cmp $b->[0] } map { [ split /=/, $_, 2 ] } @roots) 
     my @st = stat($rfh);
     if (!defined $resume) {
         last if over();
-        fix_dir($rfh, \@st, $own, '');
+        fix_dir($rfh, \@st, $own, '') unless unchanged(\@st);
         $n{walked}++;
         $last = $key;
     }
@@ -4132,8 +4155,9 @@ join_watched() {
 }
 
 # Moves every top folder of the member mounted at $1 into shared/$2/ there: a rename on the drive itself, no copy, so
-# owner, group, mode and hard links stay; shared/$2 is made with group $3 and mode 2775 where it is missing. What is
-# no folder, or a hidden one, stays where it lies. A move repeated after a cut finds its folders moved already.
+# owner, group, mode and hard links stay; shared/$2 is made with group $3, mode 2775 and (since 49) the default ACL
+# volume-share gives a folder where it is missing. What is no folder, or a hidden one, stays where it lies. A move
+# repeated after a cut finds its folders moved already.
 join_adopt() {
     local point="$1" folder="$2" group="$3"
     if [ -e "$point/shared" ] && { [ ! -d "$point/shared" ] || [ -L "$point/shared" ]; }; then
@@ -4142,7 +4166,9 @@ join_adopt() {
     mkdir -p -- "$point/shared" || refuse "$point/shared cannot be made"
     if [ ! -d "$point/shared/$folder" ]; then
         { mkdir -- "$point/shared/$folder" && { [ "$group" = - ] || chgrp -- "$group" "$point/shared/$folder"; } \
-            && chmod 2775 -- "$point/shared/$folder"; } || refuse "$point/shared/$folder cannot be made"
+            && chmod 2775 -- "$point/shared/$folder" \
+            && { [ "$group" = - ] || setfacl -m "d:g:$group:rwx,d:o::rx" -- "$point/shared/$folder"; }; } \
+            || refuse "$point/shared/$folder cannot be made"
     fi
     (set +f
     for entry in "$point"/*; do
@@ -5790,9 +5816,7 @@ case "$verb" in
                     || refuse "'$number' is not a plain number above 0"
             done
             [ -z "$(getent passwd "$2" 2>/dev/null || true)" ] || refuse "uid $2 is one of this machine's own accounts"
-            named="$(getent group "$3" 2>/dev/null | cut -d: -f1)" || true
-            [ -z "$named" ] || [ "$named" = "$SERVE_GROUP_PREFIX$3" ] \
-                || refuse "group $3 is one of this machine's own groups"
+            ! machine_group "$3" || refuse "group $3 is one of this machine's own groups"
             enter "$VOLUME_ROOT" "$rel"
             chown "$2:$3" .
             chmod 0770 .
@@ -8221,9 +8245,13 @@ case "$verb" in
         # in its own group when that is one of the folder's (files_groups), any other left alone and named. A call walks
         # at most <most entries> entries and <most seconds> seconds and says where to go on; the cursor it printed,
         # given back, goes on from there. One repair of a folder at a time; a drive not mounted stops it before a step.
-        [ $# -eq 6 ] || usage
+        # With <changed since> (an epoch second, since 49) only what changed from then on is judged: a folder keeping
+        # itself right (AccessRepairs.keep) walks so, and leaves what was there before to an operator's repair.
+        [ $# -eq 6 ] || [ $# -eq 7 ] || usage
         case "$2" in preview|repair) ;; *) usage ;; esac
         [[ "$5" =~ ^[1-9][0-9]{0,7}$ ]] && [[ "$6" =~ ^[1-9][0-9]{0,3}$ ]] || usage
+        since="${7:-}"
+        [ -z "$since" ] || [[ "$since" =~ ^[1-9][0-9]{0,11}$ ]] || usage
         volume "$1"
         rel="$BELOW"
         case "$rel" in
@@ -8279,7 +8307,8 @@ case "$verb" in
         else
             places=("-=$folder")
         fi
-        access_walk "$2" "$joined" "$FILES_GROUP" "$FILES_GROUPS" "$top" "$cursor" "$5" "$6" "$folder" "${places[@]}"
+        access_walk "$2" "$joined" "$FILES_GROUP" "$FILES_GROUPS" "$top" "$cursor" "$5" "$6" "$since" "$folder" \
+            "${places[@]}"
         ;;
     fan-control)
         # A machine's fans (since 47): set takes each connector of one fan chip of FAN_CHIPS by hand (pwm<n>_enable

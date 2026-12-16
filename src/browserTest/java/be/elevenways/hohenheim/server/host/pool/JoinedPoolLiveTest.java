@@ -10,11 +10,14 @@ import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
+import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -55,12 +58,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * with those drives allowed, mergerfs installed from its pinned release by the making itself (nothing installed by
  * hand), and Hohenheim judging, making, closing and opening the pool through its host shell seam; a Docker container
  * and an unprivileged Incus system container write through the pool's folder, Repair access walks its drives (preview,
- * repair, a second repair that changes nothing, then writers that change what another made), the drives' checks run on
+ * repair, a second repair that changes nothing, then writers that change what another made), what every way in makes
+ * in a shared folder takes its access there and on a plain Btrfs folder, and the folder puts right by itself what no
+ * setting covers, the drives' checks run on
  * the kernel's own scrub (a damaged block named by its file, followed across a restart of the controller, held while
  * the pool is closed), and a Hohenheim app on the machine's Docker daemon is stopped and started by the pool's watch as
  * hardware loses and returns a drive.
  *
- * AIDEV-NOTE: the machine and its volumes are named {@code ps1b-<random>} (the last wave that ran it on the shared test
+ * AIDEV-NOTE: the machine and its volumes are named {@code na1-<random>} (the last wave that ran it on the shared test
  * server) and deleted at the end, also when a step
  * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
  * still takes new files. The pool belongs to the controller's own server record, whose shell is the machine's and whose
@@ -89,7 +94,7 @@ class JoinedPoolLiveTest {
     void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        vm = "ps1b-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "na1-" + UUID.randomUUID().toString().substring(0, 8);
         String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
         try {
             for (String drive : DRIVES) {
@@ -106,7 +111,7 @@ class JoinedPoolLiveTest {
             agent();
             in("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends"
                 + " btrfs-progs gdisk sudo acl attr e2fsprogs curl ca-certificates docker.io docker-cli incus"
-                + " dnsmasq-base nftables >/dev/null", 900);
+                + " dnsmasq-base nftables samba smbclient >/dev/null", 900);
             // Fetched while the drives are made: the writers' images.
             in("(docker pull -q alpine:3.21 >/dev/null 2>&1 &); incus admin init --minimal"
                 + " && (incus image copy images:alpine/3.21 local: --alias p2-alpine >/dev/null 2>&1 &)", 300);
@@ -224,7 +229,9 @@ class JoinedPoolLiveTest {
         JoinedPoolPreview page = Objects.requireNonNull(JoinedPoolType.previewKept(server, null));
         assertThat(page.candidates().stream().map(drive -> drive.serial() + " " + drive.taken() + " "
             + drive.refusals().stream().map(JoinedPoolLiveTest::said).toList()).toList())
-            .as("step 2b: every drive a pool may take, a4 refused in its row's words").containsExactly(
+            // In the machine's order of its drives, which its boot gives the four volumes as it likes (run 75 of
+            // lane hh-gw named a1 last): what each says is the step's, never their order.
+            .as("step 2b: every drive a pool may take, a4 refused in its row's words").containsExactlyInAnyOrder(
                 "incus_a1 true []", "incus_a2 true []", "incus_a3 true []",
                 "incus_a4 false [Refused: it holds 1 snapshot, snapshots-2024. In a pool it would show as a folder and"
                     + " count its files twice. Remove it, then tick it.]");
@@ -410,6 +417,131 @@ class JoinedPoolLiveTest {
                 + "link\nm.flac");
         in("rm -rf " + a1Folder + "/audio/bulk /root/ra1-before /root/ra1-after", 120);
         lap("repair access");
+
+        // 4c. (NA1) What is made in a shared folder takes its access whoever makes it, on a plain Btrfs folder (the
+        //     helper's volume root made a Btrfs filesystem for the step, the folder given its group 8010 by the
+        //     helper's volume-share, as an area's folder is) and in audio through
+        //     the join after 4b's repair: a writer with umask 077, root (umask 022), an app-shaped writer (its own
+        //     number, the folder's groups as extra groups, umask 022), an SMB client (Samba with the share settings
+        //     files-serve writes) and an SFTP upload (the helper's volume-files, as the file manager's tree writes)
+        //     each make a file and a folder; a second writer of the groups then changes and deletes every one.
+        Instant before4c = Now.instant();
+        String plain = "/srv/hoh-volumes/shared/plain";
+        in("! mountpoint -q /srv/hoh-volumes && truncate -s 1G /var/tmp/na1-plain.img && mkfs.btrfs -q -f"
+            + " /var/tmp/na1-plain.img && mkdir -p /srv/hoh-volumes && mount -o loop /var/tmp/na1-plain.img"
+            + " /srv/hoh-volumes && mkdir -p " + plain, 60);
+        VolumeOperations plainOps = VolumeOperations.forBackend(HostFixtures.btrfs(), SHELL);
+        plainOps.share(plain, 8010);
+        VolumeOperations poolOps = StorageAreas.operations(server, area);
+        String smbShare = String.join("\n", "\tread only = no", "\tvalid users = na1smb", "\tcreate mask = 0664",
+            "\tforce create mode = 0664", "\tdirectory mask = 2775", "\tforce directory mode = 2775",
+            "\tinherit acls = no", "\tmap archive = no", "\toplocks = no", "\tlevel2 oplocks = no");
+        in("for g in 8002 8003 8010; do getent group $g >/dev/null || groupadd -g $g hohenheim-$g; done"
+            + " && useradd -M -s /usr/sbin/nologin -G hohenheim-8002,hohenheim-8003,hohenheim-8010 na1smb"
+            + " && printf 'pw\\npw\\n' | smbpasswd -s -a na1smb >/dev/null && cat > /etc/samba/smb.conf <<'EOF'\n"
+            + "[global]\n\tserver min protocol = SMB3_00\n[plain]\n\tpath = " + plain + "\n" + smbShare
+            + "\n[tardis]\n\tpath = " + folderPath + "\n" + smbShare + "\nEOF\nsystemctl restart smbd", 120);
+        Map<String, String> places = new LinkedHashMap<>();
+        places.put(plain, "8010");
+        places.put(folderPath + "/audio", "8002,8003");
+        String entries = "u077.f u077.d root.f root.d app.f app.d smb.f smb.d sftp.f sftp.d";
+        StringBuilder made4c = new StringBuilder();
+        for (Map.Entry<String, String> place : places.entrySet()) {
+            String dir = place.getKey();
+            String groups = place.getValue();
+            String share = dir.equals(plain) ? "plain" : "tardis";
+            in("setpriv --reuid=9301 --regid=9301 --groups=" + groups + " -- sh -c 'umask 077; echo a > " + dir
+                + "/u077.f && mkdir " + dir + "/u077.d' && (umask 022; echo r > " + dir + "/root.f && mkdir " + dir
+                + "/root.d) && docker run --rm --user 8004:8004 --group-add " + groups.replace(",", " --group-add ")
+                + " -v " + dir + ":/data alpine:3.21 sh -c 'umask 022; echo d > /data/app.f && mkdir /data/app.d'"
+                + " && smbclient //127.0.0.1/" + share + " -U na1smb%pw -c '" + (share.equals("plain") ? ""
+                : "cd audio; ") + "put /etc/hostname smb.f; mkdir smb.d' >/dev/null", 180);
+            String handle = dir.equals(plain) ? plain : folderPath;
+            String inside = dir.equals(plain) ? "" : "/audio";
+            // The upload's bytes reach the arm on stdin, as FolderFileTree's payload shell hands them; this test's
+            // shell streams none, so they are piped in the machine into the very call FolderFileTree makes.
+            in("printf 's\\n' | { " + PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.Verb.VOLUME_FILES, handle,
+                "write", inside + "/sftp.f", "0664") + "\n}", 60);
+            InstanceFileSupport files = (dir.equals(plain) ? plainOps : poolOps).folderFiles();
+            try {
+                files.makeDirectory(handle, inside + "/sftp.d", Map.of());
+            } catch (IOException refused) {
+                throw new AssertionError("step 4c: the SFTP folder in " + dir + " was refused", refused);
+            }
+            made4c.append(in("sleep 2; cd " + dir + " && stat -c '%n %G %a' " + entries
+                + " | sed 's/hohenheim-//'", 30)).append('\n');
+        }
+        String audioGroup = "8003";
+        StringBuilder expected4c = new StringBuilder();
+        for (String dir : places.keySet()) {
+            String group = dir.equals(plain) ? "8010" : audioGroup;
+            for (String name : entries.split(" ")) {
+                expected4c.append(name).append(' ').append(group).append(' ')
+                    .append(name.endsWith(".d") ? "2775" : "664").append('\n');
+            }
+        }
+        assertThat(made4c.toString()).as("step 4c: THE ASSERTION, every way in made its file group-writable and its"
+            + " folder group-writable with the group bit, in the folder's group").isEqualTo(expected4c.toString());
+        //     An unprivileged system container's writer (its numbers mapped, the folder's groups straight) too.
+        in("incus exec p2-ct --user 1500 --group 8003 -- sh -c 'umask 077; echo c > /data/audio/ct.f && mkdir"
+            + " /data/audio/ct.d'", 60);
+        assertThat(in("sleep 2; cd " + folderPath + "/audio && stat -c '%n %g %a' ct.f ct.d", 30))
+            .as("step 4c: THE ASSERTION, and an unprivileged system container's").isEqualTo("ct.f 8003 664\n"
+                + "ct.d 8003 2775");
+        for (Map.Entry<String, String> place : places.entrySet()) {
+            String dir = place.getKey();
+            in("docker run --rm --user 8005:8005 --group-add " + place.getValue().replace(",", " --group-add ")
+                + " -v " + dir + ":/data alpine:3.21 sh -c 'umask 022; cd /data && for f in *.f; do echo more >> $f"
+                + " && touch $f.seen; done && rm -f *.f && rmdir *.d'", 120);
+            assertThat(in("cd " + dir + " && ls -A | grep -E '[.](f|d|seen)$' | sort | tr '\\n' ' '", 30))
+                .as("step 4c: THE ASSERTION, a second writer changed and deleted everything made in " + dir)
+                .isEqualTo(dir.equals(plain) ? "app.f.seen root.f.seen sftp.f.seen smb.f.seen u077.f.seen"
+                    : "app.f.seen ct.f.seen root.f.seen sftp.f.seen smb.f.seen u077.f.seen");
+            in("rm -f " + dir + "/*.seen", 30);
+        }
+        lap("made inherits");
+
+        // 4d. (NA1) What no setting covers: a writer that sets its own rights after writing (0600) and a file moved
+        //     by rename from downloads into videos (it keeps downloads' group 8003). Wrong at first; right after the
+        //     folder keeps its own access (the hourly walk, judging only what changed since 4c began).
+        String wrongWriter = "docker run --rm --user 8004:8004 --group-add 8002 --group-add 8003 --group-add 8010 ";
+        in(wrongWriter + "-v " + plain + ":/data alpine:3.21 sh -c 'echo x > /data/mine.f && chmod 0600"
+            + " /data/mine.f' && " + wrongWriter + "-v " + folderPath + ":/data alpine:3.21 sh -c 'echo x >"
+            + " /data/audio/mine.f && chmod"
+            + " 0600 /data/audio/mine.f && echo m > /data/downloads/moved.mkv && mv /data/downloads/moved.mkv"
+            + " /data/videos/moved.mkv'", 120);
+        String wrong = "sleep 2; stat -c '%n %g %a' " + plain + "/mine.f " + folderPath + "/audio/mine.f " + folderPath
+            + "/videos/moved.mkv";
+        assertThat(in(wrong, 30)).as("step 4d: wrong at first").isEqualTo(plain + "/mine.f 8010 600\n" + folderPath
+            + "/audio/mine.f 8003 600\n" + folderPath + "/videos/moved.mkv 8003 664");
+        //     The plain folder's walk is the helper's own (its operations, from 4c's start on); the pool's folder
+        //     keeps itself through AccessRepairs.keep, as the hourly task runs it.
+        long keeping = System.nanoTime();
+        AccessWalk plainWalk = plainOps.walkAccess(plain, true, null, null, AccessWalk.CALL_ENTRIES,
+            AccessWalk.CALL_SECONDS, before4c);
+        long plainMs = (System.nanoTime() - keeping) / 1_000_000L;
+        keeping = System.nanoTime();
+        AccessRepairs.Kept poolKept = AccessRepairs.keep(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+            .findById(folder.get(SharedFolderModel.ID))));
+        long poolMs = (System.nanoTime() - keeping) / 1_000_000L;
+        SECONDS.add("keeping: plain " + plainWalk.walked() + " entries in " + plainMs + " ms, " + plainWalk.entries()
+            + " put right; pool " + poolMs + " ms, " + poolKept.right() + " put right");
+        assertThat(List.of(plainWalk.done(), plainWalk.entries(), poolKept.said() == null, poolKept.cursor() == null))
+            .as("step 4d: both walks ended, the plain one putting right its one file: " + plainWalk.refusal() + " "
+                + poolKept.said()).containsExactly(true, 1L, true, true);
+        assertThat(in(wrong, 30)).as("step 4d: THE ASSERTION, right after the folder's own keeping")
+            .isEqualTo(plain + "/mine.f 8010 660\n" + folderPath + "/audio/mine.f 8003 660\n" + folderPath
+                + "/videos/moved.mkv 8002 664");
+        assertThat(poolKept.right()).as("step 4d: the pool's folder put right at least its two")
+            .isGreaterThanOrEqualTo(2L);
+        in("docker run --rm --user 8005:8005 --group-add 8002 --group-add 8003 -v " + folderPath + ":/data"
+            + " alpine:3.21 sh -c 'echo more >> /data/audio/mine.f && echo more >> /data/videos/moved.mkv && rm"
+            + " /data/audio/mine.f /data/videos/moved.mkv' && rm " + plain + "/mine.f && rmdir " + plain, 120);
+        // Gone, the plain folder gives its group back to the machine's ledger, as a deleted folder's does; then the
+        //     volume root is the machine's own directory again.
+        plainOps.releaseGroup(plain);
+        in("umount /srv/hoh-volumes && rm /var/tmp/na1-plain.img && rmdir /srv/hoh-volumes", 60);
+        lap("keeps itself");
 
         // 5. A block of film.mkv overwritten on a1 below Btrfs: read through the join, an error, never a shorter file.
         in("f=" + a1 + "/shared/tardis/videos/film.mkv; dev=$(findmnt -n -o SOURCE " + a1 + ");"

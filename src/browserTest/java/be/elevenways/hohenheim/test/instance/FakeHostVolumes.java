@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.Deque;
@@ -490,8 +491,10 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         /** Answers each walk with the next of {@link #WALKS}, the helper's own text, read as a real host's is. */
         @Override
         public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
-                                              @Nullable String cursor, int mostEntries, int mostSeconds) {
-            SEEN.add("walk " + hostPath + " " + (repair ? "repair" : "preview") + " " + top + " " + cursor);
+                                              @Nullable String cursor, int mostEntries, int mostSeconds,
+                                              @Nullable Instant since) {
+            SEEN.add("walk " + hostPath + " " + (repair ? "repair" : "preview") + " " + top + " " + cursor
+                + (since == null ? "" : " since " + since.getEpochSecond()));
             HostShell.Result answer = WALKS.poll();
             if (answer == null) {
                 throw new IllegalStateException("walked " + hostPath + " with no walk the test scripted");

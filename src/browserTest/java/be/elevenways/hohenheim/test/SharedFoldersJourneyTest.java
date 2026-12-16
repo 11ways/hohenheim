@@ -130,6 +130,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1238,6 +1239,72 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     + ": 0 of 130 files and folders changed"));
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3c-repaired.png"))
                 .setFullPage(true));
+
+            times.step("13i");
+            // 13i. (NA1) The folder keeps its own access: what is made in it takes its access (the kernel's truth:
+            //      JoinedPoolLiveTest), and each hour it walks as a repair judging only what changed since its last
+            //      walk ended. Never walked, the read says it has not needed to yet.
+            String inherits = "What is made in it takes its group and the group's rights, whatever its writer's own"
+                + " settings.";
+            assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                .as("step 13i: THE ASSERTION, a folder made here inherits; nothing put right yet")
+                .contains(inherits + " Each hour it puts right what a writer set otherwise or moved in; it has not"
+                    + " needed to yet.");
+            //      Its first walk judges what changed since the folder was made, in two calls, the second going on
+            //      where the first stopped; what both changed is what it last put right.
+            Row keeping = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId));
+            long madeAt = ((Instant) Objects.requireNonNull(keeping.get(SharedFolderModel.CREATED_AT)))
+                .getEpochSecond();
+            FakeHostVolumes.WALKS.add(walked(0, 100, 3, 1, 2, 1, "@@next " + hex("-/audio")));
+            FakeHostVolumes.WALKS.add(walked(0, 30, 1, 0, 1, 0, "@@done"));
+            AccessRepairs.Kept first = AccessRepairs.keep(keeping);
+            assertThat(List.of(walks().subList(walks().size() - 2, walks().size()), first.cursor() + " "
+                    + first.right() + " " + (first.rightAt() != null) + " " + first.said()))
+                .as("step 13i: THE ASSERTION, two calls from the folder's making on, 4 put right").containsExactly(
+                    List.of("walk " + hostPath + " repair null null since " + madeAt,
+                        "walk " + hostPath + " repair null " + hex("-/audio") + " since " + madeAt),
+                    "null 4 true null");
+            assertThat(first.since().getEpochSecond()).as("step 13i: the next walk judges from this one's start on")
+                .isGreaterThanOrEqualTo(madeAt);
+            assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                .as("step 13i: THE ASSERTION, the read says when it last put something right")
+                .contains(inherits + " Each hour it puts right what a writer set otherwise or moved in; it last did"
+                    + " at ").contains(", 4 files and folders.");
+            //      Its next walk judges from the first one's start; finding nothing, it keeps the last that did.
+            FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
+            AccessRepairs.Kept second = AccessRepairs.keep(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+                .findById(folderId)));
+            assertThat(List.of(walks().getLast(), second.right() + " " + second.rightAt()))
+                .as("step 13i: THE ASSERTION, from the last walk's start, nothing new to put right").containsExactly(
+                    "walk " + hostPath + " repair null null since " + first.since().getEpochSecond(),
+                    "4 " + first.rightAt());
+            //      A helper that refuses (another installation's repair holds the folder) is said on the read; the
+            //      next walk judges from the same moment, so nothing changed meanwhile is passed by.
+            FakeHostVolumes.WALKS.add(new HostShell.Result(77, "hohenheim-helper: refused: another repair of '"
+                + hostPath + "' runs now; nothing was changed\n"));
+            AccessRepairs.Kept refused = AccessRepairs.keep(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+                .findById(folderId)));
+            assertThat(List.of(refused.since(), String.valueOf(refused.said())))
+                .as("step 13i: refused, kept where it was").containsExactly(second.since(),
+                    "hohenheim-helper: refused: another repair of '" + hostPath + "' runs now; nothing was changed");
+            assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                .as("step 13i: THE ASSERTION, the read says it could not")
+                .contains("Each hour it puts right what a writer set otherwise or moved in; its last look could not:"
+                    + " hohenheim-helper: refused: another repair of '" + hostPath + "' runs now; nothing was"
+                    + " changed");
+            //      A person switches it off through the folder's own tool; the read and the page say so.
+            McpHttpSession.Answer off = admin.call("shared_folder_set", Map.of("code", folderCode, "keeps_access",
+                false));
+            assertThat(off.error()).as("step 13i: " + off.text()).isFalse();
+            assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                .as("step 13i: THE ASSERTION, switched off, said").contains(inherits + " Putting right by itself"
+                    + " what a writer sets otherwise is switched off.");
+            assertThat(adminGet("/admin/shared-folders/" + folderId + "/page/summary").body())
+                .as("step 13i: THE ASSERTION, its page says it where Repair access sits")
+                .contains("data-hh-shared-folder-kept").contains("Putting right by itself what a writer sets"
+                    + " otherwise is switched off.");
+            assertThat(admin.call("shared_folder_set", Map.of("code", folderCode, "keeps_access", true)).error())
+                .as("step 13i: switched on again").isFalse();
 
             times.step("14");
             // 14. Taken down: once the reader, which does not run, has it taken away at once, the folder goes, and

@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.instance;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.host.AccessWalk;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -28,7 +30,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Repair access of a shared folder (design D2, brief RA1): its preview, which counts what would change and changes
  * nothing, and its repair, a run of helper calls walking the folder in turn, each tallied on the folder's row, so its
- * read and page say when it last ran and what it changed, and an interrupted one goes on where it stopped.
+ * read and page say when it last ran and what it changed, and an interrupted one goes on where it stopped; and the
+ * folder's keeping of its own access (brief NA1), the same walk judging only what changed since its last one.
  *
  * AIDEV-NOTE: what an entry is given is the helper's alone (volume-repair, AccessWalk): the folder's group, or on a
  * pool of drives as they are each top folder's own when it is one of the folder's, the rights volume-share gives a new
@@ -39,6 +42,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * the repair ran is met by the next repair, which changes only what is still wrong (a repair run twice changes nothing
  * the second time).
  *
+ * AIDEV-NOTE: what is made in a folder is right by itself through the default ACLs the walk and volume-share set
+ * (measured for every way in, NA1); what no setting covers (a writer setting 0644 or 0600 itself, a chmod after
+ * writing, a file moved in by rename keeping its old group) is met by {@link #keep}, hourly (KeepSharedFolderAccess).
+ * Hourly, not as it happens: the walk costs about 1 s per 150,000 entries on Daystrom's disks and 36 s on Gobelijn's
+ * (RA1's preview of audio), while a watch needs a resident root process and an inotify watch per directory (the
+ * machine's limit is ~10,000 per 1.5 GiB of memory). It judges only entries whose ctime is from its last walk's start
+ * on, which a chmod, a chown and a rename all set; what lay wrong before is an operator's Repair access, never this.
+ *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -46,6 +57,9 @@ public final class AccessRepairs {
 
     /** How long a preview walks before it says what it saw of a folder too large to see whole in one call. */
     static final Duration PREVIEW_FOR = Duration.ofSeconds(45);
+
+    /** How long one keeping of a folder walks before it leaves the rest of its walk to the next one. */
+    static final Duration KEEP_FOR = Duration.ofMinutes(5);
 
     /** The examples a preview or a result names at most. */
     private static final int EXAMPLES = 3;
@@ -202,7 +216,7 @@ public final class AccessRepairs {
         Tally tally = Tally.start(top);
         do {
             AccessWalk walk = place.operations().walkAccess(place.path(), false, top, tally.cursor(),
-                AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS);
+                AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, null);
             tally = tally.plus(walk);
             if (walk.refusal() != null) {
                 throw Violations.ofForm(words("sf_repair_preview_refused").withArg("place", place(folder, top))
@@ -240,7 +254,7 @@ public final class AccessRepairs {
                 AccessWalk walk;
                 try {
                     walk = place.operations().walkAccess(place.path(), true, top, tally.cursor(),
-                        AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS);
+                        AccessWalk.CALL_ENTRIES, AccessWalk.CALL_SECONDS, null);
                 } catch (RuntimeException unanswered) {
                     // No answer is no walk: what this call did is not known, and the repair is no longer running.
                     store(folderId, tally.in(FAILED), true);
@@ -295,6 +309,165 @@ public final class AccessRepairs {
         };
     }
 
+    // -- keeping ------------------------------------------------------------------------------------------------------
+
+    /**
+     * How a folder keeps its own access, as its row keeps it (JSON).
+     *
+     * @param since    from when on a changed entry is judged: the start of its last walk that ended
+     * @param cursor   where the walk under way goes on; null between walks
+     * @param walking  when the walk under way started; null between walks
+     * @param changing what the walk under way changed so far
+     * @param rightAt  when the last walk that changed something ended; null while none did
+     * @param right    what that walk changed
+     * @param said     why its last call could not walk, null when it could
+     */
+    public record Kept(@NonNull Instant since, @Nullable String cursor, @Nullable Instant walking, long changing,
+                       @Nullable Instant rightAt, long right, @Nullable String said) {
+
+        @NonNull String json() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("since", this.since.toString());
+            map.put("cursor", this.cursor);
+            map.put("walking", this.walking == null ? null : this.walking.toString());
+            map.put("changing", this.changing);
+            map.put("right_at", this.rightAt == null ? null : this.rightAt.toString());
+            map.put("right", this.right);
+            map.put("said", this.said);
+            return Zenit.DRY.toJson(map);
+        }
+
+        /** @return the keeping a row holds, null for none or one this build cannot read */
+        static @Nullable Kept of(@Nullable String stored) {
+            if (stored == null || !(Zenit.DRY.parseJsonTree(stored) instanceof Map<?, ?> map)) {
+                return null;
+            }
+            try {
+                return new Kept(Instant.parse(Objects.requireNonNull(Tally.text(map.get("since")))),
+                    Tally.text(map.get("cursor")), instant(map.get("walking")), Tally.number(map.get("changing")),
+                    instant(map.get("right_at")), Tally.number(map.get("right")), Tally.text(map.get("said")));
+            } catch (RuntimeException unread) {
+                return null;
+            }
+        }
+
+        private static @Nullable Instant instant(@Nullable Object value) {
+            return value == null ? null : Instant.parse(String.valueOf(value));
+        }
+    }
+
+    /** @return how the folder keeps its own access, null while it never walked for it */
+    public static @Nullable Kept keptOf(@NonNull Row folder) {
+        return Kept.of(folder.get(SharedFolderModel.ACCESS_KEPT));
+    }
+
+    /**
+     * Walks every folder of a server's own storage that keeps its own access ({@link #keep}), skipping a server set
+     * apart or whose shell is not its own machine, as the drives' checks do.
+     *
+     * @return the folders walked
+     */
+    public static int keepAll() {
+        int walked = 0;
+        for (Row folder : Models.get(SharedFolderModel.class).find().noCache().all()) {
+            if (Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS)) || RemoteFolders.isRemote(folder)) {
+                continue;
+            }
+            Row server = SharedFolders.serverOf(folder);
+            if (server == null || server.get(HostModel.QUARANTINED_AT) != null || !HostReadings.measurable(server)) {
+                continue;
+            }
+            keep(folder);
+            walked++;
+        }
+        return walked;
+    }
+
+    /**
+     * Puts right what changed in the folder since its last walk ended: the walk of a repair judging only entries whose
+     * ctime is from then on, for at most {@link #KEEP_FOR}, going on at its next call where it stopped. A repair of
+     * the folder running now leaves it as it stands.
+     *
+     * @return how the folder keeps its access now
+     */
+    public static @NonNull Kept keep(@NonNull Row folder) {
+        int folderId = folder.get(SharedFolderModel.ID);
+        Kept kept = keptOf(folder);
+        if (kept == null) {
+            // Its first walk judges what changed since it was made: what was there before is Repair access's.
+            Instant made = folder.get(SharedFolderModel.CREATED_AT);
+            kept = new Kept(made == null ? Now.instant() : made, null, null, 0, null, 0, null);
+        }
+        if (!REPAIRING.add(folderId)) {
+            return kept;
+        }
+        try {
+            Instant started = kept.walking() != null ? kept.walking() : Now.instant();
+            String cursor = kept.cursor();
+            long changing = kept.walking() != null ? kept.changing() : 0;
+            Instant until = Now.instant().plus(KEEP_FOR);
+            while (true) {
+                AccessWalk walk;
+                try {
+                    Place place = placeOf(folder);
+                    walk = place.operations().walkAccess(place.path(), true, null, cursor, AccessWalk.CALL_ENTRIES,
+                        AccessWalk.CALL_SECONDS, kept.since());
+                } catch (RuntimeException unanswered) {
+                    // No answer is no walk: what this call did is not known; the next keeping walks from here again.
+                    return keepStored(folderId, new Kept(kept.since(), cursor, started, changing, kept.rightAt(),
+                        kept.right(), Objects.toString(unanswered.getMessage(), unanswered.toString())));
+                }
+                changing += walk.entries();
+                if (walk.refusal() != null) {
+                    return keepStored(folderId, new Kept(kept.since(), walk.next() != null ? walk.next() : cursor,
+                        started, changing, kept.rightAt(), kept.right(), walk.refusal()));
+                }
+                cursor = walk.next();
+                if (cursor == null) {
+                    boolean changed = changing > 0;
+                    return keepStored(folderId, new Kept(started, null, null, 0,
+                        changed ? Now.instant() : kept.rightAt(), changed ? changing : kept.right(), null));
+                }
+                if (!Now.instant().isBefore(until)) {
+                    return keepStored(folderId, new Kept(kept.since(), cursor, started, changing, kept.rightAt(),
+                        kept.right(), null));
+                }
+            }
+        } finally {
+            REPAIRING.remove(folderId);
+        }
+    }
+
+    /**
+     * @param area the area the folder lives on, null where its server has none
+     * @return the read's one line of what is made in the folder: that it takes the folder's access, and when the
+     *         folder last put something right by itself; null for a folder on another machine or one whose row holds
+     *         no group (a hand-seeded row), whose entries take no group
+     */
+    public static @Nullable Microcopy keptWords(@NonNull Row folder, StorageAreas.@Nullable Area area) {
+        if (RemoteFolders.isRemote(folder) || folder.get(SharedFolderModel.GROUP_ID) == null) {
+            return null;
+        }
+        // A folder made of files as they were (a pool's) takes its access below its folders only once a whole
+        // repair walked them: until then the line says where it holds, never more than is known.
+        Tally repaired = lastOf(folder);
+        boolean whole = repaired != null && repaired.top() == null && DONE.equals(repaired.state());
+        boolean asTheyWere = area != null && area.kind().adoptsFiles();
+        Microcopy inherits = words(asTheyWere && !whole ? "sf_kept_inherits_walked" : "sf_kept_inherits");
+        Kept kept = keptOf(folder);
+        Microcopy keeps;
+        if (Boolean.FALSE.equals(folder.get(SharedFolderModel.KEEPS_ACCESS))) {
+            keeps = words("sf_kept_off");
+        } else if (kept != null && kept.said() != null) {
+            keeps = words("sf_kept_refused").withArg("reason", kept.said());
+        } else if (kept != null && kept.rightAt() != null) {
+            keeps = words("sf_kept_at").withArg("at", kept.rightAt()).withArg("entries", kept.right());
+        } else {
+            keeps = words("sf_kept_never");
+        }
+        return CmsMicrocopy.sentences(List.of(inherits, keeps));
+    }
+
     // -- the folder ---------------------------------------------------------------------------------------------------
 
     /** Where a folder is walked: its place on its server and the operations of the area it lives on. */
@@ -323,6 +496,12 @@ public final class AccessRepairs {
             update = update.assign(SharedFolderModel.ACCESS_REPAIRED_AT, Now.instant());
         }
         update.updateAll();
+    }
+
+    private static @NonNull Kept keepStored(int folderId, @NonNull Kept kept) {
+        Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
+            .assign(SharedFolderModel.ACCESS_KEPT, kept.json()).updateAll();
+        return kept;
     }
 
     // -- words --------------------------------------------------------------------------------------------------------

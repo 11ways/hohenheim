@@ -50,6 +50,9 @@ import java.util.List;
  * The checks of a pool of drives as they are (lane hh-gw, 2026-12-16, wave P4): disk_pool_members.check_state,
  * check_started_at, check_percent, check_found, errors_counted and errors_read, where each drive's check stands, what
  * its last one found and its counters then and now; six nullable columns only, so down() drops them first.
+ * A shared folder keeping its own access (lane hh-gw, 2026-12-16, wave NA1): shared_folders.keeps_access, the switch,
+ * true for every existing row through the column's default, and access_kept, how it keeps it; two added columns only,
+ * so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -198,10 +201,20 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("errors_counted", ColumnType.LONG, column -> column.nullable(true));
             table.addColumn("errors_read", ColumnType.LONG, column -> column.nullable(true));
         });
+        // A shared folder keeping its own access (lane hh-gw, 2026-12-16, wave NA1).
+        builder.alterTable("shared_folders", table -> {
+            table.addColumn("keeps_access", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(true));
+            table.addColumn("access_kept", ColumnType.TEXT, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A shared folder keeping its own access (lane hh-gw, 2026-12-16, wave NA1).
+        builder.alterTable("shared_folders", table -> {
+            table.dropColumn("access_kept");
+            table.dropColumn("keeps_access");
+        });
         // The checks of a pool of drives as they are (lane hh-gw, 2026-12-16, wave P4).
         builder.alterTable("disk_pool_members", table -> {
             table.dropColumn("errors_read");

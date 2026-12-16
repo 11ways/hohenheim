@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.RemoteMounts;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -119,7 +120,8 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                 takeAway == null ? null : CmsSupport.relabelled(takeAway, takeAwayLabel),
                 waits && app != null ? restarts.apply(app) : null));
         }
-        Microcopy livesOn = SharedFolderParts.livesOn(folder);
+        Map<Integer, StorageAreas.Area> areas = SharedFolders.areasOf(List.of(folder));
+        Microcopy livesOn = SharedFolderParts.livesOn(folder, areas);
         SharedFolderPageView view;
         if (remote) {
             // What the minute's watch last found, with when: the page never waits on the other machine.
@@ -153,7 +155,7 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                     .withArg("machine", machine),
                 HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_computers").withArg("machine", machine), seen,
                 refusal == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_refused")
-                    .withArg("reason", refusal), manages, null, ServedFolderScreens.madePassword(request), null);
+                    .withArg("reason", refusal), manages, null, ServedFolderScreens.madePassword(request), null, null);
         } else {
             Long used = SharedFolders.usedBytes(folder);
             Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
@@ -180,7 +182,9 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                         HohenheimSlugs.SHARED_FOLDERS, folder, this.slug(), pageUrl),
                     CmsSupport.tabAction(request, ServedFolderScreens.SHARE_PLACED, HohenheimSlugs.SHARED_FOLDERS,
                         folder, this.slug(), pageUrl)),
-                ServedFolderScreens.madePassword(request), manages ? AccessRepairs.lastWords(folder) : null);
+                ServedFolderScreens.madePassword(request), manages ? AccessRepairs.lastWords(folder) : null,
+                manages ? AccessRepairs.keptWords(folder, areas.get((Integer) folder.get(SharedFolderModel.ID)))
+                    : null);
         }
 
         Map<String, Object> vars = new HashMap<>();

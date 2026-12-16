@@ -105,7 +105,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("48 1f61b332b8443aae97f551aea7fe7c3f9b9a0144cdfce47999e6212f89b93f6c");
+            .isEqualTo("49 f41aea8a9ba2ddbae68e532232723554b4e3d82bae99048ae5a17c20df754284");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -509,7 +509,8 @@ class PrivilegedHelperDriftTest {
             .as("step 25: the NT hashes reach Samba through an import file, never an argument")
             .contains("pdbedit -i \"smbpasswd:$SERVE_IMPORT\"").doesNotContain("--set-nt-hash")
             .as("step 25: a served folder's group may carry files-serve's name for it")
-            .contains("[ -z \"$named\" ] || [ \"$named\" = \"$SERVE_GROUP_PREFIX$1\" ] || refuse");
+            .contains("[ -n \"$named\" ] && [ \"$named\" != \"$SERVE_GROUP_PREFIX$1\" ]\n")
+            .contains("    ! machine_group \"$1\" || refuse \"group $1 is one of this machine's own groups\"\n");
 
         // 26. (G3, 2026-12-16) A network leaving through an app asks its other names through it, helper 38: the
         //     network-route arm sends the machine's own DNS questions from the bridge's address (its forwarder's)
@@ -577,5 +578,22 @@ class PrivilegedHelperDriftTest {
             .contains("&& fan_write \"$FAN_DIR\" \"pwm$connector\" 255; then");
         assertThat(body.indexOf("                    fan_units\n")).as("step 29: the unit before any connector")
             .isPositive().isLessThan(body.indexOf("fan_write \"$FAN_DIR\" \"pwm$connector\" \"$value\""));
+
+        // 30. (NA1, 2026-12-16) Helper 49: volume-repair takes a since and judges only what changed from then on (a
+        //     chmod, a chown and a rename all set ctime), which a folder keeping its own access asks alone, so no
+        //     server is asked for 49; the default ACL it sets never gives others write; the folder a pool makes of its
+        //     drives gets volume-share's default ACL.
+        assertThat(PrivilegedHelper.KEEP_ACCESS_SINCE).as("step 30: since 49").isEqualTo(49);
+        assertThat(PrivilegedHelper.needed()).as("step 30: no server is asked for 49").isLessThan(49);
+        assertThat(body).as("step 30: an entry changed before the since is walked, never judged")
+            .contains("    return length $since && $st->[10] < $since;\n")
+            .contains("fix_dir($fh, \\@fs, $gid, $path) unless unchanged(\\@fs);")
+            .as("step 30: others keep at most what they had, without write")
+            .contains("(my $kept = $others) =~ tr/w/-/;")
+            .contains("system('setfacl', '-m', \"d:g:$gid:rwx,d:o::$kept\", '--', @{ $wanted{$want} }) == 0")
+            .as("step 30: the folder of a pool's drives inherits as volume-share's does")
+            .contains("setfacl -m \"d:g:$group:rwx,d:o::rx\" -- \"$point/shared/$folder\"")
+            .as("step 30: a pool's inner group files-serve named is still its writers' (volume-files, volume-repair)")
+            .contains("        ! machine_group \"$group\" || continue\n");
     }
 }

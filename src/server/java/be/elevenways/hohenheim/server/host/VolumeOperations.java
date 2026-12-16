@@ -14,6 +14,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -203,10 +204,12 @@ public interface VolumeOperations {
      *
      * @param top    the one top folder walked, by name; null for the whole folder
      * @param cursor where an earlier call stopped ({@link AccessWalk#next}); null to begin
+     * @param since  only an entry changed from then on is judged (a folder keeping its own access, from helper
+     *               {@link PrivilegedHelper#KEEP_ACCESS_SINCE}); null for every entry
      * @return what the call walked, its refusal included, never thrown
      */
     @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
-                                   @Nullable String cursor, int mostEntries, int mostSeconds);
+                                   @Nullable String cursor, int mostEntries, int mostSeconds, @Nullable Instant since);
 
     /**
      * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
@@ -389,7 +392,8 @@ public interface VolumeOperations {
         @Override public @NonNull Map<String, Integer> sharedGroups() { throw refuse(); }
         @Override public @NonNull InstanceFileSupport folderFiles() { throw refuse(); }
         @Override public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
-                                                        @Nullable String cursor, int mostEntries, int mostSeconds) {
+                                                        @Nullable String cursor, int mostEntries, int mostSeconds,
+                                                        @Nullable Instant since) {
             throw refuse();
         }
 

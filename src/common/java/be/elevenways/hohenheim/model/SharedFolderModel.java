@@ -235,6 +235,22 @@ public class SharedFolderModel extends Model {
         .name("access_repaired_at").nullable(true).build());
 
     /**
+     * Whether the folder puts right by itself, hourly, what a writer set otherwise or moved in (AccessRepairs.keep):
+     * on for every folder until a person switches it off.
+     */
+    public static final BooleanField KEEPS_ACCESS = SCHEMA.addField(BooleanField.builder("keeps_access")
+        .defaultValue(true).label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_keeps_access"))
+        .help(HohenheimMicrocopy.SHARED_FOLDER.of("sf_keeps_access_help")).build());
+
+    /**
+     * How the folder keeps its own access, as AccessRepairs keeps it (JSON): from when on its next walk judges, where
+     * a walk under way goes on, and when it last put something right; null while it never walked for it. Written by
+     * an update of the row alone, never a save.
+     */
+    public static final TextField ACCESS_KEPT = SCHEMA.addField(TextField.builder().name("access_kept")
+        .nullable(true).build());
+
+    /**
      * What the folder holds as its area's own accounting last measured it (the disk sweep, ObserveInstanceDisk); null
      * where the last measure could not say or none ran. Written by an update of the row alone, never a save: a measure
      * is no change of the folder's history.

@@ -2,9 +2,10 @@
     on <server>" as its heading's lead, the warning that a folder on another machine is away, its facts side by side
     (where it lives, what it holds, the room left), the apps using it with where it is inside each, whether each may
     write and each one's Take away, how the reader opens it from his computers with Make a file password, then the
-    quiet facts of its files: the group of its writers and when their access was last repaired, or for a folder on
-    another machine whose files they are and where a computer opens it. A person it is shared with reads only how he
-    opens it; a file password just made is shown once in a dialog over the page. -#}
+    quiet facts of its files: the group of its writers, when their access was last repaired and that what is made in
+    it takes its access, or for a folder on another machine whose files they are and where a computer opens it. A
+    person it is shared with reads only how he opens it; a file password just made is shown once in a dialog over the
+    page. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: SharedFolderPageView %}
@@ -112,12 +113,13 @@
     </pl-dialog>
     {% /if %}
 
-    {% if view.manages and (view.group != null or view.computers != null or view.repaired != null) %}
+    {% if view.manages and (view.group != null or view.computers != null or view.repaired != null or view.kept != null) %}
     {#- The quiet facts of its files (FO183 screen 2), under no heading of their own. -#}
     <pl-property-list variant="grid" data-hh-shared-folder-files>
         {% if view.group != null %}<pl-property label={% view.computers != null ? t("sf_files", scope: "shared_folder") : t("sf_group", scope: "shared_folder") %} data-hh-shared-folder-group>{{ view.group }}</pl-property>{% /if %}
         {% if view.computers != null %}<pl-property label={% t("sf_from_title", scope: "shared_folder") %} data-hh-shared-folder-computers>{{ view.computers }}</pl-property>{% /if %}
         {% if view.repaired != null %}<pl-property label={% t("sf_repair_label", scope: "shared_folder") %} data-hh-shared-folder-repaired>{{ view.repaired }}</pl-property>{% /if %}
+        {% if view.kept != null %}<pl-property label={% t("sf_kept_label", scope: "shared_folder") %} data-hh-shared-folder-kept>{{ view.kept }}</pl-property>{% /if %}
     </pl-property-list>
     {% /if %}
 </section>

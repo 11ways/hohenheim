@@ -110,7 +110,7 @@ public final class SharedFolderParts {
             SharedFolderModel.REMOTE_VERSION, SharedFolderModel.REMOTE_OPTIONS, SharedFolderModel.REMOTE_ACCOUNT,
             SharedFolderModel.REMOTE_PRINCIPAL, SharedFolderModel.REMOTE_UID, SharedFolderModel.HOST_USER_TICKETS))
         .settings(List.of(SharedFolderModel.QUOTA_BYTES, SharedFolderModel.REMOTE_PASSWORD,
-            SharedFolderModel.REMOTE_KEYTAB))
+            SharedFolderModel.REMOTE_KEYTAB, SharedFolderModel.KEEPS_ACCESS))
         .fillsOnCreate(List.of(Plain.of(KEYTAB_FROM)), SharedFolderParts::keytabFrom)
         .build();
 
@@ -176,6 +176,7 @@ public final class SharedFolderParts {
         String mountLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_mount"));
         String usedByLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by"));
         String repairedLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_repair_label"));
+        String keptLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_kept_label"));
         // Where a folder lives on its server and which apps use it are its server's facts: whoever manages the server
         // reads them; a person it is shared with reads how he opens it and who may (FO183 screen 2), never another
         // app's code.
@@ -224,6 +225,11 @@ public final class SharedFolderParts {
                 Microcopy repaired = manages ? AccessRepairs.lastWords(folder) : null;
                 if (repaired != null) {
                     said.add(new RecordReadLines.Line(repairedLabel, access.text(repaired)));
+                }
+                // What is made in it takes its access, and when it last put something right by itself.
+                Microcopy kept = manages ? AccessRepairs.keptWords(folder, area) : null;
+                if (kept != null) {
+                    said.add(new RecordReadLines.Line(keptLabel, access.text(kept)));
                 }
             }
             lines.put(String.valueOf(folderId), said);
@@ -402,11 +408,6 @@ public final class SharedFolderParts {
         return server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
     }
 
-    /** @return where a folder lives, in words; its server's areas read for it alone */
-    static @NonNull Microcopy livesOn(@NonNull Row folder) {
-        return livesOn(folder, SharedFolders.areasOf(List.of(folder)));
-    }
-
     /**
      * @param areas the area each folder of its page lives on ({@link SharedFolders#areasOf}), read once for the page
      * @return where a folder lives, in words: its storage area, or the other machine's folder and how it is mounted; a
@@ -526,8 +527,10 @@ public final class SharedFolderParts {
             .add(SharedFolderModel.REMOTE_SEEN_AT)
             .add(SharedFolderModel.REMOTE_REFUSAL)
             .add(SharedFolderModel.QUOTA_BYTES)
+            .add(SharedFolderModel.KEEPS_ACCESS)
             .showWhenEmpty(SharedFolderModel.AREA_ID.getName(), kindEntry)
-            .showWhenEmpty(SharedFolderModel.QUOTA_BYTES.getName(), kindEntry);
+            .showWhenEmpty(SharedFolderModel.QUOTA_BYTES.getName(), kindEntry)
+            .showWhenEmpty(SharedFolderModel.KEEPS_ACCESS.getName(), kindEntry);
         List<String> kinds = new ArrayList<>();
         List<String> signing = new ArrayList<>();
         List<String> kerberos = new ArrayList<>();

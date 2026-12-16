@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.task.PollGitSources;
 import be.elevenways.hohenheim.server.task.CheckDnsDelegations;
 import be.elevenways.hohenheim.server.task.CleanOldOutages;
 import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
+import be.elevenways.hohenheim.server.task.KeepSharedFolderAccess;
 import be.elevenways.hohenheim.server.task.ReportServerAddresses;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
 import be.elevenways.hohenheim.server.task.MeasureServersWeekly;
@@ -145,7 +146,8 @@ class HohenheimTaskBootstrapTest {
         SweepSandboxes.class,
         KeepLocalNetworks.class,
         SettleServedFolders.class,
-        ReportServerAddresses.class);
+        ReportServerAddresses.class,
+        KeepSharedFolderAccess.class);
 
     private static TaskService service;
 

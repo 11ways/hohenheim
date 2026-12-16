@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 48;
+    public static final int VERSION = 49;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -176,6 +176,13 @@ public final class PrivilegedHelper {
      * server holding such a pool, so an older helper refuses that in its words and the pool stays open as it is.
      */
     public static final int JOIN_UNITS_SINCE = 45;
+
+    /**
+     * The lowest helper whose {@link Verb#VOLUME_REPAIR} takes {@code <changed since>}, judging only what changed from
+     * that epoch second on, and whose default ACLs never give others write; asked only by a folder keeping its own
+     * access, so an older helper refuses that in words and the folder's read says so.
+     */
+    public static final int KEEP_ACCESS_SINCE = 49;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -628,11 +635,12 @@ public final class PrivilegedHelper {
         FILES_SERVE("files-serve", 46, false, true),
 
         /**
-         * {@code <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds>}: Repair access of a
-         * shared folder of {@code <area>/shared/<name>}, or of its one top folder: every entry walked set as
-         * {@link #VOLUME_SHARE} gives a new folder, or with preview only counted, at most so many entries and seconds a
-         * call, each printing where the next goes on (AccessWalk). Asked only by an operator's repair, so an older
-         * helper refuses that in words (since 40).
+         * {@code <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]}:
+         * Repair access of a shared folder of {@code <area>/shared/<name>}, or of its one top folder: every entry
+         * walked set as {@link #VOLUME_SHARE} gives a new folder, or with preview only counted, at most so many entries
+         * and seconds a call, each printing where the next goes on (AccessWalk); with a since (from
+         * {@link #KEEP_ACCESS_SINCE}) only what changed from then on. Asked only by an operator's repair or a folder
+         * keeping its own access, so an older helper refuses that in words (since 40).
          */
         VOLUME_REPAIR("volume-repair", 40, false, true),
 

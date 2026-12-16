@@ -132,6 +132,14 @@ public interface VolumeBackend extends WordedKind {
     }
 
     /**
+     * @return whether a shared folder of an area of this kind holds files as they were before Hohenheim took them (a
+     *         pool of drives as they are), whose folders carry no inherited access until a Repair access walked them
+     */
+    default boolean adoptsFiles() {
+        return false;
+    }
+
+    /**
      * @return whether an area of this kind is one the host installer confines the privileged helper to, by its
      *         {@code --area} root: a filesystem keeping folders with a size limit; a pool of drives as they are is
      *         reached through the pool's own mounts instead, and the installer refuses it as an area
