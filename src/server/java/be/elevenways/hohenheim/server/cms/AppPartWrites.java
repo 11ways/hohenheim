@@ -38,7 +38,8 @@ public final class AppPartWrites {
     /**
      * An app's volume: made under its app, whether its files are overwritten in place said then and fixed (a change
      * asking another mark is refused in the volume's own words: make a new volume and copy), its mount, size limit,
-     * exclusivity and the owner its folder itself is given to changing after.
+     * exclusivity and the owner its folder itself is given to changing after; whether its files are kept said then and
+     * changed only from not kept to kept.
      */
     public static final PanelRecordWrites VOLUMES = PanelRecordWrites.of("volume", InstanceVolumeModel.MODEL_ID,
             SubjectType.record(InstanceVolumeModel.REF), InstanceVolumeModel.ID, HohenheimSlugs.INSTANCE_VOLUMES)
@@ -47,7 +48,7 @@ public final class AppPartWrites {
         .createOnly(List.of(InstanceVolumeModel.NAME, VolumeOperations.PLACED_ON))
         .settings(List.of(InstanceVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
             InstanceVolumeModel.EXCLUSIVE, InstanceVolumeModel.IN_PLACE, InstanceVolumeModel.OWNER_UID,
-            InstanceVolumeModel.OWNER_GID))
+            InstanceVolumeModel.OWNER_GID, InstanceVolumeModel.KEPT))
         .changeApplies(Applicability.batch((volumes, access, source) ->
             VolumeDeclarationOperations.notDatabaseFolders(volumes)), VolumeDeclarationOperations::sizedByItsServer)
         .build();

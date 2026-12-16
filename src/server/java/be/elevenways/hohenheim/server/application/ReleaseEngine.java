@@ -485,6 +485,20 @@ public final class ReleaseEngine {
         Row op = newOperation(ReleaseOperationModel.KIND_RELEASE, applicationId,
             ownerFingerprint, ownerFingerprint);
         return segment(op, () -> {
+            // AIDEV-NOTE: what the swap will need of the app's folders is judged BEFORE the build and before an
+            // exclusive folder's stop (gatedSwap), so a refusal costs no build and stops nothing: a kept folder on an
+            // area that takes no instant snapshot refused a release only after a 12 minute build and the live
+            // container's stop (Gobelijn, 2026-12-16, RL5).
+            try {
+                InstanceVolumes.requireInstantSnapshots(applicationId, HostModel.nameOf(serverId));
+            } catch (RuntimeException e) {
+                finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
+                    HohenheimViolations.reasonOf(e), "refused before the build: " + HohenheimViolations.reasonOf(e));
+                if (protecting) {
+                    return new ApplicationReleases.Release(servingId, oldLive, e);
+                }
+                throw e;
+            }
             Map<String, Object> desired;
             try {
                 step(op, "resolving the desired spec (build/pull + digest pin)");
@@ -597,6 +611,8 @@ public final class ReleaseEngine {
             }
             Map<String, Object> desired = ApplicationReleases.storedSettings(target);
             int serverId = HostModel.canonicalHostId(target.get(InstanceModel.HOST_ID));
+            // Before anything stops: the swap snapshots the kept folders as a forward release does.
+            InstanceVolumes.requireInstantSnapshots(applicationId, HostModel.nameOf(serverId));
             String specFingerprint = trimmed(desired.get("source_fingerprint"));
             String ownerFingerprint =
                 trimmed(ApplicationReleases.storedSettings(serving).get("source_fingerprint"));
@@ -815,7 +831,15 @@ public final class ReleaseEngine {
             }
             // Once the candidate took traffic it is the one writer: the prior release stays stopped.
             if (stoppedPrior && !switched) {
-                instances.deploy(servingId);
+                // A refused release hands the app back running; a start that fails too is said beside the refusal
+                // and the operation still settles, never left deploying behind a lost start.
+                try {
+                    instances.deploy(servingId);
+                } catch (RuntimeException notStarted) {
+                    gateHeld.addSuppressed(notStarted);
+                    step(op, "WARNING: the prior release could not be started again: "
+                        + HohenheimViolations.reasonOf(notStarted));
+                }
                 ApplicationUpstreams.invalidate(applicationId);
             }
             finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), HohenheimViolations
@@ -846,7 +870,7 @@ public final class ReleaseEngine {
     }
 
     /**
-     * Snapshot every volume the application declares, before a deploy touches them.
+     * Snapshot every volume the application keeps, before a deploy touches them; one not kept is named as left out.
      *
      * AIDEV-NOTE: the refusal is deliberately LOUD and not swallowed. An application with
      * no volumes snapshots nothing and deploys as before; an application WITH volumes on a
@@ -859,6 +883,10 @@ public final class ReleaseEngine {
         if (!snapshots.isEmpty()) {
             step(op, "pre-deploy snapshot of " + snapshots.size() + " volume(s): "
                 + String.join(", ", snapshots));
+        }
+        List<String> notKept = InstanceVolumes.notKeptNames(applicationId);
+        if (!notKept.isEmpty()) {
+            step(op, "not kept, so in no snapshot and left as they are: " + String.join(", ", notKept));
         }
     }
 

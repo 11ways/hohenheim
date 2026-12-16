@@ -232,6 +232,13 @@ public final class InstanceBackupParts {
             facts.add(WidgetFact.of(HohenheimMicrocopy.INSTANCE_BACKUP.of(HOST_VOLUMES_COLUMN)
                 .resolve(conduit.getLocales(), conduit.getMessageResolver()), hostVolumes));
         }
+        List<String> notKept = InstanceBackupModel.notKeptOf(backup);
+        if (!notKept.isEmpty()) {
+            facts.add(WidgetFact.of(HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_not_kept_fact")
+                .resolve(conduit.getLocales(), conduit.getMessageResolver()), HohenheimMicrocopy.INSTANCE_BACKUP
+                .of("backup_not_kept").withArg("names", String.join(", ", notKept))
+                .resolve(conduit.getLocales(), conduit.getMessageResolver())));
+        }
         if (facts.isEmpty()) {
             return null;
         }

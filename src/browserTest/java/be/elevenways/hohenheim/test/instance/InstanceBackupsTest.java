@@ -1088,7 +1088,8 @@ class InstanceBackupsTest {
      * declares them on the new record and lands them on the target host's volume storage, counted in the capacity
      * check before anything is created. An instance whose data is its host volumes alone is backed up and snapshotted
      * LIVE (each volume read from a snapshot taken for the read), and both restore in place as a replace. A variable the
-     * instance authored under a name Hohenheim hands out, from before it handed it out, rides its backup and its copy.
+     * instance authored under a name Hohenheim hands out, from before it handed it out, rides its backup and its copy. A
+     * folder declared not kept rides as its declaration alone: named as left out, untouched by a restore in place.
      */
     @Test
     void aPlainBackupCarriesHostVolumesAndARestoreLandsThemOnTheTargetHost() throws Exception {
@@ -1238,6 +1239,42 @@ class InstanceBackupsTest {
                     assertThat(Models.get(InstanceBackupModel.class).find()
                             .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_COMPLETE)).count())
                         .as("step 6: no backup completed").isEqualTo(rowsBefore);
+
+                    // 7. A folder declared not kept rides no backup: its declaration does, none of its files, and no
+                    //    snapshot holds it. The backup names it as left out; a restore in place leaves it as it is, and
+                    //    a restore as a new instance makes it again, empty and still not kept.
+                    Row cache = InstanceVolumes.declare(liveId, "cache", "/cache", null, false);
+                    InstanceVolumes.markKept(cache, false);
+                    InstanceVolumes.mountsFor(liveId, hostName, null);
+                    Path transcode = storage.directoryOf(hostName, InstanceVolumes.hostPathFor(liveId, "cache"))
+                        .resolve("transcode.part");
+                    write(transcode, "half a transcode");
+                    watchInstant(handle);
+                    int leftOut = backups.backupNow(liveId, targetId, target);
+                    assertThat(instantSeen()).as("step 7: only the kept folder is held still and read")
+                        .containsExactly("stopped", "snapshot " + data, "start", "archive " + data + "@");
+                    Row leftOutRow = Models.get(InstanceBackupModel.class).findById(leftOut);
+                    assertThat(List.of(InstanceBackupModel.hostVolumesOf(leftOutRow),
+                            InstanceBackupModel.notKeptOf(leftOutRow)))
+                        .as("step 7: it carries data and names cache as left out")
+                        .containsExactly(List.of("data"), List.of("cache"));
+                    assertThat(McpCalls.readLines(InstanceBackupModel.MODEL_ID, leftOut, TenantConduits.operator())
+                            .get(InstanceBackupModel.SUMMARY_NOT_KEPT))
+                        .as("step 7: its read says what it left out")
+                        .isEqualTo("left out, not kept: cache; a restore makes these folders again, empty");
+                    write(transcode, "a later transcode");
+                    backups.restoreInPlace(leftOut, () -> { });
+                    assertThat(transcode).as("step 7: a restore in place leaves it as it is")
+                        .hasContent("a later transcode");
+                    int remade = backups.restoreToNew(leftOut, "hv-not-kept", spareId).instanceId();
+                    restored.add(remade);
+                    assertThat(InstanceVolumes.declaredFor(remade).stream().map(folder ->
+                            folder.get(InstanceVolumeModel.NAME) + "=" + InstanceVolumes.kept(folder)).toList())
+                        .as("step 7: restored as a new instance, both declared, cache not kept")
+                        .containsExactly("cache=false", "data=true");
+                    assertThat(storage.directoryOf("backup-volume-spare",
+                            InstanceVolumes.hostPathOrPlacement(remade, "cache")).resolve("transcode.part"))
+                        .as("step 7: and empty").doesNotExist();
                 } finally {
                     FakeHostVolumes.availableBytes = Long.MAX_VALUE / 4;
                     HostFixtures.setVolumeRootKind(hostId, VolumeBackend.UNCHECKED);

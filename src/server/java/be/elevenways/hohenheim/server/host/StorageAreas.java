@@ -332,13 +332,18 @@ public final class StorageAreas {
      * asks, whether another area of the server offers it.
      */
     public static @NonNull Microcopy words(@NonNull Area area, @NonNull Row server, @NonNull StorageNeed need) {
-        Microcopy on = HohenheimMicrocopy.STORAGE_AREA.of("on_area").withArg("area", area.words())
-            .withArg("kind", area.kind().label());
+        Microcopy on = onWords(area);
         if (need.satisfiedBy(area.kind())) {
             return on;
         }
         return HohenheimMicrocopy.STORAGE_AREA.of(offered(server, need) ? "lacks_need_elsewhere" : "lacks_need_nowhere")
             .withArg("where", on).withArg("need", need.words());
+    }
+
+    /** @return where a folder lives as its read says it: its area and kind, nothing asked of them */
+    public static @NonNull Microcopy onWords(@NonNull Area area) {
+        return HohenheimMicrocopy.STORAGE_AREA.of("on_area").withArg("area", area.words())
+            .withArg("kind", area.kind().label());
     }
 
     /** @return every root a folder may live under, on any server: what the container funnel's containment accepts */

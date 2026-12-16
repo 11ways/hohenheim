@@ -173,6 +173,7 @@ final class InstanceVolumeApi {
         entry.put("in_place", Boolean.TRUE.equals(declaration.in_place()));
         entry.put("owner_uid", declaration.owner_uid());
         entry.put("owner_gid", declaration.owner_gid());
+        entry.put("kept", !Boolean.FALSE.equals(declaration.kept()));
         entry.put("used_bytes", volume.get(InstanceVolumeModel.USED_BYTES));
         Object observed = volume.get(InstanceVolumeModel.OBSERVED_AT);
         entry.put("observed_at", observed == null ? null : String.valueOf(observed));

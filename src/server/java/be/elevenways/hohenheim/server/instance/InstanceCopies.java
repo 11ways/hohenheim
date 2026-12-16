@@ -168,11 +168,13 @@ public final class InstanceCopies {
         InstanceBackups.restoreVariables(newId, profile);
         InstanceBackups.restoreFiles(newId, profile, notCopied);
         for (Row folder : folders) {
-            InstanceVolumes.markManaged(InstanceVolumes.declare(newId, folder.get(InstanceVolumeModel.NAME),
+            Row made = InstanceVolumes.declare(newId, folder.get(InstanceVolumeModel.NAME),
                 folder.get(InstanceVolumeModel.CONTAINER_PATH), folder.get(InstanceVolumeModel.QUOTA_BYTES),
                 Boolean.TRUE.equals(folder.get(InstanceVolumeModel.EXCLUSIVE)),
-                folder.get(InstanceVolumeModel.IN_PLACE), null),
-                Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED)));
+                folder.get(InstanceVolumeModel.IN_PLACE), null);
+            InstanceVolumes.markManaged(made, Boolean.TRUE.equals(folder.get(InstanceVolumeModel.MANAGED)));
+            // A folder not kept is copied as its declaration, empty: hold() takes none of its files.
+            InstanceVolumes.markKept(made, InstanceVolumes.kept(folder));
         }
         boolean extraNics = !InstanceDevices.extraNicsOf(sourceId).isEmpty();
         Resolved resolved = this.instances.resolve(newId);

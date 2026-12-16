@@ -137,6 +137,20 @@ public class InstanceVolumeModel extends Model {
         .help(HohenheimMicrocopy.HELP.of("volume_owner_gid")).build());
 
     /**
+     * Whether Hohenheim keeps the folder's files: false for a folder of disposable writes (a transcode, an unfinished
+     * download, a cache), which is in no release snapshot, no app snapshot and no backup, and which a roll back or a
+     * restore leaves holding what it holds; a backup, a move or a copy carries its declaration and none of its files.
+     *
+     * AIDEV-NOTE: said when the folder is made and changed only from not kept to kept, which takes nothing away; the
+     * other way would end the backups of files an operator was promised are kept (InstanceVolumes.declareOnHost).
+     * Every act that keeps a folder's files asks InstanceVolumes.kept, never this column.
+     */
+    public static final BooleanField KEPT = SCHEMA.addField(BooleanField.builder("kept").defaultValue(true)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("volume_kept"))
+        .help(HohenheimMicrocopy.HELP.of("volume_kept"))
+        .build());
+
+    /**
      * THE declaration of the overwritten-in-place fact, a volume's and a template volume's field alike.
      *
      * AIDEV-NOTE: fixed once the folder is made: the filesystem applies it to files made after it, so a folder that

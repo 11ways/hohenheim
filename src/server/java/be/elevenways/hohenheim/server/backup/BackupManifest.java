@@ -64,6 +64,8 @@ import be.elevenways.zenit.common.orm.model.Schema;
  *                          older manifest and for an app that owns none, which writes no {@code folders} entry at all
  * @param moved             what a move between servers carries beside the app (its code, its sites with their
  *                          addresses and certificates), null in every backup
+ * @param notKept           the declarations of the folders that are not kept (InstanceVolumes.kept), none of their
+ *                          files: a restore or a move makes them again empty; empty in an older manifest
  */
 public record BackupManifest(int version,
                              @NonNull String created,
@@ -85,7 +87,8 @@ public record BackupManifest(int version,
                              @Nullable InstanceProfile profile,
                              @Nullable ApplicationEntry application,
                              @NonNull List<FolderEntry> folders,
-                             @Nullable Map<String, Object> moved) {
+                             @Nullable Map<String, Object> moved,
+                             @NonNull List<VolumeDeclaration> notKept) {
 
     /**
      * A backup's manifest, carrying nothing of a move.
@@ -104,7 +107,7 @@ public record BackupManifest(int version,
                           @Nullable ApplicationEntry application) {
         this(version, created, controllerVersion, instanceName, kind, payload, settings, imageReference, imageId,
             installMedia, extraNics, ownership, containerPort, portProtocol, volumes, disks, hostVolumes, profile,
-            application, List.of(), null);
+            application, List.of(), null, List.of());
     }
 
     /** @return this manifest carrying a move's part */
@@ -112,7 +115,7 @@ public record BackupManifest(int version,
         return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, this.folders, carried);
+            this.profile, this.application, this.folders, carried, this.notKept);
     }
 
     /** @return this manifest carrying the folders its app owns, written as {@link #VERSION_FOLDERS} when it holds any */
@@ -121,7 +124,21 @@ public record BackupManifest(int version,
             this.created, this.controllerVersion, this.instanceName, this.kind,
             this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
             this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
-            this.profile, this.application, List.copyOf(owned), this.moved);
+            this.profile, this.application, List.copyOf(owned), this.moved, this.notKept);
+    }
+
+    /**
+     * This manifest carrying the declarations of the folders that are not kept.
+     *
+     * AIDEV-NOTE: {@code not_kept_volumes} rides the format a backup is written as, as {@code moved} does: a build
+     * before it ignores the entry and restores the app without those empty folders, never anything of their files,
+     * which the archive never held. Between linked servers both run one build (a link refuses another version).
+     */
+    public @NonNull BackupManifest withNotKept(@NonNull List<VolumeDeclaration> declared) {
+        return new BackupManifest(this.version, this.created, this.controllerVersion, this.instanceName, this.kind,
+            this.payload, this.settings, this.imageReference, this.imageId, this.installMedia, this.extraNics,
+            this.ownership, this.containerPort, this.portProtocol, this.volumes, this.disks, this.hostVolumes,
+            this.profile, this.application, this.folders, this.moved, List.copyOf(declared));
     }
 
     /** The key of a move's part listing the files it carries beside the app, each as {@link #movedPayload} says it. */
@@ -529,6 +546,13 @@ public record BackupManifest(int version,
         if (this.moved != null) {
             root.put("moved", this.moved);
         }
+        if (!this.notKept.isEmpty()) {
+            List<Map<String, Object>> notKeptList = new ArrayList<>();
+            for (VolumeDeclaration volume : this.notKept) {
+                notKeptList.add(declarationMap(volume));
+            }
+            root.put(NOT_KEPT_KEY, notKeptList);
+        }
         if (this.profile != null) {
             List<Map<String, Object>> variableList = new ArrayList<>();
             for (VariableEntry variable : this.profile.variables()) {
@@ -576,6 +600,10 @@ public record BackupManifest(int version,
         summary.put(InstanceBackupModel.SUMMARY_DISKS, this.disks.stream().map(DiskEntry::device).toList());
         summary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES,
             this.hostVolumes.stream().map(volume -> volume.declaration().name()).toList());
+        if (!this.notKept.isEmpty()) {
+            summary.put(InstanceBackupModel.SUMMARY_NOT_KEPT, this.notKept.stream().map(VolumeDeclaration::name)
+                .toList());
+        }
         if (!this.folders.isEmpty()) {
             summary.put(InstanceBackupModel.SUMMARY_FOLDERS, this.folders.stream().map(FolderEntry::name).toList());
         }
@@ -701,7 +729,33 @@ public record BackupManifest(int version,
         @SuppressWarnings("unchecked")
         Map<String, Object> moved = root.get("moved") instanceof Map<?, ?> carried
             ? (Map<String, Object>) carried : null;
-        return moved == null ? manifest : manifest.withMoved(moved);
+        BackupManifest carrying = manifest.withNotKept(notKeptFrom(root.get(NOT_KEPT_KEY)));
+        return moved == null ? carrying : carrying.withMoved(moved);
+    }
+
+    /** The key of the declarations of the folders that are not kept; absent when there are none. */
+    private static final String NOT_KEPT_KEY = "not_kept_volumes";
+
+    /** The folders that are not kept, absent in a manifest of an app that has none (= none); each name once. */
+    private static @NonNull List<VolumeDeclaration> notKeptFrom(@Nullable Object value) throws IOException {
+        if (value == null) {
+            return List.of();
+        }
+        if (!(value instanceof List<?> list)) {
+            throw new IOException("Backup manifest '" + NOT_KEPT_KEY + "' is not a list");
+        }
+        List<VolumeDeclaration> declared = new ArrayList<>();
+        for (Object element : list) {
+            if (!(element instanceof Map<?, ?> entry)) {
+                throw new IOException("Backup manifest folder not kept is not a map");
+            }
+            VolumeDeclaration volume = declarationFrom(entry, "folder not kept");
+            if (declared.stream().anyMatch(other -> other.name().equals(volume.name()))) {
+                throw new IOException("Duplicate backup folder not kept: " + volume.name());
+            }
+            declared.add(volume);
+        }
+        return List.copyOf(declared);
     }
 
     /**

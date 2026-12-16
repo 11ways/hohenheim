@@ -56,6 +56,8 @@ import java.util.List;
  * A drive taken out of use (lane hh-drive, 2026-12-16, wave DS1): server_drives.out_of_use_since, stopped_at,
  * woken_count and woken_at, the operator's state of a drive and what Hohenheim last found of its motor; four nullable
  * columns only, so down() drops them first.
+ * A folder that is not kept (lane hh-screens, 2026-12-16, wave V1): instance_volumes.kept, true for every existing
+ * row through the column's default; an added column only, so down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -219,10 +221,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // The name of the network a routed local network keeps in the VPN (lane hh-screens, 2026-12-16, wave LE3).
         builder.alterTable("vpn_connections", table -> table.addColumn("lan_name", ColumnType.STRING,
             column -> column.nullable(true).maxLength(255)));
+        // A folder that is not kept (lane hh-screens, 2026-12-16, wave V1).
+        builder.alterTable("instance_volumes", table -> table.addColumn("kept", ColumnType.BOOLEAN,
+            column -> column.nullable(false).defaultValue(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A folder that is not kept (lane hh-screens, 2026-12-16, wave V1).
+        builder.alterTable("instance_volumes", table -> table.dropColumn("kept"));
         // The name of the network a routed local network keeps in the VPN (lane hh-screens, 2026-12-16, wave LE3).
         builder.alterTable("vpn_connections", table -> table.dropColumn("lan_name"));
         // A drive taken out of use (lane hh-drive, 2026-12-16, wave DS1).

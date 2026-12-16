@@ -180,6 +180,9 @@ public class InstanceBackupModel extends Model {
      */
     public static final String SUMMARY_COPIED = "copied";
 
+    /** The summary key naming the folders a backup left out because they are not kept; absent when there are none. */
+    public static final String SUMMARY_NOT_KEPT = "not_kept";
+
     /**
      * The data disks (device names) this backup carries, read off its stored summary: the one read every surface
      * naming them goes through.
@@ -198,6 +201,11 @@ public class InstanceBackupModel extends Model {
     /** @return the owned folders (the app's own names) this backup carries, empty for one that carries none */
     public static @NonNull List<String> foldersOf(@NonNull Row backup) {
         return summaryNamesOf(backup, SUMMARY_FOLDERS);
+    }
+
+    /** @return the folders (names) this backup left out because they are not kept, empty when it left out none */
+    public static @NonNull List<String> notKeptOf(@NonNull Row backup) {
+        return summaryNamesOf(backup, SUMMARY_NOT_KEPT);
     }
 
     private static @NonNull List<String> summaryNamesOf(@NonNull Row backup, @NonNull String key) {

@@ -479,7 +479,7 @@ public final class InstanceBackups {
         // stops or is written, its words naming the folder (R10 Q1), never a wait that ran out.
         SnapshotInstant.requireSavable(owner, SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning,
             nativeSupport == null && (application || !volumes.isEmpty()),
-            !application && InstanceVolumes.declaresAny(instanceId)));
+            !application && InstanceVolumes.keepsAny(instanceId)));
 
         // The folders the app owns ride its backup, read from snapshots while its computers run: this one indexed read
         // is all a backup of an app owning none pays (SharedFolderModel.findOwnedBy).
@@ -588,7 +588,7 @@ public final class InstanceBackups {
             // snapshots once the app runs again; never weaker than a stopped app's files (fork D, 2026-12-01).
             payload = BackupManifest.PAYLOAD_VOLUME_TARS;
             boolean cold = application || !volumes.isEmpty();
-            boolean holds = !application && InstanceVolumes.declaresAny(instanceId);
+            boolean holds = !application && InstanceVolumes.keepsAny(instanceId);
             SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning, cold, holds);
             boolean stops = pause == SnapshotPause.STOPPED;
             String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
@@ -1055,6 +1055,7 @@ public final class InstanceBackups {
                 kind == null ? HohenheimMicrocopy.VIOLATIONS.of("instance_kind_unknown").withArg("kind", kindId)
                     : destinationRefusal(serverId, kind, Map.of(), installMedia,
                         !InstanceBackupModel.hostVolumesOf(backup).isEmpty()
+                            || !InstanceBackupModel.notKeptOf(backup).isEmpty()
                             || summary.get("volume_count") instanceof Number count && count.intValue() > 0)));
         }
         return destinations;
@@ -1563,6 +1564,13 @@ public final class InstanceBackups {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
             InstanceVolumes.markManaged(InstanceVolumes.declare(newId, declared.name(), declared.containerPath(),
                 declared.quotaBytes(), declared.exclusive(), declared.inPlace(), null), declared.managed());
+        }
+        // A folder that was not kept comes back declared and empty: the backup holds none of its files.
+        for (BackupManifest.VolumeDeclaration declared : manifest.notKept()) {
+            Row made = InstanceVolumes.declare(newId, declared.name(), declared.containerPath(), declared.quotaBytes(),
+                declared.exclusive(), declared.inPlace(), null);
+            InstanceVolumes.markManaged(made, declared.managed());
+            InstanceVolumes.markKept(made, false);
         }
         // A container backed up while its volumes were named volumes lands on host folders: its daemon tars are
         // unpacked into them through the container (restorePayload), as the named volumes once were.
@@ -2207,9 +2215,10 @@ public final class InstanceBackups {
         return row;
     }
 
+    /** @return the application's kept folders by name to their mount path: what its backup captures and restores */
     private static Map<String, String> applicationVolumes(int applicationId) {
         Map<String, String> volumes = new LinkedHashMap<>();
-        for (Row volume : InstanceVolumes.declaredFor(applicationId)) {
+        for (Row volume : InstanceVolumes.keptFor(applicationId)) {
             volumes.put(volume.get(InstanceVolumeModel.NAME),
                 volume.get(InstanceVolumeModel.CONTAINER_PATH));
         }
@@ -2284,13 +2293,8 @@ public final class InstanceBackups {
         files.put(BackupArchive.APPLICATION_PREFIX + "artifact.jar", artifact);
         files.put(BackupArchive.APPLICATION_PREFIX + "runtime-image.tar", imageTar);
         List<BackupManifest.VolumeDeclaration> declarations = new ArrayList<>();
-        for (Row volume : InstanceVolumes.declaredFor(appId)) {
-            declarations.add(new BackupManifest.VolumeDeclaration(
-                volume.get(InstanceVolumeModel.NAME), volume.get(InstanceVolumeModel.CONTAINER_PATH),
-                volume.get(InstanceVolumeModel.QUOTA_BYTES),
-                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
-                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
-                Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED))));
+        for (Row volume : InstanceVolumes.keptFor(appId)) {
+            declarations.add(declarationOf(volume));
         }
         return new BackupManifest.ApplicationEntry(runtimeIdentity(RuntimeImages.requireFor(owner)),
             new BackupManifest.PayloadEntry("artifact.jar", digest, Files.size(artifact)),
@@ -2406,7 +2410,27 @@ public final class InstanceBackups {
             InstanceDevices.extraNicsOf(instanceId), ownership,
             containerPort,
             "tcp", volumes, disks, hostVolumes, profileOf(owner, instanceId), application)
-            .withFolders(folderEntries(archivedFolders));
+            .withFolders(folderEntries(archivedFolders)).withNotKept(notKeptOf(instanceId));
+    }
+
+    /** @return a declared folder as a manifest carries it */
+    private static BackupManifest.@NonNull VolumeDeclaration declarationOf(@NonNull Row volume) {
+        return new BackupManifest.VolumeDeclaration(volume.get(InstanceVolumeModel.NAME),
+            volume.get(InstanceVolumeModel.CONTAINER_PATH), volume.get(InstanceVolumeModel.QUOTA_BYTES),
+            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.EXCLUSIVE)),
+            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.IN_PLACE)),
+            Boolean.TRUE.equals(volume.get(InstanceVolumeModel.MANAGED)));
+    }
+
+    /** @return the owner's folders that are not kept, whose declarations a backup carries and none of their files */
+    private static @NonNull List<BackupManifest.VolumeDeclaration> notKeptOf(int instanceId) {
+        List<BackupManifest.VolumeDeclaration> notKept = new ArrayList<>();
+        for (Row volume : InstanceVolumes.declaredFor(instanceId)) {
+            if (!InstanceVolumes.kept(volume)) {
+                notKept.add(declarationOf(volume));
+            }
+        }
+        return notKept;
     }
 
     /**
@@ -2789,7 +2813,7 @@ public final class InstanceBackups {
                                                         @NonNull String serverName,
                                                         SnapshotInstant.@Nullable Taken @NonNull [] taken,
                                                         @Nullable Integer targetId, @NonNull Instant started) {
-        if (!InstanceVolumes.declaresAny(instanceId)) {
+        if (!InstanceVolumes.keepsAny(instanceId)) {
             return InstanceVolumes.hold(instanceId, serverName);
         }
         int runtimeId = resolved.row().get(InstanceModel.ID);

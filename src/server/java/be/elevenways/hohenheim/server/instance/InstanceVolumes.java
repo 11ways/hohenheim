@@ -321,6 +321,101 @@ public final class InstanceVolumes {
             .count() > 0;
     }
 
+    /** @return whether Hohenheim keeps the folder's files ({@link InstanceVolumeModel#KEPT}), a row without it too */
+    public static boolean kept(@NonNull Row volume) {
+        return !Boolean.FALSE.equals(volume.get(InstanceVolumeModel.KEPT));
+    }
+
+    /**
+     * THE folders whose files an act that keeps them reads: a release's snapshot, an app snapshot, a backup, a move, a
+     * copy. A folder that is not kept is left out of each, its declaration carried where one travels.
+     *
+     * @return the owner's declared folders that are kept, name-ordered
+     */
+    public static @NonNull List<Row> keptFor(int instanceId) {
+        List<Row> kept = new ArrayList<>();
+        for (Row volume : declaredFor(instanceId)) {
+            if (kept(volume)) {
+                kept.add(volume);
+            }
+        }
+        return kept;
+    }
+
+    /** @return whether the owner keeps any declared folder: whether a backup or a snapshot holds one still */
+    public static boolean keepsAny(int instanceId) {
+        return !keptFor(instanceId).isEmpty();
+    }
+
+    /** @return the names of the owner's declared folders that are not kept, name-ordered */
+    public static @NonNull List<String> notKeptNames(int instanceId) {
+        List<String> names = new ArrayList<>();
+        for (Row volume : declaredFor(instanceId)) {
+            if (!kept(volume)) {
+                names.add(volume.get(InstanceVolumeModel.NAME));
+            }
+        }
+        return names;
+    }
+
+    /**
+     * Marks the declared folder kept or not as the declaration it was made from carries it (a backup, a copy's source,
+     * a move); a folder an operator declares takes the fact through {@link #declareOnHost} and its one direction.
+     */
+    public static void markKept(@NonNull Row volume, boolean kept) {
+        if (kept(volume) != kept) {
+            volume.set(InstanceVolumeModel.KEPT, kept);
+            Models.get(InstanceVolumeModel.class).save(volume);
+        }
+    }
+
+    /**
+     * @param asked the fact a declaration asks, null to keep the stored one
+     * @return whether the declaration keeps the folder's files: the stored fact changed only from not kept to kept, else
+     *         the one asked, else kept
+     * @throws Violations {@code volume_kept_fixed} for a kept folder asked not to be kept
+     */
+    private static boolean keptOf(@NonNull String name, @Nullable Row stored, @Nullable Boolean asked) {
+        boolean held = stored == null || stored.get(InstanceVolumeModel.ID) == null || kept(stored);
+        if (stored != null && stored.get(InstanceVolumeModel.ID) != null && held && Boolean.FALSE.equals(asked)) {
+            throw Violations.ofField(InstanceVolumeModel.KEPT.getName(), false,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_kept_fixed").withArg("name", name));
+        }
+        return asked != null ? asked : held;
+    }
+
+    /**
+     * Refuses, before anything is made or moved, a kept folder on an area whose kind takes no instant snapshot of a
+     * running folder when its owner's kind asks one: every release of a release-managed app snapshots its kept folders
+     * while the app serves (ReleaseEngine), which no copy can stand in for.
+     *
+     * AIDEV-NOTE: an owner of another kind keeps such a folder: its backup holds it still by a stop and a copy
+     * (SnapshotInstant), and only its kept app snapshot is refused, at that act. An unknown kind asks one: fail closed.
+     *
+     * @param owner the owner's kind, null when it is unknown
+     * @throws Violations {@code volume_kept_needs_snapshots} naming the folder, the area, its kind and the server's
+     *                    areas that take snapshots, or {@code volume_kept_needs_snapshots_none} when it has none
+     */
+    static void requireKeepable(@Nullable InstanceKindHandler owner, @NonNull Row server,
+                                StorageAreas.@NonNull Area area, @NonNull String name, boolean kept) {
+        // An area whose kind this build cannot make folders on at all is refused by the make itself, in its own words.
+        if (!kept || !area.kind().isImplemented() || area.kind().supportsSnapshot()
+                || (owner != null && !owner.releaseManaged())) {
+            return;
+        }
+        List<Microcopy> offered = new ArrayList<>();
+        for (StorageAreas.Area other : StorageAreas.of(server)) {
+            if (other.kind().supportsSnapshot()) {
+                offered.add(other.words());
+            }
+        }
+        throw Violations.ofField(InstanceVolumeModel.KEPT.getName(), true, HohenheimMicrocopy.VIOLATIONS
+            .of(offered.isEmpty() ? "volume_kept_needs_snapshots_none" : "volume_kept_needs_snapshots")
+            .withArg("name", name).withArg("area", area.words()).withArg("kind", area.kind().label())
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)))
+            .withArg("areas", Microcopy.list(offered)));
+    }
+
     /** @return whether any declared volume forbids two workloads holding it at once */
     public static boolean hasExclusive(int instanceId) {
         for (Row volume : declaredFor(instanceId)) {
@@ -358,7 +453,7 @@ public final class InstanceVolumes {
                                        boolean exclusive, @Nullable Boolean inPlace,
                                        @Nullable Long reviewedVersion) {
         return declare(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, null, false,
-            null);
+            null, null);
     }
 
     /**
@@ -367,12 +462,14 @@ public final class InstanceVolumes {
      *
      * @param ownerGiven whether {@code owner} is the declaration's (null then leaves the folder as made); false keeps
      *                   the stored one
+     * @param kept       whether its files are kept, its caller having judged the change ({@link #keptOf}); null keeps
+     *                   the stored fact (a new volume: kept)
      */
     private static @NonNull Row declare(int instanceId, @NonNull String name,
                                         @NonNull String containerPath, @Nullable Long quotaBytes,
                                         boolean exclusive, @Nullable Boolean inPlace,
                                         @Nullable Long reviewedVersion, StorageAreas.@Nullable Area area,
-                                        boolean ownerGiven, @Nullable Owner owner) {
+                                        boolean ownerGiven, @Nullable Owner owner, @Nullable Boolean kept) {
         requirePlainName(name);
         InstanceVolumeModel model = Models.get(InstanceVolumeModel.class);
         Row volume = declaredNamed(instanceId, name);
@@ -391,6 +488,11 @@ public final class InstanceVolumes {
         volume.set(InstanceVolumeModel.QUOTA_BYTES, quotaBytes);
         volume.set(InstanceVolumeModel.EXCLUSIVE, exclusive);
         volume.set(InstanceVolumeModel.IN_PLACE, inPlaceOf(name, volume, inPlace));
+        if (kept != null) {
+            volume.set(InstanceVolumeModel.KEPT, kept);
+        } else if (volume.get(InstanceVolumeModel.ID) == null) {
+            volume.set(InstanceVolumeModel.KEPT, true);
+        }
         if (ownerGiven) {
             volume.set(InstanceVolumeModel.OWNER_UID, owner == null ? null : owner.uid());
             volume.set(InstanceVolumeModel.OWNER_GID, owner == null ? null : owner.gid());
@@ -438,7 +540,7 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, false,
-            null, null);
+            null, null, null);
     }
 
     /**
@@ -475,7 +577,25 @@ public final class InstanceVolumes {
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner, @Nullable String area) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner, area);
+            owner, area, null);
+    }
+
+    /**
+     * {@link #declareOnHost(int, String, String, Long, boolean, Boolean, Long, Owner, String)} saying whether its files
+     * are kept ({@link InstanceVolumeModel#KEPT}).
+     *
+     * @param kept whether its files are kept; null keeps the stored fact (a new volume: kept). A folder not kept may
+     *             become kept, never the other way.
+     * @throws Violations {@code volume_kept_fixed} for a kept folder asked not to be kept, {@code
+     *                    volume_kept_needs_snapshots} ({@link #requireKeepable}) for a folder made, or made kept, on an
+     *                    area its owner's releases cannot snapshot, before anything is made or changed
+     */
+    public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                             @Nullable Long quotaBytes, boolean exclusive,
+                                             @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
+                                             @Nullable Owner owner, @Nullable String area, @Nullable Boolean kept) {
+        return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
+            owner, area, kept);
     }
 
     /**
@@ -485,7 +605,8 @@ public final class InstanceVolumes {
     private static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                               @Nullable Long quotaBytes, boolean exclusive,
                                               @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
-                                              boolean ownerGiven, @Nullable Owner asked, @Nullable String areaAsked) {
+                                              boolean ownerGiven, @Nullable Owner asked, @Nullable String areaAsked,
+                                              @Nullable Boolean keptAsked) {
         requirePlainName(name);
         Row ownerRow = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(ownerRow == null ? null : ownerRow.get(InstanceModel.HOST_ID));
@@ -504,6 +625,7 @@ public final class InstanceVolumes {
         Owner had = stored == null ? null : Owner.of(stored);
         Owner owner = ownerGiven ? asked : had;
         boolean marked = inPlaceOf(name, stored, inPlace);
+        boolean keeps = keptOf(name, stored, keptAsked);
         Row server = requireHost(serverName);
         // A new folder goes on the area asked, else where its owner's kind asks; a declared one stays on its area,
         // which only the move (FolderAreaMoves) changes.
@@ -520,6 +642,10 @@ public final class InstanceVolumes {
                 HohenheimMicrocopy.VIOLATIONS.of("volume_area_unusable").withArg("name", name)
                     .withArg("area", named.words()).withArg("kind", named.kind().label()));
         }
+        // Made, or made kept: a kept folder its owner's releases cannot snapshot is refused before anything is made.
+        if (stored == null || (!kept(stored) && keeps)) {
+            requireKeepable(handler, server, area, name, keeps);
+        }
         String hostPath = pathOn(area, instanceId, name);
         if (marked) {
             requireInPlaceOn(server, area, name);
@@ -534,14 +660,14 @@ public final class InstanceVolumes {
                 owner.give(operations, hostPath);
             }
             return declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, null, area, ownerGiven,
-                owner);
+                owner, keeps);
         }
         Long held = stored == null ? null : stored.get(InstanceVolumeModel.QUOTA_BYTES);
         if (stored != null) {
             requireLimitAboveUsed(operations, hostPath, name, quotaBytes, held);
         }
         Row saved = declare(instanceId, name, containerPath, quotaBytes, exclusive, marked, reviewedVersion, null,
-            ownerGiven, owner);
+            ownerGiven, owner, keeps);
         boolean made = materialize(operations, hostPath, quotaBytes,
             !Objects.equals(limitOf(quotaBytes), limitOf(held)), ownerUid, owner, written, name, server);
         if ((quotaBytes == null || quotaBytes <= 0) && held != null && held > 0) {
@@ -712,10 +838,15 @@ public final class InstanceVolumes {
             : HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_written").withArg("how", how))
             .withArg("path", String.valueOf((Object) volume.get(InstanceVolumeModel.CONTAINER_PATH)))
             .withArg("use", useWords(volume));
+        boolean kept = kept(volume);
         if (area != null) {
+            // A folder not kept asks nothing of its area: no snapshot of it is ever taken.
             said = HohenheimMicrocopy.STORAGE_AREA.of("volume_read_on").withArg("read", said)
-                .withArg("where", StorageAreas.words(area, server,
-                    needOf(volume.get(InstanceVolumeModel.INSTANCE_ID))));
+                .withArg("where", kept ? StorageAreas.words(area, server,
+                    needOf(volume.get(InstanceVolumeModel.INSTANCE_ID))) : StorageAreas.onWords(area));
+        }
+        if (!kept) {
+            said = HohenheimMicrocopy.INSTANCE_VOLUME.of("volume_read_not_kept").withArg("read", said);
         }
         // Who its folder itself is given to, where its declaration names one; a folder left as made says nothing.
         Owner owner = Owner.of(volume);
@@ -971,17 +1102,17 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Take a pre-deploy snapshot of every declared volume.
+     * Take a pre-deploy snapshot of every declared volume that is kept; one not kept is left as it is.
      *
      * @return the snapshot host paths
-     * @throws Violations when the owner declares volumes and the host cannot snapshot --
+     * @throws Violations when the owner keeps volumes and the host cannot snapshot --
      *         a deploy that believes it snapshotted is worse than one that refused
      */
     public static @NonNull List<String> snapshotAll(int ownerInstanceId,
                                                     @NonNull String serverName,
                                                     @NonNull String label) {
 
-        List<Row> declared = declaredFor(ownerInstanceId);
+        List<Row> declared = keptFor(ownerInstanceId);
         List<String> snapshots = new ArrayList<>();
 
         if (declared.isEmpty()) {
@@ -1006,7 +1137,7 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Refuses, before anything changes, a running owner's snapshot of folders on an area whose kind takes none
+     * Refuses, before anything changes, a running owner's snapshot of kept folders on an area whose kind takes none
      * ({@link VolumeBackend#supportsSnapshot}): a deploy's pre-snapshot or an app's kept snapshot.
      *
      * @throws Violations {@code volume_no_snapshot_support} naming the server, the folder's area and its kind
@@ -1023,13 +1154,14 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Refuses, before anything changes, a kept snapshot of an owner with a folder on an area whose kind takes no
-     * instant snapshot: it can only be held still by a copy while the owner is stopped, which a kept snapshot is not.
+     * Refuses, before anything changes, a release's snapshot or a kept snapshot of an owner with a kept folder on an
+     * area whose kind takes no instant snapshot: it can only be held still by a copy while the owner is stopped, which
+     * neither is; a folder not kept is in neither.
      *
      * @throws Violations {@code volume_no_snapshot_support} naming the folder, its area and its kind
      */
     public static void requireInstantSnapshots(int ownerInstanceId, @NonNull String serverName) {
-        List<Row> declared = declaredFor(ownerInstanceId);
+        List<Row> declared = keptFor(ownerInstanceId);
         if (declared.isEmpty()) {
             return;
         }
@@ -1044,11 +1176,11 @@ public final class InstanceVolumes {
     }
 
     /**
-     * @return whether every folder of the owner lives on an area whose kind takes an instant snapshot of a running
+     * @return whether every kept folder of the owner lives on an area whose kind takes an instant snapshot of a running
      *         folder; false: a backup holds it still by stopping the owner and copying (SnapshotInstant)
      */
     public static boolean snapshotsInstantly(int ownerInstanceId, @NonNull String serverName) {
-        List<Row> declared = declaredFor(ownerInstanceId);
+        List<Row> declared = keptFor(ownerInstanceId);
         if (declared.isEmpty()) {
             return true;
         }
@@ -1072,8 +1204,9 @@ public final class InstanceVolumes {
                            boolean exclusive, boolean inPlace, boolean managed, @NonNull Path file, long size) {}
 
     /**
-     * Capture every declared volume of an owner on its host into {@code directory}, files named by position so no
-     * volume name reaches a path; each read from a snapshot taken for it, so the owner may run.
+     * Capture every kept volume of an owner on its host into {@code directory}, files named by position so no
+     * volume name reaches a path; each read from a snapshot taken for it, so the owner may run. A volume not kept
+     * arrives empty: its declaration travels with the owner's row, never its files.
      *
      * @throws Violations naming the volume the host could not snapshot or read
      */
@@ -1085,8 +1218,8 @@ public final class InstanceVolumes {
     }
 
     /**
-     * Snapshot every declared volume of an owner on its host at one instant, read-only: what a backup or a snapshot
-     * holds still for ({@link SnapshotPause}) and archives once the owner runs again.
+     * Snapshot every kept volume of an owner on its host at one instant, read-only: what a backup or a snapshot
+     * holds still for ({@link SnapshotPause}) and archives once the owner runs again. A volume not kept is not held.
      *
      * @throws Violations naming the volume the host could not snapshot; the snapshots taken before it are removed
      */
@@ -1097,7 +1230,7 @@ public final class InstanceVolumes {
     /** {@link #hold(int, String)}, its snapshots named by {@code label}. */
     public static @NonNull Held hold(int ownerInstanceId, @NonNull String serverName, @NonNull String label) {
         List<Row> declared = new ArrayList<>();
-        for (Row volume : declaredFor(ownerInstanceId)) {
+        for (Row volume : keptFor(ownerInstanceId)) {
             String containerPath = volume.get(InstanceVolumeModel.CONTAINER_PATH);
             if (volume.get(InstanceVolumeModel.NAME) != null && containerPath != null && !containerPath.isBlank()) {
                 declared.add(volume);

@@ -114,6 +114,12 @@ public final class InstanceBackupOperationHandlers {
             if (taken != null) {
                 said.add(new RecordReadLines.Line("snapshot", reader.text(taken.words())));
             }
+            List<String> notKept = InstanceBackupModel.notKeptOf(backup);
+            if (!notKept.isEmpty()) {
+                said.add(new RecordReadLines.Line(InstanceBackupModel.SUMMARY_NOT_KEPT, reader.text(
+                    HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_not_kept").withArg("names", String.join(", ",
+                        notKept)))));
+            }
             lines.put(String.valueOf((Object) backup.get(InstanceBackupModel.ID)), said);
         }
         return lines;

@@ -126,7 +126,7 @@ public final class InstanceSnapshots {
         }
         VolumeSnapshotSupport support = requireSupport(resolved);
         Map<String, String> volumes = logicalVolumes(resolved);
-        boolean holds = InstanceVolumes.declaresAny(instanceId);
+        boolean holds = InstanceVolumes.keepsAny(instanceId);
         if (volumes.isEmpty() && !holds) {
             throw HohenheimViolations.instanceRefusal("snapshot_no_volumes", resolved.row(), null);
         }
