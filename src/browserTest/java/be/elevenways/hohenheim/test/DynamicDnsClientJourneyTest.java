@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.dns.DynamicDnsWay;
 import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.DynamicDnsNameModel;
@@ -20,7 +21,9 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.StubHost;
 import org.junit.jupiter.api.Test;
 import org.xbill.DNS.ARecord;
@@ -47,16 +50,18 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A server at a changing address keeps its name current on another Hohenheim (DynamicDnsClient), and on afraid.org's
- * dyndns2 update address alike.
+ * A server at a changing address keeps its name current on another Hohenheim (DynamicDnsClient), on afraid.org's
+ * dyndns2 update address alike, and on afraid.org's own update address (a way of its own, DynamicDnsWays).
  *
  * Both servers are this app, as DnsZoneTakeOverTest has them: server A holds the zone, its apex address record with
  * its update token and a wildcard CNAME to it; server B is this app's own machine, set to keep that name current at
  * A's /nic/update through the assistant's tool. Between them stands the internet: a stub at a public-looking https
  * name relaying each report to A's real route, saying B's address as a proxy in front of A would
  * (X-Forwarded-For from the loopback, which A trusts), so B's address changes when the relay says another. No kernel
- * is involved: the protocol is HTTP and A's answer is its own name server's. The afraid.org step plays its update
- * address as Dyn's documented dyndns2 API answers (help.dyn.com/remote-access-api: perform-update and return-codes);
+ * is involved: the protocol is HTTP and A's answer is its own name server's. The afraid.org steps play its dyndns2
+ * update address as Dyn's documented dyndns2 API answers (help.dyn.com/remote-access-api: perform-update and
+ * return-codes), and its own update address in the words afraid.org answers: the refusals exactly as afraid.org
+ * answered a made-up token from archdev on 2026-12-16, the confirmations as ddclient and ddns-updater read them;
  * nothing calls afraid.org.
  *
  * @author Jelle De Loecker
@@ -66,6 +71,9 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
 
     private static final String FIRST = "198.51.100.10";
     private static final String SECOND = "198.51.100.20";
+
+    /** A made-up afraid.org update token: its last four characters are what a list or an alert may show. */
+    private static final String AFRAID_TOKEN = "U2VjcmV0QWZyYWlkVG9rZW5Gb3JIb2hlbmhlaW0x";
 
     @Test
     void aServerKeepsItsNameCurrentOnAnotherHohenheimAndAtAfraid() throws Exception {
@@ -188,7 +196,7 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
             assertThat(name.get(DynamicDnsNameModel.FAILURE)).as("step 7: why there was none")
                 .isEqualTo("HTTP 502: <html>Bad Gateway</html>");
             assertThat(say(DynamicDnsClient.stateOf(name))).as("step 7: not confirmed since")
-                .startsWith("Not confirmed since ").contains("no dyndns2 answer came (HTTP 502");
+                .startsWith("Not confirmed since ").contains("no answer its way recognises came (HTTP 502");
             assertThat(itemsAbout(origin)).as("step 7: not yet an item").isEmpty();
             for (int minute : new int[] {0, 1, 2, 3, 4, 6, 7, 10, 14, 15, 20, 29, 30, 31}) {
                 clock = at(downAt.plus(Duration.ofMinutes(minute)).plusSeconds(1));
@@ -248,6 +256,160 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
             DynamicDnsClient.keep();
             assertThat(nameOf(afraidName).get(DynamicDnsNameModel.LAST_ANSWER)).as("step 10: nochg")
                 .isEqualTo("nochg");
+
+            // 11. afraid.org's own update address: the whole address with its token, called as it is at the first
+            //     report (as at start), without credentials or a name; "Updated ..." confirms it with the address it
+            //     names. The server's read and the list show the address by its host and a shortened tail only.
+            String homeName = "home-" + tag + ".mooo.com";
+            String afraidPath = "/dynamic/update.php";
+            String afraidAddress = afraid.url(afraidPath + "?" + AFRAID_TOKEN);
+            String shown = "https://freedns.afraid.org/...aW0x";
+            String updated = "Updated " + homeName + " to 203.0.113.9 in 0.123 seconds";
+            AtomicReference<StubHost.Answer> afraidSays = new AtomicReference<>(plain(200, updated));
+            afraid.serveBy(afraidPath, request -> afraidSays.get());
+            Map<String, Object> byAddress = new HashMap<>();
+            byAddress.put("code", serverCode);
+            byAddress.put("hostname", homeName);
+            byAddress.put("record_type", DnsRecordModel.TYPE_A);
+            byAddress.put("way", "afraid_update_address");
+            byAddress.put("update_url", afraidAddress);
+            McpHttpSession.Answer setByAddress = admin.get().call("server_dyndns_set", byAddress);
+            assertThat(setByAddress.error()).as("step 11: set by its update address: " + setByAddress.text())
+                .isFalse();
+            DynamicDnsClient.keep();
+            assertThat(afraid.hits(afraidPath)).as("step 11: one report").isOne();
+            StubHost.Request called = Objects.requireNonNull(afraid.last(afraidPath));
+            assertThat(called.rawQuery()).as("step 11: the address as it is").isEqualTo(AFRAID_TOKEN);
+            assertThat(called.headers().get("Authorization")).as("step 11: no credentials").isNull();
+            Row home = nameOf(homeName);
+            assertThat(home.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 11: its own words").isEqualTo(updated);
+            assertThat(home.get(DynamicDnsNameModel.ADDRESS)).as("step 11: the address").isEqualTo("203.0.113.9");
+            assertThat(home.get(DynamicDnsNameModel.TOKEN)).as("step 11: no token of its own").isEmpty();
+            assertThat(McpCalls.readLines(HostModel.MODEL_ID, serverId, TenantConduits.operator()))
+                .as("step 11: the server's read").anySatisfy((label, value) -> {
+                    assertThat(label).startsWith("Keeps " + homeName + " (A) current, DN");
+                    assertThat(value).contains("the address in force is 203.0.113.9").contains("Reports to " + shown)
+                        .doesNotContain(AFRAID_TOKEN);
+                });
+            McpHttpSession.Answer listed = admin.get().call("list", Map.of("kind", "dynamic_dns_name",
+                "of", serverCode));
+            assertThat(listed.error()).as("step 11: the list " + listed.text()).isFalse();
+            assertThat(listed.text()).as("step 11: THE ASSERTION, the list row never holds the address whole")
+                .contains(homeName).doesNotContain(AFRAID_TOKEN);
+
+            // 12. On the timer, never before it, each of afraid.org's two words for an unchanged address confirms it.
+            for (String unchanged : List.of("ERROR: Address 203.0.113.9 has not changed.",
+                    "No IP change detected for " + homeName + " with IP 203.0.113.9, skipping update")) {
+                afraidSays.set(plain(200, unchanged));
+                int before = afraid.hits(afraidPath);
+                DynamicDnsClient.keep();
+                assertThat(afraid.hits(afraidPath)).as("step 12: not due yet").isEqualTo(before);
+                clock = at(clock.plus(DynamicDnsClient.interval()));
+                DynamicDnsClient.keep();
+                assertThat(afraid.hits(afraidPath)).as("step 12: at its interval").isEqualTo(before + 1);
+                home = nameOf(homeName);
+                assertThat(home.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 12: " + unchanged).isEqualTo(unchanged);
+                assertThat(home.get(DynamicDnsNameModel.ADDRESS)).as("step 12: " + unchanged).isEqualTo("203.0.113.9");
+                assertThat(home.get(DynamicDnsNameModel.UNCONFIRMED_SINCE)).as("step 12: confirmed").isNull();
+            }
+
+            // 13. Words its way does not read, and "Updated" without a 2xx, are unknown: never success, the last answer
+            //     stands, tried again after 1, 2, 4, 8 and 16 minutes; past half an hour one attention item, whose
+            //     words never hold the address whole.
+            Duration unknownAt = clock.plus(DynamicDnsClient.interval());
+            afraidSays.set(plain(200, "ERROR: Something unforeseen"));
+            clock = at(unknownAt);
+            DynamicDnsClient.keep();
+            int hitsAt13 = afraid.hits(afraidPath);
+            home = nameOf(homeName);
+            assertThat(home.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 13: the last answer stands")
+                .startsWith("No IP change detected");
+            assertThat(home.get(DynamicDnsNameModel.FAILURE)).as("step 13: why there was none")
+                .isEqualTo("HTTP 200: ERROR: Something unforeseen");
+            assertThat(say(DynamicDnsClient.stateOf(home))).as("step 13: not confirmed since")
+                .startsWith("Not confirmed since ")
+                .contains("no answer its way recognises came (HTTP 200: ERROR: Something unforeseen)");
+            afraidSays.set(plain(503, updated));
+            for (int minute : new int[] {0, 1, 2, 3, 7, 15, 29, 31}) {
+                clock = at(unknownAt.plus(Duration.ofMinutes(minute)).plusSeconds(1));
+                DynamicDnsClient.keep();
+            }
+            assertThat(afraid.hits(afraidPath) - hitsAt13).as("step 13: at 1, 3, 7, 15 and 31 minutes").isEqualTo(5);
+            home = nameOf(homeName);
+            assertThat(home.get(DynamicDnsNameModel.FAILURE)).as("step 13: Updated without a 2xx is no success")
+                .isEqualTo("HTTP 503: " + updated);
+            assertThat(home.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 13: still not confirmed")
+                .startsWith("No IP change detected");
+            assertThat(itemsAbout(homeName)).as("step 13: one item past half an hour")
+                .containsExactly("local cannot confirm " + homeName);
+            assertThat(detailsAbout(homeName)).as("step 13: THE ASSERTION, the alert never holds the address whole")
+                .hasSize(1).noneMatch(detail -> detail.contains(AFRAID_TOKEN));
+
+            // 14. afraid.org's refusal of an unknown token stops the name with its own words: one attention item, no
+            //     retry; the newer form's refusal alike, once a changed address starts the name afresh.
+            afraidSays.set(plain(200, "ERROR: Invalid update URL (2)"));
+            clock = at(clock.plus(Duration.ofHours(1)));
+            DynamicDnsClient.keep();
+            int hitsAt14 = afraid.hits(afraidPath);
+            home = nameOf(homeName);
+            assertThat(home.get(DynamicDnsNameModel.LAST_ANSWER)).as("step 14: its words")
+                .isEqualTo("ERROR: Invalid update URL (2)");
+            assertThat(say(DynamicDnsClient.stateOf(home))).as("step 14: stopped, and why").startsWith(
+                "Stopped (ERROR: Invalid update URL (2)): the update address knows no record by this address");
+            assertThat(itemsAbout(homeName)).as("step 14: one attention item")
+                .containsExactly("local stopped keeping " + homeName + " current");
+            clock = at(clock.plus(Duration.ofHours(2)));
+            DynamicDnsClient.keep();
+            assertThat(afraid.hits(afraidPath)).as("step 14: no retry").isEqualTo(hitsAt14);
+            String syncPath = "/u/" + AFRAID_TOKEN + "/";
+            String notFound = "Couldn't find any matching DNS records via randomkey method!";
+            afraid.serve(syncPath, plain(200, notFound));
+            byAddress.put("update_url", afraid.url(syncPath));
+            assertThat(admin.get().call("server_dyndns_set", byAddress).error()).as("step 14: the address changed")
+                .isFalse();
+            DynamicDnsClient.keep();
+            assertThat(afraid.hits(syncPath)).as("step 14: reported at once").isOne();
+            assertThat(say(DynamicDnsClient.stateOf(nameOf(homeName)))).as("step 14: stopped by the newer form")
+                .startsWith("Stopped (" + notFound + "): the update address knows no record by this address");
+            assertThat(McpCalls.readLines(HostModel.MODEL_ID, serverId, TenantConduits.operator()))
+                .as("step 14: the newer form shown shortened too").anySatisfy((label, value) -> {
+                    assertThat(label).startsWith("Keeps " + homeName);
+                    assertThat(value).contains("Reports to " + shown).doesNotContain(AFRAID_TOKEN);
+                });
+
+            // 15. A way this build does not carry out is refused at the write; a name holding one (written by a newer
+            //     peer) is stopped with words before anything is sent, its address shortened; and a token-bearing
+            //     address typed into the dyndns2 way is shortened too, only a plain /nic/update shown whole.
+            Map<String, Object> pigeon = new HashMap<>(byAddress);
+            pigeon.put("way", "carrier_pigeon");
+            assertThat(admin.get().call("server_dyndns_set", pigeon).error()).as("step 15: refused").isTrue();
+            Row unknownWay = nameOf(homeName);
+            unknownWay.set(DynamicDnsNameModel.WAY, "hohenheim:carrier_pigeon");
+            assertThat(DynamicDnsClient.stopped(unknownWay)).as("step 15: stopped").isTrue();
+            assertThat(say(DynamicDnsClient.stateOf(unknownWay))).as("step 15: in words").isEqualTo(
+                "Stopped: this server reports by no way named hohenheim:carrier_pigeon; it reports again once its way"
+                    + " is changed");
+            assertThat(DynamicDnsClient.shownAddress(unknownWay)).as("step 15: shortened").isEqualTo(shown);
+            unknownWay.set(DynamicDnsNameModel.WAY, DynamicDnsWay.DYNDNS2.toString());
+            assertThat(DynamicDnsClient.shownAddress(unknownWay)).as("step 15: shortened under dyndns2 too")
+                .isEqualTo(shown);
+            assertThat(DynamicDnsClient.shownAddress(nameOf(afraidName))).as("step 15: a plain /nic/update whole")
+                .isEqualTo("https://freedns.afraid.org/nic/update");
+
+            // 16. The names' reads, the attention items and the server's read, stay flat as names grow.
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(DynamicDnsNameModel.class)
+                .getResolvedDatasource());
+            Runnable reads = () -> {
+                DynamicDnsClient.needingAttention();
+                McpCalls.readLines(HostModel.MODEL_ID, serverId, TenantConduits.operator());
+            };
+            DatasourceProbe.Statements few = statementsOf(probe, reads);
+            for (int i = 1; i <= 2; i++) {
+                Map<String, Object> more = new HashMap<>(byAddress);
+                more.put("hostname", "more-" + i + "-" + tag + ".mooo.com");
+                assertThat(admin.get().call("server_dyndns_set", more).error()).as("step 16: one more").isFalse();
+            }
+            few.requireFlat(statementsOf(probe, reads), "step 16: THE ASSERTION, flat as names grow");
         } finally {
             Now.setOffset(Duration.ZERO);
             for (Row name : Models.get(DynamicDnsNameModel.class).find()
@@ -287,6 +449,31 @@ class DynamicDnsClientJourneyTest extends HohenheimHttpTestBase {
     private static List<String> itemsAbout(String hostname) {
         return AttentionCollector.hosts().stream().map(AttentionItem::title).map(DynamicDnsClientJourneyTest::say)
             .filter(title -> title.contains(hostname)).toList();
+    }
+
+    /** @return the details of the attention items naming the name, in English */
+    private static List<String> detailsAbout(String hostname) {
+        return AttentionCollector.hosts().stream().filter(item -> say(item.title()).contains(hostname))
+            .map(item -> say(Objects.requireNonNull(item.detail()))).toList();
+    }
+
+    /** @return an afraid.org answer: one line of plain text */
+    private static StubHost.Answer plain(int status, String line) {
+        return new StubHost.Answer(status, "text/plain", line.getBytes(StandardCharsets.UTF_8), Map.of());
+    }
+
+    /** @return the statements the work runs once warm, on this thread, the model caches' freshness checks left out */
+    private static DatasourceProbe.Statements statementsOf(DatasourceProbe probe, Runnable work) {
+        work.run();
+        DatasourceProbe.Statements all;
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            all = probe.statementsOf(work);
+        }
+        return new DatasourceProbe.Statements(rowReads(all.prepared()), rowReads(all.executed()));
+    }
+
+    private static List<String> rowReads(List<String> statements) {
+        return statements.stream().filter(sql -> !sql.contains("\"zenit_model_generations\"")).toList();
     }
 
     /** @return the IPv4 addresses A's own responder answers for the name */

@@ -16,8 +16,6 @@ import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.validation.Validator;
 import be.elevenways.zenit.common.validation.validator.Email;
-import be.elevenways.zenit.common.validation.validator.Required;
-import be.elevenways.zenit.common.validation.validator.When;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.util.Map;
@@ -128,10 +126,6 @@ public class NotificationChannelModel extends Model {
 
     /** @return a Required judged only on a channel that sends by {@code kind}, a row without a kind being a webhook */
     private static @NonNull Validator<Object> requiredFor(@NonNull String kind) {
-        return When.of((value, context) -> {
-            Object stored = context.sibling(KIND.getName());
-            String sends = stored == null || stored.toString().isBlank() ? KIND_WEBHOOK : stored.toString();
-            return kind.equals(sends);
-        }, Required.instance());
+        return RequiredWhile.chosen(KIND.getName(), kind, KIND_WEBHOOK);
     }
 }

@@ -158,25 +158,28 @@ server, `DynamicDnsClient`; the tool `server_dyndns_set`), and the Hohenheim hol
 its `/nic/update` (`DynamicDnsService`). The move, in order:
 
 1. **Replace the crontab first, still at afraid.org.** On the home server's Hohenheim add a dynamic DNS name: the
-   name (`loeckout.be`), record type A, update address `https://freedns.afraid.org/nic/update`, the afraid.org
-   username and the update password or key as the token. Within a minute its state says `good` or `nochg` and the
-   address in force; then remove the crontab line.
+   name (`loeckout.be`), record type A, way "afraid.org update address", and as update address the whole address
+   the crontab line calls (`https://freedns.afraid.org/dynamic/update.php?<token>`, or afraid's newer
+   `https://sync.afraid.org/u/<token>/`), token included; no username or token of its own. Within a minute its
+   state says afraid.org's answer ("Updated ..." or "ERROR: Address ... has not changed.") and the address in force;
+   then remove the crontab line. An answer afraid.org gives an unknown token ("ERROR: Invalid update URL (2)",
+   "Couldn't find any matching DNS records via randomkey method!") stops the name and says so.
 2. **Export, declare, create and import** as steps 1 to 3 above, on the Hohenheim that will hold the zone (a server
    with the DNS role, reachable over https from the home server). The apex A record and the wildcard CNAME arrive as
    ordinary records.
 3. **Arm the apex on the zone's Hohenheim**: on the apex A record, the row action "Dynamic DNS token" mints its
    token and shows it once.
-4. **Point the home server at it**: a second dynamic DNS name for the same name, record type A, update address
-   `https://<that Hohenheim's panel address>/nic/update` and that token, no username. Within a minute the apex
-   record there holds the home server's address and the wildcard names answer it. Both names stay until the
-   delegation moved, so both providers serve the current address during the overlap.
+4. **Point the home server at it**, right before the delegation moves: change that same name (a server keeps one
+   name per name and record type) to way dyndns2, update address `https://<that Hohenheim's panel address>/nic/update`
+   and that token, no username. Within a minute the apex record there holds the home server's address and the
+   wildcard names answer it. From then afraid.org's record is no longer kept current, so an address change before
+   the delegation has moved leaves afraid.org's answer stale until it has.
 5. **Replicate, compare, delegate, prove and watch** as steps 4 to 9 above.
-6. **Remove the afraid.org name** on the home server once step 9 is clean; retire the zone at afraid.org after its
-   SOA expire.
+6. **Retire the zone at afraid.org** once step 9 is clean, after its SOA expire.
 
-A refused report (`badauth`, `nohost`) stops that name and says why on its page and as an attention item; an
-update address that does not answer is retried with a growing wait and becomes an attention item after half an
-hour. No step above reads or writes a file by hand.
+A refused report (`badauth`, `nohost`, afraid.org's unknown record) stops that name and says why on its page and as
+an attention item; an update address that does not answer, or answers words its way does not read, is retried with a
+growing wait and becomes an attention item after half an hour. No step above reads or writes a file by hand.
 
 ## Mail zones: the MX/TXT lines ARE the gate
 

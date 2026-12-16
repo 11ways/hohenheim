@@ -282,8 +282,8 @@ final class HohenheimHostTools {
         McpHostTool speedRead = McpCodeTool.single("speed_read", HohenheimTools.words("mcp_tool_speed_read"),
             McpHostTool.Annotations.ofReadOnly(), SpeedParts.READ_ALL, HohenheimHostTools::sideBySide);
         // The names a server keeps pointing at its own changing address (DN1): one named by hostname and record_type (A
-        // or AAAA) set with where it reports (update_url, username, token), or removed; the server's read says where
-        // each one stands. A name is reported at once when set or changed.
+        // or AAAA) set with how and where it reports (way, update_url, username, token), or removed; the server's read
+        // says where each one stands. A name is reported at once when set or changed.
         McpHostTool dyndnsSet = McpCodeTool.builder("server_dyndns_set",
                 HohenheimTools.words("mcp_tool_host_dyndns_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_host"))

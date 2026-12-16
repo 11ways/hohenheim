@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.model;
 
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.dns.DynamicDnsWay;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
@@ -15,6 +16,7 @@ import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
+import be.elevenways.zenit.common.orm.field.RegistryMemberField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.model.Model;
@@ -27,11 +29,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A name a server keeps pointing at its own changing public address: where it reports (a dyndns2 update address), as
- * whom, and what the last report established.
+ * A name a server keeps pointing at its own changing public address: how it reports ({@link #WAY}), where, as whom,
+ * and what the last report established.
  *
  * AIDEV-NOTE: the token is typed by its operator and sent as the HTTP Basic password, so it is kept as typed and shown
- * on the record: never a Secret, never shown once, never redacted (Jelle, twice). The state columns ({@link #STATE})
+ * on the record: never a Secret, never shown once, never redacted (Jelle, twice). The update address of a way that
+ * carries its token in it is shown whole on the record alone; a list, the server's read and an alert show its host and
+ * a shortened tail (DynamicDnsWays). The state columns ({@link #STATE})
  * are the client's own writes (DynamicDnsClient): no one's change, kept out of the history, and cleared whenever a
  * setting ({@link #SETTINGS}) changes, so a corrected token or name is reported at once.
  *
@@ -76,24 +80,38 @@ public class DynamicDnsNameModel extends Model {
             .label(HohenheimMicrocopy.DNS_RECORD_TYPE.of("aaaa")))
         .defaultValue(DnsRecordModel.TYPE_A)
         .build());
+    /** How the name reports: a member of {@link DynamicDnsWay#REGISTRY}, dyndns2 unless another is chosen. */
+    public static final EnumField WAY = SCHEMA.addField(RegistryMemberField.builder("way")
+        .registry(DynamicDnsWay.REGISTRY)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ddns_way"))
+        .help(HohenheimMicrocopy.HELP.of("ddns_way"))
+        .defaultValue(DynamicDnsWay.DYNDNS2.toString())
+        .build());
 
-    /** Where the server reports: a dyndns2 update address over https. */
+    /** Where the server reports, over https: a dyndns2 update address, or a whole update address holding its token. */
     public static final StringField UPDATE_URL = SCHEMA.addField(StringField.builder().name("update_url").required()
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ddns_update_url"))
         .help(HohenheimMicrocopy.HELP.of("ddns_update_url"))
         .placeholder("https://hohenheim.example.be/nic/update").build());
 
-    /** The HTTP Basic username the update address asks; Hohenheim's own ignores it. */
+    /** The HTTP Basic username a dyndns2 update address asks; Hohenheim's own ignores it. */
     public static final StringField USERNAME = SCHEMA.addField(StringField.builder().name("username").nullable(true)
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ddns_username"))
         .help(HohenheimMicrocopy.HELP.of("ddns_username")).build());
 
-    /** The update token, sent as the HTTP Basic password. */
-    public static final StringField TOKEN = SCHEMA.addField(StringField.builder().name("token").required()
+    /**
+     * The dyndns2 update token, sent as the HTTP Basic password.
+     *
+     * AIDEV-NOTE: required only of a dyndns2 name; a way without one stores the empty token, since the column is NOT
+     * NULL since DD1 and its migration was applied open (BaselineReconcile refuses relaxing it).
+     */
+    public static final StringField TOKEN = SCHEMA.addField(StringField.builder().name("token").defaultValue("")
+        .validator(RequiredWhile.chosen(WAY.getName(), DynamicDnsWay.DYNDNS2.toString(),
+            DynamicDnsWay.DYNDNS2.toString()))
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ddns_token"))
         .help(HohenheimMicrocopy.HELP.of("ddns_token")).build());
 
-    /** The last dyndns2 answer's word ({@code good}, {@code nochg}, {@code badauth}); null before any answer. */
+    /** The last answer as its way words it ({@code good}, {@code nochg}, afraid.org's line); null before any answer. */
     public static final StringField LAST_ANSWER = SCHEMA.addField(StringField.builder().name("last_answer")
         .nullable(true).visibleIn(EditView.DETAIL).filterable(false)
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("ddns_last_answer")).build());
@@ -136,8 +154,8 @@ public class DynamicDnsNameModel extends Model {
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 
     /** What an operator sets: a change of any of them starts the name's reporting afresh. */
-    public static final List<Field<?, ?>> SETTINGS = List.of(SERVER_ID, HOSTNAME, RECORD_TYPE, UPDATE_URL, USERNAME,
-        TOKEN);
+    public static final List<Field<?, ?>> SETTINGS = List.of(SERVER_ID, HOSTNAME, RECORD_TYPE, WAY, UPDATE_URL,
+        USERNAME, TOKEN);
 
     /** What the reports wrote: the client's own state, never anyone's change. */
     public static final List<Field<?, ?>> STATE = List.of(LAST_ANSWER, ANSWERED_AT, ADDRESS, CONFIRMED_AT,
@@ -163,6 +181,7 @@ public class DynamicDnsNameModel extends Model {
     @Override public String getModelName() { return "DynamicDnsName"; }
     @Override public String getTableName() { return "dynamic_dns_names"; }
     @Override public Schema getSchema() { return SCHEMA; }
+
     // What the client judges is due: never from a query cache.
     @Override public Long getQueryCacheDuration() { return 0L; }
 }

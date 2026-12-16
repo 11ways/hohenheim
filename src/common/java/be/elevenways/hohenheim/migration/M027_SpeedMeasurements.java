@@ -34,6 +34,9 @@ import java.util.List;
  * A member of a pool of drives as they are whose folders lie outside the pool's own (lane hh-gw, 2026-12-16, wave
  * P2d): disk_pool_members.outside, how many lay at its root when it was last read; a nullable column only, so down()
  * drops it first.
+ * A dynamic DNS name that reports by its own update address (lane hh-gw, 2026-12-16, wave DD2): dynamic_dns_names.way,
+ * how a name reports, every existing row dyndns2 through the column's default, and last_answer lengthened to 255 for
+ * an answer in a service's own words; in the table this migration makes, so down() changes nothing more.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -135,10 +138,12 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("hostname", ColumnType.STRING, column -> column.nullable(false).maxLength(253));
             table.addColumn("record_type", ColumnType.STRING,
                 column -> column.nullable(false).maxLength(8).defaultValue("A"));
+            table.addColumn("way", ColumnType.STRING,
+                column -> column.nullable(false).maxLength(64).defaultValue("hohenheim:dyndns2"));
             table.addColumn("update_url", ColumnType.STRING, column -> column.nullable(false).maxLength(1024));
             table.addColumn("username", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
             table.addColumn("token", ColumnType.STRING, column -> column.nullable(false).maxLength(255));
-            table.addColumn("last_answer", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
+            table.addColumn("last_answer", ColumnType.STRING, column -> column.nullable(true).maxLength(255));
             table.addColumn("answered_at", ColumnType.DATETIME, column -> column.nullable(true));
             table.addColumn("address", ColumnType.STRING, column -> column.nullable(true).maxLength(64));
             table.addColumn("confirmed_at", ColumnType.DATETIME, column -> column.nullable(true));

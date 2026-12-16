@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.WordedKind;
+import be.elevenways.hohenheim.dns.DynamicDnsWay;
 import be.elevenways.hohenheim.auth.SiteAuthProviderTypeRegistry;
 import be.elevenways.hohenheim.instance.InstanceKindRegistry;
 import be.elevenways.hohenheim.instance.VariableTypeRegistry;
@@ -118,9 +119,10 @@ class DeclaredMicrocopyKeysTest {
         TaskLabelCoverage.requireShipped(21, Path.of("src/server/java"), Path.of("src/common/java"));
 
         // 2. Every production kind's name and description ship in en and nl, for the instance, upstream, git provider,
-        //    template variable type, site auth provider and notification channel families; both are keyed by the
-        //    kind's id path (WordedKind), so a new kind without words fails here, never as a raw key (or an English
-        //    display name in every language) on a kind picker. Touching InstanceKinds runs the kinds' autoload first.
+        //    template variable type, site auth provider, notification channel and dynamic DNS way families; both are
+        //    keyed by the kind's id path (WordedKind), so a new kind without words fails here, never as a raw key (or
+        //    an English display name in every language) on a kind picker. Touching InstanceKinds runs the kinds'
+        //    autoload first.
         ShippedCatalogs catalogs = new ShippedCatalogs();
         InstanceKinds.kindsWhere(kind -> true);
         List<WordedKind> kinds = new ArrayList<>();
@@ -130,8 +132,9 @@ class DeclaredMicrocopyKeysTest {
         VariableTypeRegistry.registry().forEach(kinds::add);
         SiteAuthProviderTypeRegistry.registry().forEach(kinds::add);
         NotificationChannelKinds.REGISTRY.forEach(kinds::add);
+        DynamicDnsWay.REGISTRY.forEach(kinds::add);
         kinds.removeIf(kind -> !kind.getClass().getName().startsWith("be.elevenways.hohenheim.server."));
-        assertTrue(kinds.size() >= 24, () -> "step 2: the registries list the production kinds, found " + kinds);
+        assertTrue(kinds.size() >= 26, () -> "step 2: the registries list the production kinds, found " + kinds);
         List<String> missing = new ArrayList<>();
         for (WordedKind kind : kinds) {
             for (Microcopy words : List.of(kind.getLabel(), kind.getDescription())) {

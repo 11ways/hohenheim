@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.dns.DynamicDnsWay;
 import be.elevenways.hohenheim.model.DynamicDnsNameModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.dns.DynamicDnsClient;
@@ -21,6 +22,7 @@ import be.elevenways.zenit.cms.common.schema.TableSpec;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.operation.SubjectType;
+import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
@@ -65,6 +67,7 @@ public final class DynamicDnsNameParts {
             DynamicDnsNameModel.MODEL_ID, NAME, DynamicDnsNameModel.ID, HohenheimSlugs.DYNAMIC_DNS_NAMES)
         .keyedUnder(SERVER, DynamicDnsNameModel.SERVER_ID, List.of(DynamicDnsNameModel.HOSTNAME,
             DynamicDnsNameModel.RECORD_TYPE))
+        .byWord(DynamicDnsNameModel.WAY)
         .settings(List.of(DynamicDnsNameModel.UPDATE_URL, DynamicDnsNameModel.USERNAME, DynamicDnsNameModel.TOKEN))
         .removable(HohenheimMicrocopy.HELP.of("ddns_remove"))
         .build();
@@ -75,11 +78,12 @@ public final class DynamicDnsNameParts {
     /** @return the names servers keep current, each under its server, its state read from its last report */
     public static @NonNull PanelResource<Row> admin() {
         RelationPick server = RelationPick.of(DynamicDnsNameModel.SERVER_ID, HostModel.MODEL_ID).build();
-        FormSpec form = FormSpec.builder()
+        FormSpec.Builder spec = FormSpec.builder()
             .createTitle(HohenheimMicrocopy.SERVER.of("ddns_create_title"))
             .add(server)
             .add(DynamicDnsNameModel.HOSTNAME)
             .add(DynamicDnsNameModel.RECORD_TYPE)
+            .add(DynamicDnsNameModel.WAY)
             .add(DynamicDnsNameModel.UPDATE_URL)
             .add(DynamicDnsNameModel.USERNAME)
             .add(DynamicDnsNameModel.TOKEN)
@@ -89,11 +93,27 @@ public final class DynamicDnsNameParts {
             .add(DynamicDnsNameModel.CONFIRMED_AT)
             .add(DynamicDnsNameModel.UNCONFIRMED_SINCE)
             .add(DynamicDnsNameModel.FAILURE)
-            .add(DynamicDnsNameModel.NEXT_AT)
-            .build();
+            .add(DynamicDnsNameModel.NEXT_AT);
+        // A way's own fields show only while a way using them is chosen; one every way uses always shows.
+        Map<Field<?, ?>, List<String>> usedBy = new LinkedHashMap<>();
+        int ways = 0;
+        for (DynamicDnsWay way : DynamicDnsWay.REGISTRY) {
+            ways++;
+            for (Field<?, ?> field : way.settings()) {
+                usedBy.computeIfAbsent(field, key -> new ArrayList<>()).add(way.token());
+            }
+        }
+        for (Map.Entry<Field<?, ?>, List<String>> use : usedBy.entrySet()) {
+            if (use.getValue().size() < ways) {
+                spec.showWhen(use.getKey().getName(), DynamicDnsNameModel.WAY.getName(),
+                    use.getValue().toArray(String[]::new));
+            }
+        }
+        FormSpec form = spec.build();
         TableSpec<Row> table = TableSpec.<Row>builder()
             .column(ColumnSpec.fromField(DynamicDnsNameModel.HOSTNAME).copyable().build())
             .column(ColumnSpec.fromField(DynamicDnsNameModel.RECORD_TYPE).build())
+            .column(ColumnSpec.fromField(DynamicDnsNameModel.WAY).build())
             .column(ColumnSpec.virtual(STATE_COLUMN, HohenheimMicrocopy.SERVER.of("ddns_state_column")).build())
             .column(ColumnSpec.fromField(DynamicDnsNameModel.ADDRESS).copyable().build())
             .column(ColumnSpec.fromField(DynamicDnsNameModel.LAST_ANSWER).build())
@@ -123,24 +143,27 @@ public final class DynamicDnsNameParts {
 
     /**
      * The server's read of the names it keeps current: per name, its code, name and record type, where it stands and
-     * where it reports, as its list draws it.
+     * where it reports, as its list draws it (an address holding its token shortened).
      */
     static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                       @NonNull AccessContext access) {
         List<Integer> ids = keys.stream().map(Integer::valueOf).toList();
         Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
         if (ids.isEmpty()) return lines;
-        for (Row name : Models.get(DynamicDnsNameModel.class).find().where(DynamicDnsNameModel.SERVER_ID.in(ids))
-                .orderBy(DynamicDnsNameModel.ID, SortOrder.ASC).all()) {
-            String code = RecordCodes.codeUnjudged(DynamicDnsNameModel.MODEL_ID,
-                String.valueOf((Object) name.get(DynamicDnsNameModel.ID)));
+        List<Row> names = Models.get(DynamicDnsNameModel.class).find().where(DynamicDnsNameModel.SERVER_ID.in(ids))
+            .orderBy(DynamicDnsNameModel.ID, SortOrder.ASC).all();
+        // The codes in one read, so the read stays flat as names grow.
+        Map<String, String> codes = RecordCodes.codesUnjudged(DynamicDnsNameModel.MODEL_ID,
+            names.stream().map(name -> String.valueOf((Object) name.get(DynamicDnsNameModel.ID))).toList());
+        for (Row name : names) {
+            String code = codes.get(String.valueOf((Object) name.get(DynamicDnsNameModel.ID)));
             String label = access.text(HohenheimMicrocopy.SERVER.of("ddns_read_label")
                 .withArg("name", String.valueOf((Object) name.get(DynamicDnsNameModel.HOSTNAME)))
                 .withArg("type", String.valueOf((Object) name.get(DynamicDnsNameModel.RECORD_TYPE)))
                 .withArg("code", Objects.requireNonNullElse(code, "")));
             String value = access.text(HohenheimMicrocopy.SERVER.of("ddns_read_value")
                 .withArg("state", DynamicDnsClient.stateOf(name))
-                .withArg("url", String.valueOf((Object) name.get(DynamicDnsNameModel.UPDATE_URL))));
+                .withArg("url", DynamicDnsClient.shownAddress(name)));
             lines.computeIfAbsent(String.valueOf((Object) name.get(DynamicDnsNameModel.SERVER_ID)),
                 key -> new ArrayList<>()).add(new RecordReadLines.Line(label, value));
         }

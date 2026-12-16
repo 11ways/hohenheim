@@ -23,39 +23,38 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.task.TaskBatch;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.FetchOutcome;
-import be.elevenways.zenit.server.net.FetchRequest;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.net.PinnedFetcher;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * THE dynamic DNS client: a server keeps each of its names ({@link DynamicDnsNameModel}) pointing at its own public
- * address by the dyndns2 update protocol, at start, every interval, and sooner after a report nothing confirmed. It
- * speaks to any dyndns2 update address alike: another Hohenheim's {@code /nic/update} ({@link DynamicDnsService}) and
- * afraid.org's.
+ * address, at start, every interval, and sooner after a report nothing confirmed. A name reports by its way
+ * ({@link DynamicDnsWays}): the dyndns2 update protocol, which another Hohenheim's {@code /nic/update}
+ * ({@link DynamicDnsService}) and afraid.org's answer alike, or afraid.org's own update address called as it is.
  *
  * AIDEV-NOTE: the address is ESTABLISHED by the update address, never assumed here. Nothing in this product measures a
  * server's public address (HostModel's public addresses are declared, an interface behind a home router holds a private
- * one), so a report sends no {@code myip}: the update address reads the address off the connection, as it does for a
- * router, and the name's state holds the address it answered. A connection rides the family of the name's record (an
- * A record over IPv4, an AAAA over IPv6: the update address's addresses of that family alone), so each family is its
- * own fact; an answer naming no address leaves the address absent.
+ * one), so a report sends no address: the update address reads it off the connection, as it does for a router, and
+ * the name's state holds the address it answered. A connection rides the family of the name's record (an A record over
+ * IPv4, an AAAA over IPv6: the update address's addresses of that family alone), so each family is its own fact; an
+ * answer naming no address leaves the address absent.
  *
- * AIDEV-NOTE: an answer the dyndns2 words do not name, a refused or unreached address, or an HTTP answer without one is
- * UNKNOWN: neither confirmed nor refused. It is tried again with a growing wait ({@link #UNANSWERED}) and says "not
- * confirmed since" until an answer comes; past {@link #NOT_CONFIRMED_AFTER} it is one attention item. A refusing answer
- * (badauth, nohost, abuse...) stops that name until a person changes what it names: retrying it is abuse.
+ * AIDEV-NOTE: an answer the name's way does not recognise, a refused or unreached address, or an HTTP answer without
+ * one is UNKNOWN: neither confirmed nor refused. It is tried again with a growing wait ({@link #UNANSWERED}) and says
+ * "not confirmed since" until an answer comes; past {@link #NOT_CONFIRMED_AFTER} it is one attention item. A refusing
+ * answer (badauth, nohost, abuse, afraid.org's unknown record...) stops that name until a person changes what it
+ * names: retrying it is abuse. So does a way this server does not carry out, before anything is sent.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -80,11 +79,11 @@ public final class DynamicDnsClient {
     /** The whole report: connecting, asking and the answer. */
     private static final Duration DEADLINE = Duration.ofSeconds(20);
 
-    /** The Basic username sent where none is set: Hohenheim's own update address reads the token alone. */
-    private static final String NO_USERNAME = "hohenheim";
-
-    /** The longest failure kept on a name: the fetch's reason, or an answer that was no dyndns2 answer. */
+    /** The longest failure kept on a name: the fetch's reason, or an answer its way does not recognise. */
     private static final int FAILURE_LENGTH = 200;
+
+    /** The longest last answer kept on a name: its column's length. */
+    private static final int ANSWER_LENGTH = 255;
 
     private static volatile boolean installed;
 
@@ -101,8 +100,8 @@ public final class DynamicDnsClient {
     }
 
     /**
-     * Judges a name's write: an operator's alone, on a server of this machine, a host name, an https update address
-     * without credentials in it; a changed setting starts its reports afresh.
+     * Judges a name's write: an operator's alone, on a server of this machine, by a way this server carries out, a host
+     * name, an https update address without credentials in it; a changed setting starts its reports afresh.
      */
     private static void beforeWrite(@NonNull SaveToDatasource context) {
         Row row = context.getRow();
@@ -113,6 +112,17 @@ public final class DynamicDnsClient {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("ddns_operator_only"));
         }
         Row stored = StoredRows.of(Models.get(DynamicDnsNameModel.class), row);
+        String wayToken = row.afterWrite(DynamicDnsNameModel.WAY, stored);
+        if (wayToken == null || wayToken.isBlank()) {
+            // A name written without a way is a dyndns2 one, as the column's default says.
+            wayToken = DynamicDnsWays.DYNDNS2.token();
+            row.set(DynamicDnsNameModel.WAY, wayToken);
+        }
+        DynamicDnsReporter way = DynamicDnsWays.byToken(wayToken);
+        if (way == null) {
+            throw Violations.ofField(DynamicDnsNameModel.WAY.getName(), wayToken,
+                HohenheimMicrocopy.VIOLATIONS.of("ddns_way_unknown").withArg("way", String.valueOf(wayToken)));
+        }
         String typed = row.afterWrite(DynamicDnsNameModel.HOSTNAME, stored);
         if (typed != null) {
             String name = Hostnames.stripTrailingDots(BlastString.lower(typed.trim()));
@@ -126,18 +136,17 @@ public final class DynamicDnsClient {
         if (url != null) {
             row.set(DynamicDnsNameModel.UPDATE_URL, url.trim());
             if (!acceptable(url.trim())) {
-                throw Violations.ofField(DynamicDnsNameModel.UPDATE_URL.getName(), url,
-                    HohenheimMicrocopy.VIOLATIONS.of("ddns_update_url_invalid").withArg("url", url));
+                // The refusal names the address shortened: one typed into it may hold its token.
+                throw Violations.ofField(DynamicDnsNameModel.UPDATE_URL.getName(), null,
+                    HohenheimMicrocopy.VIOLATIONS.of("ddns_update_url_invalid")
+                        .withArg("url", DynamicDnsWays.shortened(url.trim())));
             }
         }
-        String username = row.afterWrite(DynamicDnsNameModel.USERNAME, stored);
-        if (username != null && username.isBlank()) {
-            row.set(DynamicDnsNameModel.USERNAME, null);
+        // The column is NOT NULL (DynamicDnsNameModel.TOKEN): a way without a token stores the empty one.
+        if (row.afterWrite(DynamicDnsNameModel.TOKEN, stored) == null) {
+            row.set(DynamicDnsNameModel.TOKEN, "");
         }
-        if (username != null && username.contains(":")) {
-            throw Violations.ofField(DynamicDnsNameModel.USERNAME.getName(), username,
-                HohenheimMicrocopy.VIOLATIONS.of("ddns_username_invalid"));
-        }
+        way.judge(row);
         Integer serverId = row.afterWrite(DynamicDnsNameModel.SERVER_ID, stored);
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
         if (server == null) {
@@ -190,18 +199,33 @@ public final class DynamicDnsClient {
     public static @NonNull TaskBatch keep() {
         TaskBatch batch = new TaskBatch();
         Instant now = Now.instant();
-        for (Row name : Models.get(DynamicDnsNameModel.class).find().all()) {
+        for (Row name : onThisMachine()) {
             if (!due(name, now)) {
-                continue;
-            }
-            Row server = Models.get(HostModel.class).findById(name.get(DynamicDnsNameModel.SERVER_ID));
-            if (server == null || !LocalNetworks.onLocalMachine(server)) {
                 continue;
             }
             report(name);
             batch.succeeded();
         }
         return batch;
+    }
+
+    /** @return every name whose server runs on this machine, its servers read in one query */
+    private static @NonNull List<Row> onThisMachine() {
+        List<Row> names = Models.get(DynamicDnsNameModel.class).find().all();
+        Set<Integer> serverIds = new HashSet<>();
+        for (Row name : names) {
+            serverIds.add(name.get(DynamicDnsNameModel.SERVER_ID));
+        }
+        if (serverIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Integer> local = new HashSet<>();
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(serverIds)).all()) {
+            if (LocalNetworks.onLocalMachine(server)) {
+                local.add(server.get(HostModel.ID));
+            }
+        }
+        return names.stream().filter(name -> local.contains(name.get(DynamicDnsNameModel.SERVER_ID))).toList();
     }
 
     /** @return whether a name's next report is due at {@code now} */
@@ -213,20 +237,24 @@ public final class DynamicDnsClient {
         return next == null || !now.isBefore(next);
     }
 
-    /** @return whether a refusing answer stopped the name until a person changes what it names */
+    /**
+     * @return whether the name is stopped until a person changes what it names: by a refusing answer, or by a way this
+     *         server does not carry out
+     */
     public static boolean stopped(@NonNull Row name) {
-        DynamicDnsService.Status last = DynamicDnsService.Status.forWord(name.get(DynamicDnsNameModel.LAST_ANSWER));
-        return last != null && last.then() == DynamicDnsService.Then.STOP;
+        DynamicDnsReporter way = DynamicDnsWays.of(name);
+        return way == null || way.thenOf(name.get(DynamicDnsNameModel.LAST_ANSWER)) == DynamicDnsService.Then.STOP;
     }
 
     /**
      * What one report established: the answer and the address it named, or why there was none.
      *
-     * @param status  the answer, null when none of the dyndns2 words came
+     * @param answer  the answer as its way words it, null when none it recognises came
+     * @param then    what the client does after it, null with no answer
      * @param address the address the answer named, null for none
      * @param failure why no answer came, null when one did
      */
-    public record Report(DynamicDnsService.@Nullable Status status, @Nullable String address,
+    public record Report(@Nullable String answer, DynamicDnsService.@Nullable Then then, @Nullable String address,
                          @Nullable String failure) {
     }
 
@@ -243,8 +271,8 @@ public final class DynamicDnsClient {
         if (fresh != null && sameSettings(fresh, name)) {
             names.save(judged(fresh, report, Now.instant()));
         }
-        Blast.log("DNS: reported", name.get(DynamicDnsNameModel.HOSTNAME), "->", report.status() != null
-            ? report.status().word() : "no answer: " + report.failure());
+        Blast.log("DNS: reported", name.get(DynamicDnsNameModel.HOSTNAME), "->", report.answer() != null
+            ? report.answer() : "no answer: " + report.failure());
         return report;
     }
 
@@ -259,18 +287,17 @@ public final class DynamicDnsClient {
 
     /** @return the name with what the report established written on it, at {@code now} */
     static @NonNull Row judged(@NonNull Row name, @NonNull Report report, @NonNull Instant now) {
-        DynamicDnsService.Status status = report.status();
         Instant since = name.get(DynamicDnsNameModel.UNCONFIRMED_SINCE);
         Integer before = name.get(DynamicDnsNameModel.ATTEMPTS);
         int attempts = before == null ? 0 : before;
-        if (status != null) {
-            name.set(DynamicDnsNameModel.LAST_ANSWER, status.word());
+        if (report.answer() != null) {
+            name.set(DynamicDnsNameModel.LAST_ANSWER, report.answer());
             name.set(DynamicDnsNameModel.ANSWERED_AT, now);
             name.set(DynamicDnsNameModel.FAILURE, null);
         } else {
             name.set(DynamicDnsNameModel.FAILURE, report.failure());
         }
-        DynamicDnsService.Then then = status == null ? null : status.then();
+        DynamicDnsService.Then then = report.then();
         if (then == DynamicDnsService.Then.CONFIRMED) {
             name.set(DynamicDnsNameModel.ADDRESS, report.address());
             name.set(DynamicDnsNameModel.CONFIRMED_AT, now);
@@ -292,22 +319,17 @@ public final class DynamicDnsClient {
         return name;
     }
 
-    /** @return what the update address answered this name's report */
+    /** @return what the update address answered this name's report, as its way reads it */
     static @NonNull Report ask(@NonNull Row name) {
-        String url = name.get(DynamicDnsNameModel.UPDATE_URL);
-        String hostname = name.get(DynamicDnsNameModel.HOSTNAME);
-        String username = name.get(DynamicDnsNameModel.USERNAME);
-        String token = Objects.requireNonNullElse(name.get(DynamicDnsNameModel.TOKEN), "");
+        DynamicDnsReporter way = DynamicDnsWays.of(name);
+        if (way == null) {
+            return unanswered("no way of this server is " + name.get(DynamicDnsNameModel.WAY));
+        }
         CheckFamily family = DnsRecordModel.TYPE_AAAA.equals(name.get(DynamicDnsNameModel.RECORD_TYPE))
             ? CheckFamily.IPV6 : CheckFamily.IPV4;
-        String query = (url.contains("?") ? "&" : "?") + "hostname="
-            + URLEncoder.encode(String.valueOf(hostname), StandardCharsets.UTF_8);
-        String basic = Base64.getEncoder().encodeToString(((username == null ? NO_USERNAME : username) + ":" + token)
-            .getBytes(StandardCharsets.UTF_8));
-        FetchOutcome outcome = fetcher(family).fetch(FetchRequest.get(url + query)
-            .withHeader("Authorization", "Basic " + basic));
+        FetchOutcome outcome = fetcher(family).fetch(way.request(name));
         return switch (outcome) {
-            case FetchOutcome.Fetched fetched -> answered(fetched.status(),
+            case FetchOutcome.Fetched fetched -> answered(way, fetched.status(),
                 new String(fetched.body(), StandardCharsets.UTF_8), family);
             case FetchOutcome.Refused refused -> unanswered(refused.reason());
             case FetchOutcome.Redirected redirected -> unanswered("HTTP " + redirected.status()
@@ -336,23 +358,19 @@ public final class DynamicDnsClient {
     }
 
     /**
-     * @return the answer of the body's first line when it is a dyndns2 answer, whatever the HTTP status (badauth may
-     *         come as 401), its address kept only when it is one of the family asked; unknown otherwise
+     * @return the answer the way recognises in the body, its address kept only when it is one of the family asked;
+     *         unknown otherwise, with the status and the body's first line as why
      */
-    static @NonNull Report answered(int status, @NonNull String body, @NonNull CheckFamily family) {
-        String line = "";
-        for (String each : body.split("\\R")) {
-            if (!each.isBlank()) {
-                line = each.trim();
-                break;
-            }
-        }
-        DynamicDnsService.UpdateResult result = DynamicDnsService.UpdateResult.parse(line);
-        boolean confirming = result != null && result.status().then() == DynamicDnsService.Then.CONFIRMED;
-        if (result == null || (confirming && (status < 200 || status >= 300))) {
+    static @NonNull Report answered(@NonNull DynamicDnsReporter way, int status, @NonNull String body,
+                                    @NonNull CheckFamily family) {
+        DynamicDnsReporter.Answer answer = way.read(status, body);
+        if (answer == null) {
+            String line = DynamicDnsWays.firstLine(body);
             return unanswered("HTTP " + status + (line.isEmpty() ? "" : ": " + line));
         }
-        return new Report(result.status(), addressOf(result.ip(), family), null);
+        String said = answer.said();
+        return new Report(said.length() > ANSWER_LENGTH ? said.substring(0, ANSWER_LENGTH) : said, answer.then(),
+            addressOf(answer.address(), family), null);
     }
 
     /** @return the address an answer named in its canonical form, null for none or one of another family */
@@ -369,22 +387,41 @@ public final class DynamicDnsClient {
 
     private static @NonNull Report unanswered(@Nullable String why) {
         String failure = why == null || why.isBlank() ? "no answer" : why.strip();
-        return new Report(null, null, failure.length() > FAILURE_LENGTH ? failure.substring(0, FAILURE_LENGTH)
+        return new Report(null, null, null, failure.length() > FAILURE_LENGTH ? failure.substring(0, FAILURE_LENGTH)
             : failure);
     }
 
-    /** @return what a name's state is, in words: confirmed, not confirmed since when and why, stopped, or not yet */
+    /**
+     * @return the name's update address as a list, the server's read and an alert show it: as its way shows it, and
+     *         shortened for a way this server does not carry out
+     */
+    public static @NonNull String shownAddress(@NonNull Row name) {
+        DynamicDnsReporter way = DynamicDnsWays.of(name);
+        String url = String.valueOf((Object) name.get(DynamicDnsNameModel.UPDATE_URL));
+        return way != null ? way.shownAddress(name) : DynamicDnsWays.shortened(url);
+    }
+
+    /**
+     * @return what a name's state is, in words: stopped by an unknown way or a refusing answer, not confirmed since
+     *         when and why, confirmed, or not yet
+     */
     public static @NonNull Microcopy stateOf(@NonNull Row name) {
-        DynamicDnsService.Status last = DynamicDnsService.Status.forWord(name.get(DynamicDnsNameModel.LAST_ANSWER));
+        DynamicDnsReporter way = DynamicDnsWays.of(name);
+        if (way == null) {
+            return HohenheimMicrocopy.SERVER.of("ddns_state_unknown_way")
+                .withArg("way", String.valueOf((Object) name.get(DynamicDnsNameModel.WAY)));
+        }
+        String last = name.get(DynamicDnsNameModel.LAST_ANSWER);
+        DynamicDnsService.Then then = way.thenOf(last);
         Instant since = name.get(DynamicDnsNameModel.UNCONFIRMED_SINCE);
         Instant confirmed = name.get(DynamicDnsNameModel.CONFIRMED_AT);
         String address = name.get(DynamicDnsNameModel.ADDRESS);
-        if (last != null && last.then() == DynamicDnsService.Then.STOP) {
-            return HohenheimMicrocopy.SERVER.of("ddns_state_stopped").withArg("answer", last.word())
-                .withArg("reason", reasonOf(last));
+        if (last != null && then == DynamicDnsService.Then.STOP) {
+            return HohenheimMicrocopy.SERVER.of("ddns_state_stopped").withArg("answer", last)
+                .withArg("reason", way.reasonOf(last));
         }
         if (since != null) {
-            Microcopy reason = last != null && name.get(DynamicDnsNameModel.FAILURE) == null ? reasonOf(last)
+            Microcopy reason = last != null && name.get(DynamicDnsNameModel.FAILURE) == null ? way.reasonOf(last)
                 : HohenheimMicrocopy.SERVER.of("ddns_reason_unanswered").withArg("failure",
                     Objects.requireNonNullElse(name.get(DynamicDnsNameModel.FAILURE), ""));
             Instant next = name.get(DynamicDnsNameModel.NEXT_AT);
@@ -394,42 +431,22 @@ public final class DynamicDnsClient {
         if (confirmed != null && last != null) {
             return address == null
                 ? HohenheimMicrocopy.SERVER.of("ddns_state_confirmed_unnamed").withArg("at", confirmed)
-                    .withArg("answer", last.word())
+                    .withArg("answer", last)
                 : HohenheimMicrocopy.SERVER.of("ddns_state_confirmed").withArg("at", confirmed)
-                    .withArg("answer", last.word()).withArg("address", address);
+                    .withArg("answer", last).withArg("address", address);
         }
         return HohenheimMicrocopy.SERVER.of("ddns_state_waiting");
     }
 
-    /** @return why an answer that confirmed nothing confirmed nothing, in words */
-    static @NonNull Microcopy reasonOf(DynamicDnsService.@NonNull Status answer) {
-        return HohenheimMicrocopy.SERVER.of(switch (answer) {
-            case GOOD, NOCHG -> "ddns_reason_confirmed";
-            case BADAUTH, DONATOR -> "ddns_reason_credentials";
-            case NOHOST, NOTFQDN, NUMHOST, NOTPRIMARY -> "ddns_reason_name";
-            case ABUSE -> "ddns_reason_abuse";
-            case BADAGENT -> "ddns_reason_agent";
-            case DNSERR, SERVER_TROUBLE -> "ddns_reason_trouble";
-        }).withArg("answer", answer.word());
-    }
-
     /**
-     * @return the names of this machine's servers that need a person: one stopped by a refusing answer, or one not
-     *         confirmed for longer than {@link #NOT_CONFIRMED_AFTER}
+     * @return the names of this machine's servers that need a person: one stopped by a refusing answer or an unknown
+     *         way, or one not confirmed for longer than {@link #NOT_CONFIRMED_AFTER}
      */
     public static @NonNull List<Row> needingAttention() {
         Instant before = Now.instant().minus(NOT_CONFIRMED_AFTER);
-        List<Row> needing = new ArrayList<>();
-        for (Row name : Models.get(DynamicDnsNameModel.class).find().all()) {
+        return onThisMachine().stream().filter(name -> {
             Instant since = name.get(DynamicDnsNameModel.UNCONFIRMED_SINCE);
-            Row server = Models.get(HostModel.class).findById(name.get(DynamicDnsNameModel.SERVER_ID));
-            if (server == null || !LocalNetworks.onLocalMachine(server)) {
-                continue;
-            }
-            if (stopped(name) || (since != null && since.isBefore(before))) {
-                needing.add(name);
-            }
-        }
-        return needing;
+            return stopped(name) || (since != null && since.isBefore(before));
+        }).toList();
     }
 }

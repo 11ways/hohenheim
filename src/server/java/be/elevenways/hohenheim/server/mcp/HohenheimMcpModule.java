@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.HohenheimHostWiring;
 import be.elevenways.hohenheim.server.cms.*;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaceOperations;
 import be.elevenways.hohenheim.server.devtunnel.DevNamespaces;
+import be.elevenways.hohenheim.server.dns.DynamicDnsClient;
 import be.elevenways.hohenheim.server.instance.SystemVariables;
 import be.elevenways.hohenheim.site.SiteOperations;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -347,12 +348,14 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(SandboxModel.MODEL_ID, RecordSource.of(SandboxModel.REF).project(SandboxModel.IMAGE,
             SandboxModel.STATE, SandboxModel.MEMORY_MB, SandboxModel.WORK_MB, SandboxModel.LAST_USED_AT,
             SandboxModel.INSTANCE_ID, SandboxModel.SERVER_ID).search(SandboxModel.IMAGE));
-        // The names a server keeps pointing at its own address (list kind=dynamic_dns_name of=S1), with what the last
-        // report established; the token stays on the record, never in a list.
+        // The names a server keeps pointing at its own address (list kind=dynamic_dns_name of=S1), with how they report
+        // and what the last report established; the token stays on the record, never in a list, and an update address
+        // holding its token is shown by its host and a shortened tail.
         made.put(DynamicDnsNameModel.MODEL_ID, RecordSource.of(DynamicDnsNameModel.REF).project(
-            DynamicDnsNameModel.HOSTNAME, DynamicDnsNameModel.RECORD_TYPE, DynamicDnsNameModel.UPDATE_URL,
+            DynamicDnsNameModel.HOSTNAME, DynamicDnsNameModel.RECORD_TYPE, DynamicDnsNameModel.WAY,
             DynamicDnsNameModel.LAST_ANSWER, DynamicDnsNameModel.ADDRESS, DynamicDnsNameModel.CONFIRMED_AT,
-            DynamicDnsNameModel.UNCONFIRMED_SINCE, DynamicDnsNameModel.SERVER_ID).search(DynamicDnsNameModel.HOSTNAME));
+            DynamicDnsNameModel.UNCONFIRMED_SINCE, DynamicDnsNameModel.SERVER_ID).search(DynamicDnsNameModel.HOSTNAME)
+            .subtitle((row, chain) -> DynamicDnsClient.shownAddress(row)));
         // A server's disk pools (list kind=disk_pool of=S1), each by its name, type and state; server_read says each
         // one's drives and health, server_pool_set changes it.
         made.put(DiskPoolModel.MODEL_ID, RecordSource.of(DiskPoolModel.REF).project(DiskPoolModel.NAME,
