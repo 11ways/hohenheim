@@ -654,18 +654,20 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
                 .isInstanceOf(DockerClient.ImageUnavailableException.class);
             daemon.leaveHostPortToDaemon(handle);
             daemon.failNextCreate((Exception) imageGone);
-            // Its third crash inside a minute here, which is no crash loop: the flap window is narrowed for it.
+            // Its third crash inside a minute here, which is no crash loop: the flap window is narrowed for it until
+            // its restart was decided, which the crash's own turn does on a background thread after reconcile returns.
             InstanceConsoles.overrideTimingsForTest(null, 1L);
+            Row inboxGone;
             try {
                 daemon.killWorkload(handle);
                 new InstanceStatusReconciler().reconcile(appId);
+                inboxGone = Poll.value("the inbox item of the app that could not be made again",
+                    Duration.ofSeconds(15), () -> Models.get(NotificationInboxModel.class).find().noCache()
+                        .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
+                            + Alerts.about(InstanceModel.MODEL_ID, appId))).first());
             } finally {
                 InstanceConsoles.overrideTimingsForTest(null, null);
             }
-            Row inboxGone = Poll.value("the inbox item of the app that could not be made again", Duration.ofSeconds(15),
-                () -> Models.get(NotificationInboxModel.class).find().noCache()
-                    .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.DEPLOY_FAILED.token() + ":"
-                        + Alerts.about(InstanceModel.MODEL_ID, appId))).first());
             Row inError = Models.get(InstanceModel.class).findById(appId);
             assertThat(List.of(statusOf(appId), daemon.isRunning(handle), daemon.hasVolume(named),
                     String.valueOf((Object) inError.get(InstanceModel.STOPPAGE_DETAIL)),
@@ -1426,16 +1428,18 @@ public class GameServerPutOnlineJourneyTest extends HohenheimTestBase {
             //     automatic restart makes it again on the port it was recorded on, once, and it runs there.
             int enginePort = daemon.hostPortOf(engineHandle);
             daemon.leaveHostPortToDaemon(engineHandle);
-            // Its crashes here are no crash loop: the flap window is narrowed for this one.
+            // Its crashes here are no crash loop: the flap window is narrowed for this one until its background turn
+            // made it again.
             InstanceConsoles.overrideTimingsForTest(null, 1L);
             try {
                 daemon.killWorkload(engineHandle);
                 new InstanceStatusReconciler().reconcile(serverEngine);
+                Poll.until("the crashed engine is made again on its port", Duration.ofSeconds(15),
+                    () -> daemon.isRunning(engineHandle)
+                        && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
             } finally {
                 InstanceConsoles.overrideTimingsForTest(null, null);
             }
-            Poll.until("the crashed engine is made again on its port", Duration.ofSeconds(15),
-                () -> daemon.isRunning(engineHandle) && InstanceModel.STATUS_RUNNING.equals(statusOf(serverEngine)));
             assertThat(List.of(daemon.hostPortOf(engineHandle), daemon.callCount("create:" + engineHandle)))
                 .as("step 9a-b: THE ASSERTION, back on its recorded port, its container made again once")
                 .containsExactly(enginePort, engineCreates + 1);
