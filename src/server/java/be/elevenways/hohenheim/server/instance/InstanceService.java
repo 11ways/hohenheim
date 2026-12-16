@@ -1618,6 +1618,11 @@ public final class InstanceService {
      * start), {@code {{KEY}}} placeholders resolved against its variables; a file whose part Hohenheim owns gets only
      * that part ({@link OwnedFileParts#carried}). A driver without file staging refuses when files exist -- never a
      * silently missing config.
+     *
+     * AIDEV-NOTE: a release stages its application's files, then its own, one of its own winning at the same path: the
+     * application holds them (config_file_set names an app), the release is what runs. Until 2026-12-17 a release
+     * staged only its own, which no surface makes, so an app's config file never reached any release of it while
+     * config_file_set promised it at the next deploy (stageSecretFiles had the same gap until 0.10.0).
      */
     private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId, boolean withdrawing)
             throws IOException {
@@ -1627,8 +1632,20 @@ public final class InstanceService {
     /** {@link #stageConfigFiles(Resolved, int, boolean)} of the files {@code which} picks alone. */
     private static void stageConfigFiles(@NonNull Resolved resolved, int instanceId, boolean withdrawing,
                                          @NonNull Predicate<Row> which) throws IOException {
-        List<Row> files = OwnedFileParts.applicable(resolved.row(),
-            Models.get(InstanceFileModel.class).findByInstanceId(instanceId)).stream().filter(which).toList();
+        Map<String, Row> byPath = new LinkedHashMap<>();
+        int ownerId = ApplicationReleases.linkOwnerOf(resolved.row());
+        Row owner = ownerId == instanceId ? null : Models.get(InstanceModel.class).findById(ownerId);
+        if (owner != null) {
+            for (Row file : OwnedFileParts.applicable(owner,
+                    Models.get(InstanceFileModel.class).findByInstanceId(ownerId))) {
+                byPath.put(file.get(InstanceFileModel.CONTAINER_PATH), file);
+            }
+        }
+        for (Row file : OwnedFileParts.applicable(resolved.row(),
+                Models.get(InstanceFileModel.class).findByInstanceId(instanceId))) {
+            byPath.put(file.get(InstanceFileModel.CONTAINER_PATH), file);
+        }
+        List<Row> files = byPath.values().stream().filter(which).toList();
         if (files.isEmpty()) {
             return;
         }

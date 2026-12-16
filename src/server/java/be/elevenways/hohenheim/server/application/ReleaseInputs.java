@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.application;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
@@ -8,6 +9,7 @@ import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
@@ -15,6 +17,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -28,6 +32,11 @@ import java.util.stream.Collectors;
  * {@link #SETTINGS}, {@link #VARIABLES} and {@link #DATABASES} are judged together by that fingerprint
  * (ReleaseEngine.sourceIdentity: settings with their limits and runtime image, variables, secret files, database
  * links), the others here. ReleaseInputsVocabularyDriftTest holds every such promise of the microcopy to one of them.
+ *
+ * AIDEV-NOTE: {@link #CONFIG_FILES} was RL1's one promise "not established" (2026-12-16). Established 2026-12-17: no
+ * release staged its app's config files at all (InstanceService.stageConfigFiles read the release's own rows), and a
+ * deploy after config_file_set answered "Nothing changed". A release now stages them and records their digests; a
+ * release made before records none, so an app holding config files reads as changed until its next release.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -51,6 +60,10 @@ public final class ReleaseInputs {
     public static final Input VARIABLES = new Input("variables",
         HohenheimMicrocopy.DEPLOYMENTS.of("release_input_variables"));
 
+    /** Its config files, each at its path: the digests its release recorded against the files the app holds now. */
+    public static final Input CONFIG_FILES = new Input("config_files",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_config_files"));
+
     /** Its attached databases and the credentials they inject. */
     public static final Input DATABASES = new Input("databases",
         HohenheimMicrocopy.DEPLOYMENTS.of("release_input_databases"));
@@ -72,8 +85,8 @@ public final class ReleaseInputs {
         HohenheimMicrocopy.DEPLOYMENTS.of("release_input_network_role"));
 
     /** Every input, in the order a deploy's answer names them. */
-    public static final List<Input> ALL = List.of(SETTINGS, VARIABLES, DATABASES, FOLDERS, SHARED_FOLDERS, HOST_PORTS,
-        NETWORK_ROLE);
+    public static final List<Input> ALL = List.of(SETTINGS, VARIABLES, CONFIG_FILES, DATABASES, FOLDERS, SHARED_FOLDERS,
+        HOST_PORTS, NETWORK_ROLE);
 
     /** The inputs of how the serving container was made, each with the words its remake tells (InstanceService). */
     private static final Map<Input, Microcopy> MADE_AGAIN = madeAgain();
@@ -107,9 +120,33 @@ public final class ReleaseInputs {
      * @return empty when none differs
      */
     public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving) {
-        Map<String, String> stored =
-            EnvVars.toMap(InstanceModel.settingsOf(serving).get(ApplicationReleases.VOLUME_MOUNTS));
-        return stored.equals(InstanceVolumes.declaredMounts(applicationId)) ? List.of() : List.of(FOLDERS);
+        Map<String, Object> made = InstanceModel.settingsOf(serving);
+        List<Input> changed = new ArrayList<>();
+        if (!EnvVars.toMap(made.get(ApplicationReleases.CONFIG_FILE_DIGESTS))
+                .equals(configFileDigests(applicationId))) {
+            changed.add(CONFIG_FILES);
+        }
+        if (!EnvVars.toMap(made.get(ApplicationReleases.VOLUME_MOUNTS))
+                .equals(InstanceVolumes.declaredMounts(applicationId))) {
+            changed.add(FOLDERS);
+        }
+        return changed;
+    }
+
+    /**
+     * The application's config files by path, each a keyed digest of its mode and stored content
+     * ({@link SpecSnapshots#fingerprint}), never the content: what a release made now records it was staged with.
+     *
+     * @return sorted by path, empty when it holds none
+     */
+    public static @NonNull Map<String, String> configFileDigests(int applicationId) {
+        Map<String, String> digests = new TreeMap<>();
+        for (Row file : Models.get(InstanceFileModel.class).findByInstanceId(applicationId)) {
+            digests.put(String.valueOf((Object) file.get(InstanceFileModel.CONTAINER_PATH)), SpecSnapshots.fingerprint(
+                Objects.requireNonNullElse(file.get(InstanceFileModel.MODE), "") + "\n"
+                    + Objects.requireNonNullElse(file.get(InstanceFileModel.CONTENT), "")));
+        }
+        return digests;
     }
 
     /**

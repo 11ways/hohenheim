@@ -192,7 +192,7 @@ class ApplicationReleaseTest {
                 assertThat(again.unchanged()).as("step 1b: THE ASSERTION, the deploy says nothing changed").isNotNull();
                 assertThat(MicrocopyText.say(again.unchanged()))
                     .startsWith("Nothing changed: shop already runs this image with the same settings, variables,"
-                        + " databases, folders at their paths, shared folders, host ports")
+                        + " config files, databases, folders at their paths, shared folders, host ports")
                     .endsWith("network role, so it was not restarted");
 
                 // 2. READINESS: the release published a loopback port and the health gate

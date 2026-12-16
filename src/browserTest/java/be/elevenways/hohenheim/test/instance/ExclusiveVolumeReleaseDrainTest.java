@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
@@ -357,7 +358,7 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(MicrocopyText.say(same.unchanged()))
                     .as("step 1: its words naming the folders among what it compared")
                     .startsWith("Nothing changed: folder-changes already runs this image with the same settings,"
-                        + " variables, databases, folders at their paths, shared folders, host ports")
+                        + " variables, config files, databases, folders at their paths, shared folders, host ports")
                     .endsWith("network role, so it was not restarted");
 
                 // 2. THE ASSERTION (VO18): analysis declared inside data after v1 is a change the next deploy releases,
@@ -475,10 +476,39 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(String.valueOf(daemon.bindsOf(FakeDockerDaemon.handleOf(servingId(applicationId)))
                         .get(cachePath)))
                     .as("step 8: the new release binds cache").isEqualTo("/home/site/cache");
+
+                // 9. A config file set on the app (config_file_set writes this row) reads as a change not live yet;
+                //    the next deploy releases, the new release has the file staged and its log names the config
+                //    files; deployed again, nothing changed. Red before 2026-12-17: no release staged its app's config
+                //    files, and the deploy answered that nothing changed.
+                drained(applicationId, "step 9");
+                int eighth = servingId(applicationId);
+                Row file = Models.get(InstanceFileModel.class).createEmptyRow();
+                file.set(InstanceFileModel.INSTANCE_ID, applicationId);
+                file.set(InstanceFileModel.CONTAINER_PATH, "/etc/folder-changes.conf");
+                file.set(InstanceFileModel.CONTENT, "mode=strict\n");
+                Models.get(InstanceFileModel.class).save(file);
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 9: the config file reads as a change not live yet").isTrue();
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 9: a config file set is a change").isNull();
+                int ninth = servingId(applicationId);
+                assertThat(List.of(ninth != eighth, String.valueOf(daemon.filesOf(FakeDockerDaemon.handleOf(ninth))
+                        .text("/etc/folder-changes.conf")), stepLog(applicationId).contains(
+                        "changed beside its source: config_files")))
+                    .as("step 9: THE ASSERTION, released with the file staged, its log naming why")
+                    .containsExactly(true, "mode=strict\n", true);
+                drained(applicationId, "step 9, released");
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 9: deployed again, nothing changed").isNotNull();
+                assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
+                    .as("step 9: nothing reads as not live").isFalse();
             } finally {
                 ApplicationReleases.destroyFor(applicationId);
                 Models.get(SharedFolderUseModel.class).find()
                     .where(SharedFolderUseModel.INSTANCE_ID.eq(applicationId)).delete();
+                Models.get(InstanceFileModel.class).find()
+                    .where(InstanceFileModel.INSTANCE_ID.eq(applicationId)).delete();
                 if (filmsId != 0) {
                     Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(filmsId)).delete();
                 }

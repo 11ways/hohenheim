@@ -27180,6 +27180,7 @@
   "release_input_shared_folders": {"text": "gedeelde mappen", "scope": "deployments"},
   "release_input_host_ports": {"text": "hostpoorten", "scope": "deployments"},
   "release_input_network_role": {"text": "netwerkrol", "scope": "deployments"},
+  "release_input_config_files": {"text": "configuratiebestanden", "scope": "deployments"},
   "deploy_pinned_changed": {"text": "{$name} blijft op de release waarnaar hij werd teruggedraaid, die al draait, dus hij is niet herstart; zijn {$changed} verschillen van wat nu is opgegeven en worden uitgerold door een uitrol waar iemand om vraagt", "scope": "deployments"},
   "schedule_switched_off": {"text": "Het systeem heeft planning {$schedule} van {$subject} uitgeschakeld", "scope": "attention_title"},
   "act_open_app_schedules": {"text": "Planningen van de app openen", "scope": "attention_action"},

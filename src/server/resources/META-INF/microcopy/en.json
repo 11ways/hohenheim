@@ -27180,6 +27180,7 @@
   "release_input_shared_folders": {"text": "shared folders", "scope": "deployments"},
   "release_input_host_ports": {"text": "host ports", "scope": "deployments"},
   "release_input_network_role": {"text": "network role", "scope": "deployments"},
+  "release_input_config_files": {"text": "config files", "scope": "deployments"},
   "deploy_pinned_changed": {"text": "{$name} stays on the release it was rolled back to, which already runs, so it was not restarted; its {$changed} differ from what is declared now and are released by a deploy a person asks for", "scope": "deployments"},
   "schedule_switched_off": {"text": "The system switched off schedule {$schedule} of {$subject}", "scope": "attention_title"},
   "act_open_app_schedules": {"text": "Open the app's schedules", "scope": "attention_action"},

@@ -95,6 +95,9 @@ public final class ApplicationReleases {
     /** Where a release stores the digests of the file secrets it was staged with (ReleaseKind declares it). */
     public static final String FILE_SECRET_DIGESTS = "file_secret_digests";
 
+    /** Where a release stores the digests of its application's config files it was staged with (ReleaseInputs). */
+    public static final String CONFIG_FILE_DIGESTS = "config_file_digests";
+
     /** Where a release stores the user number it runs as, set only for an application that runs as its own user. */
     public static final String RUN_USER = "run_user";
 
@@ -881,6 +884,12 @@ public final class ApplicationReleases {
         Map<String, String> files = ReleaseEngine.fileSecretDigests(applicationId);
         if (!files.isEmpty()) {
             desired.put(FILE_SECRET_DIGESTS, files);
+        }
+        // The same for its config files: a file set, changed or taken away since is a changed spec, staged into the new
+        // release (InstanceService.stageConfigFiles); an app without config files converges to an unchanged release.
+        Map<String, String> configFiles = ReleaseInputs.configFileDigests(applicationId);
+        if (!configFiles.isEmpty()) {
+            desired.put(CONFIG_FILE_DIGESTS, configFiles);
         }
 
         // The APPLICATION's volume directories, mounted into every release it generates.

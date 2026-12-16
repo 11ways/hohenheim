@@ -24,7 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * VO18, so each is mapped to the input that carries it, or named as no promise to a release-managed app.
  *
  * AIDEV-NOTE: a new word promising a change "at its next deploy" fails here until it is mapped; a mapped one that no
- * longer promises it fails as stale. {@code open} marks a promise whose truth for a release is not established.
+ * longer promises it fails as stale. The last promise whose truth for a release was not established, an app's config
+ * files, is carried by {@link ReleaseInputs#CONFIG_FILES} since 2026-12-17.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -40,9 +41,6 @@ class ReleaseInputsVocabularyDriftTest {
 
     /** Words about deploys that promise no change reaching an app. */
     private static final String NO_PROMISE = "no_promise";
-
-    /** A promise whose truth for a release is not established: an app's own config files. */
-    private static final String OPEN = "open";
 
     /** Each promise by scope and key, and the input of {@link ReleaseInputs#ALL} that carries it, or why none. */
     private static final Map<String, String> PROMISES = Map.ofEntries(
@@ -73,7 +71,7 @@ class ReleaseInputsVocabularyDriftTest {
         entry("instance_volume.lead", ReleaseInputs.FOLDERS.key()),
         entry("hohenheim.create_volume_description", ReleaseInputs.FOLDERS.key()),
         entry("hohenheim.mcp_tool_volume_set", ReleaseInputs.FOLDERS.key()),
-        entry("hohenheim.mcp_tool_config_file_set", OPEN),
+        entry("hohenheim.mcp_tool_config_file_set", ReleaseInputs.CONFIG_FILES.key()),
         entry("stack.purge_volumes_hint", OTHER_KIND),
         entry("hohenheim.mcp_tool_app_docker_container_set", OTHER_KIND),
         entry("hohenheim.mcp_tool_app_system_container_set", OTHER_KIND),
@@ -119,7 +117,7 @@ class ReleaseInputsVocabularyDriftTest {
         Set<String> inputs = ReleaseInputs.ALL.stream().map(ReleaseInputs.Input::key).collect(Collectors.toSet());
         Map<String, String> unknown = new TreeMap<>();
         PROMISES.forEach((promise, input) -> {
-            if (!inputs.contains(input) && !Set.of(OTHER_KIND, NO_PROMISE, OPEN).contains(input)) {
+            if (!inputs.contains(input) && !Set.of(OTHER_KIND, NO_PROMISE).contains(input)) {
                 unknown.put(promise, input);
             }
         });
