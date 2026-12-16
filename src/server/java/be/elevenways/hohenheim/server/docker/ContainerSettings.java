@@ -63,7 +63,7 @@ public final class ContainerSettings {
      * {@link #spec(int, Map, int, ContainerHardening.Profile)} for a kind that resolves its image itself.
      *
      * AIDEV-NOTE: the container's /dev/shm at its set size is its declared tmpfs here; a kind that declares tmpfs
-     * mounts of its own (a database's) declares no shared memory setting, and its {@code tmpfs} replaces this map.
+     * mounts of its own (a database's ephemeral data) adds them beside it ({@code InstanceSpec.Builder.tmpfs}).
      */
     public static InstanceSpec.@NonNull Builder spec(int instanceId, @NonNull String image,
                                                      @NonNull Map<String, Object> settings, int defaultFootprintMb,

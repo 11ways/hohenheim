@@ -352,8 +352,20 @@ public record InstanceSpec(@NonNull String handle,
             return this;
         }
 
+        /**
+         * Adds RAM-backed mounts beside those declared before, so a kind's own scratch mounts and the shared memory
+         * {@code ContainerSettings.spec} declares both hold.
+         *
+         * @throws IllegalArgumentException when a path is declared twice
+         */
         public @NonNull Builder tmpfs(@NonNull Map<String, Long> tmpfs) {
-            this.tmpfs = tmpfs;
+            Map<String, Long> merged = new LinkedHashMap<>(this.tmpfs);
+            for (Map.Entry<String, Long> mount : tmpfs.entrySet()) {
+                if (merged.putIfAbsent(mount.getKey(), mount.getValue()) != null) {
+                    throw new IllegalArgumentException("tmpfs " + mount.getKey() + " is declared twice");
+                }
+            }
+            this.tmpfs = merged;
             return this;
         }
 

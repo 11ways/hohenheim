@@ -26799,6 +26799,6 @@
     {"scope": "hohenheim_field", "text": "Gedeeld geheugen"},
     {"scope": "help", "text": "De grootte in MB van /dev/shm van de container, die parallel werk van een database nodig heeft: parallelle query's van PostgreSQL mislukken met \"could not resize shared memory segment\" als die te klein is. Leeg houdt de 64 MB van Docker. Wat /dev/shm bevat, telt mee binnen het maximale geheugen, zoals Docker het telt, dus het kan hoogstens zoveel zijn. Een draaiende container wordt opnieuw gemaakt en is even niet bereikbaar."}
   ],
-  "shm_size_below_one": {"text": "Gedeeld geheugen is minstens 1 MB; laat het leeg voor de 64 MB van Docker", "scope": "violations"},
-  "shm_size_above_memory": {"text": "Gedeeld geheugen van {$shm} MB is meer dan het maximale geheugen van {$memory} MB van deze app: Docker telt wat /dev/shm bevat binnen dat geheugen, dus het kan nooit meer bevatten. Verlaag het, of verhoog het maximale geheugen", "scope": "violations"}
+  "shm_size_below_one": {"text": "Gedeeld geheugen is minstens 1 MB; laat u het leeg voor de 64 MB van Docker", "scope": "violations"},
+  "shm_size_above_memory": {"text": "Gedeeld geheugen van {$shm} MB is meer dan het maximale geheugen van {$memory} MB van deze app: Docker telt wat /dev/shm bevat binnen dat geheugen, dus het kan nooit meer bevatten. Verlaagt u het, of verhoogt u het maximale geheugen", "scope": "violations"}
 }

@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.test.instance;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.server.database.DatabaseContainerKind;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
 import be.elevenways.hohenheim.server.instance.SystemContainerKind;
 import be.elevenways.hohenheim.server.instance.VmKind;
@@ -74,7 +76,7 @@ class InstanceSpecDeclarationTest {
             "image", "redis", "tag", "7",
             "command", "redis-server --appendonly yes",
             "environment_variables", Map.of("TZ", "UTC"),
-            "container_port", 6379));
+            "container_port", 6379, "shm_size_mb", 128));
         assertThat(declared.image()).as("step 2: the tag is folded into the reference")
             .isEqualTo("redis:7");
         assertThat(declared.command())
@@ -91,6 +93,8 @@ class InstanceSpecDeclarationTest {
         assertThat(declared.guestAgent())
             .as("step 2: and an unrelated default is untouched by all of that").isTrue();
         assertThat(declared.rootDiskGb()).as("step 2: as is this one").isNull();
+        assertThat(declared.tmpfs()).as("step 2: the shared memory size is a RAM-backed /dev/shm of that size")
+            .isEqualTo(Map.of("/dev/shm", 128L * 1024 * 1024));
 
         // 3. THE PAIR THE ARITY TRAP DROPPED: an Incus VM declares root disk AND the
         //    bandwidth ceiling, plus the two booleans no other kind moves. All four are
@@ -125,5 +129,13 @@ class InstanceSpecDeclarationTest {
         assertThat(container.publications()).as("step 4: no proxy devices yet").isEmpty();
         assertThat(container.healthCheck())
             .as("step 4: and no health probe -- only a stack service declares one").isNull();
+
+        // 5. A kind declaring RAM-backed mounts of its own beside the shared memory its settings set: both hold, the
+        //    ephemeral database's data directory and its /dev/shm, never one replacing the other.
+        InstanceSpec database = new DatabaseContainerKind().specFor(7305, Map.of(
+            "engine", "postgres", "ephemeral", true, "shm_size_mb", 256));
+        assertThat(database.tmpfs().keySet()).as("step 5: its data directory and its shared memory are both mounted")
+            .containsExactlyInAnyOrder(ManagedDatabase.Engine.POSTGRES.dataPath(
+                ManagedDatabase.Engine.POSTGRES.imageOf(null)), "/dev/shm");
     }
 }
