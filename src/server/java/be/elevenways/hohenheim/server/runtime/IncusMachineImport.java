@@ -3,15 +3,21 @@ package be.elevenways.hohenheim.server.runtime;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusTransport;
 import be.elevenways.hohenheim.server.instance.ProxmoxContainerConfig;
+import be.elevenways.hohenheim.server.instance.RemoteFolders;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.util.Tar;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.async.ProgressSink;
@@ -23,6 +29,7 @@ import be.elevenways.protoblast.server.process.RunningProcess;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -41,6 +48,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * A machine brought in from a file on its server ({@code ImageOrigin.IMPORTED}): the file judged where it lies, then
@@ -59,6 +68,13 @@ import java.util.UUID;
  *
  * AIDEV-NOTE: the file is read through the server's own shell (its ssh lane, or locally on a local server), never by
  * the controller's file system, so a server reached over HTTPS imports a file that lies on that server.
+ *
+ * AIDEV-NOTE: the file may lie in a storage area of any server record of the same machine (ServerMachines: an Incus
+ * host's Docker record and Incus record are two records of one machine), or in a shared folder of that machine named
+ * by its code and a path inside it ({@code SF2/dump/vzdump-lxc-101.tar.zst}), which the caller may read. On the
+ * Gobelijn move (2026-12-16) the archives lay in the pool's shared folder, an area of the machine's Docker record, and
+ * its Incus record refused them, so 60 GB were copied by hand. A record whose shell does not run on its machine
+ * (an Incus daemon over HTTPS alone) reads only its own areas and folders.
  */
 public final class IncusMachineImport {
 
@@ -70,6 +86,9 @@ public final class IncusMachineImport {
 
     /** The file a vzdump container archive carries first. */
     static final String VZDUMP_CONFIG = "etc/vzdump/pct.conf";
+
+    /** A file named by a shared folder's code and a path inside it: {@code SF2/dump/vzdump-lxc-101.tar.zst}. */
+    private static final Pattern FOLDER_FILE = Pattern.compile("([A-Za-z]+[0-9]+)/(.*)");
 
     /** How much of a container archive is unpacked to find its first entry, PAX records included. */
     private static final int FIRST_ENTRY_BYTES = 64 * 1024;
@@ -316,7 +335,8 @@ public final class IncusMachineImport {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_control_character")
                 .withArg("server", serverName));
         }
-        String probe = "p=$(realpath -m -- " + HostShell.quote(path) + " 2>/dev/null) || exit 0\n"
+        Place place = this.placeOf(path, serverName);
+        String probe = "p=$(realpath -m -- " + HostShell.quote(place.hostPath()) + " 2>/dev/null) || exit 0\n"
             + "echo \"$p\"\n"
             + "if [ ! -e \"$p\" ]; then echo missing; exit 0; fi\n"
             + "if [ ! -f \"$p\" ] || [ ! -r \"$p\" ]; then echo unreadable; exit 0; fi\n"
@@ -329,7 +349,9 @@ public final class IncusMachineImport {
         if (!lines.isEmpty() && !real.startsWith("/")) {
             throw unexpected(serverName, answer);
         }
-        requireInArea(path, real, serverName);
+        if (place.roots().stream().noneMatch(root -> real.startsWith(root + "/"))) {
+            throw place.outside();
+        }
         if (lines.size() < 2) {
             throw unexpected(serverName, answer);
         }
@@ -673,17 +695,66 @@ public final class IncusMachineImport {
             && config.get(PENDING_KEY) instanceof String fingerprint && !fingerprint.isBlank() ? fingerprint : null;
     }
 
-    /** @throws Violations naming the server's areas when the file's real path lies in none of them */
-    private void requireInArea(@NonNull String asked, @NonNull String real, @NonNull String serverName) {
-        List<Microcopy> areas = new ArrayList<>();
-        for (StorageAreas.Area area : StorageAreas.of(this.server)) {
-            if (real.startsWith(area.root() + "/")) {
-                return;
-            }
-            areas.add(area.words());
+    /**
+     * Where a named file must lie: its path on the server, and the roots its real path may lie under, with the
+     * refusal of a path under none of them.
+     */
+    private record Place(@NonNull String hostPath, @NonNull List<String> roots, @NonNull Violations outside) {
+    }
+
+    /**
+     * @return where the file the setting names lies: in a shared folder of this machine by its code and a path inside
+     *         it, else by its path in a storage area of a record of this machine
+     * @throws Violations naming the folder when no folder of this machine the caller may read has that code
+     */
+    private @NonNull Place placeOf(@NonNull String asked, @NonNull String serverName) {
+        Matcher named = FOLDER_FILE.matcher(asked);
+        if (!asked.startsWith("/") && named.matches()) {
+            Row folder = this.folderOnThisMachine(named.group(1), serverName);
+            String root = SharedFolders.hostPathOf(folder);
+            return new Place(root + "/" + named.group(2), List.of(root), Violations.ofForm(
+                HohenheimMicrocopy.VIOLATIONS.of("import_source_outside_folder").withArg("path", asked)
+                    .withArg("folder", named.group(1))));
         }
-        throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_outside_area")
-            .withArg("path", asked).withArg("server", serverName).withArg("areas", areas));
+        List<String> roots = new ArrayList<>();
+        List<Microcopy> areas = new ArrayList<>();
+        for (Row record : this.machineRecords()) {
+            for (StorageAreas.Area area : StorageAreas.of(record)) {
+                roots.add(area.root());
+                areas.add(area.words());
+            }
+        }
+        return new Place(asked, roots, Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_outside_area")
+            .withArg("path", asked).withArg("server", serverName).withArg("areas", areas)));
+    }
+
+    /**
+     * @return the server's records whose files its shell reads: every record of its machine where its shell runs on
+     *         that machine, else its own alone
+     */
+    private @NonNull List<Row> machineRecords() {
+        return ServerMachines.reachesItself(this.server) ? ServerMachines.recordsOf(this.server) : List.of(this.server);
+    }
+
+    /**
+     * @return the shared folder the code names, on a record of this machine whose files its shell reads and in the
+     *         folder's own storage, the caller holding its read
+     * @throws Violations {@code import_source_folder_unknown} for a code naming no such folder, the same for one on
+     *                    another machine or mounted from one; {@code folder_files_not_permitted} for one the caller
+     *                    may not read
+     */
+    private @NonNull Row folderOnThisMachine(@NonNull String code, @NonNull String serverName) {
+        String key = RecordCodes.keyOfCode(SharedFolderModel.MODEL_ID, code);
+        Integer id = key == null ? null : RawValues.parsedInt(key);
+        Row folder = id == null ? null : Models.get(SharedFolderModel.class).findById(id);
+        Object on = folder == null ? null : folder.get(SharedFolderModel.SERVER_ID);
+        if (folder == null || RemoteFolders.isRemote(folder)
+                || this.machineRecords().stream().noneMatch(record -> record.get(HostModel.ID).equals(on))) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_source_folder_unknown")
+                .withArg("folder", code).withArg("server", serverName));
+        }
+        FileRoot.folder(id).require(InstanceFiles.READ);
+        return folder;
     }
 
     /** @return the format the file's head shows, when it is one this workload flavour imports */
@@ -746,7 +817,10 @@ public final class IncusMachineImport {
         }
         String name = first == null ? "" : first.name().startsWith("./") ? first.name().substring(2) : first.name();
         if (!VZDUMP_CONFIG.equals(name)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("import_not_vzdump").withArg("path", real));
+            throw Violations.ofForm(first == null
+                ? HohenheimMicrocopy.VIOLATIONS.of("import_not_vzdump_unread").withArg("path", real)
+                : HohenheimMicrocopy.VIOLATIONS.of("import_not_vzdump").withArg("path", real)
+                    .withArg("found", first.name()));
         }
         return ProxmoxContainerConfig.parse(new String(config, StandardCharsets.UTF_8));
     }

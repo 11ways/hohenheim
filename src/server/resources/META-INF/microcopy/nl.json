@@ -9531,7 +9531,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Een alias op images.linuxcontainers.org (simplestreams), bijv. debian/13 of alpine/3.22. Voor een geimporteerde machine: het pad van een Proxmox-containerback-up (.tar.zst, .tar.gz of .tar) in een van de opslagruimtes van zijn server. De instellingen die de back-up meedraagt (geheugen, swap, cores, privileged, nesting, het MAC-adres van de kaart, startvolgorde) worden overgenomen tenzij ze hier gezet zijn, en het resultaat zegt welke wel en welke niet.",
+      "text": "Een alias op images.linuxcontainers.org (simplestreams), bijv. debian/13 of alpine/3.22. Voor een geimporteerde machine: het pad van een Proxmox-containerback-up (.tar.zst, .tar.gz of .tar) in een opslagruimte van de machine van zijn server, of een bestand in een gedeelde map van die machine, genoemd met de code van de map en zijn pad erin, zoals SF2/dump/vzdump-lxc-101.tar.zst. De instellingen die de back-up meedraagt (geheugen, swap, cores, privileged, nesting, het MAC-adres van de kaart, startvolgorde) worden overgenomen tenzij ze hier gezet zijn, en het resultaat zegt welke wel en welke niet.",
       "scope": "help"
     }
   ],
@@ -9653,7 +9653,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Een VM-image-alias op images.linuxcontainers.org (simplestreams). Gebruik een /cloud-variant zodat cloud-init draait, bv. alpine/3.22/cloud of debian/13/cloud. Voor een geimporteerde machine: het pad van een qcow2-schijf in een van de opslagruimtes van zijn server.",
+      "text": "Een VM-image-alias op images.linuxcontainers.org (simplestreams). Gebruik een /cloud-variant zodat cloud-init draait, bv. alpine/3.22/cloud of debian/13/cloud. Voor een geimporteerde machine: het pad van een qcow2-schijf in een opslagruimte van de machine van zijn server, of een bestand in een gedeelde map van die machine, genoemd met de code van de map en zijn pad erin, zoals SF2/images/disk.qcow2.",
       "scope": "help"
     }
   ],
@@ -23118,7 +23118,7 @@
     "scope": "violations"
   },
   "import_source_outside_area": {
-    "text": "{$path} ligt niet in een opslagruimte van server '{$server}'. Zet het bestand in een van zijn opslagruimtes: {$areas}.",
+    "text": "{$path} ligt niet in een opslagruimte van server '{$server}' of van een ander serverrecord op zijn machine. Zet het bestand in een van die opslagruimtes ({$areas}), of noem een bestand in een gedeelde map van die machine met de code van de map en zijn pad erin, zoals SF2/dump/backup.tar.zst.",
     "scope": "violations"
   },
   "import_lzo": {
@@ -23130,7 +23130,7 @@
     "scope": "violations"
   },
   "import_not_vzdump": {
-    "text": "{$path} is geen Proxmox-containerback-up: zo'n back-up begint met ./etc/vzdump/pct.conf.",
+    "text": "{$path} is geen Proxmox-containerback-up: zo'n back-up begint met ./etc/vzdump/pct.conf, en zijn eerste onderdeel is {$found}.",
     "scope": "violations"
   },
   "import_not_qcow2": {
@@ -26729,5 +26729,8 @@
   "volume_owner_invalid": {"text": "De eigenaar van een map is een gebruikersnummer boven 0, met een groepsnummer boven 0 of zonder; een groep alleen noemt geen eigenaar", "scope": "violations"},
   "volume_owner_by_kind": {"text": "Map '{$name}' is van het eigen gebruikersnummer {$uid} van haar app, waarmee die app draait: haar eigenaar stelt u niet met de hand in", "scope": "violations"},
   "volume_read_owner": {"text": "{$read}; de map is van gebruiker {$uid}, groep {$gid}", "scope": "instance_volume"},
-  "pool_join_numbers_owning": {"text": "Nummers die al eigenaar zijn van de bovenste mappen, en die geen nieuwe map erop als groep krijgt: {$numbers}", "scope": "disk_pool"}
+  "pool_join_numbers_owning": {"text": "Nummers die al eigenaar zijn van de bovenste mappen, en die geen nieuwe map erop als groep krijgt: {$numbers}", "scope": "disk_pool"},
+  "import_not_vzdump_unread": {"text": "{$path} is geen Proxmox-containerback-up: zo'n back-up begint met ./etc/vzdump/pct.conf, en aan zijn begin is geen tar-onderdeel te lezen.", "scope": "violations"},
+  "import_source_folder_unknown": {"text": "{$folder} noemt geen gedeelde map op de machine van server '{$server}' die in haar eigen opslag ligt; noem een bestand in een van de gedeelde mappen van die machine, of geef zijn pad in een opslagruimte daar.", "scope": "violations"},
+  "import_source_outside_folder": {"text": "{$path} leidt uit gedeelde map {$folder}; noem een bestand in die map.", "scope": "violations"}
 }

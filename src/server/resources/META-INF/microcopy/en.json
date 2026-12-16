@@ -9531,7 +9531,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "An alias on images.linuxcontainers.org (simplestreams), e.g. debian/13 or alpine/3.22. For an imported machine: the path of a Proxmox container backup (.tar.zst, .tar.gz or .tar) inside one of its server's storage areas. The settings that backup carries (memory, swap, cores, privileged, nesting, the card's MAC address, start order) are taken over unless set here, and the result says which were and which were not.",
+      "text": "An alias on images.linuxcontainers.org (simplestreams), e.g. debian/13 or alpine/3.22. For an imported machine: the path of a Proxmox container backup (.tar.zst, .tar.gz or .tar) inside a storage area of its server's machine, or a file in a shared folder of that machine named by the folder's code and its path inside it, such as SF2/dump/vzdump-lxc-101.tar.zst. The settings that backup carries (memory, swap, cores, privileged, nesting, the card's MAC address, start order) are taken over unless set here, and the result says which were and which were not.",
       "scope": "help"
     }
   ],
@@ -9653,7 +9653,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "A VM image alias on images.linuxcontainers.org (simplestreams). Use a /cloud variant so cloud-init runs, e.g. alpine/3.22/cloud or debian/13/cloud. For an imported machine: the path of a qcow2 disk inside one of its server's storage areas.",
+      "text": "A VM image alias on images.linuxcontainers.org (simplestreams). Use a /cloud variant so cloud-init runs, e.g. alpine/3.22/cloud or debian/13/cloud. For an imported machine: the path of a qcow2 disk inside a storage area of its server's machine, or a file in a shared folder of that machine named by the folder's code and its path inside it, such as SF2/images/disk.qcow2.",
       "scope": "help"
     }
   ],
@@ -23118,7 +23118,7 @@
     "scope": "violations"
   },
   "import_source_outside_area": {
-    "text": "{$path} is not inside a storage area of server '{$server}'. Put the file in one of its areas: {$areas}.",
+    "text": "{$path} is not inside a storage area of server '{$server}' or of another server record on its machine. Put the file in one of those areas ({$areas}), or name a file in a shared folder of that machine by the folder's code and its path inside it, such as SF2/dump/backup.tar.zst.",
     "scope": "violations"
   },
   "import_lzo": {
@@ -23130,7 +23130,7 @@
     "scope": "violations"
   },
   "import_not_vzdump": {
-    "text": "{$path} is not a Proxmox container backup: such a backup starts with ./etc/vzdump/pct.conf.",
+    "text": "{$path} is not a Proxmox container backup: such a backup starts with ./etc/vzdump/pct.conf, and its first member is {$found}.",
     "scope": "violations"
   },
   "import_not_qcow2": {
@@ -26729,5 +26729,8 @@
   "volume_owner_invalid": {"text": "A folder's owner is a user number above 0, with a group number above 0 or none; a group alone names no owner", "scope": "violations"},
   "volume_owner_by_kind": {"text": "Folder '{$name}' belongs to its app's own user number {$uid}, which its app runs as: its owner is not set by hand", "scope": "violations"},
   "volume_read_owner": {"text": "{$read}; the folder belongs to user {$uid}, group {$gid}", "scope": "instance_volume"},
-  "pool_join_numbers_owning": {"text": "Numbers already owning its top folders, which no new folder on it is given as its group: {$numbers}", "scope": "disk_pool"}
+  "pool_join_numbers_owning": {"text": "Numbers already owning its top folders, which no new folder on it is given as its group: {$numbers}", "scope": "disk_pool"},
+  "import_not_vzdump_unread": {"text": "{$path} is not a Proxmox container backup: such a backup starts with ./etc/vzdump/pct.conf, and no tar member can be read at its start.", "scope": "violations"},
+  "import_source_folder_unknown": {"text": "{$folder} names no shared folder on the machine of server '{$server}' that lies in its own storage; name a file in one of that machine's shared folders, or give its path in a storage area there.", "scope": "violations"},
+  "import_source_outside_folder": {"text": "{$path} leads out of shared folder {$folder}; name a file inside that folder.", "scope": "violations"}
 }

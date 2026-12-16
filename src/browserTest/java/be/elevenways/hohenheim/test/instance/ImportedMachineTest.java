@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.instance.GuestNameServerChoice;
 import be.elevenways.hohenheim.instance.GuestNetworkMode;
 import be.elevenways.hohenheim.instance.InstanceTemplateOperations;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
@@ -69,10 +70,14 @@ import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationTold;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -98,6 +103,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -113,7 +119,9 @@ import static org.assertj.core.api.Assertions.tuple;
  * for room, its staging beside the control database said as a warning, and given a volume of its own through
  * server_set, its pool judged for the data the file holds (a backup's read through by its deploy alone, never inside
  * its create's transaction) while the disk it declares past the pool's room is said as a warning, and an import in
- * flight holding nothing an assistant's read needs.
+ * flight holding nothing an assistant's read needs. The file may lie anywhere on its server's machine, a shared folder
+ * named by its code; a backup is read as GNU tar writes it, sparse members included; and the router an import's name
+ * server is set to is read from the server by the create itself.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -150,6 +158,8 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         Models.get(HostModel.class).save(other);
         int otherAreaId = HostFixtures.plantArea(otherId, "imports", area.toString(), HostFixtures.btrfs());
         List<Integer> apps = new ArrayList<>();
+        // What step 1b made beside this class's server, removed before the servers are.
+        List<Runnable> undo = new ArrayList<>();
         // The server's qemu-img stands in for every file: a disk unpacks to its own size, as an uncompressed one
         // does, unless a step names another answer (step 15b), so no run depends on qemu-img on the test machine.
         Map<String, HostShell.Result> unpacked = new ConcurrentHashMap<>();
@@ -244,6 +254,80 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             assertThat(createRefusal(hostId, VmKind.ID.toString(), disk.toString(), null))
                 .as("step 1: a qcow2 disk is admitted").isNull();
             assertThat(daemon.imageUploads + daemon.instances.size()).as("step 1: nothing uploaded or made")
+                .isZero();
+
+            // 1b. The file may lie anywhere on the server's machine: in a storage area of the machine's other server
+            //     record (its Docker record beside its Incus record, as on every Incus host), or in a shared folder of
+            //     that machine named by the folder's code and a path inside it. A path leaving the folder, a code
+            //     naming no folder and a folder or area of another machine are refused in words.
+            int dockerId = HostFixtures.admittedDockerHost("imp-docker-" + McpCalls.letters(), 4096);
+            Row far = Models.get(HostModel.class).createEmptyRow();
+            far.set(HostModel.NAME, "imp-far-" + McpCalls.letters());
+            far.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
+            far.set(HostModel.MODE, HostModel.MODE_SSH);
+            far.set(HostModel.SSH_TARGET, "root@192.0.2.77");
+            Models.get(HostModel.class).save(far);
+            int farId = far.get(HostModel.ID);
+            Path poolArea = Files.createTempDirectory("imp-pool-area").toRealPath();
+            Path farArea = Files.createTempDirectory("imp-far-area").toRealPath();
+            int poolAreaId = HostFixtures.plantArea(dockerId, "pool", poolArea.toString(), HostFixtures.btrfs());
+            int farAreaId = HostFixtures.plantArea(farId, "far", farArea.toString(), HostFixtures.btrfs());
+            List<Integer> folders = new ArrayList<>();
+            undo.add(() -> {
+                try {
+                    FakeHostVolumes.install();
+                } catch (IOException failed) {
+                    throw new UncheckedIOException(failed);
+                }
+                try {
+                    folders.forEach(id -> HardDeletes.byId(Models.get(SharedFolderModel.class), id));
+                } finally {
+                    FakeHostVolumes.uninstall();
+                }
+                HardDeletes.byId(Models.get(StorageAreaModel.class), poolAreaId);
+                HardDeletes.byId(Models.get(StorageAreaModel.class), farAreaId);
+                HardDeletes.byId(Models.get(HostModel.class), dockerId);
+                HardDeletes.byId(Models.get(HostModel.class), farId);
+            });
+            Path besideBackup = HostFixtures.vzdump(poolArea.resolve("beside.tar.gz"), "./etc/vzdump/pct.conf",
+                "arch: amd64\n");
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), besideBackup.toString(), null))
+                .as("step 1b: THE ASSERTION, a backup in an area of the machine's Docker record").isNull();
+            Path farBackup = HostFixtures.vzdump(farArea.resolve("far.tar.gz"), "./etc/vzdump/pct.conf",
+                "arch: amd64\n");
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), farBackup.toString(), null))
+                .as("step 1b: a backup in an area of another machine").isEqualTo("import_source_outside_area");
+            // The folders are made as an operator makes them, on a fake host volume storage: their directories on
+            // this machine are made below, where the folders' areas say they are.
+            FakeHostVolumes.install();
+            Row tardis;
+            Row elsewhereFolder;
+            try {
+                tardis = folder(dockerId, poolAreaId, "tardis", folders);
+                elsewhereFolder = folder(farId, farAreaId, "elsewhere", folders);
+            } finally {
+                FakeHostVolumes.uninstall();
+            }
+            String tardisCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SharedFolderModel.MODEL_ID,
+                String.valueOf((Object) tardis.get(SharedFolderModel.ID))));
+            String elsewhereCode = Objects.requireNonNull(RecordCodes.codeUnjudged(SharedFolderModel.MODEL_ID,
+                String.valueOf((Object) elsewhereFolder.get(SharedFolderModel.ID))));
+            Path dump = Files.createDirectories(poolArea.resolve("shared/tardis/dump"));
+            Path inFolder = HostFixtures.vzdump(dump.resolve("vzdump-lxc-101.tar.gz"), "./etc/vzdump/pct.conf",
+                "arch: amd64\nhostname: in-folder\n");
+            Files.createDirectories(farArea.resolve("shared/elsewhere"));
+            Files.copy(inFolder, farArea.resolve("shared/elsewhere/vzdump-lxc-101.tar.gz"));
+            String folderFile = tardisCode + "/dump/vzdump-lxc-101.tar.gz";
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), folderFile, null))
+                .as("step 1b: THE ASSERTION, a backup in a shared folder of the machine, by its code").isNull();
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), tardisCode + "/../../beside.tar.gz",
+                null)).as("step 1b: a path leaving the folder").isEqualTo("import_source_outside_folder");
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), elsewhereCode
+                + "/vzdump-lxc-101.tar.gz", null)).as("step 1b: THE ASSERTION, a folder of another machine")
+                .isEqualTo("import_source_folder_unknown");
+            assertThat(createRefusal(hostId, SystemContainerKind.ID.toString(), "SF999999/vzdump-lxc-101.tar.gz",
+                null)).as("step 1b: a code naming no folder").isEqualTo("import_source_folder_unknown");
+            assertThat(daemon.imageUploads + daemon.instances.size()).as("step 1b: nothing uploaded or made")
                 .isZero();
 
             // 2. A Proxmox container backup is uploaded as it is, beside the metadata Hohenheim writes, its progress
@@ -519,9 +603,10 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             }
             // 11b. A backup naming a name server nothing answers, as the web row's, on the server's local network
             //      (192.0.2.0/24 here): its create says so, asked once from here. A choice to give it the router is
-            //      refused in words while the router of its server's local network is not known; known, the create
-            //      keeps the choice and the deploy writes the router into the guest it makes, before its first start,
-            //      and says so on the run.
+            //      refused in words while the server has no local network; with one that no person's view ever read
+            //      (names off, its page never opened, as Gobelijn's), the create reads the router from the server
+            //      itself, keeps the choice, and the deploy writes the router into the guest it makes, before its
+            //      first start, and says so on the run.
             Path named = HostFixtures.vzdump(area.resolve("named.tar.gz"), "./etc/vzdump/pct.conf",
                 "arch: amd64\nmemory: 256\nnameserver: 192.0.2.53\n");
             Map<String, Object> routed = new LinkedHashMap<>(Map.of("name", "imp-routed-" + McpCalls.letters(),
@@ -530,12 +615,27 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
             McpHttpSession.Answer unknownRouter = admin.call("app_system_container_set", routed);
             assertThat(unknownRouter.text()).as("step 11b: refused while the router is not known: "
                 + unknownRouter.text()).contains("The router of the local network of " + host + " is not known yet");
+            unpacked.put("/proc/net/route", new HostShell.Result(0, String.join("\n",
+                "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
+                "imp0\t00000000\t010200C0\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+                "imp0\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
+                "--hohenheim-addresses--",
+                "7: imp0    inet 192.0.2.10/24 brd 192.0.2.255 scope global imp0", "")));
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(hostId)).assign(HostModel.LAN_PARENT, "imp0")
+                .updateAll();
             Row lan = Models.get(LocalNetworkModel.class).createEmptyRow();
             lan.set(LocalNetworkModel.SERVER_ID, hostId);
-            lan.set(LocalNetworkModel.GATEWAY, "192.0.2.1");
-            lan.set(LocalNetworkModel.RANGE, "192.0.2.0/24");
             Models.get(LocalNetworkModel.class).save(lan);
+            assertThat(lan.get(LocalNetworkModel.READ_AT)).as("step 11b: the network was never read").isNull();
             McpHttpSession.Answer routedMade = admin.call("app_system_container_set", routed);
+            Models.get(HostModel.class).find().where(HostModel.ID.eq(hostId)).assign(HostModel.LAN_PARENT, null)
+                .updateAll();
+            Row lanRead = Objects.requireNonNull(Models.get(LocalNetworkModel.class).findById(lan.get(
+                LocalNetworkModel.ID)));
+            assertThat(List.of(String.valueOf((Object) lanRead.get(LocalNetworkModel.RANGE)),
+                String.valueOf((Object) lanRead.get(LocalNetworkModel.GATEWAY))))
+                .as("step 11b: THE ASSERTION, the create read the router from the server itself")
+                .containsExactly("192.0.2.0/24", "192.0.2.1");
             assertThat(routedMade.error()).as("step 11b: made: " + routedMade.text()).isFalse();
             assertThat(List.of(routedMade.text().split("\n"))).as("step 11b: what the guest asks, said at the create")
                 .contains("Name server: the guest asks 192.0.2.53 for names, set in the guest itself.",
@@ -1189,15 +1289,98 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
                 "for images_kind in images backups", "images_key=\"storage.${images_kind}_volume\"",
                 "images_volume=\"hohenheim-$images_kind\"", "\"size=${INCUS_IMAGES_GB}GiB\"",
                 "''|0*|*[!0-9]*) fail \"--incus-images-volume takes whole gigabytes");
+            // 19. A machine named by a shared folder's code and a path inside it (step 1b) is made from that file,
+            //     read where the folder lies on the machine.
+            int folderUploads = daemon.imageUploads;
+            containers.create(InstanceSpec.builder("imp-folder", folderFile, ResourceLimits.none(),
+                    new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, 9020))
+                .imageOrigin(ImageOrigin.IMPORTED).build());
+            assertThat(daemon.imageUploads).as("step 19: uploaded once").isEqualTo(folderUploads + 1);
+            assertThat(daemon.lastRootfs).as("step 19: THE ASSERTION, the folder's file byte for byte")
+                .isEqualTo(Files.readAllBytes(inFolder));
+            assertThat(daemon.instances).as("step 19: the machine is made").containsKey("imp-folder");
         } finally {
             HostShell.SHELLS.restoreInstalled(shellsAtStart);
             socket.close();
+            undo.forEach(Runnable::run);
             apps.forEach(app -> HardDeletes.byId(Models.get(InstanceModel.class), app));
             HardDeletes.byId(Models.get(StorageAreaModel.class), otherAreaId);
             HardDeletes.byId(Models.get(HostModel.class), otherId);
             HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
             HardDeletes.byId(Models.get(HostModel.class), hostId);
         }
+    }
+
+    /**
+     * One container backup as GNU tar writes it, judged as a deploy judges it: its pct.conf stored whole, or as a GNU
+     * sparse member of a PAX archive in each sparse format tar writes (as vzdump does whenever tar finds a hole), is
+     * read by its real name with its holes as zeros; a backup whose first member is another file, a sparse one too,
+     * is refused naming that member by its real name.
+     *
+     * @param row      the row's name
+     * @param options  GNU tar's format options
+     * @param first    the member packed first
+     * @param sparse   whether the archive holds a GNU sparse member
+     * @param refusal  the refusal's key, null for an admitted backup
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backupsAsTarWritesThem")
+    void aBackupIsReadAsTarWroteIt(@NonNull String row, @NonNull String options, @NonNull String first,
+                                   boolean sparse, @Nullable String refusal) throws Exception {
+        String host = "imp-tar-" + McpCalls.letters();
+        int hostId = HostFixtures.admittedIncusHost(host);
+        Path area = Files.createTempDirectory("imp-tar-area").toRealPath();
+        int areaId = HostFixtures.plantArea(hostId, "imports", area.toString(), HostFixtures.btrfs());
+        try (FakeIncusSocket socket = FakeIncusSocket.start(Files.createTempDirectory(Path.of("/dev/shm"),
+                "imp-tar-incus"))) {
+            Row server = Models.get(HostModel.class).findById(hostId);
+            server.set(HostModel.MODE, HostModel.MODE_LOCAL);
+            server.set(HostModel.INCUS_URL, socket.url());
+            Models.get(HostModel.class).save(server);
+            // Each file holds a hole of whole blocks; pct.conf's lies past its own section, which no read of a
+            // configuration goes beyond.
+            HostShell.Result made = HostShell.SHELLS.require().of(null).run("set -e; cd "
+                + HostShell.quote(area.toString()) + "; mkdir -p tree/etc/vzdump"
+                + "; printf 'arch: amd64\\nhostname: sparse-guest\\nmemory: 256\\n[vzdump]\\n'"
+                + " > tree/etc/vzdump/pct.conf"
+                + "; printf 'notes\\n' > tree/etc/notes"
+                + "; for f in tree/etc/vzdump/pct.conf tree/etc/notes; do truncate -s 20000 $f; echo x >> $f; done"
+                + "; tar -C tree " + options + " -cf - ./" + first + " ./etc | gzip > backup.tar.gz"
+                + "; if gzip -dc backup.tar.gz | grep -aq GNU.sparse; then echo sparse; else echo whole; fi", 60);
+            assertThat(made.text().trim()).as(row + ": GNU tar wrote it so (" + made.text() + ")")
+                .isEqualTo(sparse ? "sparse" : "whole");
+            String backup = area.resolve("backup.tar.gz").toString();
+            IncusMachineImport lane = IncusMachineImport.on(host, new IncusClient(socket.daemon),
+                IncusWorkloadType.CONTAINER);
+            if (refusal == null) {
+                IncusMachineImport.Source judged = lane.judgeWhole(backup, null, null);
+                assertThat(Objects.requireNonNull(judged.config(), "a backup's configuration").text())
+                    .as(row + ": THE ASSERTION, its configuration read").contains("hostname: sparse-guest",
+                        "memory: 256");
+            } else {
+                Violations refused = catchThrowableOfType(Violations.class, () -> lane.judgeWhole(backup, null,
+                    null));
+                assertThat((Object) refused).as(row + ": refused in words").isNotNull();
+                Microcopy words = refused.all().get(0).message();
+                assertThat(List.of(words.key(), arg(words, "found"))).as(row + ": THE ASSERTION, naming the member"
+                    + " it found by its real name").containsExactly(refusal, "./" + first);
+            }
+        } finally {
+            HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+            HardDeletes.byId(Models.get(HostModel.class), hostId);
+        }
+    }
+
+    /** @return the backups as GNU tar writes them: row, tar's options, the first member, sparse, the refusal */
+    static @NonNull Stream<Arguments> backupsAsTarWritesThem() {
+        String config = "etc/vzdump/pct.conf";
+        return Stream.of(
+            Arguments.of("plain GNU tar", "--format=gnu", config, false, null),
+            Arguments.of("PAX, GNU sparse 0.0", "--format=pax --sparse --sparse-version=0.0", config, true, null),
+            Arguments.of("PAX, GNU sparse 0.1", "--format=pax --sparse --sparse-version=0.1", config, true, null),
+            Arguments.of("PAX, GNU sparse 1.0", "--format=pax --sparse --sparse-version=1.0", config, true, null),
+            Arguments.of("PAX, GNU sparse 1.0, another file first", "--format=pax --sparse --sparse-version=1.0",
+                "etc/notes", true, "import_not_vzdump"));
     }
 
     /** Asserts that the daemon holds no instance named {@code handle}, no custom volume and no imported image. */
@@ -1241,13 +1424,18 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
 
     /**
      * @return {@code real}, answering each {@code qemu-img measure} of a file from {@code answers}, else as an
-     *         uncompressed disk: its own size
+     *         uncompressed disk: its own size; and the read of the server's routes and addresses from
+     *         {@code answers}' {@code /proc/net/route} once a step put one there
      */
     private static @NonNull HostShell qemuImg(@NonNull HostShell real, @NonNull Map<String, HostShell.Result> answers) {
         return new HostShell() {
             @Override
             public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
                 Matcher measured = MEASURED_FILE.matcher(script);
+                HostShell.Result kernel = answers.get("/proc/net/route");
+                if (kernel != null && script.contains("/proc/net/route")) {
+                    return kernel;
+                }
                 if (!measured.find()) {
                     return real.run(script, timeoutSeconds);
                 }
@@ -1335,6 +1523,17 @@ class ImportedMachineTest extends HohenheimHttpTestBase {
         return InstanceSpec.builder(handle, file.toString(), ResourceLimits.none(),
                 new ContainerHardening.Profile("fake", List.of()), OwnerLabels.of(InstanceModel.MODEL_ID, owner))
             .imageOrigin(ImageOrigin.IMPORTED);
+    }
+
+    /** @return a shared folder an operator made on that area of the server, its id kept in {@code made} */
+    private static @NonNull Row folder(int serverId, int areaId, @NonNull String name, @NonNull List<Integer> made) {
+        Row folder = Models.get(SharedFolderModel.class).createEmptyRow();
+        folder.set(SharedFolderModel.SERVER_ID, serverId);
+        folder.set(SharedFolderModel.AREA_ID, areaId);
+        folder.set(SharedFolderModel.NAME, name);
+        Models.get(SharedFolderModel.class).save(folder);
+        made.add(folder.get(SharedFolderModel.ID));
+        return folder;
     }
 
     /** Work against a daemon, which may fail as its calls do. */

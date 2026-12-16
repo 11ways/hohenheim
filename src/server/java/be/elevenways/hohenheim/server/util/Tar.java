@@ -24,6 +24,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -450,12 +451,19 @@ public final class Tar {
      * headers are folded into the entry they describe; a global PAX header is skipped. Every
      * header's checksum is verified, and an archive that ends without its zero-block marker
      * is a truncated archive, never a short one.
+     *
+     * AIDEV-NOTE: a GNU sparse member of a PAX archive (GNU tar's {@code --sparse}, formats 0.0, 0.1 and 1.0) is
+     * read as the file it stores: its real name ({@code GNU.sparse.name}, where the header names a
+     * {@code GNUSparseFile.N/...} path), its real size, and a body with its holes read back as zeros. vzdump writes
+     * one whenever tar finds a hole in a file, its first member {@code ./etc/vzdump/pct.conf} included (9 of 10
+     * archives of the Gobelijn move, 2026-12-16). A sparse format this reader does not know is refused by name.
      */
     public static final class Reader {
 
         private final InputStream in;
         private long remaining;
         private long padding;
+        private @Nullable Sparse sparse;
 
         public Reader(@NonNull InputStream in) {
             this.in = in;
@@ -466,9 +474,11 @@ public final class Tar {
             skip(this.remaining + this.padding);
             this.remaining = 0;
             this.padding = 0;
+            this.sparse = null;
             String longName = null;
             String longLink = null;
             Long paxSize = null;
+            Pax described = null;
             while (true) {
                 byte[] header = readBlock();
                 if (header == null) {
@@ -485,7 +495,8 @@ public final class Tar {
                 }
                 switch (type) {
                     case 'x' -> {
-                        Map<String, String> pax = parsePax(readMeta(size));
+                        described = parsePax(readMeta(size));
+                        Map<String, String> pax = described.values();
                         if (pax.containsKey("path")) {
                             longName = pax.get("path");
                         }
@@ -493,11 +504,7 @@ public final class Tar {
                             longLink = pax.get("linkpath");
                         }
                         if (pax.containsKey("size")) {
-                            try {
-                                paxSize = Long.parseLong(pax.get("size").trim());
-                            } catch (NumberFormatException bad) {
-                                throw new IOException("Tar PAX header carries a bad size");
-                            }
+                            paxSize = decimal(pax.get("size"), "Tar PAX header carries a bad size");
                         }
                         continue;
                     }
@@ -523,7 +530,8 @@ public final class Tar {
                         throw new IOException("Tar entry declares a negative size");
                     }
                 }
-                String name = longName != null ? longName : ustarName(header);
+                String name = described != null && described.values().containsKey(SPARSE_NAME)
+                    ? described.values().get(SPARSE_NAME) : longName != null ? longName : ustarName(header);
                 String link = longLink != null ? longLink : field(header, 157, 100);
                 Kind kind = switch (type) {
                     case '0', '\0', '7' -> Kind.FILE;
@@ -534,31 +542,131 @@ public final class Tar {
                 };
                 this.remaining = size;
                 this.padding = paddingOf(size);
+                long real = size;
+                if (described != null && described.sparse()) {
+                    this.sparse = this.sparseOf(described, name);
+                    real = this.sparse.size;
+                }
                 int mode = (int) (parseNumber(header, 100, 8) & 07777);
                 Owner owner = new Owner(parseNumber(header, 108, 8), parseNumber(header, 116, 8));
-                return new Entry(name, kind, size, link, mode, owner, parseNumber(header, 136, 12));
+                return new Entry(name, kind, real, link, mode, owner, parseNumber(header, 136, 12));
             }
         }
 
-        /** The current entry's content; reading past its size answers EOF. */
+        /**
+         * Reads the sparse map of the current entry: from its PAX records (formats 0.0 and 0.1) or from the start of
+         * its data (1.0), which that read consumes.
+         *
+         * @throws IOException for a sparse format this reader does not know, or a map its stored data contradicts
+         */
+        private @NonNull Sparse sparseOf(@NonNull Pax described, @NonNull String name) throws IOException {
+            Map<String, String> pax = described.values();
+            String major = pax.get("GNU.sparse.major");
+            String minor = pax.get("GNU.sparse.minor");
+            List<Long> map;
+            String realSize;
+            if (major != null || minor != null) {
+                if (!"1".equals(major) || !"0".equals(minor)) {
+                    throw new IOException("Tar entry '" + name + "' is stored in GNU sparse format " + major + "."
+                        + minor + ", which this reader does not know (it reads 0.0, 0.1 and 1.0)");
+                }
+                map = this.storedMap(name);
+                realSize = pax.get("GNU.sparse.realsize");
+            } else if (pax.containsKey("GNU.sparse.map")) {
+                map = new ArrayList<>();
+                for (String number : pax.get("GNU.sparse.map").split(",", -1)) {
+                    map.add(decimal(number, malformedMap(name)));
+                }
+                realSize = pax.get("GNU.sparse.size");
+            } else {
+                map = described.oldMap();
+                realSize = pax.get("GNU.sparse.size");
+            }
+            if (realSize == null || map.size() % 2 != 0) {
+                throw new IOException(malformedMap(name));
+            }
+            long size = decimal(realSize, malformedMap(name));
+            int count = map.size() / 2;
+            long[] offsets = new long[count];
+            long[] lengths = new long[count];
+            long end = 0;
+            long stored = 0;
+            for (int i = 0; i < count; i++) {
+                offsets[i] = map.get(2 * i);
+                lengths[i] = map.get(2 * i + 1);
+                if (offsets[i] < end || lengths[i] < 0 || lengths[i] > size - offsets[i]) {
+                    throw new IOException(malformedMap(name));
+                }
+                end = offsets[i] + lengths[i];
+                stored += lengths[i];
+            }
+            if (stored != this.remaining) {
+                throw new IOException(malformedMap(name));
+            }
+            return new Sparse(offsets, lengths, size);
+        }
+
+        /**
+         * Reads a format 1.0 map from the start of the entry's data: decimal numbers on lines of their own, its count
+         * of regions then each region's offset and length, padded to whole blocks.
+         */
+        private @NonNull List<Long> storedMap(@NonNull String name) throws IOException {
+            StringBuilder text = new StringBuilder();
+            List<Long> numbers = new ArrayList<>();
+            long wanted = -1;
+            while (wanted < 0 || numbers.size() < wanted) {
+                if (this.remaining < BLOCK || text.length() + BLOCK > MAX_META_BYTES) {
+                    throw new IOException(malformedMap(name));
+                }
+                byte[] block = this.in.readNBytes(BLOCK);
+                if (block.length != BLOCK) {
+                    throw new EOFException("Tar archive truncated inside a sparse map");
+                }
+                this.remaining -= BLOCK;
+                text.append(new String(block, StandardCharsets.US_ASCII));
+                int line;
+                while ((wanted < 0 || numbers.size() < wanted) && (line = text.indexOf("\n")) >= 0) {
+                    long number = decimal(text.substring(0, line), malformedMap(name));
+                    text.delete(0, line + 1);
+                    if (wanted < 0) {
+                        if (number > MAX_META_BYTES) {
+                            throw new IOException(malformedMap(name));
+                        }
+                        wanted = 2 * number;
+                    } else {
+                        numbers.add(number);
+                    }
+                }
+            }
+            return numbers;
+        }
+
+        /** The current entry's content, a sparse entry's holes read as zeros; reading past its size answers EOF. */
         public @NonNull InputStream body() {
+            Sparse holes = this.sparse;
             return new BulkInputStream() {
                 @Override
                 public int read(byte @NonNull [] buffer, int offset, int length)
                         throws IOException {
+                    if (holes != null) {
+                        return holes.read(Reader.this, buffer, offset, length);
+                    }
                     if (Reader.this.remaining <= 0) {
                         return -1;
                     }
-                    int want = (int) Math.min(length, Reader.this.remaining);
-                    int read = Reader.this.in.read(buffer, offset, want);
-                    if (read < 0) {
-                        throw new EOFException("Tar entry truncated with "
-                            + Reader.this.remaining + " bytes missing");
-                    }
-                    Reader.this.remaining -= read;
-                    return read;
+                    return Reader.this.stored(buffer, offset, (int) Math.min(length, Reader.this.remaining));
                 }
             };
+        }
+
+        /** Reads up to {@code want} bytes of the current entry's stored data. */
+        private int stored(byte @NonNull [] buffer, int offset, int want) throws IOException {
+            int read = this.in.read(buffer, offset, want);
+            if (read < 0) {
+                throw new EOFException("Tar entry truncated with " + this.remaining + " bytes missing");
+            }
+            this.remaining -= read;
+            return read;
         }
 
         private byte @Nullable [] readBlock() throws IOException {
@@ -599,6 +707,82 @@ public final class Tar {
                 }
                 left -= read;
             }
+        }
+    }
+
+    /** A sparse entry's regions of data, in order, and the position its body has been read to. */
+    private static final class Sparse {
+
+        private final long[] offsets;
+        private final long[] lengths;
+        private final long size;
+        private long position;
+        private int region;
+
+        private Sparse(long @NonNull [] offsets, long @NonNull [] lengths, long size) {
+            this.offsets = offsets;
+            this.lengths = lengths;
+            this.size = size;
+        }
+
+        /** Reads on: a region's bytes from the archive, a hole's as zeros. */
+        private int read(@NonNull Reader reader, byte @NonNull [] buffer, int offset, int length) throws IOException {
+            if (length == 0) {
+                return 0;
+            }
+            if (this.position >= this.size) {
+                return -1;
+            }
+            while (this.region < this.offsets.length
+                    && this.position >= this.offsets[this.region] + this.lengths[this.region]) {
+                this.region++;
+            }
+            if (this.region < this.offsets.length && this.position >= this.offsets[this.region]) {
+                long left = this.offsets[this.region] + this.lengths[this.region] - this.position;
+                int read = reader.stored(buffer, offset, (int) Math.min(length, left));
+                this.position += read;
+                return read;
+            }
+            long hole = (this.region < this.offsets.length ? this.offsets[this.region] : this.size) - this.position;
+            int zeros = (int) Math.min(length, hole);
+            Arrays.fill(buffer, offset, offset + zeros, (byte) 0);
+            this.position += zeros;
+            return zeros;
+        }
+    }
+
+    /** The PAX record naming a sparse member's real name. */
+    private static final String SPARSE_NAME = "GNU.sparse.name";
+
+    /**
+     * The records of one PAX header.
+     *
+     * @param values the records by key, a later one of a key winning
+     * @param oldMap the {@code GNU.sparse.offset} and {@code GNU.sparse.numbytes} records of format 0.0, in order,
+     *               which repeat their keys
+     */
+    private record Pax(@NonNull Map<String, String> values, @NonNull List<Long> oldMap) {
+
+        /** @return whether the header describes a GNU sparse member */
+        boolean sparse() {
+            return this.values.keySet().stream().anyMatch(key -> key.startsWith("GNU.sparse."));
+        }
+    }
+
+    private static @NonNull String malformedMap(@NonNull String name) {
+        return "Tar entry '" + name + "' carries a malformed GNU sparse map";
+    }
+
+    /** @return the decimal number {@code text} holds */
+    private static long decimal(@NonNull String text, @NonNull String refusal) throws IOException {
+        try {
+            long value = Long.parseLong(text.trim());
+            if (value < 0) {
+                throw new IOException(refusal);
+            }
+            return value;
+        } catch (NumberFormatException bad) {
+            throw new IOException(refusal);
         }
     }
 
@@ -679,8 +863,9 @@ public final class Tar {
         return new String(data, 0, end, StandardCharsets.UTF_8);
     }
 
-    private static Map<String, String> parsePax(byte[] data) throws IOException {
+    private static @NonNull Pax parsePax(byte[] data) throws IOException {
         Map<String, String> values = new LinkedHashMap<>();
+        List<Long> oldMap = new ArrayList<>();
         int position = 0;
         while (position < data.length) {
             int space = position;
@@ -703,10 +888,15 @@ public final class Tar {
             if (equals <= 0) {
                 throw new IOException("Tar PAX header is malformed");
             }
-            values.put(record.substring(0, equals), record.substring(equals + 1));
+            String key = record.substring(0, equals);
+            String value = record.substring(equals + 1);
+            values.put(key, value);
+            if ("GNU.sparse.offset".equals(key) || "GNU.sparse.numbytes".equals(key)) {
+                oldMap.add(decimal(value, "Tar PAX header carries a bad GNU sparse record"));
+            }
             position = end;
         }
-        return values;
+        return new Pax(values, oldMap);
     }
 
     // -- the strict consumers -------------------------------------------------

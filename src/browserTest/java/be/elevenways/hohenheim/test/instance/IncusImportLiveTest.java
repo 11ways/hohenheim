@@ -3,10 +3,12 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationHandlers;
@@ -535,6 +537,118 @@ class IncusImportLiveTest extends HohenheimHttpTestBase {
             new InstanceService().destroy(appId);
         } finally {
             HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+        }
+    }
+
+    /**
+     * A Proxmox backup as vzdump writes it when tar finds a hole in pct.conf (a GNU sparse member of a PAX archive,
+     * made here by GNU tar itself on the host), lying in a shared folder of the machine's Docker record, imported by
+     * an assistant naming the folder's code and the path inside it: made by the real daemon and running, the sparse
+     * file whole in the guest.
+     *
+     * AIDEV-NOTE: everything this journey makes on the host is named {@code i1b-}; the folder's record is made on a
+     * fake host volume storage, its directory by the input script where the folder's area says it is.
+     */
+    @Test
+    void aSparseBackupInASharedFolderOfTheMachineBecomesARunningGuest() throws Exception {
+        Row host = Models.get(HostModel.class).findByName(HOST);
+        int hostId = host.get(HostModel.ID);
+        AccessContext operator = TenantConduits.operator();
+        McpHttpSession admin = McpCalls.presetSession(
+            Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME)),
+            URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME),
+            TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+        String hostCode = McpCalls.code(HostModel.MODEL_ID, hostId, operator);
+        String tag = McpCalls.letters();
+        String base = "/root/i1b-" + tag;
+        String source = "i1b-src-" + tag;
+        String file = base + "/pool/shared/tardis/dump/vzdump-lxc-101.tar.zst";
+
+        // 1. The input, made on the host: a throwaway container whose pct.conf holds a hole after its own section,
+        //    packed from its stopped rootfs by GNU tar as vzdump packs it (--sparse, PAX), pct.conf first.
+        String script = "set -e\n"
+            + "mkdir -p " + base + "/pool/shared/tardis/dump\n"
+            + "before=$(incus image list -c f --format csv | sort)\n"
+            + "incus launch images:alpine/3.22 " + source + " >/dev/null\n"
+            + "for i in $(seq 60); do incus exec " + source + " -- true 2>/dev/null && break; sleep 1; done\n"
+            + "incus exec " + source + " -- sh -c 'echo i1bguest > /etc/hostname && mkdir -p /etc/vzdump"
+            + " && printf \"%s\\n\" \"arch: amd64\" \"hostname: i1bguest\" \"memory: 256\" \"[vzdump]\""
+            + " > /etc/vzdump/pct.conf'\n"
+            + "incus stop " + source + "\n"
+            + "root=$(ls -d /var/lib/incus/storage-pools/*/containers/" + source + "/rootfs)\n"
+            + "truncate -s 20000 \"$root/etc/vzdump/pct.conf\"; echo x >> \"$root/etc/vzdump/pct.conf\"\n"
+            + "tar -C \"$root\" --numeric-owner --sparse --format=pax -cf - ./etc/vzdump/pct.conf ./ | zstd -q -o "
+            + file + "\n"
+            + "incus delete -f " + source + "\n"
+            + "for f in $(incus image list -c f --format csv | sort | comm -13 <(echo \"$before\") -); do"
+            + " incus image delete $f || true; done\n"
+            + "echo \"first member: $(zstd -dc " + file + " | tar -t --numeric-owner 2>/dev/null | head -1)\"\n"
+            + "echo \"sparse records: $(zstd -dc " + file + " | head -c 2048 | grep -ac GNU.sparse)\"\n"
+            + "zstd -dc " + file + " | head -c 2048 | strings | grep -a 'GNU.sparse\\|GNUSparseFile'\n"
+            + "ls -l " + file + "\n";
+        String made = remote.hostCommand(600, "bash", "-c", quoted(script));
+        System.out.println("=== input:\n" + made);
+        assertThat(made).as("step 1: a GNU sparse pct.conf first").contains("GNU.sparse.name=./etc/vzdump/pct.conf",
+            "GNUSparseFile.");
+
+        // 2. The machine's Docker record beside its Incus record, as on every Incus host, with a storage area holding
+        //    the shared folder the backup lies in.
+        Row docker = Models.get(HostModel.class).createEmptyRow();
+        docker.set(HostModel.NAME, "i1b-docker-" + tag);
+        docker.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
+        docker.set(HostModel.MODE, HostModel.MODE_SSH);
+        docker.set(HostModel.SSH_TARGET, host.get(HostModel.SSH_TARGET));
+        Models.get(HostModel.class).save(docker);
+        int dockerId = docker.get(HostModel.ID);
+        assertThat(ServerMachines.sameMachine(docker, host)).as("step 2: one machine, two records").isTrue();
+        int areaId = HostFixtures.plantArea(dockerId, "i1b-pool", base + "/pool", HostFixtures.btrfs());
+        Integer folderId = null;
+        try {
+            FakeHostVolumes.install();
+            try {
+                Row tardis = Models.get(SharedFolderModel.class).createEmptyRow();
+                tardis.set(SharedFolderModel.SERVER_ID, dockerId);
+                tardis.set(SharedFolderModel.AREA_ID, areaId);
+                tardis.set(SharedFolderModel.NAME, "tardis");
+                Models.get(SharedFolderModel.class).save(tardis);
+                folderId = tardis.get(SharedFolderModel.ID);
+            } finally {
+                FakeHostVolumes.uninstall();
+            }
+            String folderCode = McpCalls.code(SharedFolderModel.MODEL_ID, folderId, operator);
+
+            // 3. An assistant imports it by the folder's code and the path inside it, onto the Incus record; the
+            //    deploy ends well and the guest runs, holding the backup's files, its sparse pct.conf whole.
+            String ct = created(admin, "app_system_container_set", Map.of("name", "i1b-sparse-" + tag, "host",
+                hostCode, "image", folderCode + "/dump/vzdump-lxc-101.tar.zst", "image_origin", "imported",
+                "memory_limit_mb", 256, "cpu_limit", 1), "step 3");
+            deployed(admin, ct, "step 3");
+            String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, McpCalls.keyOf(InstanceModel.MODEL_ID,
+                ct));
+            String state = remote.hostCommand("incus", "list", handle, "-c", "s", "--format", "csv");
+            String hostname = remote.hostCommand("incus", "exec", handle, "--", "cat", "/etc/hostname");
+            String config = remote.hostCommand("incus", "exec", handle, "--", "sh", "-c",
+                quoted("stat -c %s /etc/vzdump/pct.conf; head -4 /etc/vzdump/pct.conf"));
+            System.out.println("=== step 3: " + handle + " " + state + ", hostname " + hostname + ", pct.conf:\n"
+                + config);
+            assertThat(state).as("step 3: THE ASSERTION, the guest runs").isEqualTo("RUNNING");
+            assertThat(hostname).as("step 3: its own files").isEqualTo("i1bguest");
+            assertThat(config).as("step 3: the sparse pct.conf whole in the guest")
+                .startsWith("20002\narch: amd64\nhostname: i1bguest");
+            new InstanceService().destroy(McpCalls.keyOf(InstanceModel.MODEL_ID, ct));
+        } finally {
+            if (folderId != null) {
+                FakeHostVolumes.install();
+                try {
+                    HardDeletes.byId(Models.get(SharedFolderModel.class), folderId);
+                } finally {
+                    FakeHostVolumes.uninstall();
+                }
+            }
+            HardDeletes.byId(Models.get(StorageAreaModel.class), areaId);
+            HardDeletes.byId(Models.get(HostModel.class), dockerId);
+            System.out.println("=== cleanup: " + remote.hostCommand(120, "bash", "-c", quoted("rm -rf -- " + base
+                + "; incus delete -f " + source + " 2>/dev/null; echo done")));
         }
     }
 

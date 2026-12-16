@@ -54,7 +54,8 @@ import java.util.Objects;
  * failing for one cause is logged once, never per view. That bound covers those reads ONLY: the questions whether an
  * address answers ({@link #answers}, each within the forwarding timeout), the network's own read
  * (LocalNetworks.readOnDemand) and the guests' addresses (GuestAddresses.ofAll, up to three seconds per running app)
- * come on top of it. The one write a view of the page may make is its network's own read.
+ * come on top of it. The one write a view of the page may make is its network's own read, which an imported guest's
+ * name server choice makes too, where its create, its deploy or the import's step judges it ({@link #localNetworkOf}).
  * Only the operator's Set it to writes a row here (GuestNameServerModel), keeping where the guest asked before. Nothing
  * here runs by the clock. Whether anything answers names at an address is ONE question from this machine
  * ({@link #answers}), asked only of this server's own address or one on a network it manages (its local network, its
@@ -428,7 +429,7 @@ public final class GuestNameServers {
      *         server runs elsewhere or one of them is outside what it manages, as it is not checked from here
      */
     public static boolean noneAnswers(@NonNull Row server, @NonNull List<String> addresses) {
-        Row network = Models.get(LocalNetworkModel.class).findOfServer((Integer) server.get(HostModel.ID));
+        Row network = localNetworkOf(server);
         if (network == null) {
             return false;
         }
@@ -468,8 +469,7 @@ public final class GuestNameServers {
      */
     public static @Nullable String offered(@NonNull GuestNameServerChoice choice, @Nullable Row server,
                                            @NonNull Map<String, ?> settings) {
-        Row network = server == null ? null
-            : Models.get(LocalNetworkModel.class).findOfServer((Integer) server.get(HostModel.ID));
+        Row network = server == null ? null : localNetworkOf(server);
         return switch (choice) {
             case SERVER -> network != null && Boolean.TRUE.equals(network.get(LocalNetworkModel.NAMES_ON))
                 && GuestNetworkMode.of(settings) == GuestNetworkMode.LOCAL_NETWORK
@@ -477,6 +477,20 @@ public final class GuestNameServers {
             case ROUTER -> network == null ? null : network.get(LocalNetworkModel.GATEWAY);
             case LEAVE -> null;
         };
+    }
+
+    /**
+     * THE read of a server's local network an imported guest's name server is judged by: its row, read from the server
+     * when the stored read is absent or older than {@link LocalNetworks#READ_STANDS}, as its page reads it.
+     *
+     * AIDEV-NOTE: until 2026-12-16 only the network's page read it while its names were off, so an assistant's
+     * {@code name_server: router} on Gobelijn was refused as an unknown router until a person opened that page.
+     *
+     * @return null for a server without a local network
+     */
+    private static @Nullable Row localNetworkOf(@NonNull Row server) {
+        Row network = Models.get(LocalNetworkModel.class).findOfServer((Integer) server.get(HostModel.ID));
+        return network == null ? null : LocalNetworks.readOnDemand(network, LocalNetworks.READ_STANDS);
     }
 
     /**
