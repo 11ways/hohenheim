@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=57
+HELPER_VERSION=58
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3558,8 +3558,10 @@ sub flush {
         }
         my @named = $many ? grep { $_ != $gid } @every : ();
         if (@named) {
+            # The mask is set, never recalculated: an entry may carry a named entry for its own group from a default
+            # (rwx), which would otherwise widen the mask to rwx and give a file the execute bit (live, 2026-12-16).
             push @want, "group::$p", "mask::$p", map { "group:$_:$p" } @named;
-            push @spec, "g::$p", map { "g:$_:$p" } @named;
+            push @spec, "g::$p", "m::$p", map { "g:$_:$p" } @named;
             if ($e->{dir}) {
                 push @want, map { "default:group:$_:rwx" } @named;
                 push @spec, map { "d:g:$_:rwx" } @named;

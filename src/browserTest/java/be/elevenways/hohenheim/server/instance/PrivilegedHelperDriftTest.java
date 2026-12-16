@@ -109,7 +109,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("57 3f7dfe532dbbf3c19d2d3bad57bfc4e3973345cabf7ccef7045cbc002383737e");
+            .isEqualTo("58 495c25c801a8b1c79785f59fe95d11c3344e78cbbc4a8fde2c6cb0e3e3a4e66a");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -697,12 +697,13 @@ class PrivilegedHelperDriftTest {
         // 36. (G1, 2026-12-16) Helper 57: every entry of a folder of several groups names them all in its ACL and
         //     every folder's default ACL names them all, so a program holding any one changes all of it; others lose
         //     write only after that; a pool's join hands an ACL on (posix_acl). Asked only by a repair or keeping that
-        //     closes, so no server is asked for 57.
+        //     closes, so no server is asked for 57. Helper 58 (T1): the entry's mask is set with the names, never
+        //     recalculated, so a file's named entry for its own group from a default (rwx) gives it no execute bit.
         assertThat(PrivilegedHelper.NAMES_EVERY_GROUP_SINCE).as("step 36: since 57").isEqualTo(57);
         assertThat(PrivilegedHelper.needed()).as("step 36: no server is asked for 57").isLessThan(57);
         assertThat(body).as("step 36: every group but the entry's own, by name, and in a folder's default ACL")
             .contains("        my @named = $many ? grep { $_ != $gid } @every : ();\n")
-            .contains("            push @spec, \"g::$p\", map { \"g:$_:$p\" } @named;\n")
+            .contains("            push @spec, \"g::$p\", \"m::$p\", map { \"g:$_:$p\" } @named;\n")
             .contains("                push @spec, map { \"d:g:$_:rwx\" } @named;\n")
             .as("step 36: it says which groups every entry names")
             .contains("    print \"\\@\\@every \", join(',', @every), \"\\n\";\n");
