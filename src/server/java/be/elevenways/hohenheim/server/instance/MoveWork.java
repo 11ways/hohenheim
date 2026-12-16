@@ -151,8 +151,23 @@ public final class MoveWork {
         }
         String held = appId == null ? null : HELD.get(appId);
         return inMove(String.valueOf((Object) app.get(InstanceModel.NAME)),
-            app.get(InstanceModel.MOVE_TO) != null ? InstanceModel.movedToName(app) : held, "move_server_moving",
+            app.get(InstanceModel.MOVE_TO) != null ? InstanceModel.movedToName(app) : held, APP_MOVING,
             app.get(InstanceModel.MOVE_FROM) != null);
+    }
+
+    /** The words key of an app refused because it moves away ({@link #refusal}). */
+    private static final String APP_MOVING = "move_server_moving";
+
+    /** The words key of a record refused because it still arrives ({@link #inMove}). */
+    private static final String ARRIVING = "move_server_arriving";
+
+    /**
+     * @return whether stored words are an app's refusal for its move ({@link #refusal}), read from the words alone so a
+     *         reader long after the move judges them the same
+     */
+    public static boolean saysAppMove(@Nullable Microcopy words) {
+        return words != null && (HohenheimMicrocopy.INSTANCE_MIGRATE.of(APP_MOVING).key().equals(words.key())
+            || HohenheimMicrocopy.INSTANCE_MIGRATE.of(ARRIVING).key().equals(words.key()));
     }
 
     /**
@@ -213,7 +228,7 @@ public final class MoveWork {
         if (movingTo != null) {
             return HohenheimMicrocopy.INSTANCE_MIGRATE.of(movingKey).withArg("name", name).withArg("server", movingTo);
         }
-        return arriving ? HohenheimMicrocopy.INSTANCE_MIGRATE.of("move_server_arriving").withArg("name", name) : null;
+        return arriving ? HohenheimMicrocopy.INSTANCE_MIGRATE.of(ARRIVING).withArg("name", name) : null;
     }
 
     /** @throws Violations in the words of {@link #refusal} */

@@ -1,12 +1,16 @@
 package be.elevenways.hohenheim.server.notification;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.registry.Identifier;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Event vocabulary for platform notifications. A channel with an empty subscription list
@@ -24,7 +28,11 @@ public enum NotificationEvents {
     CERT_RENEWAL_FAILED("cert_renewal_failed"),
     CERT_EXPIRING("cert_expiring"),
     DEPLOY_FAILED("deploy_failed"),
-    BACKUP_FAILED("backup_failed"),
+    /**
+     * A backup that stored nothing. A schedule whose backup step starts failing is told as SCHEDULE_FAILING and heard
+     * as this too ({@link #heardAs}), so a channel taking it alone hears that as it did before schedules alerted.
+     */
+    BACKUP_FAILED("backup_failed", InstanceOperations.BACKUP.id()),
     PROCESS_CRASH_LOOP("process_crash_loop"),
     INSTANCE_CRASH_LOOP("instance_crash_loop"),
     /**
@@ -142,8 +150,12 @@ public enum NotificationEvents {
 
     private final String token;
 
-    NotificationEvents(String token) {
+    /** The operations of a schedule step whose failing alert a channel taking this event hears too. */
+    private final List<Identifier> stepOperations;
+
+    NotificationEvents(String token, Identifier... stepOperations) {
         this.token = token;
+        this.stepOperations = List.of(stepOperations);
     }
 
     /** The stored subscription token, and the key the alert notification is identified by. */
@@ -158,6 +170,25 @@ public enum NotificationEvents {
 
     public static boolean isKnown(@Nullable String event) {
         return ALL.contains(event);
+    }
+
+    /**
+     * The events a schedule's failing alert is heard as too, beside its own, when a step of that operation did not do
+     * its work: what a channel subscribed to one of them already heard of that step before schedules alerted.
+     *
+     * @param operation the step's stored operation id, null for none
+     * @return those events, empty for an operation none declares
+     */
+    public static @NonNull Set<NotificationEvents> heardAs(@Nullable String operation) {
+        Set<NotificationEvents> events = EnumSet.noneOf(NotificationEvents.class);
+        for (NotificationEvents event : values()) {
+            for (Identifier step : event.stepOperations) {
+                if (step.toString().equals(operation)) {
+                    events.add(event);
+                }
+            }
+        }
+        return events;
     }
 
     /**

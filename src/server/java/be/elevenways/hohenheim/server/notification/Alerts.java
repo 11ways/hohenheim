@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -72,11 +73,22 @@ public final class Alerts {
      */
     public static int send(@NonNull NotificationEvents event, @NonNull String about, @NonNull Microcopy subject,
                            @Nullable Microcopy message) {
+        return send(event, Set.of(), about, subject, message);
+    }
+
+    /**
+     * {@link #send}, heard by a channel that takes the event or any of {@code heardAs} too.
+     *
+     * @param heardAs the events this alert also counts as for a channel's list (NotificationEvents#heardAs); the alert
+     *                is still told and identified as {@code event}
+     */
+    public static int send(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
+                           @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
         AlertNotification notification = new AlertNotification(event.token(), about, subject, message);
         List<NotificationRecipient> recipients = new ArrayList<>(administrators());
 
         for (Row row : Models.get(NotificationChannelModel.class).find().all()) {
-            if (!subscribes(row, event.token())) {
+            if (!subscribes(row, event, heardAs)) {
                 continue;
             }
 
@@ -116,8 +128,14 @@ public final class Alerts {
      */
     public static int trySend(@NonNull NotificationEvents event, @NonNull String about, @NonNull Microcopy subject,
                               @Nullable Microcopy message) {
+        return trySend(event, Set.of(), about, subject, message);
+    }
+
+    /** {@link #send(NotificationEvents, Set, String, Microcopy, Microcopy)} that never throws, as {@link #trySend}. */
+    public static int trySend(@NonNull NotificationEvents event, @NonNull Set<NotificationEvents> heardAs,
+                              @NonNull String about, @NonNull Microcopy subject, @Nullable Microcopy message) {
         try {
-            return send(event, about, subject, message);
+            return send(event, heardAs, about, subject, message);
         } catch (RuntimeException failed) {
             Blast.log("ALERT: could not queue the", event.token(), "notification -",
                 failed.getMessage());
@@ -175,9 +193,18 @@ public final class Alerts {
             Microcopy.literalOrNull(message)), recipient);
     }
 
-    private static boolean subscribes(@NonNull Row channel, @NonNull String event) {
+    private static boolean subscribes(@NonNull Row channel, @NonNull NotificationEvents event,
+                                      @NonNull Set<NotificationEvents> heardAs) {
         List<String> events = channel.get(NotificationChannelModel.EVENTS);
-        return events == null || events.isEmpty() || events.contains(event);
+        if (events == null || events.isEmpty() || events.contains(event.token())) {
+            return true;
+        }
+        for (NotificationEvents also : heardAs) {
+            if (events.contains(also.token())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

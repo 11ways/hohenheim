@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.MoveWork;
+import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -57,7 +59,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * A schedule in trouble tells the operator, whatever its steps do (ScheduleAlerts): a run that starts failing alerts
  * once, in its own words where nobody knows whether it ran, and once when it works again; a schedule the system switched
- * off alerts once and stands on the dashboard while it stays off. A scheduled backup is such a step.
+ * off alerts once and stands on the dashboard while it stays off. A scheduled backup is such a step: a channel taking
+ * backup_failed alone still hears it start failing, and an app's move between servers is no failure either way.
  */
 class ScheduledBackupAlertTest {
 
@@ -91,7 +94,7 @@ class ScheduledBackupAlertTest {
         this.receiver.createContext("/", exchange -> {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             exchange.getRequestBody().transferTo(body);
-            BODIES.add(body.toString());
+            BODIES.add(exchange.getRequestURI().getPath() + " " + body);
             exchange.sendResponseHeaders(200, -1);
             exchange.close();
         });
@@ -225,6 +228,60 @@ class ScheduledBackupAlertTest {
             assertThat(BODIES).as("step 7: a second switch-off, a second alert").hasSize(2);
             schedules.deleteSchedule(orphaned);
             assertThat(stoppedItem("orphaned backup")).as("step 7: deleted, no item").isNull();
+
+            // 8. A channel taking backup_failed alone (as an installation set one before schedules alerted) hears the
+            //    backup schedule that starts failing as it heard every failed scheduled backup until 2026-12-16; that
+            //    it works again reaches the channel taking every event alone. Red before 2026-12-17: it heard nothing.
+            BODIES.clear();
+            NotificationChannelModel channels = Models.get(NotificationChannelModel.class);
+            Row backups = channels.createEmptyRow();
+            backups.set(NotificationChannelModel.NAME, "backups");
+            backups.set(NotificationChannelModel.KIND, NotificationChannelModel.KIND_WEBHOOK);
+            backups.set(NotificationChannelModel.FORMAT, NotificationChannelModel.FORMAT_GENERIC);
+            backups.set(NotificationChannelModel.URL, "http://alerts.example.test/backups");
+            backups.set(NotificationChannelModel.EVENTS, List.of(NotificationEvents.BACKUP_FAILED.token()));
+            channels.save(backups);
+            int lapsing = withTarget("alert-lapsing");
+            int lapsed = schedule(lapsing, "lapsing backup", StepFailurePolicy.ABORT, false);
+            target(lapsing, null);
+            assertThat(schedules.runNow(lapsed).get(RecordScheduleRunModel.STATUS)).as("step 8: refused, no target")
+                .isEqualTo(RunStatus.ABORTED.storageKey());
+            assertThat(BODIES).as("step 8: THE ASSERTION, the failing reached both channels").hasSize(2)
+                .anyMatch(body -> body.startsWith("/backups ") && body.contains("\"event\":\"schedule_failing\""))
+                .anyMatch(body -> body.startsWith("/alerts ") && body.contains("\"event\":\"schedule_failing\""));
+            BODIES.clear();
+            target(lapsing, fixture.targetId);
+            assertThat(schedules.runNow(lapsed).get(RecordScheduleRunModel.STATUS)).as("step 8: it works again")
+                .isEqualTo(RunStatus.COMPLETED.storageKey());
+            assertThat(BODIES).as("step 8: told to the channel taking every event alone").singleElement()
+                .satisfies(body -> assertThat(body).startsWith("/alerts ").contains("schedule_works_again"));
+            channels.find().where(NotificationChannelModel.ID.eq(backups.get(NotificationChannelModel.ID))).delete();
+
+            // 9. An app moving between servers refuses its schedule's backup in the move's words: that run tells
+            //    nothing either way. Its first working run after the move is no "works again", since nobody was told
+            //    it failed (red before 2026-12-17), and a run failing after a move is told as failing.
+            BODIES.clear();
+            int moving = withTarget("alert-moving");
+            int carried = schedule(moving, "carried backup", StepFailurePolicy.ABORT, false);
+            assertThat(schedules.runNow(carried).get(RecordScheduleRunModel.STATUS)).as("step 9: it works")
+                .isEqualTo(RunStatus.COMPLETED.storageKey());
+            moves(moving, "alert-elsewhere");
+            Row inMove = schedules.runNow(carried);
+            RecordScheduleRuns.Step refused = RecordScheduleRuns.steps(inMove).get(0);
+            assertThat(List.of(String.valueOf(refused.status()), MoveWork.saysAppMove(refused.reason())))
+                .as("step 9: in a move, refused in the move's words").containsExactly("REFUSED", true);
+            moves(moving, null);
+            assertThat(schedules.runNow(carried).get(RecordScheduleRunModel.STATUS)).as("step 9: it works after it")
+                .isEqualTo(RunStatus.COMPLETED.storageKey());
+            assertThat(BODIES).as("step 9: THE ASSERTION, the move and the run after it told nothing").isEmpty();
+            moves(moving, "alert-elsewhere");
+            schedules.runNow(carried);
+            moves(moving, null);
+            target(moving, null);
+            assertThat(schedules.runNow(carried).get(RecordScheduleRunModel.STATUS))
+                .as("step 9: after another move, refused without a target").isEqualTo(RunStatus.ABORTED.storageKey());
+            assertThat(BODIES).as("step 9: told as failing").singleElement()
+                .satisfies(body -> assertThat(body).contains("\"event\":\"schedule_failing\""));
         });
     }
 
@@ -245,6 +302,18 @@ class ScheduledBackupAlertTest {
             .assign(InstanceModel.BACKUP_TARGET_ID, fixture.targetId)
             .updateAll();
         return instance;
+    }
+
+    /** Sets the app's backup storage, null for none (and no default here): its backup is then refused. */
+    private static void target(int instance, @Nullable Integer targetId) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instance))
+            .assign(InstanceModel.BACKUP_TARGET_ID, targetId).updateAll();
+    }
+
+    /** Stamps the app moving away to {@code server}, or out of any move for null, as a move between servers does. */
+    private static void moves(int instance, @Nullable String server) {
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instance))
+            .assign(InstanceModel.MOVE_TO, server).updateAll();
     }
 
     /**
