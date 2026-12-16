@@ -178,7 +178,7 @@ public final class AttentionCollector {
      */
     public static void sftpServer(@NonNull List<AttentionItem> items) {
         String failure = HohenheimSftp.failure();
-        if (failure == null || !HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED)) {
+        if (failure == null || !HohenheimSftp.switchedOn()) {
             return;
         }
         items.add(item(AttentionSeverity.WARNING, "folder-tree", HohenheimMicrocopy.ATTENTION_TITLE.of("sftp_server"),

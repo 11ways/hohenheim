@@ -236,8 +236,8 @@ Options:
   --lan-bridge-dns-name <name>
                             the name the system resolver must answer for before a new --lan-bridge
                             counts as working (default: the host of this machine's first apt source)
-  --sftp                    switch SFTP for app files on (hohenheim.sftp.enabled in a
-                            freshly seeded local.dry); otherwise it is off
+  --sftp                    start with SFTP on (hohenheim.sftp.enabled in a freshly seeded local.dry);
+                            otherwise it is off. An administrator switches it on this server's page afterwards
   --swap <size>             create a swapfile of this size (e.g. 2G) with vm.swappiness=10
   --panel-port <port>       admin listener port (default 3000)
   --panel-bind <addr>       admin listener address (default 127.0.0.1; the panel
@@ -8001,10 +8001,10 @@ else
         }
     }"
 fi
-# SFTP is host power (a port, and who reaches a host's files), so only this host's operator switches it: --sftp
-# here, or the local.dry line the next steps name. An existing local.dry is never rewritten.
+# --sftp is SFTP's initial value only: from then on an administrator switches it on this server's page in Hohenheim
+# (or server_set serves_sftp), at once. An existing local.dry is never rewritten.
 if [ "$SFTP_ON" = "yes" ] && [ -f "$SETTINGS_DIR/local.dry" ]; then
-    info "--sftp: local.dry exists and is never rewritten; switch SFTP on in it as the next steps say"
+    info "--sftp: local.dry exists and is never rewritten; switch SFTP on on this server's page in Hohenheim"
 elif [ "$SFTP_ON" = "yes" ] && [ -n "$LOCAL_HOHENHEIM_BLOCK" ]; then
     info "SFTP for app files: on (hohenheim.sftp.enabled in local.dry)"
     SFTP_SEEDED="yes"
@@ -8418,11 +8418,10 @@ if [ "$SFTP_SEEDED" = "yes" ] || /usr/bin/grep -A1 -F '"sftp": {' "$SETTINGS_DIR
       signs in as <its e-mail>.<app code> (owner@example.org.AP1) with an API key as its password, or
       with its SSH key; an app's read names its own login and port."
 else
-    SFTP_NEXT="   4. SFTP for app files is off. Only this host's operator turns it on: run this script again
-      with --sftp on a fresh install, or set \"hohenheim\": { \"sftp\": { \"enabled\": true } } in
-      $PREFIX/settings/local.dry, then: systemctl restart $SERVICE_NAME
+    SFTP_NEXT="   4. SFTP for app files and shared folders is off. An administrator switches it on, at once,
+      on this server's page in Hohenheim (Servers, local), or with server_set serves_sftp true.
       Accounts then sign in with an SFTP password (an API key) or their SSH key, with
-      the files.read / files.write rights they hold on an app."
+      the files.read / files.write rights they hold on an app or a folder."
 fi
 if [ -n "$VOLUME_ROOT_GB" ]; then
     VOLUME_NEXT="   5. App folders live in $VOLUME_IMAGE, a ${VOLUME_ROOT_GB} GB loop FILE on this host's own disk.

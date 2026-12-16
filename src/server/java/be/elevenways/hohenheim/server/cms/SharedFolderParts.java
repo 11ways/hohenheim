@@ -459,8 +459,8 @@ public final class SharedFolderParts {
     }
 
     /**
-     * A server's shared folders on its overview (board FO153 screen 1), each linked to its page; the Make a shared
-     * folder link for an administrator.
+     * A server's shared folders on its overview (board FO153 screen 1, FO183 screen 1), each linked to its page with
+     * what it holds as last measured; the Make a shared folder link for an administrator.
      *
      * @return null on a server without the role
      */
@@ -476,15 +476,30 @@ public final class SharedFolderParts {
         List<ServerSharedFoldersView.Folder> rows = new ArrayList<>();
         for (Row folder : folders) {
             Integer folderId = folder.get(SharedFolderModel.ID);
+            Long held = heldOf(folder);
             rows.add(new ServerSharedFoldersView.Folder(String.valueOf(folderId),
                 String.valueOf((Object) folder.get(SharedFolderModel.NAME)),
                 CmsRoutes.subpage(panelSlug, HohenheimSlugs.SHARED_FOLDERS, folderId, HohenheimSlugs.Tab.SUMMARY)
                     .toUrl(),
-                livesOn(folder, areas), counts.getOrDefault(folderId, 0L)));
+                livesOn(folder, areas), counts.getOrDefault(folderId, 0L),
+                held == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes").withArg("used", held)));
         }
         String make = HohenheimAccess.isAdmin(access)
             ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.SHARED_FOLDERS, serverId).toUrl() : "";
-        return new ServerSharedFoldersView(rows, make, ServedFolderScreens.serving(server, panelSlug, access));
+        return new ServerSharedFoldersView(rows, make, ServedFolderScreens.serving(server, panelSlug, access),
+            ServedFolderScreens.sftp(server, panelSlug, access));
+    }
+
+    /**
+     * @return what a folder holds as stored, never measured here: its own storage's last measure (the disk sweep), or
+     *         what the minute's watch last found on the other machine while it is there; null where neither says it
+     */
+    private static @Nullable Long heldOf(@NonNull Row folder) {
+        if (!RemoteFolders.isRemote(folder)) {
+            return folder.get(SharedFolderModel.USED_BYTES);
+        }
+        RemoteMounts.Facts seen = RemoteFolders.seen(folder);
+        return seen.there() ? seen.usedBytes() : null;
     }
 
     /** @return the operator's shared folders, each page the folder's one page (SharedFolderPage) and its history */

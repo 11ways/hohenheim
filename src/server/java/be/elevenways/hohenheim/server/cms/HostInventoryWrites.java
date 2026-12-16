@@ -10,6 +10,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.routing.RouteScope;
@@ -110,18 +111,26 @@ final class HostInventoryWrites {
             : String.valueOf(values.get(field.getName())));
     }
 
-    /** Switches the server's serving of its shared folders when the write carries it (ServedFolders judges it). */
+    /**
+     * Switches the server's serving of its shared folders and its SFTP when the write carries them (ServedFolders and
+     * HohenheimSftp judge each).
+     */
     private static void serves(Row row, Map<String, Object> values) {
-        Object on = values.get(HostModel.SERVES_FOLDERS.getName());
-        if (on instanceof Boolean flag) {
-            row.set(HostModel.SERVES_FOLDERS, flag);
+        flag(row, values, HostModel.SERVES_FOLDERS, "served_folders_switch");
+        flag(row, values, HostModel.SERVES_SFTP, "sftp_switch");
+    }
+
+    /** Sets one switch from a true or false the write carries; anything else is refused in the switch's words. */
+    private static void flag(Row row, Map<String, Object> values, BooleanField field, String refusal) {
+        Object on = values.get(field.getName());
+        if (on instanceof Boolean set) {
+            row.set(field, set);
         } else if (on instanceof String text && !text.isBlank()) {
             String said = text.trim();
             if (!"true".equals(said) && !"false".equals(said)) {
-                throw Violations.ofField(HostModel.SERVES_FOLDERS.getName(), text,
-                    HohenheimMicrocopy.VIOLATIONS.of("served_folders_switch"));
+                throw Violations.ofField(field.getName(), text, HohenheimMicrocopy.VIOLATIONS.of(refusal));
             }
-            row.set(HostModel.SERVES_FOLDERS, Boolean.parseBoolean(said));
+            row.set(field, Boolean.parseBoolean(said));
         }
     }
 

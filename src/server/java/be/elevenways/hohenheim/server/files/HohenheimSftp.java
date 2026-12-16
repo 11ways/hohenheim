@@ -22,6 +22,12 @@ import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.HandlerSupport;
+import be.elevenways.hohenheim.server.security.BanService;
+import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.LinkedServerModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
@@ -40,30 +46,101 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 
 /**
- * The boot stage of Hohenheim's own SFTP server for app files: started from the {@code hohenheim.sftp} settings, over
- * {@link InstanceSftpRealm}, stopped at shutdown.
+ * The boot stage of Hohenheim's own SFTP server for app files and shared folders: started while its switch is on (the
+ * local server's {@link HostModel#SERVES_SFTP}, an administrator's on the server's page or by server_set; until first
+ * moved the install's hohenheim.sftp.enabled), over {@link InstanceSftpRealm}, stopped at shutdown.
  *
  * AIDEV-NOTE: no role gate, deliberately: the server serves exactly what the Files tab serves, and every node that
  * renders the panel serves the Files tab (its lane reaches remote hosts through their Docker transport). A server that
  * is enabled but failed to start is not a refused boot: the failure is logged and kept, and the dashboard's attention
  * band names it (AttentionCollector), because a listener nobody can reach must find the operator.
  *
+ * AIDEV-NOTE: the switch takes effect at once, without a restart: its save starts or stops the listener once it
+ * committed, and puts the ban rule's ports in force again (the SFTP port joins the SSH ban while it runs). It is no
+ * door of its own: SFTP answers from anywhere by design, so unlike serving folders over SMB it is never refused while
+ * the firewall rules are off. Port, address and limits stay host-only settings, read when the listener starts.
+ *
  * @author Jelle De Loecker
  * @since  0.9.0
  */
 public final class HohenheimSftp {
 
+    private static final String TOGGLED = "hohenheim.sftp.toggled";
+
     private static @Nullable SftpServer running;
     private static @Nullable String failure;
+    private static boolean installed;
 
     private HohenheimSftp() {
     }
 
-    /** @return the configured port while SFTP is enabled, the one the SSH ban rule also covers; null when off */
+    /** Installs the switch's rules on the servers' write pipeline; idempotent. */
+    public static synchronized void install() {
+        if (installed) {
+            return;
+        }
+        installed = true;
+        HostModel.SCHEMA.addBeforeValidateHook(HohenheimSftp::beforeServerWrite);
+        HostModel.SCHEMA.addAfterSaveHook(context -> {
+            if (context.getAttribute(TOGGLED) != null) {
+                ServedFolders.afterCommit(HohenheimSftp::follow);
+            }
+        });
+    }
+
+    /** Refuses the switch on for any server but the local one, and marks a save that moved the local one's. */
+    private static void beforeServerWrite(@NonNull SaveToDatasource context) {
+        Row row = context.getRow();
+        if (row == null) {
+            return;
+        }
+        Boolean on = row.get(HostModel.SERVES_SFTP);
+        Row stored = row.get(HostModel.ID) == null ? null : StoredRows.of(Models.get(HostModel.class), row);
+        Boolean was = stored == null ? null : stored.get(HostModel.SERVES_SFTP);
+        if (Objects.equals(on, was)) {
+            return;
+        }
+        if (!HostModel.LOCAL_HOST_NAME.equals(row.get(HostModel.NAME))) {
+            if (Boolean.TRUE.equals(on)) {
+                throw Violations.ofField(HostModel.SERVES_SFTP.getName(), on, HohenheimMicrocopy.VIOLATIONS
+                    .of("sftp_switch_local_only").withArg("server", String.valueOf((Object) row.get(HostModel.NAME)))
+                    .withArg("local", HostModel.LOCAL_HOST_NAME));
+            }
+            return;
+        }
+        context.setAttribute(TOGGLED, Boolean.TRUE);
+    }
+
+    /**
+     * The switch moved: the listener started or stopped as it now says, then the ban rule's ports put in force again
+     * in the background (a sudo nft call can be slow).
+     */
+    private static void follow() {
+        startIfEnabled();
+        HandlerSupport.inBackgroundLogged("SFTP: the ban rule's ports", BanService.INSTANCE::portsChanged);
+    }
+
+    /**
+     * @return whether SFTP is switched on: the local server's switch once an administrator moved it, until then the
+     *         install's hohenheim.sftp.enabled
+     */
+    public static boolean switchedOn() {
+        Row local = localServer();
+        Boolean set = local == null ? null : local.get(HostModel.SERVES_SFTP);
+        return set != null ? set : HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED);
+    }
+
+    /** @return the row of the server Hohenheim itself runs on, whose page holds the switch; null before it is seeded */
+    public static @Nullable Row localServer() {
+        return Models.get(HostModel.class).findByName(HostModel.LOCAL_HOST_NAME);
+    }
+
+    /** @return the configured port while SFTP is switched on, the one the SSH ban rule also covers; null when off */
     public static @Nullable Integer enabledPort() {
-        if (!HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED)) {
+        if (!switchedOn()) {
             return null;
         }
         int port = valueOf(HohenheimSettings.Sftp.PORT);
@@ -92,13 +169,13 @@ public final class HohenheimSftp {
     }
 
     /**
-     * Starts the server when SFTP is enabled; idempotent, a running server is replaced. A failure to start is kept
-     * for {@link #failure()} and logged, never thrown.
+     * Starts the server while SFTP is switched on ({@link #switchedOn}), else stops it; idempotent, a running server is
+     * replaced. A failure to start is kept for {@link #failure()} and logged, never thrown.
      */
     public static synchronized void startIfEnabled() {
         stop();
         failure = null;
-        if (!HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED)) {
+        if (!switchedOn()) {
             return;
         }
         try {
@@ -171,12 +248,13 @@ public final class HohenheimSftp {
 
     /**
      * How files get into an app, as its read tells an assistant: by SFTP when it runs (the address, the port, the
-     * reader's own login, the password an API key of these scopes is), else that it is off and who turns it on; a
-     * tool's text write is the only other way in, and an upload slot ({@code request_upload_path}) is never one.
+     * reader's own login, the password an API key of these scopes is), else that it is off and where it is switched
+     * on; a tool's text write is the only other way in, and an upload slot ({@code request_upload_path}) is never one.
      *
-     * AIDEV-NOTE: the SFTP settings are host-only and read once at start (the 2026-10-07 setting-authority rule), so
-     * no tool turns SFTP on; the words say so instead of offering a setting a tool would be refused (found 2026-11-29
-     * on Daystrom: an assistant brought a 2.8 GB archive in by hand, nothing having said SFTP was off).
+     * AIDEV-NOTE: the words say SFTP is off and where an administrator switches it on (the local server's page, or
+     * server_set's serves_sftp), never a settings key: until 2026-12-16 it was the host-only setting
+     * hohenheim.sftp.enabled, which no tool could change (found 2026-11-29 on Daystrom: an assistant brought a 2.8 GB
+     * archive in by hand, nothing having said SFTP was off).
      *
      * @param apps  the apps' keys, every one read in one statement
      * @param write whether the reader may change files, so the password's scopes include writing
@@ -208,10 +286,10 @@ public final class HohenheimSftp {
         Map<String, Microcopy> ways = new LinkedHashMap<>();
         SftpServer server = server();
         if (server == null) {
-            Microcopy off = failure() != null && HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED)
+            Microcopy off = failure() != null && switchedOn()
                 ? HohenheimMicrocopy.HOHENHEIM.of(kind + "_files_way_sftp_failed")
                 : HohenheimMicrocopy.HOHENHEIM.of(kind + "_files_way_sftp_off")
-                    .withArg("setting", HohenheimSettings.Sftp.ENABLED.getPath());
+                    .withArg("server", HostModel.LOCAL_HOST_NAME);
             keys.forEach(key -> ways.put(key, off));
             return ways;
         }
@@ -245,18 +323,23 @@ public final class HohenheimSftp {
     public static @NonNull Map<String, FolderAddress> folderAddresses(@NonNull Collection<String> folders,
                                                                      @NonNull AccessContext reader) {
         Map<String, FolderAddress> addresses = new LinkedHashMap<>();
-        SftpServer server = server();
-        String host = hostShown();
+        String address = address();
         PrincipalRef account = reader.principal().reference();
         Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
         String email = user == null ? null : user.get(UserModel.EMAIL);
-        if (server == null || host == null || email == null || folders.isEmpty()) {
+        if (address == null || email == null || folders.isEmpty()) {
             return addresses;
         }
-        String address = "sftp://" + host + ":" + server.port();
         InstanceSftpRealm.mountNames(SharedFolderModel.MODEL_ID, folders).forEach((folder, mount) ->
             addresses.put(folder, new FolderAddress(address, InstanceSftpRealm.username(email, mount))));
         return addresses;
+    }
+
+    /** @return the address with its port SFTP answers on here, null while it does not run or no address is set */
+    public static @Nullable String address() {
+        SftpServer server = server();
+        String host = hostShown();
+        return server == null || host == null ? null : "sftp://" + host + ":" + server.port();
     }
 
     /**

@@ -53,6 +53,12 @@ public interface RemoteMounts {
             return this.known && !this.there();
         }
 
+        /** @return what its filesystem holds, its size less its room left; null where the read named either none */
+        public @Nullable Long usedBytes() {
+            return this.sizeBytes == null || this.freeBytes == null ? null
+                : Math.max(0L, this.sizeBytes - this.freeBytes);
+        }
+
         /**
          * @return the facts a read printed, one {@code <word> <value>} per line; lines it does not know are skipped,
          *         and a step on the mount that did not end in time ({@code stalled yes}) makes them unknown

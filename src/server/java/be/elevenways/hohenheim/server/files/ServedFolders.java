@@ -239,8 +239,8 @@ public final class ServedFolders {
         });
     }
 
-    /** Runs {@code work} once the write in progress committed, at once where none is. */
-    private static void afterCommit(@NonNull Runnable work) {
+    /** Runs {@code work} once the servers' write in progress committed, at once where none is (HohenheimSftp too). */
+    static void afterCommit(@NonNull Runnable work) {
         Datasource datasource = Models.get(HostModel.class).getResolvedDatasource();
         if (datasource.hasActiveTransaction()) {
             datasource.afterCommit(work);

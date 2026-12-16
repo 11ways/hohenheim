@@ -61,7 +61,9 @@ import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.IncusWorkloadType;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
+import be.elevenways.hohenheim.server.security.NftService;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -83,7 +85,10 @@ import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.ApiKeyForms;
 import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.GrantMatrixOperations;
 import be.elevenways.zenit.auth.server.GrantService;
+import be.elevenways.zenit.auth.server.SharingOperations;
+import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
@@ -95,20 +100,29 @@ import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationRun;
 import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpResponse;
@@ -2095,7 +2109,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         HostFixtures.LocalHostState local = HostFixtures.captureLocal();
-        FakeHostVolumes.install();
+        FakeHostVolumes volumes = FakeHostVolumes.install();
         FakeServing serving = new FakeServing();
         serving.hold = new CountDownLatch(1);
         FolderServing.HOSTS.install(row -> serving);
@@ -2151,15 +2165,39 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     + " without them Hohenheim serves none.").contains("Switch them on in Settings first.");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-refused.png")).setFullPage(true));
 
-            // 2. Screen 1: with them on it is off, saying where the folders answer and what switching it on installs.
+            // 2. Screen 1: with them on it is off, saying where the folders answer and what switching it on installs;
+            //    Music's row holds what the disk sweep last measured of it, the page measuring nothing itself.
             firewall[0] = true;
+            Path musicFiles = volumes.directoryOf(serverName, SharedFolders.hostPathOf(Objects.requireNonNull(
+                Models.get(SharedFolderModel.class).findById(musicId))));
+            Files.createDirectories(musicFiles);
+            Files.write(musicFiles.resolve("song.flac"), new byte[3 * 1024 * 1024]);
+            ObserveInstanceDisk.sweep();
             navigateToApp(serverPage);
             waitForHydration();
             assertThat(page.locator(serve).textContent()).as("step 2: off")
                 .contains("Your computers open them as network folders on " + serverName + "'s local network. Never"
                     + " from the internet.")
                 .contains("Switching it on installs Samba on " + serverName + ", the program that serves them.");
+            String holds = "[data-hh-server-shared-folder='" + musicId + "'] [data-hh-server-shared-folder-holds]";
+            assertThat(page.locator("[data-hh-server-shared-folders] pl-table-head").allTextContents().stream()
+                .map(String::trim).toList()).as("step 2: the board's columns")
+                .containsExactly("Folder", "Lives on", "Used by", "Holds");
+            assertThat(page.locator(holds).textContent().trim()).as("step 2: what Music holds, as measured")
+                .isEqualTo("3 MB");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-off.png")).setFullPage(true));
+
+            // 2b. A measure that cannot say leaves the cell empty, never the number measured before.
+            FakeHostVolumes.accounting = FakeHostVolumes.Accounting.OFF;
+            try {
+                ObserveInstanceDisk.sweep();
+            } finally {
+                FakeHostVolumes.accounting = FakeHostVolumes.Accounting.ON;
+            }
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator(holds).textContent().trim()).as("step 2b: nothing measured, nothing said")
+                .isEmpty();
 
             // 3. Switched on: while Samba installs the page says so, and nothing is written yet.
             page.locator(serve + " pl-switch").click();
@@ -2190,8 +2228,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             ServedFolders.settleAll();
             navigateToApp(serverPage);
             waitForHydration();
-            assertThat(page.locator("[data-hh-serve-folders-not-as-set]").textContent()).as("step 4b: the warning")
-                .contains(serverName + " does not serve its shared folders as set, since")
+            assertThat(page.locator("[data-hh-serve-folders-not-as-set]").textContent()).as("step 4b: the warning,"
+                    + " its moment as the board writes one: the day in digits and the 24-hour time")
+                .containsPattern(Pattern.quote(serverName + " does not serve its shared folders as set, since ")
+                    + "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}(?!:)")
                 .contains("What changed since may not be in force: someone a folder was taken away from may still open"
                     + " it, and a folder shared or opened since may not answer yet. No file is touched. Hohenheim tries"
                     + " again every minute.");
@@ -2205,6 +2245,92 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.locator("[data-hh-serve-folders-not-as-set]").count()).as("step 4b: as set again")
                 .isZero();
+
+            // 4c. The SFTP switch beside it, on the page of the server Hohenheim runs on (no board draws it yet): off,
+            //     it says what switching it on does, and Music's page says where it is switched on, with the link;
+            //     pressed, SFTP answers at once without a restart, its port joining the SSH ban rule; switched off by
+            //     the tool, it stops at once. Another server is refused it in words.
+            assertThat(HohenheimSftp.switchedOn()).as("step 4c: off, as this suite installs it").isFalse();
+            Integer portBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sftp.PORT);
+            String bindBefore = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Sftp.BIND_ADDRESS);
+            int sftpPort;
+            try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+                sftpPort = probe.getLocalPort();
+            }
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, sftpPort);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, "127.0.0.1");
+            cleanUp.push(() -> {
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+                    .assign(HostModel.SERVES_SFTP, null).updateAll();
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.PORT, portBefore);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.BIND_ADDRESS, bindBefore);
+                HohenheimSftp.startIfEnabled();
+            });
+            String musicPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, musicId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl();
+            navigateToApp(musicPage);
+            waitForHydration();
+            String notBySftp = "[data-hh-shared-folder-not-by-sftp]";
+            assertThat(page.locator(notBySftp).textContent().trim()).as("step 4c: where it is switched on, under"
+                    + " From anywhere").isEqualTo("From anywhereNot by SFTP: it is off. That is one switch on "
+                    + serverName + "'s page.");
+            assertThat(page.locator(notBySftp + " a").getAttribute("href")).as("step 4c: with the link")
+                .isEqualTo(serverPage);
+            assertThat(page.content()).as("step 4c: never a settings key").doesNotContain("hohenheim.sftp.enabled");
+            String sftp = "[data-hh-serve-sftp]";
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator(sftp).textContent()).as("step 4c: off, what switching it on does")
+                .contains("Open shared folders and app files over SFTP")
+                .contains("Switching it on makes " + serverName + " answer SFTP on port " + sftpPort
+                    + ", from the internet too.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-sftp-off.png")).setFullPage(true));
+            page.locator(sftp + " pl-switch").click();
+            page.waitForCondition(() -> HohenheimSftp.server() != null);
+            try (Socket answered = new Socket()) {
+                answered.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), sftpPort), 2000);
+                assertThat(answered.isConnected()).as("step 4c: on, SFTP answers at once").isTrue();
+            }
+            assertThat(NftService.configuredSshPorts()).as("step 4c: its port joins the SSH ban rule")
+                .contains(sftpPort);
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator(sftp).getAttribute("data-on")).as("step 4c: on").isNotNull();
+            assertThat(page.locator("[data-hh-serve-sftp-where]").textContent()).as("step 4c: where it answers")
+                .contains("on port " + sftpPort);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-sftp-on.png")).setFullPage(true));
+            navigateToApp(musicPage);
+            waitForHydration();
+            assertThat(page.locator(notBySftp).count()).as("step 4c: Music opens from anywhere now").isZero();
+            assertThat(page.locator("[data-hh-shared-folder-way='anywhere']").count()).as("step 4c: its way")
+                .isEqualTo(1);
+            McpHttpSession.Answer sftpOff = admin.call("server_set", Map.of("code", serverCode, "serves_sftp", false));
+            assertThat(sftpOff.error()).as("step 4c: " + sftpOff.text()).isFalse();
+            page.waitForCondition(() -> HohenheimSftp.server() == null);
+            assertThat(catchThrowable(() -> {
+                try (Socket refused = new Socket()) {
+                    refused.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), sftpPort), 2000);
+                }
+            })).as("step 4c: off, nothing answers").isInstanceOf(IOException.class);
+            assertThat(NftService.configuredSshPorts()).as("step 4c: and its port leaves the ban rule")
+                .doesNotContain(sftpPort);
+            int other = HostFixtures.admittedDockerHost("sftp-other-" + tag, 1024);
+            cleanUp.push(() -> HostFixtures.remove(other));
+            // Its page offers no switch, so its tool is refused the argument; a save of any other lane, in words.
+            McpHttpSession.Answer otherOn = admin.call("server_set", Map.of("code", McpCalls.code(HostModel.MODEL_ID,
+                other, operator), "serves_sftp", true));
+            assertThat(otherOn.error()).as("step 4c: another server's tool is refused: " + otherOn.text()).isTrue();
+            assertThat(otherOn.text()).as("step 4c: naming the argument").contains("serves_sftp");
+            Row otherRow = Objects.requireNonNull(Models.get(HostModel.class).findById(other));
+            String otherName = String.valueOf((Object) otherRow.get(HostModel.NAME));
+            otherRow.set(HostModel.SERVES_SFTP, true);
+            assertThat(catchThrowable(() -> Models.get(HostModel.class).save(otherRow)))
+                .as("step 4c: another server's save is refused").isInstanceOfSatisfying(Violations.class,
+                    refused -> assertThat(said(refused.all().getFirst().message())).isEqualTo("SFTP runs on the"
+                        + " server Hohenheim itself runs on, so it is switched on " + serverName + "'s page, never on "
+                        + otherName + "'s."));
+            assertThat((Object) Objects.requireNonNull(Models.get(HostModel.class).findById(other))
+                .get(HostModel.SERVES_SFTP)).as("step 4c: nothing stored there").isNull();
 
             // 5. Screen 4: whoever manages the server opens Share on Music's page and shares it with Roel to read; the
             //    dialog stays open on who may open Music now: whoever manages the server, never taken away, then Roel.
@@ -2251,6 +2377,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                         .doesNotContain("Take away"),
                     person -> assertThat(person).contains("Roel " + tag).contains("Read").contains("Take away")
                         .doesNotContain("write"));
+            Object noteStep = page.locator(dialog + " [data-cms-action-input-note]").evaluate("note => {"
+                + " const probe = document.createElement('div'); probe.style.height = 'var(--pl-space-lg)';"
+                + " note.parentElement.appendChild(probe); const large = probe.getBoundingClientRect().height;"
+                + " probe.remove(); return Math.round(note.getBoundingClientRect().top"
+                + " - note.previousElementSibling.getBoundingClientRect().bottom - large); }");
+            assertThat(((Number) noteStep).intValue()).as("step 5: the closing note a large step under the list")
+                .isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s4-shared.png")).setFullPage(true));
             page.locator(dialog + " [data-cms-confirm-done]").click();
             page.waitForCondition(() -> page.locator(dialog).count() == 0);
@@ -2281,16 +2414,28 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 6: Share is offered to whoever manages the server alone").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s2-roel.png")).setFullPage(true));
 
-            // 6b. Through his assistant he shares Music on with Mira: refused, and no grant is written. Read or Read and
-            //     write on a folder never shares it on; whoever manages its server alone shares it.
+            // 6b. Through his assistant he shares Music on with Mira: refused, and no grant is written. His key reads
+            //     no code of Music (a holder of a folder reads none), so the tool finds nothing by the one he was told;
+            //     signed in himself and asking over Music itself, the share finds no record he may share: Read on a
+            //     folder never shares it on, whoever manages its server alone shares it.
             McpHttpSession roels = McpCalls.presetSession(server, endpoint, roel, "Roel " + tag);
             String miraEmail = PREFIX + "mira-screens-" + tag + "@example.org";
             ApiSupport.user(miraEmail, "Mira " + tag);
-            McpHttpSession.Answer sharedOn = roels.call("share_set", Map.of("record",
-                McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator), "to", miraEmail, "access",
-                HohenheimCapabilities.FILES_READ));
+            String musicCode = McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator);
+            McpHttpSession.Answer sharedOn = roels.call("share_set", Map.of("record", musicCode, "to", miraEmail,
+                "access", HohenheimCapabilities.FILES_READ));
             assertThat(sharedOn.error()).as("step 6b: refused: " + sharedOn.text()).isTrue();
-            assertThat(sharedOn.text()).as("step 6b: in words").isNotBlank();
+            assertThat(sharedOn.text()).as("step 6b: in words").isEqualTo("Not found: Nothing here is named "
+                + musicCode + ".");
+            Throwable roelShares = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                    SharingOperations.SHARE, CmsPlacementSurface.ADMIN_ACTION)
+                .caller(AccessContext.detached(TestAccessContexts.authenticated(roel, "Roel " + tag)))
+                .subjects(List.of(GrantMatrixOperations.SharedRecord.of(SharedFolderModel.MODEL_ID,
+                    String.valueOf(musicId))))
+                .form(Map.of("to", miraEmail, "access", HohenheimCapabilities.FILES_READ))));
+            assertThat(roelShares).as("step 6b: signed in, refused").isInstanceOf(DomainRefusal.class);
+            assertThat(said(((DomainRefusal) roelShares).shown())).as("step 6b: in its words")
+                .isEqualTo("The page you are looking for does not exist");
             assertThat(DeleteImpact.folderSharedWith(musicId)).as("step 6b: no grant written")
                 .containsExactly("Roel " + tag);
 
@@ -2310,6 +2455,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .doesNotContain("your file passwords are listed by it").doesNotContain("What it may do with the files");
             assertThat(page.locator(dialog + " pl-button[data-cms-confirm-cancel]").getAttribute("variant"))
                 .as("step 7: Cancel is quiet").isEqualTo("ghost");
+            assertThat(page.locator(dialog + " [data-cms-action-input-lead-words]").textContent().trim())
+                .as("step 7: for whom, under the title").isEqualTo("For Roel " + tag + ", on one computer");
+            assertThat(page.locator(dialog + " [data-cms-action-input-lead] pl-button").allTextContents().stream()
+                .map(String::trim).toList()).as("step 7: the primary first, then Cancel, at the footer's start")
+                .containsExactly("Make the password", "Cancel");
+            assertThat(page.locator(dialog + " pl-field[data-path='may']").getAttribute("required"))
+                .as("step 7: It may carries no required mark, as the board draws it").isNull();
             assertThat(page.locator("[data-hh-shared-folder-sign-in] pl-tooltip").count())
                 .as("step 7: Make a file password carries no tooltip").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-form.png")).setFullPage(true));
@@ -2341,7 +2493,6 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             // 7b. Through the assistant's tool, with a key, whoever manages the server is told where he makes one
             //     himself (a key never makes a key carrying access to records): Music's page by its code and address,
             //     and no key is written.
-            String musicCode = McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator);
             McpHttpSession.Answer desk = admin.call("file_password_make", Map.of("folder", musicCode,
                 "computer", "desk", "may", "read"));
             assertRefused(desk, "step 7b", "A key never makes a file password: only someone signed in themselves"

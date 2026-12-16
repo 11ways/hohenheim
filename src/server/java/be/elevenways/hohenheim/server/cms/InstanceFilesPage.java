@@ -3,13 +3,13 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.protoblast.common.time.RelativeTimeWording;
 import be.elevenways.zenit.sftp.server.SftpSessionInfo;
 import be.elevenways.hohenheim.HohenheimIds;
-import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.HohenheimParams;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
@@ -36,6 +36,7 @@ import be.elevenways.protoblast.common.i18n.wording.Wording;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.common.conduit.Conduit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -283,7 +284,7 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
      */
     private void putSftpCard(@NonNull Map<String, Object> vars, @NonNull Conduit conduit,
                              @NonNull AccessContext accessContext, @NonNull FileRoot root) {
-        boolean enabled = HohenheimSettings.isOn(HohenheimSettings.Sftp.ENABLED);
+        boolean enabled = HohenheimSftp.switchedOn();
         SftpServer server = HohenheimSftp.server();
         boolean canWrite = Boolean.TRUE.equals(vars.get("canWrite"));
         vars.put("sftpShown", true);
@@ -291,6 +292,10 @@ public final class InstanceFilesPage implements RecordTab.Rendered<Row> {
         vars.put("sftpRunning", server != null);
         vars.put("sftpOperator", HohenheimAccess.isAdmin(accessContext));
         vars.put("sftpSettingsTarget", AttentionCollector.sftpSettingsTarget());
+        // Off, an operator is led to where it is switched on: the page of the server Hohenheim itself runs on.
+        Row local = HohenheimSftp.localServer();
+        vars.put("sftpSwitchTarget", local == null ? null : CmsRoutes.subpage(HohenheimSlugs.ADMIN,
+            HohenheimSlugs.HOSTS, local.get(HostModel.ID), RecordOverview.SLUG));
         if (!enabled) {
             return;
         }

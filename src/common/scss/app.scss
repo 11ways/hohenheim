@@ -1164,6 +1164,12 @@
         gap: var(--pl-space-lg);
     }
 
+    // Share's closing note, which the dialog draws under its view (PanelAction.inputNote), stands a large step under
+    // the list of who may open the folder, as the board's dialog stands every part.
+    .cms-action-input-body:has(> .hh-share-folder) {
+        gap: var(--pl-space-lg);
+    }
+
     // The name of the computer a file password is for: a short field, as the board draws it.
     .hh-file-password-computer {
         max-inline-size: 16.25rem;

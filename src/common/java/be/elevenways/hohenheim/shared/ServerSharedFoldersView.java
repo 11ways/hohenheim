@@ -8,26 +8,30 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.List;
 
 /**
- * A server's shared folders on its own page (board FO153 screen 1): each with where it lives and how many apps use it,
- * the Make a shared folder link, and whether the server serves them to computers (board FO183 screens 1 and 8).
+ * A server's shared folders on its own page (board FO153 screen 1): each with where it lives, how many apps use it and
+ * what it holds, the Make a shared folder link, whether the server serves them to computers (board FO183 screens 1
+ * and 8) and, on the server Hohenheim itself runs on, whether they and apps' files are opened over SFTP.
  *
  * @param make    the make form under this server, empty for a reader offered none
  * @param serving the switch that serves them to computers, null for a reader offered none
+ * @param sftp    the SFTP switch, null for a reader offered none or a server Hohenheim does not run on
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
-public record ServerSharedFoldersView(@NonNull List<Folder> folders, @NonNull String make, @Nullable Serving serving) {
+public record ServerSharedFoldersView(@NonNull List<Folder> folders, @NonNull String make, @Nullable Serving serving,
+                                      @Nullable Sftp sftp) {
 
     /**
      * One shared folder.
      *
-     * @param href   its own page
+     * @param href    its own page
      * @param livesOn the storage area it lives on, in words
+     * @param holds   what it holds as last measured, null where nothing measured says it
      */
     @HawkeyeClass
     public record Folder(@NonNull String key, @NonNull String name, @NonNull String href, @NonNull Microcopy livesOn,
-                         long apps) {
+                         long apps, @Nullable Microcopy holds) {
     }
 
     /**
@@ -49,5 +53,17 @@ public record ServerSharedFoldersView(@NonNull List<Folder> folders, @NonNull St
                           @Nullable Microcopy installs, @Nullable Microcopy installing, @Nullable Microcopy refused,
                           @NonNull String settingsHref, @Nullable Microcopy notAsSet,
                           @Nullable Microcopy notAsSetMeans, @Nullable Microcopy notAsSetWhy) {
+    }
+
+    /**
+     * The SFTP switch of the server Hohenheim itself runs on: shared folders and apps' files opened from anywhere.
+     *
+     * @param on     whether it is switched on
+     * @param press  where the switch posts to turn it the other way
+     * @param where  where and how they are opened, said while it is on; what switching it on does while it is off
+     * @param failed why it is on but does not run, null while it runs or is off
+     */
+    @HawkeyeClass
+    public record Sftp(boolean on, @NonNull String press, @NonNull Microcopy where, @Nullable Microcopy failed) {
     }
 }

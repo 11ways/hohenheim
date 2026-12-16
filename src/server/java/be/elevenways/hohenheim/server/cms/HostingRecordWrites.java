@@ -57,7 +57,7 @@ public final class HostingRecordWrites {
             SubjectType.record(HostModel.REF), HostModel.ID, HohenheimSlugs.HOSTS)
         .settings(List.of(HostModel.NAME, HostModel.RUNTIME, HostModel.SSH_TARGET, HostModel.INCUS_URL,
             HostParts.INCUS_TRUST_TOKEN, HostModel.POSTURE, HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6,
-            HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS))
+            HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
             IncusStores.Kind.BACKUPS.entry()), HostingRecordWrites::alsoWritten)
         .preflightChange((host, input) -> ScreenShowsKinds.checkScreenText(input.get(ServerScreenActions.SCREEN)))

@@ -44,6 +44,9 @@ import java.util.List;
  * state, and access_repaired_at, when it ended; two nullable columns only, so down() drops them first.
  * Who an app's folder is given to (lane hh-pool, 2026-12-16, wave I1a): instance_volumes.owner_uid and owner_gid, null
  * for a folder left as made; two added nullable columns, so no stored row changes; down() drops them first.
+ * What a shared folder holds and the switch of a server's SFTP (lane hh-screens, 2026-12-16, wave S3e):
+ * shared_folders.used_bytes, its last measure, and servers.serves_sftp, the local server's switch, null until an
+ * administrator first moves it; two nullable columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -178,10 +181,18 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("owner_uid", ColumnType.INTEGER, column -> column.nullable(true));
             table.addColumn("owner_gid", ColumnType.INTEGER, column -> column.nullable(true));
         });
+        // What a shared folder holds and a server's SFTP switch (lane hh-screens, 2026-12-16).
+        builder.alterTable("shared_folders", table -> table.addColumn("used_bytes", ColumnType.LONG,
+            column -> column.nullable(true)));
+        builder.alterTable("servers", table -> table.addColumn("serves_sftp", ColumnType.BOOLEAN,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // What a shared folder holds and a server's SFTP switch (lane hh-screens, 2026-12-16).
+        builder.alterTable("servers", table -> table.dropColumn("serves_sftp"));
+        builder.alterTable("shared_folders", table -> table.dropColumn("used_bytes"));
         // Who an app's folder is given to (lane hh-pool, 2026-12-16, wave I1a).
         builder.alterTable("instance_volumes", table -> {
             table.dropColumn("owner_gid");

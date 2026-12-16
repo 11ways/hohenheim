@@ -2014,7 +2014,9 @@ public class HohenheimSettings {
 
     // --- SFTP to app files ---
     // AIDEV-NOTE: every value is host-only: the server binds a port and decides what reaches a host's files, which is
-    // power over the host (the 2026-10-07 setting-authority rule), and each one is read once when the server starts.
+    // power over the host (the 2026-10-07 setting-authority rule), and each one is read when the server starts. Since
+    // 2026-12-16 ENABLED is only the install's initial value: the local server's switch (servers.serves_sftp, its page
+    // and server_set) decides once an administrator moved it, at once (HohenheimSftp.switchedOn).
     public abstract class Sftp {
         public static final SettingGroup GROUP = HOHENHEIM.createGroup("sftp")
             .label(Microcopy.of("settings.hohenheim.sftp.label"))
@@ -2024,9 +2026,10 @@ public class HohenheimSettings {
         public static final SettingDefinition<Boolean> ENABLED = GROUP.buildSetting("enabled", Boolean.class)
             .hostOnly()
             .defaultValue(false)
-            .description("Run Hohenheim's own SFTP server for app files: accounts sign in with an SFTP password "
-                + "(an API key) or their SSH key and reach the same files, under the same files.read and "
-                + "files.write checks, as the Files tab. Never the host's sshd or its Linux accounts")
+            .description("Whether SFTP is on when Hohenheim is installed (--sftp): Hohenheim's own SFTP server for app "
+                + "files and shared folders, where accounts sign in with an SFTP password (an API key) or their SSH "
+                + "key under the same files.read and files.write checks as the Files tab, never the host's sshd or its "
+                + "Linux accounts. Once an administrator switches it on the local server's page, that switch decides")
             .restartRequired()
             .build();
 

@@ -762,6 +762,24 @@ public final class SharedFolders {
         }
     }
 
+    /**
+     * Records what every shared folder on its server's own storage holds ({@link #usedBytes}), so a list says it from a
+     * stored fact and never measures a disk per row: the folders' reading of the disk sweep (ObserveInstanceDisk).
+     *
+     * AIDEV-NOTE: a measure that could not say stores null, so a list shows nothing rather than an older number; a
+     * folder on another machine keeps none, its minute's watch saying what is there (RemoteFolders.seen).
+     */
+    public static void refreshAllUsage() {
+        for (Row folder : Models.get(SharedFolderModel.class).find().all()) {
+            if (RemoteFolders.isRemote(folder)) {
+                continue;
+            }
+            Models.get(SharedFolderModel.class).find()
+                .where(SharedFolderModel.ID.eq(folder.get(SharedFolderModel.ID)))
+                .assign(SharedFolderModel.USED_BYTES, usedBytes(folder)).updateAll();
+        }
+    }
+
     /** A shared folder's files as its area reaches them: the tree and the folder's place on its server, its handle. */
     public record Files(@NonNull InstanceFileSupport tree, @NonNull String place) {
     }

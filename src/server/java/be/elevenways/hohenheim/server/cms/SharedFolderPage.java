@@ -125,10 +125,9 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
             // What the minute's watch last found, with when: the page never waits on the other machine.
             RemoteMounts.Facts facts = RemoteFolders.seen(folder);
             Instant seenAt = folder.get(SharedFolderModel.REMOTE_SEEN_AT);
-            Microcopy holds = facts.sizeBytes() == null || facts.freeBytes() == null
-                ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
-                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes")
-                    .withArg("used", Math.max(0L, facts.sizeBytes() - facts.freeBytes()));
+            Long held = facts.usedBytes();
+            Microcopy holds = held == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
+                : HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_bytes").withArg("used", held);
             Microcopy roomLeft = facts.freeBytes() == null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_holds_unmeasured")
                 : HohenheimMicrocopy.SHARED_FOLDER.of("sf_room_remote").withArg("left", facts.freeBytes())
                     .withArg("size", facts.sizeBytes() == null ? 0L : facts.sizeBytes()).withArg("machine", machine);

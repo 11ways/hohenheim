@@ -314,6 +314,10 @@ public final class HostParts {
         bindings.add(ResourceFieldBinding.of(INCUS_TRUST_TOKEN.getName(),
             FieldAccess.customRecordAware((access, record) -> local(record)
                 ? FieldAccess.Decision.HIDDEN : FieldAccess.Decision.EDITABLE)));
+        // SFTP runs where Hohenheim itself runs: its switch is the local server's alone.
+        bindings.add(ResourceFieldBinding.of(HostModel.SERVES_SFTP.getName(),
+            FieldAccess.customRecordAware((access, record) -> local(record)
+                ? FieldAccess.Decision.EDITABLE : FieldAccess.Decision.HIDDEN)));
         return PanelResource.builder(HohenheimIds.id("server"), HohenheimSlugs.HOSTS, SubjectType
             .record(HostModel.REF))
             .label(HohenheimMicrocopy.SERVER.of("plural")).recordLabel(HohenheimMicrocopy.SERVER.of("singular"))
@@ -364,7 +368,7 @@ public final class HostParts {
             .add(HostModel.SSH_TARGET).add(HostModel.INCUS_URL).add(INCUS_TRUST_TOKEN)
             .add(FieldFormEntryRegistry.INSTANCE.deriveEntry(HostModel.POSTURE))
             .add(HostModel.PUBLIC_IPV4).add(HostModel.PUBLIC_IPV6).add(HostModel.LAN_PARENT)
-            .add(HostModel.SERVES_FOLDERS);
+            .add(HostModel.SERVES_FOLDERS).add(HostModel.SERVES_SFTP);
         // What enrolling grants depends on the runtime chosen. One notice per runtime, each shown only under its own,
         // because a Computed is resolved once on the server and never again when the runtime changes in the browser.
         for (String runtime : HostModel.RUNTIME.getValues().keySet()) {

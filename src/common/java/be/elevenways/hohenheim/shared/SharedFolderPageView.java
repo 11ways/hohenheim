@@ -64,6 +64,10 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
      * @param notServed    that its server does not serve it to computers yet, null while it does
      * @param serverLink   the words of the link to its server's page, where that is switched on
      * @param serverHref   its server's page, where that is switched on; empty for a reader who does not open it
+     * @param notBySftp    that SFTP is off, so it is not opened from anywhere; null while SFTP is on
+     * @param sftpHref     the page of the server Hohenheim runs on, where SFTP is switched on; empty for a reader who
+     *                     does not open it
+     * @param sftpLink     the words of the link to that page
      * @param signIn       how the reader signs in
      * @param makePassword the reader's Make a file password, null when he is offered none
      * @param passwords    each of the reader's own file passwords that opens it, by its SMB name, and those that cannot
@@ -73,7 +77,8 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
      */
     @HawkeyeClass
     public record FromComputers(@NonNull List<Way> ways, @Nullable Microcopy notServed, @NonNull String serverHref,
-                                @NonNull Microcopy serverLink, @NonNull Microcopy signIn,
+                                @NonNull Microcopy serverLink, @Nullable Microcopy notBySftp, @NonNull String sftpHref,
+                                @NonNull Microcopy sftpLink, @NonNull Microcopy signIn,
                                 @Nullable InvokeActionState makePassword, @NonNull List<Microcopy> passwords,
                                 @NonNull Microcopy mayOpen, @Nullable InvokeActionState share) {
     }

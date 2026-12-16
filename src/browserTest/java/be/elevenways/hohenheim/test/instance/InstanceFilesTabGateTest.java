@@ -138,24 +138,26 @@ class InstanceFilesTabGateTest extends HohenheimTestBase {
     }
 
     /**
-     * The Files tab's "Connect with SFTP" card: off, it says so (and points an operator at the setting); on, it names
-     * the address, the port, the viewer's own login name for this app, and the password scopes narrowed to what the
-     * viewer holds, minted on the account's own API key page.
+     * The Files tab's "Connect with SFTP" card: off, it says so (and leads an operator to the switch on the page of
+     * the server Hohenheim runs on); on, it names the address, the port, the viewer's own login name for this app,
+     * and the password scopes narrowed to what the viewer holds, minted on the account's own API key page.
      */
     @Test
     void theSftpCardSaysWhereToConnectAndWithWhat() throws Exception {
         String operatorPage = "/admin/instances/" + dockerInstanceId + "/page/files";
         String readerPage = "/manage/instances/" + dockerInstanceId + "/page/files";
 
-        // 1. SFTP off: the card says so; the operator is pointed at the setting, a tenant is not.
+        // 1. SFTP off: the card says so and where an administrator switches it on, never a settings key; the operator
+        //    is led to that switch, a tenant is not.
         String offForOperator = httpGet(operatorPage, sessionToken).body();
         assertThat(offForOperator).as("step 1: the card renders while SFTP is off").contains("data-sftp-card");
-        assertThat(offForOperator).as("step 1: an operator is linked to the SFTP settings")
-            .contains("data-sftp-settings");
+        assertThat(offForOperator).as("step 1: an operator is led to the switch")
+            .contains("data-sftp-switch").doesNotContain("data-sftp-settings");
         String offForReader = httpGet(readerPage, readerSession).body();
-        assertThat(offForReader).as("step 1: a tenant sees the card too").contains("data-sftp-card");
-        assertThat(offForReader).as("step 1: but no link to settings it cannot open")
-            .doesNotContain("data-sftp-settings").doesNotContain("data-sftp-username");
+        assertThat(offForReader).as("step 1: a tenant sees the card too").contains("data-sftp-card")
+            .doesNotContain("hohenheim.sftp.enabled");
+        assertThat(offForReader).as("step 1: but no link to a page it cannot open")
+            .doesNotContain("data-sftp-switch").doesNotContain("data-sftp-username");
 
         // 2. SFTP on (its server not started in this suite): where, as whom, and a password narrowed to files.read.
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Sftp.ENABLED, true);

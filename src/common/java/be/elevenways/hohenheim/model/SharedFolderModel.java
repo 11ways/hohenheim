@@ -234,6 +234,14 @@ public class SharedFolderModel extends Model {
     public static final DateTimeField ACCESS_REPAIRED_AT = SCHEMA.addField(DateTimeField.builder()
         .name("access_repaired_at").nullable(true).build());
 
+    /**
+     * What the folder holds as its area's own accounting last measured it (the disk sweep, ObserveInstanceDisk); null
+     * where the last measure could not say or none ran. Written by an update of the row alone, never a save: a measure
+     * is no change of the folder's history.
+     */
+    public static final LongField USED_BYTES = SCHEMA.addField(LongField.builder().name("used_bytes")
+        .nullable(true).byteSize(ByteUnit.BYTE).build());
+
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes());
 
     static {

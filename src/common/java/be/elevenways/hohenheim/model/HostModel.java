@@ -544,6 +544,18 @@ public class HostModel extends Model {
             .help(HohenheimMicrocopy.HELP.of("serves_folders"))
             .build());
 
+    /**
+     * Whether Hohenheim's own SFTP server runs on the server where Hohenheim itself runs (HohenheimSftp): shared
+     * folders and app files opened from anywhere, signed in with a file password or an SSH key. Only the local
+     * server's row holds it; null there until an administrator first switches it, the install's
+     * hohenheim.sftp.enabled (--sftp) deciding until then.
+     */
+    public static final BooleanField SERVES_SFTP = SCHEMA.addField(
+        BooleanField.builder("serves_sftp").nullable(true)
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("serves_sftp"))
+            .help(HohenheimMicrocopy.HELP.of("serves_sftp"))
+            .build());
+
     /** A Linux interface name: at most 15 characters, none of them a slash or whitespace. */
     private static final Pattern INTERFACE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$");
 

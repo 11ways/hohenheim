@@ -1,9 +1,12 @@
 package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimSettings;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.cms.common.action.CmsPlacementSurface;
 import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.panel.PanelRegistry;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.operation.Operation;
@@ -19,6 +22,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A panel's placed row operation run as the invoke route runs it (surface {@code zenit:admin_action}, an admin caller),
@@ -67,7 +71,10 @@ public final class PlacedActionClicks {
         return Duration.ofSeconds((probe != null ? probe : 0) + (drain != null ? drain : 0)).plus(SLACK);
     }
 
-    /** Runs the placed operation over one row, as an admin whose every check passes, until its run (if any) ends. */
+    /**
+     * Runs the placed operation over one row, as an admin whose every check passes, until its run (if any) ends; a
+     * preset reading its request reads the admin panel's, with no query parameter.
+     */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static @NonNull OperationResult<?> click(@NonNull PanelAction<Row> action, @NonNull Row row) {
         Operation operation = action.operation();
@@ -77,8 +84,10 @@ public final class PlacedActionClicks {
         OperationRequest request = OperationRequest.of(operation, CmsPlacementSurface.ADMIN_ACTION)
             .caller(TestAccessContexts.allAllowed())
             .subjects(List.of(row));
-        OperationResult<?> result = OperationPipeline.invoke(action.presets() ? request.preset(action.presetFor(row))
-            : request);
+        PanelRequest panel = new PanelRequest(Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN)),
+            TenantConduits.stubFor(null), TestAccessContexts.allAllowed(), null);
+        OperationResult<?> result = OperationPipeline.invoke(action.presets()
+            ? request.preset(action.presetFor(row, panel)) : request);
         Long run = result.run();
         if (run != null) {
             Poll.value(action.id() + ": run " + run + " ends", runBound(), Duration.ofMillis(20), () -> {

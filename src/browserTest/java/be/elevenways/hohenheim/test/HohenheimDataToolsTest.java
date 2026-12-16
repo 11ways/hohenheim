@@ -376,9 +376,12 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("file_read", Map.of("code", appCode)).error())
                 .as("step 8: no volume to read").isTrue();
             McpHttpSession.Answer appRead = admin.call("read", Map.of("codes", List.of(appCode)));
-            assertThat(appRead.text()).as("step 8: the app's read says how files get in, here that SFTP is off")
+            assertThat(appRead.text()).as("step 8: the app's read says how files get in, here that SFTP is off and"
+                + " where an administrator switches it on, never a settings key")
                 .contains("files: SFTP is off on this server")
-                .contains(HohenheimSettings.Sftp.ENABLED.getPath());
+                .contains("An administrator switches SFTP on, at once: on local's page, or with server_set serves_sftp"
+                    + " true.")
+                .doesNotContain(HohenheimSettings.Sftp.ENABLED.getPath());
             assertThat(appRead.text()).as("step 8: what its host books for it, set no reserved memory (R3, H15)")
                 .contains("memory booked: ").contains("because no reserved memory is set");
             // 8b. A file past the tools' bound is refused in words that name the way it does go, SFTP, and who turns

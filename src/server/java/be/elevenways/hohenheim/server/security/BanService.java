@@ -200,6 +200,16 @@ public final class BanService {
         }
     }
 
+    /**
+     * Puts the drop rules' ports in force again, after a port they cover moved at runtime (SFTP switched on or off,
+     * NftService.configuredSshPorts); the banned sets are kept. Never throws, as every nft step here.
+     */
+    public void portsChanged() {
+        if (nft.isEnabled()) {
+            nft.setup(NftService.configuredPorts(), NftService.configuredSshPorts());
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Hot path
     // -----------------------------------------------------------------------

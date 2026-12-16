@@ -45,6 +45,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationGate;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -52,10 +53,12 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.common.routing.ParameterDefinition;
 import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.http.ReturnTarget;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.sftp.server.SftpServer;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -99,10 +102,13 @@ public final class ServedFolderScreens {
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_computer")).help(HohenheimMicrocopy.SHARED_FOLDER.of(
             "fp_computer_help")).placeholder("laptop").required().build();
 
-    /** What a file password may do: read, or read and write. Its help, like {@link #COMPUTER}'s, is for assistants. */
+    /**
+     * What a file password may do: read, or read and write; Read when not said, the weaker. Its help, like
+     * {@link #COMPUTER}'s, is for assistants; the dialog opens on what the maker holds.
+     */
     static final StringField MAY = StringField.builder("may")
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_may")).help(HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_help"))
-        .required().build();
+        .build();
 
     /** What Make a file password asks. */
     public record MakeInput(@Nullable String computer, @Nullable String may) {
@@ -155,6 +161,11 @@ public final class ServedFolderScreens {
                 if (!access.principal().isInteractive()) {
                     return new DomainRefusal(ZenitRefusalReason.INTERACTIVE_LOGIN_REQUIRED, "a key asked a file "
                         + "password on folder " + folderId, whereMade(folder, access));
+                }
+                // A choice it does not offer chooses nothing: refused, never read as Read.
+                if (input != null && input.may() != null && !READ.equals(input.may()) && !WRITE.equals(input.may())) {
+                    return new DomainRefusal(ZenitRefusalReason.INVALID, "file password may " + input.may(),
+                        MAY.getName(), HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_help"));
                 }
                 // Never a weaker password than asked: one made to write is made by someone who writes the folder.
                 return input != null && WRITE.equals(input.may())
@@ -221,6 +232,11 @@ public final class ServedFolderScreens {
         .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make"))
             .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_confirm")).build())
         .inputView(HohenheimTemplateIds.FILE_PASSWORD_INPUT)
+        // The board's footer: "Make the password", then the quiet Cancel, at its start.
+        .closedQuietly()
+        // For whom, under the title as the board's header pairs them: the reader making it.
+        .inputLead((folder, access) -> HohenheimMicrocopy.SHARED_FOLDER.of("fp_for_whom")
+            .withArg("who", access.principal().displayName()))
         .inputValues((folder, request) -> Map.of(MAY.getName(), HohenheimAccess.hasFolderCapability(
             request.access(), folder.get(SharedFolderModel.ID), HohenheimCapabilities.FILES_WRITE) ? WRITE : READ))
         // The board draws no help under either entry: the fields' help says them to assistants only.
@@ -228,10 +244,26 @@ public final class ServedFolderScreens {
         .entryLabel(MAY.getName(), (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("fp_may"))
         .build();
 
-    /** The server's "Serve shared folders to computers": its own change (server_set), turning serving the other way. */
+    /** Which of the server's switches a press turns: the name of its field ({@link #SWITCHED}). */
+    static final ParameterDefinition<String> SWITCH = ParameterDefinition.builder(String.class)
+        .name("switch")
+        .stringResolver(value -> value)
+        .build();
+
+    /** The switches of a server's page, each its own field of the server, which server_set changes too. */
+    private static final List<BooleanField> SWITCHED = List.of(HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP);
+
+    /**
+     * The server's switches, "Serve shared folders to computers" and SFTP: its own change (server_set), turning the
+     * one its press names ({@link #SWITCH}) the other way.
+     */
     static final PanelAction<Row> SERVE_SWITCH = PanelAction.<Row, String>places(HostingRecordWrites.HOSTS.change(),
             ActionPlacement.ROW, (request, code) -> CmsActionResult.refresh())
-        .preset(server -> new OperationInput.Values(Map.of(HostModel.SERVES_FOLDERS.getName(), !serves(server))))
+        .query(SWITCH)
+        .preset((server, request) -> {
+            BooleanField field = switched(request.conduit().getParameter(SWITCH));
+            return new OperationInput.Values(Map.of(field.getName(), !on(server, field)));
+        })
         .drawnNowhere()
         .build();
 
@@ -292,6 +324,38 @@ public final class ServedFolderScreens {
     }
 
     /**
+     * @return the switch a press names
+     * @throws DomainRefusal INVALID for a name that is none of the server's switches: an unknown one turns nothing
+     */
+    private static @NonNull BooleanField switched(@Nullable String name) {
+        for (BooleanField field : SWITCHED) {
+            if (field.getName().equals(name)) {
+                return field;
+            }
+        }
+        throw new DomainRefusal(ZenitRefusalReason.INVALID, "No switch of a server is named " + name,
+            (Microcopy) null);
+    }
+
+    /** @return whether the switch is on now: SFTP as in force ({@link HohenheimSftp#switchedOn}), else as stored */
+    private static boolean on(@NonNull Row server, @NonNull BooleanField field) {
+        return HostModel.SERVES_SFTP.equals(field) ? HohenheimSftp.switchedOn()
+            : Boolean.TRUE.equals(server.get(field));
+    }
+
+    /** @return where a press of one of the server's switches posts, landing on its page again */
+    private static @NonNull String pressOf(@NonNull Row server, @NonNull String panelSlug,
+                                           @NonNull BooleanField field) {
+        int serverId = server.get(HostModel.ID);
+        return CmsRoutes.invoke(panelSlug, HohenheimSlugs.HOSTS, HostingRecordWrites.HOSTS.change().id())
+            .with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(serverId))
+            .with(SWITCH, field.getName())
+            .with(ReturnTarget.PARAM_DEF, CmsRoutes.subpage(panelSlug, HohenheimSlugs.HOSTS, serverId,
+                RecordOverview.SLUG).toUrl())
+            .toUrl();
+    }
+
+    /**
      * @param readMeans  the key of what Read means where it is chosen
      * @param writeMeans the key of what Read and write means there
      * @return the two choices of what may be done with a folder's files, Read or Read and write
@@ -326,12 +390,7 @@ public final class ServedFolderScreens {
         boolean on = serves(server);
         Microcopy refused = !on && !WorkloadNetworkPolicy.forMachineOf(server).isEnabled()
             ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_refused").withArg("server", name) : null;
-        String press = refused != null ? "" : CmsRoutes.invoke(panelSlug, HohenheimSlugs.HOSTS,
-                HostingRecordWrites.HOSTS.change().id())
-            .with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(serverId))
-            .with(ReturnTarget.PARAM_DEF, CmsRoutes.subpage(panelSlug, HohenheimSlugs.HOSTS, serverId,
-                RecordOverview.SLUG).toUrl())
-            .toUrl();
+        String press = refused != null ? "" : pressOf(server, panelSlug, HostModel.SERVES_FOLDERS);
         boolean installing = on && ServedFolders.installing(serverId);
         ServedFolders.Unsettled unsettled = installing ? null : ServedFolders.unsettled().get(serverId);
         return new ServerSharedFoldersView.Serving(on, press,
@@ -347,9 +406,36 @@ public final class ServedFolderScreens {
     }
 
     /**
+     * The SFTP switch of the server Hohenheim itself runs on, beside serving folders to computers and of the same
+     * shape (no board draws it yet): off with what switching it on does, on with where it answers, or on and not
+     * running with why.
+     *
+     * @return null for a reader who does not manage the server, or a server Hohenheim does not run on
+     */
+    static ServerSharedFoldersView.@Nullable Sftp sftp(@NonNull Row server, @NonNull String panelSlug,
+                                                       @NonNull AccessContext access) {
+        if (!HohenheimAccess.isAdmin(access) || !HostParts.local(server)) {
+            return null;
+        }
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        boolean on = HohenheimSftp.switchedOn();
+        String address = HohenheimSftp.address();
+        SftpServer running = HohenheimSftp.server();
+        String port = String.valueOf(running != null ? running.port() : HohenheimSftp.configured().port());
+        Microcopy where = !on ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_sftp_off").withArg("server", name)
+                .withArg("port", port)
+            : address != null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_sftp_where").withArg("address", address)
+            : HohenheimMicrocopy.SHARED_FOLDER.of("sf_sftp_where_here").withArg("server", name).withArg("port", port);
+        String failure = on && running == null ? HohenheimSftp.failure() : null;
+        return new ServerSharedFoldersView.Sftp(on, pressOf(server, panelSlug, HostModel.SERVES_SFTP), where,
+            failure == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_sftp_failed").withArg("reason", failure));
+    }
+
+    /**
      * A folder of its server's own storage as the reader opens it from his computers (FO183 screen 2): on the local
      * network while its server serves its folders (else that it does not yet, and where that is switched on), from
-     * anywhere over SFTP with his own sign-in, how he signs in, and who may open it.
+     * anywhere over SFTP with his own sign-in (else, while SFTP is off, where that is switched on), how he signs in,
+     * and who may open it.
      *
      * @param makePassword the reader's Make a file password on this page, null when he is offered none
      * @param share        the folder's Share, null for a reader offered none
@@ -381,11 +467,14 @@ public final class ServedFolderScreens {
             notServed = HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_not_served").withArg("server", serverName);
         }
         HohenheimSftp.FolderAddress anywhere = HohenheimSftp.folderAddresses(List.of(key), access).get(key);
+        Microcopy notBySftp = null;
         if (anywhere != null) {
             ways.add(new SharedFolderPageView.Way("anywhere", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_anywhere"),
                 anywhere.address(), HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_as"), anywhere.user(), null, null));
+        } else if (!HohenheimSftp.switchedOn()) {
+            notBySftp = HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_sftp_off");
         } else {
-            // SFTP off, failed, or with no address set: the folder's read says which, in its own words.
+            // SFTP failed, or runs with no address set: the folder's read says which, in its own words.
             Microcopy said = HohenheimSftp.folderWaysIn(List.of(key), access,
                 HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_WRITE)).get(key);
             if (said != null) {
@@ -397,11 +486,16 @@ public final class ServedFolderScreens {
         String serverHref = server == null || !manages ? ""
             : CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, server.get(HostModel.ID),
                 RecordOverview.SLUG).toUrl();
+        Row local = notBySftp == null || !manages ? null : HohenheimSftp.localServer();
+        String sftpHref = local == null ? "" : CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS,
+            local.get(HostModel.ID), RecordOverview.SLUG).toUrl();
         List<ApiKeyForms.Applying> own = FilePasswords.ofReader(access);
         Set<String> reaching = own.stream().noneMatch(ApiKeyForms.Applying::holds) ? Set.of()
             : FilePasswords.namesByFolder(List.of(folderId)).getOrDefault(folderId, Set.of());
         return new SharedFolderPageView.FromComputers(ways, notServed, serverHref,
-            HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_server_page").withArg("server", serverName),
+            HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_server_page").withArg("server", serverName), notBySftp,
+            sftpHref, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_server_page")
+                .withArg("server", HostModel.LOCAL_HOST_NAME),
             HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_sign_in"), makePassword,
             SharedFolderParts.ownPasswords(own, reaching), mayOpen(folderId, serverName), share);
     }

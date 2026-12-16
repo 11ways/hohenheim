@@ -1,7 +1,9 @@
-{# A server's shared folders on its overview (board FO153 screen 1): each with where it lives and how many apps use
-   it, Make a shared folder beside the heading; then, for whoever manages the server, its "Serve shared folders to
-   computers" switch (board FO183 screen 1) with what it installs, its refusal while the firewall rules are off and
-   that it installs now, and above the card the warning that it does not serve them as set (screen 8). #}
+{# A server's shared folders on its overview (board FO153 screen 1, FO183 screen 1): each with where it lives, how
+   many apps use it and what it holds as last measured (nothing where no measure says it), Make a shared folder beside
+   the heading; then, for whoever manages the server, its "Serve shared folders to computers" switch (board FO183
+   screen 1) with what it installs, its refusal while the firewall rules are off and that it installs now, and above
+   the card the warning that it does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP
+   switch beside it, in the same shape (no board draws it yet). #}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerSharedFoldersView = null %}
 
@@ -25,6 +27,7 @@
                 <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("sf_folder", scope: "shared_folder") }}</pl-table-head>
                 <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_lives_on", scope: "shared_folder") }}</pl-table-head>
                 <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_used_by", scope: "shared_folder") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("sf_holds", scope: "shared_folder") }}</pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each data.folders as folder key folder.key %}
@@ -32,6 +35,7 @@
                     <pl-table-cell nowrap={% true %}><a href={% folder.href %}>{{ folder.name }}</a></pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{{ folder.livesOn }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-apps>{{ t("sf_apps_count", scope: "shared_folder", count: folder.apps) }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} data-hh-server-shared-folder-holds>{% if folder.holds != null %}{{ folder.holds }}{% /if %}</pl-table-cell>
                 </pl-table-row>
                 {% /each %}
             </pl-table-body>
@@ -60,6 +64,18 @@
             {% if serving.installs != null %}<pl-field-description data-hh-serve-folders-installs>{{ serving.installs }}</pl-field-description>{% /if %}
             {% if serving.installing != null %}<pl-field-description data-hh-serve-folders-installing><pl-spinner size="sm"></pl-spinner> {{ serving.installing }}</pl-field-description>{% /if %}
             {% /if %}
+        </pl-field>
+        {% /if %}
+        {% if data.sftp != null %}
+        {% let sftp = data.sftp %}
+        <form id="hh-serve-sftp-form" method="post" action={% sftp.press %}>
+            {% csrf() %}
+        </form>
+        <pl-field layout="inline" data-hh-serve-sftp attr:data-on={% sftp.on ? true : null %}>
+            <pl-switch size="sm" checked={% sftp.on %} event:change={% Browser.submitForm("hh-serve-sftp-form") %}></pl-switch>
+            <pl-label>{{ t("sf_sftp", scope: "shared_folder") }}</pl-label>
+            <pl-field-description data-hh-serve-sftp-where>{{ sftp.where }}</pl-field-description>
+            {% if sftp.failed != null %}<pl-field-description data-hh-serve-sftp-failed>{{ sftp.failed }}</pl-field-description>{% /if %}
         </pl-field>
         {% /if %}
     </pl-card-content>
