@@ -282,13 +282,19 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
             () -> countAfterDelete(root));
     }
 
-    /** Deletes the subvolume, or the plain folder an older backend left. */
+    /**
+     * Deletes the subvolume, or the plain folder an older backend left.
+     *
+     * AIDEV-NOTE: a read-only copy is made writable first: its owner may delete only a writable subvolume (measured on
+     * archdev 2026-12-16: "Read-only file system" until then), which the legacy commands run as on a server without
+     * sudo; root deletes either, so the flip changes nothing there.
+     */
     private void deleteSubvolume(@NonNull String hostPath) {
         String quoted = HostShell.quote(hostPath);
         run(privileged(PrivilegedHelper.Verb.VOLUME_DESTROY,
             "if " + this.sudo + "btrfs subvolume show " + quoted + " >/dev/null 2>&1; then"
-                + " " + this.sudo + "btrfs subvolume delete " + quoted + "; else " + this.sudo + "rm -rf "
-                + quoted + "; fi",
+                + " " + this.sudo + "btrfs property set -ts " + quoted + " ro false && " + this.sudo
+                + "btrfs subvolume delete " + quoted + "; else " + this.sudo + "rm -rf " + quoted + "; fi",
             hostPath),
             "volume_destroy_failed", hostPath);
     }

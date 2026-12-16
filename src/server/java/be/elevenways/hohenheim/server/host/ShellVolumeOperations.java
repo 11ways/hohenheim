@@ -30,8 +30,33 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
 
     protected final HostShell shell;
 
-    /** {@code sudo -n } on a shell that is not root, nothing on one that is. */
+    /**
+     * {@link #ELEVATE} and a space on a shell that is not root, nothing on one that is: the prefix of every legacy
+     * command, which {@link #privileged} defines.
+     */
     protected final String sudo;
+
+    /**
+     * The shell function a legacy command of a shell that is not root runs through: sudo where sudo grants that
+     * program without a password, else the shell's own user.
+     *
+     * AIDEV-NOTE: a server with no helper and no sudo grant (a developer's machine, whose data folder its own user
+     * owns) refused every volume with "sudo: a password is required", though btrfs lets the owner of a folder make,
+     * copy read-only and delete subvolumes in it (measured on archdev 2026-12-16, a user_subvol_rm_allowed mount): run
+     * as itself, such a command does what the kernel lets that user do and fails in the kernel's words otherwise (a
+     * size limit, a quota read). A grant sudo holds runs the command as before; only a command sudo itself refused
+     * (its own words, read in the C locale: a password asked, not allowed, no sudo at all) runs as the user, so nothing
+     * runs twice. {@code sudo -n -l} cannot tell: it answers yes for a grant that asks a password (archdev's wheel).
+     */
+    static final String ELEVATE = "hohenheim_elevate";
+
+    /** {@link #ELEVATE} as the shell defines it, ahead of the legacy commands that call it. */
+    private static final String ELEVATE_DEFINITION = ELEVATE + "() { { hohenheim_e=$(LC_ALL=C sudo -n \"$@\" 2>&1"
+        + " >&3); } 3>&1; hohenheim_s=$?; if [ \"$hohenheim_s\" -eq 0 ]; then [ -z \"$hohenheim_e\" ]"
+        + " || printf '%s\\n' \"$hohenheim_e\" >&2; return 0; fi; case \"$hohenheim_e\" in"
+        + " 'sudo: a password is required'*|*'may not run sudo'*|*'is not allowed to execute'*|*'sudo: not found'*"
+        + "|*'sudo: command not found'*) \"$@\" ;; *) printf '%s\\n' \"$hohenheim_e\" >&2;"
+        + " return \"$hohenheim_s\" ;; esac; }; ";
 
     private final VolumeBackend kind;
 
@@ -41,7 +66,7 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     protected ShellVolumeOperations(@NonNull VolumeBackend kind, @NonNull HostShell shell, int helperMinimum) {
         this.kind = kind;
         this.shell = shell;
-        this.sudo = shell.sudo();
+        this.sudo = shell.elevated() ? "" : ELEVATE + " ";
         this.helperMinimum = helperMinimum;
     }
 
@@ -216,10 +241,10 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
 
     /**
      * The script one operation runs: the bare commands on a root shell, and on an unprivileged one the
-     * {@link PrivilegedHelper} verb, falling back to the sudo-elevated legacy commands on a host whose helper is not
-     * installed yet.
+     * {@link PrivilegedHelper} verb, falling back on a host whose helper is not installed yet to the legacy commands
+     * through {@link #ELEVATE}: sudo where it grants them, else the shell's own user.
      *
-     * @param legacy the operation's commands, already prefixed with {@link #sudo}
+     * @param legacy the operation's commands, each prefixed with {@link #sudo}
      */
     protected final @NonNull String privileged(PrivilegedHelper.@NonNull Verb verb, @NonNull String legacy,
                                                @NonNull String... args) {
@@ -228,7 +253,7 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         }
         // No helper installed: the broad pre-helper grant where this kind may use it, else refused in words that say
         // none is there (an installed helper that is too old is refused by the snippet itself, TOO_OLD).
-        return PrivilegedHelper.snippet(verb, this.helperMinimum, this.legacyGranted() ? legacy
+        return PrivilegedHelper.snippet(verb, this.helperMinimum, this.legacyGranted() ? ELEVATE_DEFINITION + legacy
             : "{ printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }", args);
     }
 

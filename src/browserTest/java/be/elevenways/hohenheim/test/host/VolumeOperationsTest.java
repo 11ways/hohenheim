@@ -340,11 +340,11 @@ class VolumeOperationsTest {
     }
 
     /**
-     * The btrfs lane is root work: on a shell that is NOT root every privileged binary is
-     * elevated with {@code sudo -n} (never a bare command that fails EPERM, never a
-     * password prompt), and on a root shell nothing is prefixed. This is the starfleet
-     * {@code volume_own_failed}: the unprivileged controller chowning a workspace volume
-     * to a foreign uid.
+     * The btrfs lane is root work: on a shell that is NOT root with no helper installed, every privileged binary runs
+     * through {@code hohenheim_elevate}, which runs it with {@code sudo -n} where sudo grants that program without a
+     * password and as the shell's own user otherwise (never a password prompt), and on a root shell nothing is
+     * prefixed. This is the starfleet {@code volume_own_failed}: the unprivileged controller chowning a workspace
+     * volume to a foreign uid; and archdev's: a developer's machine without sudo making its own data folder.
      */
     @Test
     void anUnprivilegedShellElevatesEveryPrivilegedBtrfsCommandWithSudo() {
@@ -353,29 +353,33 @@ class VolumeOperationsTest {
         VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         String volume = "/srv/data/volumes/42/home";
 
-        // 1. own: chown to the foreign uid and the chmod both need root.
+        // 1. own: chown to the foreign uid and the chmod both need root; the elevation asks sudo first.
         btrfs.own(volume, 100042);
         assertThat(shell.acted())
             .as("step 1: chown and chmod are elevated")
-            .contains("sudo -n chown 100042:100042 '" + volume + "'")
-            .contains("sudo -n chmod 0700 '" + volume + "'");
+            .contains("hohenheim_elevate() { { hohenheim_e=$(LC_ALL=C sudo -n \"$@\" 2>&1 >&3); } 3>&1;")
+            .contains("'sudo: a password is required'*|")
+            .contains("hohenheim_elevate chown 100042:100042 '" + volume + "'")
+            .contains("hohenheim_elevate chmod 0700 '" + volume + "'");
 
-        // 2. create, quota, snapshot, destroy: every btrfs verb, mkdir and rm alike.
+        // 2. create, quota, snapshot, destroy: every btrfs verb, mkdir and rm alike; a read-only copy is made
+        //    writable before its delete, which is all its owner may delete without root.
         btrfs.create(volume);
         assertThat(shell.acted()).as("step 2: create")
-            .contains("sudo -n mkdir -p").contains("sudo -n btrfs subvolume create");
+            .contains("hohenheim_elevate mkdir -p").contains("hohenheim_elevate btrfs subvolume create");
         btrfs.setQuota(volume, 1024L);
         assertThat(shell.acted()).as("step 2: quota")
-            .contains("sudo -n btrfs quota enable").contains("sudo -n btrfs qgroup limit");
+            .contains("hohenheim_elevate btrfs quota enable").contains("hohenheim_elevate btrfs qgroup limit");
         btrfs.snapshot(volume, "pre");
         assertThat(shell.acted()).as("step 2: snapshot")
-            .contains("sudo -n btrfs subvolume snapshot -r");
+            .contains("hohenheim_elevate btrfs subvolume snapshot -r");
         btrfs.destroy(volume);
         assertThat(shell.acted()).as("step 2: destroy")
-            .contains("sudo -n btrfs subvolume delete").contains("sudo -n rm -rf");
+            .contains("hohenheim_elevate btrfs property set -ts '" + volume + "' ro false && hohenheim_elevate btrfs"
+                + " subvolume delete").contains("hohenheim_elevate rm -rf");
         assertThat(shell.all())
             .as("step 2: no privileged binary is ever spelled without the prefix")
-            .doesNotContainPattern("(^|[^n] )(btrfs|chown|chmod|mkdir|rm) ");
+            .doesNotContainPattern("(^|[^e] )(btrfs|chown|chmod|mkdir|rm) ");
 
         // 3. A root shell keeps the bare commands: sudo is never assumed where it is
         //    not needed (a root ssh target may not even have it installed).
@@ -410,10 +414,10 @@ class VolumeOperationsTest {
         assertThat(shell.acted())
             .as("step 1: own calls the helper's volume-own verb when the helper answers it")
             .startsWith(probe.apply("volume-own") + "volume-own '" + volume + "' '100042'; else ")
-            .contains("sudo -n chown 100042:100042 '" + volume + "'")
+            .contains("hohenheim_elevate chown 100042:100042 '" + volume + "'")
             .as("step 1: an installed helper that lacks the verb refuses it in words, never the legacy commands")
             .contains("; else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi;"
-                + " else sudo -n chown");
+                + " else hohenheim_elevate() {");
 
         // 2. Every other operation names its own verb the same way; a create first asks whether the folder is there,
         //    in the same shell call, and a folder that was not reads as made by it.
@@ -451,7 +455,7 @@ class VolumeOperationsTest {
         btrfs.restore(volume, Path.of("/tmp/volume.tar"), null, false);
         assertThat(shell.acted()).as("step 4: a volume's, as archived")
             .startsWith(probe.apply("volume-write") + "volume-write '" + volume + "' 'keep'; else ")
-            .contains("sudo -n tar --numeric-owner -C '" + volume + "' -xf -")
+            .contains("hohenheim_elevate tar --numeric-owner -C '" + volume + "' -xf -")
             .doesNotContain("setpriv").doesNotContain(PrivilegedHelper.CONFINED);
         String folder = "/srv/data/shared/notes";
         String confined = "if [ -x " + helper + " ]; then if grep -qxF '    volume-write)' " + helper
@@ -577,7 +581,7 @@ class VolumeOperationsTest {
             .contains("volume-create")
             .contains("else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.TOO_OLD) + " >&2; false; }; fi;"
                 + " else { printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }; fi")
-            .doesNotContain("sudo -n mkdir");
+            .doesNotContain("hohenheim_elevate");
 
         // 7. A btrfs folder on an area beside the first asks the same helper version, which confines it there.
         FakeShell area = FakeShell.succeeding().unprivileged();
