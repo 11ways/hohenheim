@@ -58,9 +58,8 @@ public final class HostReadings {
     /** The seconds df may take before the filesystems part is left empty. */
     static final int DISK_SECONDS = 5;
 
-    /** The hwmon chips that are a processor's own sensor; the warmest of them is the processor's temperature. */
-    static final Set<String> PROCESSOR_SENSORS = Set.of("k10temp", "coretemp", "zenpower", "cpu_thermal",
-        "soc_thermal");
+    /** The fan connectors a chip numbers, each read as {@code fan<n>_input} and {@code pwm<n>}: 1 to 9. */
+    static final int MOST_CONNECTORS = 9;
 
     /** A df row of the script's column order: size, used, then the mount, which may hold spaces. */
     private static final Pattern DISK_ROW = Pattern.compile("(\\d+)\\s+(\\d+)\\s+(\\S.*)");
@@ -102,8 +101,24 @@ public final class HostReadings {
      * @param chip     the hwmon chip's name ({@code k10temp})
      * @param highest  the limit the sensor itself reports ({@code temp*_max}), null without one
      * @param critical its critical limit ({@code temp*_crit}), null without one
+     * @param label    its {@code temp*_label} ({@code Tctl}, {@code SYSTIN}), null without one
      */
-    public record Sensor(@NonNull String chip, double celsius, @Nullable Double highest, @Nullable Double critical) {
+    public record Sensor(@NonNull String chip, double celsius, @Nullable Double highest, @Nullable Double critical,
+                         @Nullable String label) {
+    }
+
+    /**
+     * One fan connector of a hwmon chip as the kernel reads it, whatever is plugged in.
+     *
+     * @param chip      the hwmon chip's name ({@code nct6799})
+     * @param connector its number on the chip, {@code fan<n>_input} and {@code pwm<n>}
+     * @param rpm       the speed now, null where the chip reads none for it
+     * @param pwm       the duty the chip holds, 0 to 255, null without one
+     * @param mode      its {@code pwm<n>_enable}: 0 full, 1 set by hand, from 2 one of the chip's own modes; null
+     *                  without one
+     */
+    public record Fan(@NonNull String chip, int connector, @Nullable Integer rpm, @Nullable Integer pwm,
+                      @Nullable Integer mode) {
     }
 
     /** One filesystem that matters, by where it is mounted. */
@@ -148,18 +163,20 @@ public final class HostReadings {
      * @param waitingDisk    the share of the last minute work stood waiting for a disk (pressure), null without
      * @param waitingMemory  the same for memory, null without pressure files
      * @param uptimeSeconds  the seconds since boot, null when not read
+     * @param fans           every fan connector of every hwmon chip, whatever is plugged in (ServerCooling judges them)
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
                           @Nullable Double waitingMemory, @Nullable Long uptimeSeconds, @NonNull List<Card> cards,
                           @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
-                          @NonNull List<BtrfsFilesystem> btrfs) {
+                          @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans) {
 
         public Reading {
             cards = List.copyOf(cards);
             sensors = List.copyOf(sensors);
             filesystems = List.copyOf(filesystems);
             btrfs = List.copyOf(btrfs);
+            fans = List.copyOf(fans);
         }
 
         /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
@@ -177,11 +194,12 @@ public final class HostReadings {
             return Math.max(0, this.memory.availableBytes() - this.freeBytes) + this.zfsCacheBytes;
         }
 
-        /** @return the warmest processor sensor, null on a machine without one */
+        /** @return the warmest sensor that is the processor's ({@link ThermalSources#PROCESSOR}), null without one */
         public @Nullable Sensor processorSensor() {
             Sensor warmest = null;
             for (Sensor sensor : this.sensors) {
-                if (PROCESSOR_SENSORS.contains(sensor.chip()) && (warmest == null
+                ThermalSources.Source source = ThermalSources.sourceOf(sensor);
+                if (source != null && source.thing() == ThermalSources.PROCESSOR && (warmest == null
                     || sensor.celsius() > warmest.celsius())) {
                     warmest = sensor;
                 }
@@ -358,7 +376,13 @@ public final class HostReadings {
             + "echo '" + MARK + "uptime'; cat /proc/uptime; "
             + "echo '" + MARK + "temp'; for f in /sys/class/hwmon/hwmon*/temp*_input; do [ -e \"$f\" ] || continue; "
             + "b=${f%_input}; echo \"$(cat \"${f%/*}/name\" 2>/dev/null || echo -) $(cat \"$f\") "
-            + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -)\"; done; "
+            + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -) "
+            + "$(cat \"${b}_label\" 2>/dev/null || echo -)\"; done; "
+            + "echo '" + MARK + "fan'; for d in /sys/class/hwmon/hwmon*; do [ -e \"$d/name\" ] || continue; "
+            + "n=$(cat \"$d/name\"); i=1; while [ $i -le " + MOST_CONNECTORS + " ]; do "
+            + "if [ -e \"$d/fan${i}_input\" ] || [ -e \"$d/pwm$i\" ]; then echo \"$n $i "
+            + "$(cat \"$d/fan${i}_input\" 2>/dev/null || echo -) $(cat \"$d/pwm$i\" 2>/dev/null || echo -) "
+            + "$(cat \"$d/pwm${i}_enable\" 2>/dev/null || echo -)\"; fi; i=$((i + 1)); done; done; "
             + "echo '" + MARK + "btrfs'; awk '$3 == \"btrfs\" { print $1, $4, $2 }' /proc/mounts 2>/dev/null; "
             + "echo '" + MARK + "disk'; timeout " + DISK_SECONDS + " df -B1 --output=size,used,target --" + quoted
             + " 2>/dev/null; echo '" + MARK + "end'";
@@ -465,13 +489,28 @@ public final class HostReadings {
 
         List<Sensor> sensors = new ArrayList<>();
         for (String line : parts.getOrDefault("temp", List.of())) {
-            String[] fields = line.split("\\s+");
-            Long milli = fields.length == 4 ? number(fields[1]) : null;
+            // The label is last and taken whole ("SMBUSMASTER 0"); a line of four fields has none.
+            String[] fields = line.split("\\s+", 5);
+            Long milli = fields.length >= 4 ? number(fields[1]) : null;
             if (milli != null) {
                 Long highest = number(fields[2]);
                 Long critical = number(fields[3]);
+                String label = fields.length == 5 && !"-".equals(fields[4]) ? fields[4] : null;
                 sensors.add(new Sensor(fields[0], milli / 1000.0, highest == null ? null : highest / 1000.0,
-                    critical == null ? null : critical / 1000.0));
+                    critical == null ? null : critical / 1000.0, label));
+            }
+        }
+
+        List<Fan> fans = new ArrayList<>();
+        for (String line : parts.getOrDefault("fan", List.of())) {
+            String[] fields = line.split("\\s+");
+            Long connector = fields.length == 5 ? number(fields[1]) : null;
+            if (connector != null && connector >= 1 && connector <= MOST_CONNECTORS) {
+                Long rpm = number(fields[2]);
+                Long pwm = number(fields[3]);
+                Long mode = number(fields[4]);
+                fans.add(new Fan(fields[0], connector.intValue(), rpm == null ? null : rpm.intValue(),
+                    pwm == null ? null : pwm.intValue(), mode == null ? null : mode.intValue()));
             }
         }
 
@@ -489,7 +528,7 @@ public final class HostReadings {
         }
         return new Reading(memory, free, zfsCache, processor, cores, load,
             pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
-            filesystems, btrfs(parts.getOrDefault("btrfs", List.of())));
+            filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans);
     }
 
     /**

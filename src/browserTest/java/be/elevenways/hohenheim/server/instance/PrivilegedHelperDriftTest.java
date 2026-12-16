@@ -5,7 +5,9 @@ import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.files.ServedState;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ScreenShows;
+import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerScreens;
+import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -103,7 +105,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("46 f0d3814491b71d4df6dc1bdf552c0cdd1199cf1c8d03ef2badae51d09c5180b5");
+            .isEqualTo("47 4ed03011c66ebea69d1e7fc4f2062e603c633fb9d0fd2aba65bec7cc0b762d75");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -554,5 +556,26 @@ class PrivilegedHelperDriftTest {
             .as("step 28: the read names the file and every section it did not write")
             .contains("|| printf 'foreign %s\\n' \"$SERVE_SMB_CONF\"")
             .contains("*) printf 'foreign [%s]\\n' \"$name\"; continue ;;");
+
+        // 29. (C1, 2026-12-16) Helper 47: fan-control writes only pwm<n> and pwm<n>_enable of the one hwmon folder of a
+        //     chip ThermalSources knows, found by the helper itself; the unit that keeps the fans safe is written
+        //     before any connector is taken, and it takes them to full once Hohenheim's word is as old as
+        //     ServerCooling says. Asked only once an operator chose, so no server is asked for 47.
+        assertThat(PrivilegedHelper.Verb.FAN_CONTROL.since()).as("step 29: fan-control is since 47").isEqualTo(47);
+        assertThat(PrivilegedHelper.Verb.FAN_CONTROL.optional()).as("step 29: and optional").isTrue();
+        assertThat(PrivilegedHelper.needed()).as("step 29: no server is asked for 47").isLessThan(47);
+        assertThat(body).as("step 29: the chips are ThermalSources' fan chips")
+            .contains("\nFAN_CHIPS='" + ThermalSources.helperChips() + "'\n")
+            .as("step 29: the last word's age is ServerCooling's")
+            .contains("\nFAN_WORD_SECONDS=" + ServerCooling.LAST_WORD_SECONDS + "\n")
+            .as("step 29: the folder is found by the chip's name under the kernel's own list, never given")
+            .contains("\nFAN_HWMON=/sys/class/hwmon\n")
+            .as("step 29: only the pwm and its mode are written, read back")
+            .contains("fan_write \"$FAN_DIR\" \"pwm${connector}_enable\" 1")
+            .contains("fan_write \"$FAN_DIR\" \"pwm$connector\" \"$value\"")
+            .as("step 29: the guard never sets a fan slower than full")
+            .contains("&& fan_write \"$FAN_DIR\" \"pwm$connector\" 255; then");
+        assertThat(body.indexOf("                    fan_units\n")).as("step 29: the unit before any connector")
+            .isPositive().isLessThan(body.indexOf("fan_write \"$FAN_DIR\" \"pwm$connector\" \"$value\""));
     }
 }

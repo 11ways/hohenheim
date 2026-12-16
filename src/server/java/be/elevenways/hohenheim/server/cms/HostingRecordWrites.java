@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
 import be.elevenways.hohenheim.server.host.IncusStores;
+import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationInput;
@@ -60,7 +61,7 @@ public final class HostingRecordWrites {
             HostParts.INCUS_TRUST_TOKEN, HostModel.POSTURE, HostModel.PUBLIC_IPV4, HostModel.PUBLIC_IPV6,
             HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
-            IncusStores.Kind.BACKUPS.entry()), HostingRecordWrites::alsoWritten)
+            IncusStores.Kind.BACKUPS.entry(), ServerCooling.FANS_ENTRY), HostingRecordWrites::alsoWritten)
         // Switched on, the answer never claims what the background has not served yet (ServedFolders#switchedOn).
         .sayingOnChange((host, changed) -> changed.contains(HostModel.SERVES_FOLDERS.getName())
             ? ServedFolders.switchedOn(host) : null)
@@ -114,9 +115,9 @@ public final class HostingRecordWrites {
 
     /**
      * A server change's own steps, after its settings were written: a risk accepted, what its own screen shows
-     * ({@link ServerScreenActions#fromTool}), then its daemon's images and backups volumes ({@link IncusStores}, an
-     * empty value giving a store back); each judged before the record's settings are written, so a refused store
-     * leaves the whole call unwritten.
+     * ({@link ServerScreenActions#fromTool}), its daemon's images and backups volumes ({@link IncusStores}, an empty
+     * value giving a store back), then what its machine's fans cool ({@link ServerCooling#fromTool}); each judged
+     * before the record's settings are written, so a refused store leaves the whole call unwritten.
      */
     private static @NonNull Runnable alsoWritten(@NonNull Row host, OperationInput.@NonNull Values input,
                                                  @NonNull Set<String> sent, @NonNull AccessContext caller) {
@@ -127,10 +128,12 @@ public final class HostingRecordWrites {
             stores.add(IncusStores.fromTool(host, kind, sent.contains(kind.argument())
                 ? Objects.toString(input.get(kind.argument()), "") : null));
         }
+        Runnable fans = ServerCooling.fromTool(host, input.get(ServerCooling.FANS));
         return () -> {
             accepted.run();
             screen.run();
             stores.forEach(Runnable::run);
+            fans.run();
         };
     }
 

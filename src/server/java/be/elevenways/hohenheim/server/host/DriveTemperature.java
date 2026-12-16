@@ -42,6 +42,12 @@ public record DriveTemperature(int celsius, @Nullable Integer limit, boolean sta
     public static final int ASSUMED_LIMIT = 60;
 
     /**
+     * Degrees under its own limit from which a thing is close to it: where the drive-heat warning starts
+     * (UsageTrouble) and a fan following it turns at full (ServerCooling).
+     */
+    public static final int NEAR = 5;
+
+    /**
      * @param document smartctl's JSON answer for one drive
      * @param log      the health log an NVMe drive was judged by, which carries its own warning; null for an ATA drive
      * @return the drive's temperature and limit, null when it reports no temperature

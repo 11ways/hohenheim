@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -38,6 +39,7 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -70,14 +72,22 @@ import java.util.function.Supplier;
  *
  * AIDEV-NOTE: a drive's heat is the storage reading's (HostStorage, SMART, read hourly by the reconcile sweep and at
  * each Check again), judged at each minute against the drive's own limit (DriveTemperature) into one finding per
- * server, as loud as its hottest drive. A drive enters the warning at DRIVE_NEAR (5) degrees under its limit and the
- * error at its limit; an error stays until the drive is under the warning line (limit minus 5) and then stays a
- * warning, and a warning stays until it is more than HEAT_MARGIN (5) under the warning line (under limit minus 10):
+ * server, as loud as its hottest drive. A drive enters the warning at DriveTemperature.NEAR (5) degrees under its
+ * limit and the error at its limit; an error stays until the drive is under the warning line (limit minus 5) and then
+ * stays a warning, and a warning stays until it is more than HEAT_MARGIN (5) under the warning line (under limit minus
+ * 10):
  * a drive with a limit of 70 warns from 65, errs from 70, falls back to a warning at 64 and is clear at 59. The
  * latches alert when the finding enters and when it rises to an error, never when it falls back, and once when it
  * clears. A drive not read now (asleep, unread) keeps its heat and level as last read, and a stale or missing storage
  * reading keeps the finding as it is. A drive whose temperature was never read raises nothing. A scheduled check of a
- * pool's drive does not start on a drive this finding names, at either level (JoinedPoolChecks).
+ * pool's drive does not start on a drive this finding names, at either level (JoinedPoolChecks). Where the machine has
+ * fans Hohenheim may set and none of them cools the drives, the finding says so instead of its advice to check the
+ * case fans (board FO187 screen 2).
+ *
+ * AIDEV-NOTE: a machine's fans (ServerCooling) are settled before the judgement, so its two rules judge this minute:
+ * a fan that turned and stands still is an error, and fans Hohenheim was told to set and could not are a warning
+ * (they turn at full meanwhile where the machine's own unit took over). Both are judged on the record the machine is
+ * driven through, and leave by themselves.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -107,9 +117,6 @@ public final class UsageTrouble {
 
     /** Degrees under the limit it was said at a sensor must fall to have cooled down. */
     static final double HEAT_MARGIN = 5;
-
-    /** Degrees under its own limit from which a drive is close to it: a warning before the error at the limit. */
-    static final int DRIVE_NEAR = 5;
 
     /** What a disk's growth is measured over. */
     static final Duration GROWTH_SPAN = Duration.ofDays(7);
@@ -171,7 +178,9 @@ public final class UsageTrouble {
         MEMORY("memory", "memory", NotificationEvents.MEMORY_SHORT, NotificationEvents.MEMORY_ROOM),
         PROCESSOR("processor", "microchip", NotificationEvents.PROCESSOR_BUSY, NotificationEvents.PROCESSOR_CALM),
         TEMPERATURE("temperature", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED),
-        DRIVE_HEAT("drive_heat", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED);
+        DRIVE_HEAT("drive_heat", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED),
+        FAN_STILL("fan_still", "gauge-high", NotificationEvents.FAN_STILL, NotificationEvents.FAN_TURNS),
+        FANS_UNSET("fans_unset", "gauge-high", NotificationEvents.FANS_UNSET, NotificationEvents.FANS_SET);
 
         private final @NonNull String token;
         private final @NonNull String icon;
@@ -306,6 +315,7 @@ public final class UsageTrouble {
         if (server == null) {
             return null;
         }
+        ServerCooling.settle(server, reading, at);
         Judgement judgement = judge(server, usage);
         HostReadings.record(server, reading.memory(), at);
         HostReadings.record(server, usage);
@@ -439,6 +449,7 @@ public final class UsageTrouble {
             }
         }
         judgeDrives(server, at, stored, found, kept);
+        judgeCooling(server, at, found);
         return new Judgement(found, kept);
     }
 
@@ -470,10 +481,10 @@ public final class UsageTrouble {
                 level = temperature == null ? Strain.CLEAR : levelOf(before);
             } else {
                 Strain previous = before == null ? Strain.CLEAR : levelOf(before);
-                level = temperature.atLimit() || previous == Strain.ERROR && !temperature.cooled(DRIVE_NEAR)
+                level = temperature.atLimit() || previous == Strain.ERROR && !temperature.cooled(DriveTemperature.NEAR)
                     ? Strain.ERROR
-                    : temperature.near(DRIVE_NEAR) || previous != Strain.CLEAR
-                        && !temperature.cooled(DRIVE_NEAR + HEAT_MARGIN) ? Strain.WARNING : Strain.CLEAR;
+                    : temperature.near(DriveTemperature.NEAR) || previous != Strain.CLEAR
+                        && !temperature.cooled(DriveTemperature.NEAR + HEAT_MARGIN) ? Strain.WARNING : Strain.CLEAR;
             }
             if (temperature != null && level != Strain.CLEAR) {
                 hot.add(heatEntry(device.name(), temperature, device.temperature() == null, level));
@@ -481,8 +492,69 @@ public final class UsageTrouble {
             }
         }
         if (!hot.isEmpty()) {
+            Map<String, Object> figures = new HashMap<>();
+            figures.put("drives", hot);
+            Integer unfollowed = ServerCooling.unfollowedFans(server);
+            if (unfollowed != null) {
+                figures.put("unfollowed", unfollowed);
+            }
             found.add(new Finding(Rule.DRIVE_HEAT, "", loudest.token(), was != null ? was.since()
-                : Objects.requireNonNullElse(storage.measuredAt(), at), Map.of("drives", hot)));
+                : Objects.requireNonNullElse(storage.measuredAt(), at), figures));
+        }
+    }
+
+    /**
+     * Judges the fans of the machine the server is driven through, from the state ServerCooling settled this minute:
+     * each fan that turned and stands still, and the fans Hohenheim could not set. A record the machine is not
+     * driven through holds no state of this minute and is judged in neither.
+     */
+    private static void judgeCooling(@NonNull Row server, @NonNull Instant at, @NonNull List<Finding> found) {
+        ServerCooling.State state = ServerCooling.stateOf(server);
+        if (state == null || state.at().isBefore(at)) {
+            return;
+        }
+        Map<Integer, ServerCooling.FanCools> chosen = ServerCooling.chosenOf(server);
+        List<Map<String, Object>> still = new ArrayList<>();
+        Instant stillSince = null;
+        for (ServerCooling.Connector connector : state.fans()) {
+            if (!connector.still()) {
+                continue;
+            }
+            Instant until = Objects.requireNonNull(connector.turnedAt());
+            Map<String, Object> fan = new LinkedHashMap<>();
+            fan.put("connector", connector.number());
+            fan.put("rpm", connector.turnedRpm());
+            fan.put("until", until.toString());
+            fan.put("cools", chosen.getOrDefault(connector.number(), ServerCooling.MAINBOARD).token());
+            still.add(fan);
+            stillSince = stillSince == null || until.isBefore(stillSince) ? until : stillSince;
+        }
+        if (stillSince != null) {
+            found.add(new Finding(Rule.FAN_STILL, "", Strain.ERROR.token(), stillSince, Map.of("fans", still)));
+        }
+        ServerCooling.Refusal refusal = state.refusal();
+        if (refusal != null) {
+            List<Integer> rpm = new ArrayList<>();
+            boolean full = true;
+            Set<String> cools = new LinkedHashSet<>();
+            for (Integer number : refusal.connectors()) {
+                ServerCooling.Connector connector = state.connector(number);
+                rpm.add(connector == null || connector.rpm() == null ? 0 : connector.rpm());
+                full &= connector != null && connector.full();
+                cools.add(chosen.getOrDefault(number, ServerCooling.MAINBOARD).token());
+            }
+            Map<String, Object> figures = new HashMap<>();
+            figures.put("connectors", refusal.connectors());
+            figures.put("rpm", rpm);
+            figures.put("full", full);
+            figures.put("cools", cools.size() == 1 ? cools.iterator().next() : "both");
+            if (refusal.words() != null) {
+                figures.put("words", refusal.words());
+            }
+            if (state.chip() != null) {
+                figures.put("chip", state.chip());
+            }
+            found.add(new Finding(Rule.FANS_UNSET, "", Strain.WARNING.token(), refusal.since(), figures));
         }
     }
 
@@ -592,7 +664,8 @@ public final class UsageTrouble {
                 }
             }
         }
-        for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT)) {
+        for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT, Rule.FAN_STILL,
+                Rule.FANS_UNSET)) {
             if (judgement.kept().contains(rule)) {
                 continue;
             }
@@ -683,6 +756,9 @@ public final class UsageTrouble {
                         .count())
                 : HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_near_limit").withArg("name", name)
                     .withArg("count", drivesOf(finding).size());
+            case FAN_STILL -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fan_still").withArg("name", name)
+                .withArg("count", stillFans(finding).size());
+            case FANS_UNSET -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fans_unset").withArg("name", name);
         };
     }
 
@@ -753,12 +829,68 @@ public final class UsageTrouble {
                     drives.add(Boolean.TRUE.equals(drive.get("unread"))
                         ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_heat_unread").withArg("line", line) : line);
                 }
+                Microcopy advice = finding.wholeOrNull("unfollowed") == null
+                    ? HohenheimMicrocopy.ATTENTION_DETAIL.of("drive_heat_advice")
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("drive_heat_no_fan")
+                        .withArg("count", finding.whole("unfollowed"));
                 yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_drives_too_hot_detail")
                     .withArg("drives", Microcopy.list(drives))
                     .withArg("risk", HohenheimMicrocopy.ATTENTION_DETAIL.of(Strain.ofToken(finding.state())
-                        == Strain.ERROR ? "drive_heat_risk_over" : "drive_heat_risk_near"));
+                        == Strain.ERROR ? "drive_heat_risk_over" : "drive_heat_risk_near"))
+                    .withArg("advice", advice);
+            }
+            case FAN_STILL -> {
+                List<Microcopy> fans = new ArrayList<>();
+                for (Map<?, ?> fan : stillFans(finding)) {
+                    ServerCooling.FanCools cools = Objects.requireNonNullElse(ServerCooling.coolsOf(fan.get("cools")),
+                        ServerCooling.MAINBOARD);
+                    fans.add(HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fan_still_one")
+                        .withArg("connector", fan.get("connector") instanceof Number number ? number.intValue() : 0)
+                        .withArg("rpm", fan.get("rpm") instanceof Number number ? number.intValue() : 0)
+                        .withArg("until", Objects.requireNonNullElse(instant(fan.get("until")), finding.since()))
+                        .withArg("cools", HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fan_cools_" + cools.token())));
+                }
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fan_still_detail")
+                    .withArg("fans", Microcopy.list(fans));
+            }
+            case FANS_UNSET -> {
+                List<Microcopy> connectors = new ArrayList<>();
+                List<Microcopy> speeds = new ArrayList<>();
+                if (finding.figures().get("connectors") instanceof List<?> list) {
+                    list.forEach(number -> connectors.add(Microcopy.literal(String.valueOf(number))));
+                }
+                if (finding.figures().get("rpm") instanceof List<?> list) {
+                    list.forEach(rpm -> speeds.add(HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fans_rpm")
+                        .withArg("rpm", rpm instanceof Number number ? number.intValue() : 0)));
+                }
+                String words = finding.text("words");
+                Microcopy reason = words != null
+                    ? HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fans_unset_helper").withArg("words", words)
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fans_unset_no_chip");
+                String cools = Objects.requireNonNullElse(finding.text("cools"), "both");
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fans_unset_detail")
+                    .withArg("cools", HohenheimMicrocopy.ATTENTION_DETAIL.of("server_fans_cool_" + cools)
+                        .withArg("count", connectors.size()).withArg("connectors", Microcopy.list(connectors)))
+                    .withArg("since", finding.since())
+                    .withArg("state", HohenheimMicrocopy.ATTENTION_DETAIL.of(Boolean.TRUE.equals(
+                        finding.figures().get("full")) ? "server_fans_unset_full" : "server_fans_unset_not_full")
+                        .withArg("count", connectors.size()).withArg("rpm", Microcopy.list(speeds)))
+                    .withArg("reason", reason);
             }
         };
+    }
+
+    /** @return the fans a stands-still finding names, as stored */
+    private static @NonNull List<Map<?, ?>> stillFans(@NonNull Finding finding) {
+        List<Map<?, ?>> fans = new ArrayList<>();
+        if (finding.figures().get("fans") instanceof List<?> stored) {
+            for (Object fan : stored) {
+                if (fan instanceof Map<?, ?> entry) {
+                    fans.add(entry);
+                }
+            }
+        }
+        return fans;
     }
 
     /**
@@ -829,6 +961,8 @@ public final class UsageTrouble {
                 .withArg("percent", Percent.of(PROCESSOR_CALM_PERCENT));
             case TEMPERATURE -> HohenheimMicrocopy.ALERT.of("server_cooled_subject").withArg("name", name);
             case DRIVE_HEAT -> HohenheimMicrocopy.ALERT.of("server_drives_cooled_subject").withArg("name", name);
+            case FAN_STILL -> HohenheimMicrocopy.ALERT.of("server_fans_turn_subject").withArg("name", name);
+            case FANS_UNSET -> HohenheimMicrocopy.ALERT.of("server_fans_set_subject").withArg("name", name);
         };
     }
 

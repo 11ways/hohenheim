@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=46
+HELPER_VERSION=47
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2857,6 +2857,119 @@ remote_facts() {
     esac
 }
 
+# A machine's fans (fan-control, since 47). The fan chips Hohenheim may drive, as <driver>:<module>
+# (ThermalSources.FAN_CHIPS, bound by PrivilegedHelperDriftTest); where the kernel lists them; the connectors Hohenheim
+# drives, one "<chip> <connector> <mode found>" line each; Hohenheim's last word, a file under /run, so a start of the
+# machine has none; how old that word may grow (ServerCooling.LAST_WORD_SECONDS); the unit that sets every connector
+# taken to full at the machine's start and while the word is older; the file that loads each chip's module at start.
+FAN_CHIPS='nct6106:nct6775 nct6116:nct6775 nct6775:nct6775 nct6776:nct6775 nct6779:nct6775 nct6791:nct6775 nct6792:nct6775 nct6793:nct6775 nct6795:nct6775 nct6796:nct6775 nct6797:nct6775 nct6798:nct6775 nct6799:nct6775'
+FAN_HWMON=/sys/class/hwmon
+FAN_STATE=/etc/hohenheim/fans
+FAN_WORD=/run/hohenheim-fans.word
+FAN_WORD_SECONDS=180
+FAN_UNIT=hohenheim-fans
+FAN_MODULES=/etc/modules-load.d/hohenheim-fans.conf
+
+# Sets FAN_MODULE to the kernel module of fan chip $1; refuses a chip that is none of FAN_CHIPS.
+fan_chip() {
+    local entry
+    FAN_MODULE=""
+    for entry in $FAN_CHIPS; do
+        if [ "${entry%%:*}" = "$1" ]; then
+            FAN_MODULE="${entry#*:}"
+            return 0
+        fi
+    done
+    refuse "'$1' is no fan chip Hohenheim drives"
+}
+
+# Sets FAN_DIR to the one hwmon folder of chip $1 the kernel lists, empty for none; refuses two of that name. The
+# folder is found here, never given: only its pwm<n> and pwm<n>_enable are ever written.
+fan_dir() {
+    local dir count=0
+    FAN_DIR=""
+    while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        if [ "$(cat -- "$dir/name" 2>/dev/null || true)" = "$1" ]; then
+            count=$((count + 1))
+            FAN_DIR="$dir"
+        fi
+    done <<< "$(set +f; for dir in "$FAN_HWMON"/hwmon*; do [ -e "$dir/name" ] && printf '%s\n' "$dir"; done; true)"
+    [ "$count" -le 1 ] || refuse "this machine has $count fan chips called $1; Hohenheim does not guess which one"
+}
+
+# Prints the mode connector $2 of chip $1 had when Hohenheim took it; nothing where Hohenheim does not drive it.
+fan_found() {
+    [ -f "$FAN_STATE" ] || return 0
+    awk -v c="$1" -v n="$2" '$1 == c && $2 == n { print $3; exit }' "$FAN_STATE"
+}
+
+# Writes $3 to the attribute $2 of the chip's folder $1 and reads it back; 1 where it did not take it.
+fan_write() {
+    local now=""
+    [ -f "$1/$2" ] || return 1
+    printf '%s\n' "$3" > "$1/$2" 2>/dev/null || return 1
+    read -r now < "$1/$2" || return 1
+    [ "$now" = "$3" ]
+}
+
+# Writes a file of the fans' unit where its text differs, saying so in FAN_CHANGED.
+fan_file() {
+    if [ -f "$1" ] && [ "$(cat -- "$1")" = "$3" ]; then
+        return 0
+    fi
+    devices_file "$1" "$2" "$3"
+    FAN_CHANGED=yes
+}
+
+# The unit and timer that keep the connectors taken safe, and the modules of their chips loaded at every start: each
+# written where it differs, enabled, the timer started.
+fan_units() {
+    local chip modules="" module self="$0"
+    case "$self" in
+        /*) ;;
+        *) refuse "this helper does not know its own path, so no unit can call it; nothing was set" ;;
+    esac
+    while read -r chip _; do
+        fan_chip "$chip"
+        case " $modules " in
+            *" $FAN_MODULE "*) ;;
+            *) modules="$modules $FAN_MODULE" ;;
+        esac
+    done < "$FAN_STATE"
+    FAN_CHANGED=""
+    fan_file "$FAN_MODULES" 0644 "$(printf '%s\n' '# Written by hohenheim-helper fan-control: the modules of the fan chips Hohenheim drives.'
+        for module in $modules; do printf '%s\n' "$module"; done)"
+    fan_file "/etc/systemd/system/$FAN_UNIT.service" 0644 "$(printf '%s\n' \
+        '# Written by hohenheim-helper fan-control; do not edit: every fan Hohenheim drives at full until it speaks.' \
+        '[Unit]' \
+        'Description=Hohenheim: the fans it drives turn at full until it sets them' \
+        'After=systemd-modules-load.service' \
+        '[Service]' \
+        'Type=oneshot' \
+        "ExecStart=$self fan-control guard" \
+        '[Install]' \
+        'WantedBy=multi-user.target')"
+    fan_file "/etc/systemd/system/$FAN_UNIT.timer" 0644 "$(printf '%s\n' \
+        '# Written by hohenheim-helper fan-control; do not edit: the fans at full again once Hohenheim falls silent.' \
+        '[Unit]' \
+        'Description=Hohenheim: the fans it drives at full while it is silent' \
+        '[Timer]' \
+        'OnBootSec=30s' \
+        'OnUnitActiveSec=30s' \
+        'AccuracySec=5s' \
+        '[Install]' \
+        'WantedBy=timers.target')"
+    if [ -n "$FAN_CHANGED" ]; then
+        systemctl daemon-reload || refuse "systemd did not read the fans' unit; nothing was set"
+    fi
+    systemctl is-enabled --quiet "$FAN_UNIT.service" 2>/dev/null && systemctl is-enabled --quiet "$FAN_UNIT.timer" \
+        2>/dev/null || systemctl enable --quiet "$FAN_UNIT.service" "$FAN_UNIT.timer" \
+        || refuse "the unit that keeps the fans safe could not be enabled; nothing was set"
+    systemctl is-active --quiet "$FAN_UNIT.timer" || systemctl start "$FAN_UNIT.timer" \
+        || refuse "the timer that keeps the fans safe did not start; nothing was set"
+}
+
 usage() {
     printf 'usage: hohenheim-helper volume-create|volume-usage|volume-destroy|volume-in-place <path>\n' >&2
     printf '       hohenheim-helper volume-prune <instance folder>\n' >&2
@@ -2914,6 +3027,7 @@ usage() {
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
     printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds>\n' >&2
+    printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
     exit 64
 }
 
@@ -7806,6 +7920,135 @@ case "$verb" in
             places=("-=$folder")
         fi
         access_walk "$2" "$joined" "$FILES_GROUP" "$FILES_GROUPS" "$top" "$cursor" "$5" "$6" "$folder" "${places[@]}"
+        ;;
+    fan-control)
+        # A machine's fans (since 47): set takes each connector of one fan chip of FAN_CHIPS by hand (pwm<n>_enable
+        # 1, the mode found kept in FAN_STATE) at a pwm of 0 to 255, read back; first the unit that keeps them safe is
+        # written and started, so no connector is taken without it; each set is Hohenheim's last word (FAN_WORD).
+        # release gives each connector back in the mode found, and the last one takes the unit away. guard, run by
+        # that unit at the machine's start and every 30 seconds, loads the chips' modules and sets every connector
+        # taken to full while Hohenheim's last word is missing or older than FAN_WORD_SECONDS: never slower.
+        [ $# -ge 1 ] || usage
+        action="$1"
+        shift
+        case "$action" in
+            set|release)
+                [ $# -ge 2 ] || usage
+                chip="$1"
+                shift
+                fan_chip "$chip"
+                module="$FAN_MODULE"
+                connectors=()
+                values=()
+                for pair in "$@"; do
+                    if [ "$action" = set ]; then
+                        [[ "$pair" =~ ^([1-9]):(0|[1-9][0-9]{0,2})$ ]] || usage
+                        [ "${BASH_REMATCH[2]}" -le 255 ] || usage
+                        connector="${BASH_REMATCH[1]}"
+                        values+=("${BASH_REMATCH[2]}")
+                    else
+                        [[ "$pair" =~ ^[1-9]$ ]] || usage
+                        connector="$pair"
+                    fi
+                    case " ${connectors[*]-} " in
+                        *" $connector "*) usage ;;
+                    esac
+                    connectors+=("$connector")
+                done
+                exec 7>/run/hohenheim-fans.lock || refuse "the lock of this machine's fans cannot be opened"
+                flock -w 20 7 || refuse "another change of this machine's fans works now; nothing was set"
+                fan_dir "$chip"
+                if [ -z "$FAN_DIR" ] && [ "$action" = set ]; then
+                    modprobe "$module" >/dev/null 2>&1 || true
+                    fan_dir "$chip"
+                fi
+                if [ "$action" = set ]; then
+                    [ -n "$FAN_DIR" ] || refuse "the fan chip $chip is not read on this machine; nothing was set"
+                    for connector in "${connectors[@]}"; do
+                        [ -f "$FAN_DIR/pwm$connector" ] && [ -f "$FAN_DIR/pwm${connector}_enable" ] \
+                            || refuse "connector $connector of $chip takes no speed; nothing was set"
+                    done
+                    mkdir -p -- "$(dirname "$FAN_STATE")"
+                    taken="$(cat -- "$FAN_STATE" 2>/dev/null || true)"
+                    for connector in "${connectors[@]}"; do
+                        if [ -z "$(fan_found "$chip" "$connector")" ]; then
+                            read -r mode < "$FAN_DIR/pwm${connector}_enable" || mode=""
+                            [[ "$mode" =~ ^[0-9]$ ]] || refuse "connector $connector of $chip says no mode; nothing was set"
+                            taken="${taken:+$taken$'\n'}$chip $connector $mode"
+                        fi
+                    done
+                    devices_file "$FAN_STATE" 0644 "$taken"
+                    fan_units
+                    at=0
+                    for connector in "${connectors[@]}"; do
+                        value="${values[$at]}"
+                        at=$((at + 1))
+                        read -r mode < "$FAN_DIR/pwm${connector}_enable" || mode=""
+                        if [ "$mode" != 1 ]; then
+                            fan_write "$FAN_DIR" "pwm${connector}_enable" 1 \
+                                || refuse "connector $connector of $chip did not take a speed by hand"
+                        fi
+                        fan_write "$FAN_DIR" "pwm$connector" "$value" \
+                            || refuse "connector $connector of $chip did not take the speed $value"
+                        printf 'set %s %s %s\n' "$connector" "$value" "$(cat -- "$FAN_DIR/fan${connector}_input" 2>/dev/null || echo -)"
+                    done
+                    : > "$FAN_WORD" || refuse "Hohenheim's word could not be kept; the fans turn at full within $FAN_WORD_SECONDS seconds"
+                else
+                    for connector in "${connectors[@]}"; do
+                        mode="$(fan_found "$chip" "$connector")"
+                        if [ -z "$mode" ]; then
+                            printf 'untouched %s\n' "$connector"
+                            continue
+                        fi
+                        [ -n "$FAN_DIR" ] || refuse "the fan chip $chip is not read on this machine; connector $connector stays as it is"
+                        fan_write "$FAN_DIR" "pwm${connector}_enable" "$mode" \
+                            || refuse "connector $connector of $chip did not take its mode $mode back"
+                        devices_file "$FAN_STATE" 0644 "$(awk -v c="$chip" -v n="$connector" '!($1 == c && $2 == n)' "$FAN_STATE")"
+                        printf 'released %s %s\n' "$connector" "$mode"
+                    done
+                    if [ -f "$FAN_STATE" ] && [ -z "$(tr -d '[:space:]' < "$FAN_STATE")" ]; then
+                        systemctl disable --now --quiet "$FAN_UNIT.timer" "$FAN_UNIT.service" >/dev/null 2>&1 || true
+                        rm -f -- "/etc/systemd/system/$FAN_UNIT.service" "/etc/systemd/system/$FAN_UNIT.timer" \
+                            "$FAN_MODULES" "$FAN_STATE" "$FAN_WORD"
+                        systemctl daemon-reload >/dev/null 2>&1 || true
+                    fi
+                fi
+                ;;
+            guard)
+                [ $# -eq 0 ] || usage
+                [ -s "$FAN_STATE" ] || exit 0
+                word=0
+                if [ -f "$FAN_WORD" ]; then
+                    word="$(stat -c %Y -- "$FAN_WORD" 2>/dev/null || echo 0)"
+                fi
+                if [ $(( $(date +%s) - word )) -le "$FAN_WORD_SECONDS" ]; then
+                    echo 'spoken'
+                    exit 0
+                fi
+                failed=""
+                while read -r chip connector _; do
+                    [ -n "$chip" ] || continue
+                    fan_chip "$chip"
+                    fan_dir "$chip"
+                    if [ -z "$FAN_DIR" ]; then
+                        modprobe "$FAN_MODULE" >/dev/null 2>&1 || true
+                        fan_dir "$chip"
+                    fi
+                    if [ -n "$FAN_DIR" ] && [[ "$connector" =~ ^[1-9]$ ]] \
+                            && fan_write "$FAN_DIR" "pwm${connector}_enable" 1 \
+                            && fan_write "$FAN_DIR" "pwm$connector" 255; then
+                        printf 'full %s %s\n' "$chip" "$connector"
+                    else
+                        printf 'not set %s %s\n' "$chip" "$connector"
+                        failed=yes
+                    fi
+                done < "$FAN_STATE"
+                [ -z "$failed" ] || refuse "a fan Hohenheim drives could not be set to full"
+                ;;
+            *)
+                usage
+                ;;
+        esac
         ;;
     *)
         usage

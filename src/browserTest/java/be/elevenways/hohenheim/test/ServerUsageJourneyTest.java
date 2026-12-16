@@ -90,14 +90,14 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
                     null),
                 2_048_000 * 1024L, 2_000_000_000L, new HostReadings.Counters(1_500, 200, 9_700), 4, 1.25, 0.07, 0.0,
                 86_400L, List.of(new HostReadings.Card("enp1s0", 1_000_000, 500_000)),
-                List.of(new HostReadings.Sensor("k10temp", 45.25, null, null),
-                    new HostReadings.Sensor("nvme", 38.85, 84.85, 89.85)),
+                List.of(new HostReadings.Sensor("k10temp", 45.25, null, null, null),
+                    new HostReadings.Sensor("nvme", 38.85, 84.85, 89.85, null)),
                 List.of(new HostReadings.Filesystem("/", 100_000_000_000L, 40_000_000_000L),
                     new HostReadings.Filesystem("/srv/my data", 200_000_000_000L, 50_000_000_000L)),
                 List.of(new HostReadings.BtrfsFilesystem("/dev/sdb", List.of("/srv/my data", "/srv/hohenheim-incus"),
                         "zstd:1", false),
                     new HostReadings.BtrfsFilesystem("/dev/sdc", List.of("/srv/forced"), "lzo", true),
-                    new HostReadings.BtrfsFilesystem("/dev/loop0", List.of("/srv/plain"), null, false))));
+                    new HostReadings.BtrfsFilesystem("/dev/loop0", List.of("/srv/plain"), null, false)), List.of()));
             assertThat(List.of(before.usedBytes(), before.cacheBytes(), before.memory().swapUsedBytes()))
                 .as("step 1: in use, cache (the kernel's and the ZFS cache's), swap in use")
                 .containsExactly(6_388_608_000L, 8_291_456_000L, 524_288_000L);

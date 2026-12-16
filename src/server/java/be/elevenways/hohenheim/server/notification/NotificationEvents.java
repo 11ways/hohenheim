@@ -116,7 +116,15 @@ public enum NotificationEvents {
     /** ServedFolders raises this ONCE when a server does not serve its shared folders as set. */
     SERVED_FOLDERS_UNSETTLED("served_folders_unsettled"),
     /** ServedFolders raises this when a server it alerted about serves its shared folders as set again. */
-    SERVED_FOLDERS_SETTLED("served_folders_settled");
+    SERVED_FOLDERS_SETTLED("served_folders_settled"),
+    /** UsageTrouble raises this ONCE when a fan that turned on a server stands still. */
+    FAN_STILL("fan_still"),
+    /** UsageTrouble raises this when every fan it alerted about turns again. */
+    FAN_TURNS("fan_turns"),
+    /** UsageTrouble raises this ONCE when Hohenheim cannot set the fans it was told to set (ServerCooling). */
+    FANS_UNSET("fans_unset"),
+    /** UsageTrouble raises this when Hohenheim sets those fans again. */
+    FANS_SET("fans_set");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

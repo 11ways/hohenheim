@@ -37,6 +37,7 @@ import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
+import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerScreens;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.edit.FieldOption;
@@ -262,6 +263,8 @@ public final class HostParts {
             ServerProgramCheck.readLines(keys, access).forEach((key, programs) -> lines.merge(key, programs, both));
             // Its install media, ready, in flight or ended, as its Install media tab draws them (HostMediaTab).
             HostMediaTab.readLines(keys, access).forEach((key, media) -> lines.merge(key, media, both));
+            // Its machine's temperatures and fans (board FO187): what is how hot, each fan and what it cools.
+            ServerCooling.readLines(keys, access).forEach((key, cooling) -> lines.merge(key, cooling, both));
             // What it is doing as the minute sampler last read it, its filesystems and its apps' last minute.
             UsageReads.readLines(keys, access).forEach((key, usage) -> lines.merge(key, usage, both));
             // What removals left there that no app's page names: old volumes, removed shared folders' directories.

@@ -299,6 +299,8 @@ public final class AttentionCollector {
             HostAttention.usageTrouble(items, UsageTrouble.Rule.PROCESSOR);
             HostAttention.usageTrouble(items, UsageTrouble.Rule.TEMPERATURE);
             HostAttention.usageTrouble(items, UsageTrouble.Rule.DRIVE_HEAT);
+            HostAttention.usageTrouble(items, UsageTrouble.Rule.FAN_STILL);
+            HostAttention.usageTrouble(items, UsageTrouble.Rule.FANS_UNSET);
         }
         HostAttention.disksFillingUp(items, HohenheimRoles.hostWorkloadsEnabled());
         HostAttention.storageInTrouble(items);

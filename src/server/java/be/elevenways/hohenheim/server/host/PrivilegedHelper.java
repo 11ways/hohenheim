@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 46;
+    public static final int VERSION = 47;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -625,7 +625,18 @@ public final class PrivilegedHelper {
          * call, each printing where the next goes on (AccessWalk). Asked only by an operator's repair, so an older
          * helper refuses that in words (since 40).
          */
-        VOLUME_REPAIR("volume-repair", 40, false, true);
+        VOLUME_REPAIR("volume-repair", 40, false, true),
+
+        /**
+         * {@code set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard}: a fan connector of one fan
+         * chip ThermalSources knows set to a speed (its mode taken by hand, the mode found kept), or given back in
+         * the mode found; only {@code pwm<n>} and {@code pwm<n>_enable} of the one hwmon folder of that chip are
+         * written. Each set is Hohenheim's last word: the machine's own unit, which set installs, sets every connector
+         * taken to full at its start and while that word is older than ServerCooling.LAST_WORD_SECONDS ({@code guard}).
+         * Asked only once an operator gave a fan to the drives or the processor, so an older helper refuses that in
+         * words (since 47).
+         */
+        FAN_CONTROL("fan-control", 47, false, true);
 
         private final String token;
         private final int since;
