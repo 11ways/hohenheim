@@ -114,6 +114,7 @@ import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import org.apache.sshd.sftp.common.SftpConstants;
@@ -1089,6 +1090,14 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .singleElement().asString().contains(":" + port + " as " + signIn)
                 .contains("with a file password or an SSH key of your account").doesNotContain("cap:")
                 .doesNotContain("files.");
+            // A reader with no address of its own (a service's key) has no sign-in there: the line says whose sign-in
+            // it takes, never "as ," (SF2's read on Gobelijn, 2026-12-16).
+            assertThat(operator.text(Objects.requireNonNull(HohenheimSftp.folderWaysIn(List.of(String.valueOf(folderId)),
+                    AccessContext.detached(TestAccessContexts.service(9_702, "Host assistant")), false)
+                    .get(String.valueOf(folderId)))))
+                .as("step 13b: whose sign-in a reader with no address takes, never an empty name")
+                .contains(":" + port + " as <the address of a person who may open it>." + folderCode)
+                .contains("has no sign-in there").doesNotContain(" as ,");
             assertThat(DeleteImpact.folderSharedWith(folderId)).as("step 13b: its delete names him")
                 .containsExactly("Roel " + tag);
 

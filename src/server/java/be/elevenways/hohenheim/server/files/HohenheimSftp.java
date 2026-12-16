@@ -303,14 +303,28 @@ public final class HohenheimSftp {
         PrincipalRef account = reader.principal().reference();
         Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
         String email = user == null ? null : user.get(UserModel.EMAIL);
+        String scopes = String.join(" ", InstanceSftpRealm.passwordScopes(reader, write));
+        if (email == null) {
+            // AIDEV-NOTE: SFTP signs a person in by their address; a reader with none (a service's key, as an
+            // assistant on a host calls with) has no sign-in of its own. Until 2026-12-16 its way in read "as ," and
+            // "user ;" (Gobelijn's SF2, AP26): it now says whose sign-in it takes.
+            Microcopy unsigned = HohenheimMicrocopy.HOHENHEIM.of(kind + "_files_way_sftp_unsigned")
+                .withArg("here", String.valueOf(host == null))
+                .withArg("host", host == null ? "" : host)
+                .withArg("port", String.valueOf(server.port()))
+                .withArg("scopes", scopes);
+            InstanceSftpRealm.mountNames(model, keys).forEach((key, mount) ->
+                ways.put(key, unsigned.withArg("code", mount)));
+            return ways;
+        }
         Microcopy way = HohenheimMicrocopy.HOHENHEIM
             .of(kind + (host == null ? "_files_way_sftp_here" : "_files_way_sftp"))
             .withArg("host", host == null ? "" : host)
             .withArg("port", String.valueOf(server.port()))
-            .withArg("scopes", String.join(" ", InstanceSftpRealm.passwordScopes(reader, write)))
+            .withArg("scopes", scopes)
             .withArg("own", String.valueOf(InstanceSftpRealm.passwordWorks(reader, model, write)));
         InstanceSftpRealm.mountNames(model, keys).forEach((key, mount) ->
-            ways.put(key, way.withArg("user", email == null ? "" : InstanceSftpRealm.username(email, mount))));
+            ways.put(key, way.withArg("user", InstanceSftpRealm.username(email, mount))));
         return ways;
     }
 

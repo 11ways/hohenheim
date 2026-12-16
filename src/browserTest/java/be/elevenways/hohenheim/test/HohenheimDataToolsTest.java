@@ -38,6 +38,7 @@ import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.storage.sftp.server.SftpStorageProblem;
+import be.elevenways.zenit.test.support.TestAccessContexts;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -412,6 +413,15 @@ class HohenheimDataToolsTest extends HohenheimHttpTestBase {
                         operator, true).get(String.valueOf(appId)))))
                     .as("step 8c: a caller that is no such key is told the way in, never that it works")
                     .contains("Large files go in by SFTP").doesNotContain("the key you are calling with now is one");
+                // 8d. A reader with no address of its own (a service's key, as an assistant on a host calls with)
+                //     has no SFTP sign-in: the way in names whose sign-in it takes, never an empty user (AP26 read
+                //     "user ;" on Gobelijn, 2026-12-16).
+                AccessContext service = AccessContext.detached(TestAccessContexts.service(9_701, "Host assistant"));
+                assertThat(operator.text(Objects.requireNonNull(HohenheimSftp.waysIn(List.of(String.valueOf(appId)),
+                        service, true).get(String.valueOf(appId)))))
+                    .as("step 8d: THE ASSERTION, whose sign-in, never an empty user")
+                    .contains("user <that person's address>." + appCode).contains("has no SFTP sign-in")
+                    .doesNotContain("user ;");
             } finally {
                 HohenheimSftp.stop();
                 sftpRestore.forEach(Runnable::run);

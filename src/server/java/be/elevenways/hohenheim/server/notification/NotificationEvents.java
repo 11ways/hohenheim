@@ -128,7 +128,13 @@ public enum NotificationEvents {
     /** UsageTrouble raises this ONCE when a server's sshd may penalise an address Hohenheim never bans (SshPenalties). */
     SSH_PENALTIES_UNSET("ssh_penalties_unset"),
     /** UsageTrouble raises this when that server's sshd exempts those addresses again. */
-    SSH_PENALTIES_SET("ssh_penalties_set");
+    SSH_PENALTIES_SET("ssh_penalties_set"),
+    /** ScheduleAlerts raises this ONCE when the system switches a schedule off (zenit's ScheduleEvents). */
+    SCHEDULE_STOPPED("schedule_stopped"),
+    /** ScheduleAlerts raises this ONCE when a schedule's runs start failing, never at every failed run. */
+    SCHEDULE_FAILING("schedule_failing"),
+    /** ScheduleAlerts raises this when a schedule whose runs failed works again. */
+    SCHEDULE_WORKS_AGAIN("schedule_works_again");
 
     /** Every declared event token, in declaration order; DERIVED, never hand-listed. */
     public static final List<String> ALL =

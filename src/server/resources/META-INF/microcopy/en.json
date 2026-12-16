@@ -15521,18 +15521,6 @@
     "text": "The scheduled backup of the control-plane database and keyring failed: {$reason}",
     "scope": "alert"
   },
-  "instance_backup_failed_subject": {
-    "text": "App backup failed: {$name}",
-    "scope": "alert"
-  },
-  "instance_backup_failed_body": {
-    "text": "The scheduled backup of app {$name} failed: {$reason}",
-    "scope": "alert"
-  },
-  "instance_backup_unknown_body": {
-    "text": "The scheduled backup of app {$name} was interrupted before it recorded an outcome; it is not known whether the backup completed, so check the backup target",
-    "scope": "alert"
-  },
   "deploy_failed_subject": {
     "text": "Deploy failed: {$name}",
     "scope": "alert"
@@ -27192,5 +27180,18 @@
   "release_input_shared_folders": {"text": "shared folders", "scope": "deployments"},
   "release_input_host_ports": {"text": "host ports", "scope": "deployments"},
   "release_input_network_role": {"text": "network role", "scope": "deployments"},
-  "deploy_pinned_changed": {"text": "{$name} stays on the release it was rolled back to, which already runs, so it was not restarted; its {$changed} differ from what is declared now and are released by a deploy a person asks for", "scope": "deployments"}
+  "deploy_pinned_changed": {"text": "{$name} stays on the release it was rolled back to, which already runs, so it was not restarted; its {$changed} differ from what is declared now and are released by a deploy a person asks for", "scope": "deployments"},
+  "schedule_switched_off": {"text": "The system switched off schedule {$schedule} of {$subject}", "scope": "attention_title"},
+  "act_open_app_schedules": {"text": "Open the app's schedules", "scope": "attention_action"},
+  "schedule_stopped_subject": {"text": "The system switched off schedule {$schedule} of {$subject}", "scope": "alert"},
+  "schedule_failing_subject": {"text": "Schedule {$schedule} of {$subject} is failing", "scope": "alert"},
+  "schedule_failing_body": {"text": "Its run {$run} did not do its work; you are told again once it works, not at each run that fails. It ended with: {$reason}", "scope": "alert"},
+  "schedule_unknown_body": {"text": "Its run {$run} ended without anyone knowing whether its work was done, so check what it works on; you are told again once it works, not at each run that fails. It ended with: {$reason}", "scope": "alert"},
+  "schedule_works_again_subject": {"text": "Schedule {$schedule} of {$subject} works again", "scope": "alert"},
+  "schedule_works_again_body": {"text": "Its run {$run} did its work.", "scope": "alert"},
+  "schedule_stopped": {"text": "A schedule the system switched off", "scope": "notification_event"},
+  "schedule_failing": {"text": "A schedule's runs start failing", "scope": "notification_event"},
+  "schedule_works_again": {"text": "A failing schedule works again", "scope": "notification_event"},
+  "app_files_way_sftp_unsigned": {"text": ".match {$here :string}\ntrue {{Large files go in by SFTP as a person who may open them: this server's own address, port {$port}, user <that person's address>.{$code}; the password is an API key of theirs with the scopes {$scopes}, or they sign in with an SSH key of their account. The account asking has no address of its own, so it has no SFTP sign-in. A file of any size moves; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.}}\n* {{Large files go in by SFTP as a person who may open them: {$host}, port {$port}, user <that person's address>.{$code}; the password is an API key of theirs with the scopes {$scopes}, or they sign in with an SSH key of their account. The account asking has no address of its own, so it has no SFTP sign-in. A file of any size moves; a .tar.gz put there unpacks with file_move archive=extract. file_write takes text only, and an upload reference (request_upload_path) never reaches an app's files.}}", "scope": "hohenheim"},
+  "folder_files_way_sftp_unsigned": {"text": ".match {$here :string}\ntrue {{sftp://<this server's own address>:{$port} as <the address of a person who may open it>.{$code}, with that person's file password or an SSH key of their account; the account asking has no address of its own, so it has no sign-in there}}\n* {{sftp://{$host}:{$port} as <the address of a person who may open it>.{$code}, with that person's file password or an SSH key of their account; the account asking has no address of its own, so it has no sign-in there}}", "scope": "hohenheim"}
 }

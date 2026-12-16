@@ -34,6 +34,7 @@ import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.PrivateNames;
+import be.elevenways.hohenheim.server.notification.ScheduleAlerts;
 import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.hohenheim.server.instance.InstanceFigures;
@@ -275,5 +276,8 @@ public final class HohenheimWriteHooks implements ZenitModule {
         // the instance resource does it before its transaction opens (InstanceParts' wrapped update); this hook
         // brings a direct model save there.
         RootDiskChanges.install();
+        // A schedule the system switched off, and one whose runs start failing or work again, alert once each time,
+        // whatever its steps do.
+        ScheduleAlerts.install();
     }
 }

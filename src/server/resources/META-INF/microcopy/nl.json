@@ -15521,18 +15521,6 @@
     "text": "De geplande back-up van de controlevlakdatabase en de sleutelring is mislukt: {$reason}",
     "scope": "alert"
   },
-  "instance_backup_failed_subject": {
-    "text": "Back-up van app mislukt: {$name}",
-    "scope": "alert"
-  },
-  "instance_backup_failed_body": {
-    "text": "De geplande back-up van app {$name} is mislukt: {$reason}",
-    "scope": "alert"
-  },
-  "instance_backup_unknown_body": {
-    "text": "De geplande back-up van app {$name} werd onderbroken voor er een resultaat was vastgelegd; het is niet bekend of de back-up voltooid is, controleer dus het back-updoel",
-    "scope": "alert"
-  },
   "deploy_failed_subject": {
     "text": "Uitrol mislukt: {$name}",
     "scope": "alert"
@@ -27192,5 +27180,18 @@
   "release_input_shared_folders": {"text": "gedeelde mappen", "scope": "deployments"},
   "release_input_host_ports": {"text": "hostpoorten", "scope": "deployments"},
   "release_input_network_role": {"text": "netwerkrol", "scope": "deployments"},
-  "deploy_pinned_changed": {"text": "{$name} blijft op de release waarnaar hij werd teruggedraaid, die al draait, dus hij is niet herstart; zijn {$changed} verschillen van wat nu is opgegeven en worden uitgerold door een uitrol waar iemand om vraagt", "scope": "deployments"}
+  "deploy_pinned_changed": {"text": "{$name} blijft op de release waarnaar hij werd teruggedraaid, die al draait, dus hij is niet herstart; zijn {$changed} verschillen van wat nu is opgegeven en worden uitgerold door een uitrol waar iemand om vraagt", "scope": "deployments"},
+  "schedule_switched_off": {"text": "Het systeem heeft planning {$schedule} van {$subject} uitgeschakeld", "scope": "attention_title"},
+  "act_open_app_schedules": {"text": "Planningen van de app openen", "scope": "attention_action"},
+  "schedule_stopped_subject": {"text": "Het systeem heeft planning {$schedule} van {$subject} uitgeschakeld", "scope": "alert"},
+  "schedule_failing_subject": {"text": "Planning {$schedule} van {$subject} mislukt", "scope": "alert"},
+  "schedule_failing_body": {"text": "Haar run {$run} deed haar werk niet; u hoort het opnieuw zodra ze weer werkt, niet bij elke run die mislukt. Ze eindigde met: {$reason}", "scope": "alert"},
+  "schedule_unknown_body": {"text": "Haar run {$run} eindigde zonder dat iemand weet of haar werk gedaan is, dus controleer waarop ze werkt; u hoort het opnieuw zodra ze weer werkt, niet bij elke run die mislukt. Ze eindigde met: {$reason}", "scope": "alert"},
+  "schedule_works_again_subject": {"text": "Planning {$schedule} van {$subject} werkt weer", "scope": "alert"},
+  "schedule_works_again_body": {"text": "Haar run {$run} deed haar werk.", "scope": "alert"},
+  "schedule_stopped": {"text": "Een planning die het systeem uitschakelde", "scope": "notification_event"},
+  "schedule_failing": {"text": "De runs van een planning beginnen te mislukken", "scope": "notification_event"},
+  "schedule_works_again": {"text": "Een mislukkende planning werkt weer", "scope": "notification_event"},
+  "app_files_way_sftp_unsigned": {"text": ".match {$here :string}\ntrue {{Grote bestanden gaan erin via SFTP als een persoon die ze mag openen: het eigen adres van deze server, poort {$port}, gebruiker <het adres van die persoon>.{$code}; het wachtwoord is een API-sleutel van die persoon met de scopes {$scopes}, of die persoon meldt zich aan met een SSH-sleutel van zijn account. Het account dat het vraagt, heeft geen eigen adres en dus geen eigen SFTP-aanmelding. Een bestand van elke grootte gaat erdoor; een .tar.gz die daar staat, pakt u uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}\n* {{Grote bestanden gaan erin via SFTP als een persoon die ze mag openen: {$host}, poort {$port}, gebruiker <het adres van die persoon>.{$code}; het wachtwoord is een API-sleutel van die persoon met de scopes {$scopes}, of die persoon meldt zich aan met een SSH-sleutel van zijn account. Het account dat het vraagt, heeft geen eigen adres en dus geen eigen SFTP-aanmelding. Een bestand van elke grootte gaat erdoor; een .tar.gz die daar staat, pakt u uit met file_move archive=extract. file_write neemt alleen tekst, en een uploadverwijzing (request_upload_path) bereikt nooit de bestanden van een app.}}", "scope": "hohenheim"},
+  "folder_files_way_sftp_unsigned": {"text": ".match {$here :string}\ntrue {{sftp://<het eigen adres van deze server>:{$port} als <het adres van een persoon die de map mag openen>.{$code}, met een bestandswachtwoord of een SSH-sleutel van die persoon; het account dat het vraagt, heeft geen eigen adres en dus geen aanmelding daar}}\n* {{sftp://{$host}:{$port} als <het adres van een persoon die de map mag openen>.{$code}, met een bestandswachtwoord of een SSH-sleutel van die persoon; het account dat het vraagt, heeft geen eigen adres en dus geen aanmelding daar}}", "scope": "hohenheim"}
 }

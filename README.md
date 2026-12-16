@@ -758,7 +758,9 @@ stopped answering its site and answers again) to configured channels. Manage the
 channel receives the event types it lists, and every event when it lists none. An app alerts once when its site,
 after it was seen answering, has not answered for two minutes, and once when it answers again; an app that was
 never deployed, is switched off, stopped or deploying never alerts, and sites that forward to an outside address,
-serve a folder or redirect are not watched.
+serve a folder or redirect are not watched. A schedule alerts once when the system switches it off (saying why, as
+its read does, and the dashboard names it on its app until it is switched on again or deleted), once when its runs
+start failing, whatever its steps do, and once when they work again.
 
 ## Native IP banning
 

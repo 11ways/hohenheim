@@ -132,6 +132,8 @@ public final class AttentionCollector {
             dockerForeignResources(items);
         }
         failedTasks(items);
+        // Role-free like the task runs: a schedule exists only on a record some enabled role keeps.
+        ScheduleAttention.stoppedSchedules(items);
         ClusterAttention.linkedServers(items);
         ClusterAttention.blindAskers(items);
         controlPlaneBackupDestination(items);

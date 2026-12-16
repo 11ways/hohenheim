@@ -4,7 +4,6 @@ import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
-import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.instance.InstanceOperations.ConsoleCommandInput;
@@ -41,8 +40,6 @@ import be.elevenways.hohenheim.server.game.GamePackages;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.IncusPools;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
-import be.elevenways.hohenheim.server.notification.Alerts;
-import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.source.GitWebhookProvisioning;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
@@ -74,7 +71,6 @@ import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.zenit.server.task.record.SchedulePlacements;
-import be.elevenways.zenit.server.task.record.StepFailure;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -479,7 +475,8 @@ public final class InstanceOperationHandlers {
         SchedulePlacements.place(InstanceOperations.START);
         SchedulePlacements.place(InstanceOperations.STOP);
         SchedulePlacements.place(InstanceOperations.RESTART);
-        SchedulePlacements.place(InstanceOperations.BACKUP).onFailure(InstanceOperationHandlers::alertBackupFailed);
+        // A failed scheduled backup alerts as every schedule's failing run does, once when it starts (ScheduleAlerts).
+        SchedulePlacements.place(InstanceOperations.BACKUP);
         SchedulePlacements.place(InstanceOperations.SNAPSHOT);
         SchedulePlacements.place(InstanceOperations.CONSOLE_COMMAND);
         SchedulePlacements.place(InstanceOperations.APP_UPDATE);
@@ -1125,45 +1122,6 @@ public final class InstanceOperationHandlers {
 
     private static @NonNull String text(@Nullable Object value) {
         return value == null ? "" : String.valueOf(value).strip();
-    }
-
-    /**
-     * The scheduled backup's operator alert; the failure stands either way. An outcome nobody knows (a step reaped
-     * after a crash) alerts with its own words.
-     */
-    private static void alertBackupFailed(@NonNull StepFailure failure) {
-        String key = failure.subjectKeys().isEmpty() ? null : failure.subjectKeys().get(0);
-        Row instance = null;
-        try {
-            instance = key == null ? null : Models.get(InstanceModel.class).findById(Integer.parseInt(key));
-        } catch (NumberFormatException notAnId) {
-            // The name below falls back to the key.
-        }
-        // An app in a move between servers is an expected state, never a failure to alert: the schedule's next fire
-        // backs it up wherever it then runs.
-        if (MoveWork.refusal(instance) != null) {
-            return;
-        }
-        String name = instance != null ? instance.get(InstanceModel.NAME) : "#" + key;
-        Microcopy subject = HohenheimMicrocopy.ALERT.of("instance_backup_failed_subject")
-            .withArg("name", name);
-        Microcopy body = failure.outcomeUnknown()
-            ? HohenheimMicrocopy.ALERT.of("instance_backup_unknown_body").withArg("name", name)
-            : HohenheimMicrocopy.ALERT.of("instance_backup_failed_body").withArg("name", name)
-                .withArg("reason", reasonOf(failure.cause()));
-        Alerts.trySend(NotificationEvents.BACKUP_FAILED, Alerts.about(InstanceModel.MODEL_ID, key == null ? "-" : key),
-            subject, body);
-    }
-
-    /** @return what failed, in words a person reads: a refusal's shown words, else the failure's message */
-    private static @NonNull Microcopy reasonOf(@Nullable RuntimeException cause) {
-        if (cause instanceof DomainRefusal refusal) {
-            return refusal.shown();
-        }
-        if (cause == null) {
-            return Microcopy.literal("");
-        }
-        return Microcopy.literal(HohenheimViolations.reasonOf(cause));
     }
 
     /**

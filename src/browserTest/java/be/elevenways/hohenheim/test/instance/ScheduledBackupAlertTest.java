@@ -1,12 +1,17 @@
 package be.elevenways.hohenheim.test.instance;
 
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.HohenheimEndpoints;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -14,6 +19,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRuns;
@@ -41,15 +47,17 @@ import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * A scheduled backup still alerts the operator when it fails: the backup operation's
- * schedule placement carries the failure hook, so a failed step alerts, a step reaped with an unknown outcome alerts
- * in its own words, and a successful backup alerts nothing.
+ * A schedule in trouble tells the operator, whatever its steps do (ScheduleAlerts): a run that starts failing alerts
+ * once, in its own words where nobody knows whether it ran, and once when it works again; a schedule the system switched
+ * off alerts once and stands on the dashboard while it stays off. A scheduled backup is such a step.
  */
 class ScheduledBackupAlertTest {
 
@@ -115,7 +123,7 @@ class ScheduledBackupAlertTest {
     }
 
     @Test
-    void aFailingScheduledBackupAlertsTheOperatorJourney() {
+    void aScheduleInTroubleTellsTheOperatorOnceEachTimeJourney() {
         Db.run(datasource, () -> {
             RecordSchedules schedules = new RecordSchedules(datasource);
 
@@ -135,11 +143,16 @@ class ScheduledBackupAlertTest {
             assertThat(RecordScheduleRuns.steps(run).get(0).status()).as("step 2: the backup step was refused")
                 .isEqualTo(StepStatus.REFUSED);
 
-            // 3. The operator's alert channel received the instance backup failure.
+            // 3. The operator's alert channel received that the schedule is failing, with the step's words.
             assertThat(BODIES).as("step 3: one alert reached the channel").hasSize(1);
-            assertThat(BODIES.get(0)).as("step 3: it is the instance backup failure")
-                .contains("\"event\":\"backup_failed\"")
-                .contains("instance_backup_failed_subject");
+            assertThat(BODIES.get(0)).as("step 3: THE ASSERTION, the schedule is failing")
+                .contains("\"event\":\"schedule_failing\"")
+                .contains("schedule_failing_subject").contains("schedule_failing_body");
+
+            // 3b. It fails again: a schedule failing at every run alerts once, when it starts.
+            assertThat(schedules.runNow(failing).get(RecordScheduleRunModel.STATUS)).as("step 3b: refused again")
+                .isEqualTo(RunStatus.ABORTED.storageKey());
+            assertThat(BODIES).as("step 3b: no second alert").hasSize(1);
 
             // 4. A controller dies after the backup step ran and before it recorded an outcome: under RETRY the
             //    reaper marks it UNKNOWN (a backup is not safe to repeat), and the alert says the outcome is unknown.
@@ -160,8 +173,16 @@ class ScheduledBackupAlertTest {
                 .isEqualTo(StepStatus.UNKNOWN);
             assertThat(BODIES).as("step 4: one alert for the unknown outcome").hasSize(1);
             assertThat(BODIES.get(0)).as("step 4: in its own words")
-                .contains("\"event\":\"backup_failed\"")
-                .contains("instance_backup_unknown_body");
+                .contains("\"event\":\"schedule_failing\"")
+                .contains("schedule_unknown_body");
+
+            // 4b. Its next run does its work: one alert that it works again.
+            BODIES.clear();
+            assertThat(schedules.runNow(crashing).get(RecordScheduleRunModel.STATUS)).as("step 4b: it completed")
+                .isEqualTo(RunStatus.COMPLETED.storageKey());
+            assertThat(BODIES).as("step 4b: one alert").hasSize(1);
+            assertThat(BODIES.get(0)).as("step 4b: it works again").contains("\"event\":\"schedule_works_again\"")
+                .contains("schedule_works_again_subject");
 
             // 5. A backup that succeeds alerts nothing.
             BODIES.clear();
@@ -170,7 +191,50 @@ class ScheduledBackupAlertTest {
             assertThat(healthyRun.get(RecordScheduleRunModel.STATUS)).as("step 5: the backup chain completed")
                 .isEqualTo(RunStatus.COMPLETED.storageKey());
             assertThat(BODIES).as("step 5: and alerted nobody").isEmpty();
+
+            // 6. A schedule runs as an account that no longer exists: the system switches it off at its run, one alert
+            //    says so in the words its read says why, and the dashboard names it on its app until it is on again.
+            int orphaned = schedule(withTarget("alert-orphaned"), "orphaned backup", StepFailurePolicy.ABORT, false);
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(orphaned))
+                .assign(RecordScheduleModel.RUN_AS, UUID.randomUUID()).updateAll();
+            schedules.runNow(orphaned);
+            assertThat(Models.get(RecordScheduleModel.class).findById(orphaned).get(RecordScheduleModel.ENABLED))
+                .as("step 6: switched off").isEqualTo(false);
+            assertThat(BODIES).as("step 6: one alert, the switch-off, no failing besides").hasSize(1);
+            assertThat(BODIES.get(0)).as("step 6: THE ASSERTION, the switch-off in its read's words")
+                .contains("\"event\":\"schedule_stopped\"").contains("schedule_stopped_subject")
+                .contains("run_as_gone");
+            AttentionItem said = stoppedItem("orphaned backup");
+            assertThat(said).as("step 6: the dashboard names it").isNotNull();
+            AccessContext reader = TenantConduits.operator();
+            assertThat(reader.text(said.title())).as("step 6: on its app")
+                .contains("orphaned backup").contains("alert-orphaned");
+            assertThat(reader.text(Objects.requireNonNull(said.detail()))).as("step 6: why, and what brings it back")
+                .contains("no longer exists");
+            assertThat(said.target()).as("step 6: leading to the app's schedules").isNotNull();
+            assertThat(said.severity()).as("step 6: its work does not run").isEqualTo(AttentionSeverity.ERROR);
+
+            // 7. Switched on again, the item goes; switched off again by the system, it is back with a new alert; deleted,
+            //    it goes for good.
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(orphaned))
+                .assign(RecordScheduleModel.ENABLED, true).assign(RecordScheduleModel.DISABLED_REASON, null)
+                .updateAll();
+            assertThat(stoppedItem("orphaned backup")).as("step 7: on again, no item").isNull();
+            schedules.runNow(orphaned);
+            assertThat(stoppedItem("orphaned backup")).as("step 7: off again, the item is back").isNotNull();
+            assertThat(BODIES).as("step 7: a second switch-off, a second alert").hasSize(2);
+            schedules.deleteSchedule(orphaned);
+            assertThat(stoppedItem("orphaned backup")).as("step 7: deleted, no item").isNull();
         });
+    }
+
+    /** @return the dashboard's item of the stopped schedule of this name, null when it shows none */
+    private static @Nullable AttentionItem stoppedItem(String name) {
+        AccessContext reader = TenantConduits.operator();
+        return AttentionCollector.collect().stream()
+            .filter(item -> "schedule_switched_off".equals(item.title().key()))
+            .filter(item -> reader.text(item.title()).contains(name))
+            .findFirst().orElse(null);
     }
 
     /** @return a deployed instance of the fixture's kind whose backups go to the fixture's target */
