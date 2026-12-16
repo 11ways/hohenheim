@@ -250,7 +250,8 @@ class InstanceSettingsSectionTest {
         assertThat(visibleRun(DatabaseContainerKind.SETTINGS_SCHEMA))
             .containsExactly("engine", "image", "ephemeral");
         assertThat(sectionMembers(ReleaseKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED))
-            .containsExactly("built_image_id", "image_ref", "source_fingerprint", "file_secret_digests");
+            .as("a release's machine-written handles, the user number its application runs as among them")
+            .containsExactly("built_image_id", "image_ref", "source_fingerprint", "file_secret_digests", "run_user");
         assertThat(sectionMembers(StackServiceKind.SETTINGS_SCHEMA, HohenheimFormSections.MANAGED))
             .containsExactly("stack_network", "service_name", "stack_id");
         assertThat(visibleRun(StackServiceKind.SETTINGS_SCHEMA))

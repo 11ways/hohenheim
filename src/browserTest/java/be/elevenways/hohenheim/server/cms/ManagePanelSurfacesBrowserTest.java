@@ -60,7 +60,7 @@ import static be.elevenways.hohenheim.HohenheimSlugs.MANAGE;
  * with the complete control, confirmation and destination facts, still before the move; re-pinned on 2026-11-26 for
  * the Files tab an own-files site offers and the static kind's own_files and storage settings, and on 2026-11-27 for
  * the Private paths a site's Sharing section lists and the settings a site's manager changes on /manage, nothing
- * else); a failing
+ * else); what landed after it is declared, never stored ({@link #declareAdditions}); a failing
  * comparison is a changed /manage or /admin surface, never a file to refresh. A twin table entry states one
  * deliberate tenant difference; an unlisted difference fails closed.
  *
@@ -269,28 +269,30 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
      * start order (start_order, start_wait_seconds), a container's swap limit and declared capabilities, a machine's
      * TPM and its guest drivers, a system container's published ports, who may reach a machine (only_listed,
      * listed_ports), an app's task sandboxes with the operator's allowance, its computers and shared folders with
-     * theirs, a system container's bounded command (process_limit, isolated_ids), and the file secret digests a
-     * release was staged with. The VPN's way in is a new kind with no stored sibling, so its controls are stored facts.
+     * theirs, a system container's bounded command (process_limit, isolated_ids), the file secret digests a release
+     * was staged with, an application run as its own user (runs_as_own_user, its release's run_user) and a
+     * container's shared memory. The VPN's way in is a new kind with no stored sibling, so its controls are stored
+     * facts.
      */
     private static final Map<String, List<String>> KIND_SETTINGS = Map.of(
-        "hohenheim:application", List.of("start_order at=31" + NUMBER, "start_wait_seconds at=32" + DURATION,
-            "sandboxes at=33" + NUMBER, "sandbox_memory_mb at=34" + NUMBER,
-            "sandbox_images at=35 kind=zenitforms:control/string input=text required=false readonly=false options="
+        "hohenheim:application", List.of("runs_as_own_user at=22" + SWITCH, "start_order at=32" + NUMBER,
+            "start_wait_seconds at=33" + DURATION, "sandboxes at=34" + NUMBER, "sandbox_memory_mb at=35" + NUMBER,
+            "sandbox_images at=36 kind=zenitforms:control/string input=text required=false readonly=false options="
                 + " binding=",
-            "sandboxes_allowed at=36" + NUMBER, "sandbox_memory_allowed_mb at=37" + NUMBER,
-            "computers_allowed at=38" + NUMBER, "computer_memory_allowed_mb at=39" + NUMBER,
-            "computer_disk_allowed_gb at=40" + NUMBER, "computer_disk_largest_gb at=41" + NUMBER,
-            "computer_images_allowed at=42 kind=zenitforms:control/string input=text required=false readonly=false"
+            "sandboxes_allowed at=37" + NUMBER, "sandbox_memory_allowed_mb at=38" + NUMBER,
+            "computers_allowed at=39" + NUMBER, "computer_memory_allowed_mb at=40" + NUMBER,
+            "computer_disk_allowed_gb at=41" + NUMBER, "computer_disk_largest_gb at=42" + NUMBER,
+            "computer_images_allowed at=43 kind=zenitforms:control/string input=text required=false readonly=false"
                 + " options= binding=",
-            "sandbox_networks_allowed at=43 kind=zenitforms:control/string input=text required=false readonly=false"
+            "sandbox_networks_allowed at=44 kind=zenitforms:control/string input=text required=false readonly=false"
                 + " options= binding=",
-            "folder_allowed_mb at=44" + NUMBER, "folder_largest_mb at=45" + NUMBER),
+            "folder_allowed_mb at=45" + NUMBER, "folder_largest_mb at=46" + NUMBER),
         "hohenheim:release", List.of("file_secret_digests at=4 kind=zenitforms:form/key-value input=secret"
-            + " required=false readonly=false options= binding="),
+            + " required=false readonly=false options= binding=", "run_user at=8" + NUMBER),
         "hohenheim:docker_container", List.of("swap_limit_mb at=18" + NUMBER, "start_order at=19" + NUMBER,
             "start_wait_seconds at=20" + DURATION, "capabilities at=21 kind=zenitforms:form/array input=text"
                 + " required=false readonly=false options=" + String.join(",", ContainerHardening.DECLARABLE.keySet())
-                + " binding=min:0,max:-1,tags:true,closed:false"),
+                + " binding=min:0,max:-1,tags:true,closed:false", "shm_size_mb at=22" + NUMBER),
         "hohenheim:static_site", List.of("start_order at=18" + NUMBER, "start_wait_seconds at=19" + DURATION),
         "hohenheim:system_container", List.of(
             "nesting at=9" + SWITCH,
@@ -373,6 +375,11 @@ class ManagePanelSurfacesBrowserTest extends HohenheimTestBase {
                     + " relation=false"));
             }
         }
+        // An address of its own moves to another server, as an app does: its Move tab before Revisions.
+        String sites = ADMIN + "." + SITES + ".operator";
+        Map.of(sites, 8, sites + ".sel", 8, sites + ".trash", 8, sites + ".site", 6, sites + ".disabled", 6,
+                sites + ".trash.trashed.sel", 6).forEach((site, at) -> stored.addedTab(site,
+            SurfaceFact.parse("tab migrate at=" + at + " landing=false view=false")));
         String templates = ADMIN + "." + TEMPLATES + ".operator";
         for (String form : List.of(templates, templates + ".approved", templates + ".unapproved",
                 templates + ".sel")) {
