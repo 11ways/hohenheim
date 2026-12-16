@@ -13,10 +13,10 @@ import java.util.Set;
  * Where the accounts that may open a server's served folders come from: every registered source is asked, and the
  * serving state (ServedFolders) is computed from all their answers.
  *
- * AIDEV-NOTE: the seam the file passwords fill (wave S3b: an account per key whose scopes reach a shared folder, its
- * NT hash the key's Samba form, its folders the grants on them). A source whose accounts change calls
- * {@link ServedFolders#accountsChanged}, so the change is in force at once rather than at the next minute's look. Two
- * sources naming one account fail closed: the server's state is not written and the reason is said.
+ * AIDEV-NOTE: the file passwords fill it ({@link FilePasswords}: an account per key whose scopes reach a shared
+ * folder, its NT hash the key's {@code nt} form, its folders what the key may open). A source whose accounts change
+ * calls {@link ServedFolders#accountsChanged}, so the change is in force at once rather than at the next minute's
+ * look. Two sources naming one account fail closed: the server's state is not written and the reason is said.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

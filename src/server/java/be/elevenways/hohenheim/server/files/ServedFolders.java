@@ -219,23 +219,59 @@ public final class ServedFolders {
         if (serverId == null) {
             return;
         }
-        Runnable settle = () -> {
+        afterCommit(() -> {
             Row server = Models.get(HostModel.class).findById(serverId);
             if (server != null) {
                 settle(server);
             }
-        };
+        });
+    }
+
+    /** Runs {@code work} once the write in progress committed, at once where none is. */
+    private static void afterCommit(@NonNull Runnable work) {
         Datasource datasource = Models.get(HostModel.class).getResolvedDatasource();
         if (datasource.hasActiveTransaction()) {
-            datasource.afterCommit(settle);
+            datasource.afterCommit(work);
         } else {
-            settle.run();
+            work.run();
         }
     }
 
     /** Writes a source's changed accounts to the server at once. */
     public static void accountsChanged(@NonNull Row server) {
         settle(server);
+    }
+
+    /**
+     * Writes a source's changed accounts, once the write in progress committed, to every server whose state as set
+     * now differs from what this process wrote, or that this process has not written since it started.
+     *
+     * AIDEV-NOTE: a source says this on every change that MAY touch its accounts (any person's access changed), so
+     * the comparison is made on the records: a server whose computed state is the one in force gets no helper call
+     * (computing it may still read a local network whose stored read is older than LocalNetworks.READ_STANDS, as
+     * every compute does). Drift on the machine itself is the minute's look's to find.
+     */
+    public static void accountsChanged() {
+        afterCommit(() -> {
+            for (Row server : Models.get(HostModel.class).find().all()) {
+                if (touched(server) && !computedAsWritten(server)) {
+                    settle(server);
+                }
+            }
+        });
+    }
+
+    /** @return whether the server's state as set now is the one this process last wrote and read back */
+    private static boolean computedAsWritten(@NonNull Row server) {
+        ServedState written = WRITTEN.get((Integer) server.get(HostModel.ID));
+        if (written == null) {
+            return false;
+        }
+        try {
+            return written.equals(compute(server, null, Set.of()));
+        } catch (Uncomputed uncomputed) {
+            return false;
+        }
     }
 
     /**

@@ -18,12 +18,14 @@ import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.HostAttention;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.docker.ResourceLimits;
+import be.elevenways.hohenheim.server.files.FilePasswords;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
 import be.elevenways.hohenheim.server.files.ServedAccounts;
@@ -63,13 +65,16 @@ import be.elevenways.hohenheim.test.instance.FakeRemoteMounts;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.protoblast.common.registry.Registry;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.ApiKeyModel;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.ApiKeyForms;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
@@ -83,6 +88,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -93,6 +99,7 @@ import org.apache.sshd.sftp.common.SftpException;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -104,11 +111,14 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -137,6 +147,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
     private static final Path SHOTS = Path.of("build", "shared-folders");
 
     private static final String PREFIX = "shared-folders-";
+
+    /** A file password as the keys page shows it once: {@code znit_<prefix>_<secret>}, the prefix its group 1. */
+    private static final Pattern TOKEN = Pattern.compile("znit_([a-z0-9_-]{8})_[A-Za-z0-9_-]+");
 
     @Test
     void anOperatorMakesASharedFolderGivesItToTwoAppsAndTakesItDown() throws Exception {
@@ -1497,7 +1510,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
      * the journey's two accounts (one writes Music, one only reads it) behind a door open to that network alone; an
      * account taken away leaves the state and its share is closed; a closed pool withdraws its folders' shares before
      * its place is unmounted and its opening brings them back; the firewall switched off withdraws everything; the
-     * switch off takes the door down and leaves the server alone.
+     * switch off takes the door down and leaves the server alone. Then its accounts come from file passwords (FO183
+     * screens 2 and 3): a person given a folder makes one and at once the helper holds its account, reading or writing
+     * as his grant and the password's own scopes allow; a revoked password or a grant taken away ends it; whoever
+     * manages the server reaches every folder; a password made before the form existed is no account and says so; the
+     * accounts are computed in the same statements however many keys and folders there are.
      */
     @Test
     void aServerServesItsSharedFoldersToComputersAsSet() throws Exception {
@@ -1528,6 +1545,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             }
         });
         cleanUp.push(() -> ServedAccounts.REGISTRY.remove(source));
+        // No file password exists while this journey runs (an earlier journey's are revoked, and so are its own at
+        // the end): until step 10 every account comes from the stand-in source.
+        for (ApiKeyForms.Holder earlier : ApiKeyForms.holders(FilePasswords.NT)) {
+            ApiKeyService.revoke(earlier.principal().reference().id(), earlier.keyId());
+        }
+        cleanUp.push(() -> ApiKeyForms.holders(FilePasswords.NT).forEach(made ->
+            ApiKeyService.revoke(made.principal().reference().id(), made.keyId())));
         try {
             AccessContext operator = TenantConduits.operator();
             McpHttpSession admin = McpCalls.presetSession(server, endpoint,
@@ -1589,7 +1613,21 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(serves(serverId)).as("step 3: on").isTrue();
             assertThat(serving.calls).as("step 3: nothing touched").isEmpty();
             assertThat(unsettledWords(serverName)).as("step 3: one item, why")
-                .containsExactly(serverName + " does not serve its shared folders as set | Since");
+                .containsExactly(serverName + " does not serve its shared folders as set | What");
+            // The reason ends its own sentence, said last in both texts: never a doubled or a missing period.
+            String reason = serverName + "'s local network is not known yet, so it is not known which computers may"
+                + " open its folders: give the server its local network interface, or wait until it is read.";
+            List<AttentionItem> items = new ArrayList<>();
+            HostAttention.servedFoldersUnsettled(items);
+            assertThat(items.stream().map(item -> said(Objects.requireNonNull(item.detail())))
+                .filter(detail -> detail.endsWith(reason)).toList()).as("step 3: the attention item's words")
+                .singleElement().asString().startsWith("What changed since ").contains(" may not be in force: ")
+                .endsWith("Hohenheim tries again every minute. Why: " + reason);
+            assertThat(said(HohenheimMicrocopy.ALERT.of("served_folders_unsettled_body")
+                .withArg("why", ServedFolders.unsettled().get(serverId).why()))).as("step 3: the alert's words")
+                .isEqualTo("What changed since may not be in force: someone a folder was taken away from may still"
+                    + " open it, and a folder shared or opened since may not answer yet. No file is touched. Hohenheim"
+                    + " tries again every minute. Why: " + reason);
             assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 3: the reason")
                 .startsWith(serverName + "'s local network is not known yet");
 
@@ -1671,11 +1709,183 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             ServedFolders.settleAll();
             assertThat(serving.calls).as("step 9: left alone").hasSize(touched);
             assertThat(serving.written).as("step 9: nothing more written").hasSize(5);
+
+            // 10. File passwords become its accounts (wave S3b); the stand-in source gives none from here. Switched
+            //     off, a folder's read says it is no network folder yet; switched on, the local network line names
+            //     it, and nobody may sign in yet.
+            given.clear();
+            assertThat(FilePasswords.ntHash(Secret.of("alice-secret-1"))).as("step 10: the NT hash, as openssl's"
+                + " legacy md4 says it").isEqualTo("dde255a5448f99ea534e703c7256ee06");
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "As a network folder"))
+                .as("step 10: not served yet").containsExactly("Not yet: " + serverName + " does not serve its shared"
+                    + " folders to computers. That is one switch on " + serverName + "'s page.");
+            McpHttpSession.Answer again = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
+            assertThat(again.error()).as("step 10: " + again.text()).isFalse();
+            String noOne = "port 445\naddress 192.0.2.10\n" + filmsShare + "share " + music + " " + musicPlace + " "
+                + musicGroup + " - -\n";
+            assertWritten(serving, "step 10: served, nobody signs in", noOne);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "On the local network"))
+                .as("step 10: its address").containsExactly("smb://" + serverName.toLowerCase(Locale.ROOT) + "/" + music
+                    + ", or by its address smb://192.0.2.10/" + music);
+
+            // 11. Roel is given Music to read and makes a file password on his own keys page: the one answer shows
+            //     its SMB name beside it, and at once, with no look, the helper receives ONE account: that name, the
+            //     NT hash of that very token, reading Music, writing nothing.
+            String roelEmail = PREFIX + "smb-roel-" + tag + "@example.org";
+            UUID roel = ApiSupport.user(roelEmail, "Roel " + tag);
+            String roelCode = Objects.requireNonNull(RecordCodes.codes(UserModel.MODEL_ID, List.of(roel.toString()),
+                operator).get(roel.toString()), "step 11: Roel's code");
+            String musicCode = McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator);
+            McpHttpSession.Answer reads = admin.call("share_set", Map.of("record", musicCode, "to", roelCode,
+                "access", HohenheimCapabilities.FILES_READ));
+            assertThat(reads.error()).as("step 11: " + reads.text()).isFalse();
+            assertWritten(serving, "step 11: a grant alone makes no account", noOne);
+            TestSession roelSession = sessionFor(roel);
+            HttpResponse<String> minted = httpPostForm("/account/api-keys", "label=laptop&scopes=" + URLEncoder.encode(
+                String.join(" ", InstanceSftpRealm.passwordScopes(holder(roel), false)), StandardCharsets.UTF_8),
+                roelSession.token(), roelSession.csrf());
+            Matcher token = TOKEN.matcher(minted.body());
+            assertThat(token.find()).as("step 11: the password shown once: " + minted.statusCode()).isTrue();
+            String laptop = token.group();
+            String laptopName = "k" + token.group(1);
+            // The page holds the token: judged as facts, never printed by a failure.
+            assertThat(List.of(minted.body().contains("Name to sign in with over SMB"),
+                minted.body().contains(">" + laptopName + "<") || minted.body().contains("\"" + laptopName + "\"")))
+                .as("step 11: its SMB name shown with it").containsExactly(true, true);
+            String laptopHash = FilePasswords.ntHash(Secret.of(laptop));
+            assertWritten(serving, "step 11: one account, reading Music", "port 445\naddress"
+                + " 192.0.2.10\naccount " + laptopName + " " + laptopHash + " -\n" + filmsShare + "share " + music + " "
+                + musicPlace + " " + musicGroup + " " + laptopName + " -\n");
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, holder(roel), "Sign in"))
+                .as("step 11: as Roel reads Music").contains("laptop: over SMB as " + laptopName);
+
+            // 12. Given read and write, the laptop's password still only reads (a key never exceeds what it was made
+            //     with); a second file password, made of what he now holds, is a second account, and it writes Music:
+            //     its account joins Music's group.
+            McpHttpSession.Answer writes = admin.call("share_set", Map.of("record", musicCode, "to", roelCode,
+                "access", HohenheimCapabilities.FILES_WRITE));
+            assertThat(writes.error()).as("step 12: " + writes.text()).isFalse();
+            ApiKeyService.CreatedKey desktop = ApiKeyService.create(holder(roel), roel, "desktop",
+                InstanceSftpRealm.passwordScopes(holder(roel), true), null);
+            String desktopName = FilePasswords.accountName(desktop.row().get(ApiKeyModel.PREFIX));
+            String desktopHash = FilePasswords.ntHash(Secret.of(desktop.plaintext()));
+            String accounts = laptopName.compareTo(desktopName) < 0
+                ? "account " + laptopName + " " + laptopHash + " -\naccount " + desktopName + " " + desktopHash + " "
+                    + musicGroup + "\n"
+                : "account " + desktopName + " " + desktopHash + " " + musicGroup + "\naccount " + laptopName + " "
+                    + laptopHash + " -\n";
+            assertWritten(serving, "step 12: two accounts, the second writing", "port 445\n"
+                + "address 192.0.2.10\n" + accounts + filmsShare + "share " + music + " " + musicPlace + " "
+                + musicGroup + " " + laptopName + " " + desktopName + "\n");
+
+            // 13. The desktop's password revoked: its account is gone at once and Music, whose writers shrank, is
+            //     closed, so its open session ends.
+            assertThat(ApiKeyService.revoke(roel, desktop.row().get(ApiKeyModel.ID))).as("step 13: revoked").isTrue();
+            assertWritten(serving, "step 13: the desktop's account gone", "port 445\naddress"
+                + " 192.0.2.10\naccount " + laptopName + " " + laptopHash + " -\n" + filmsShare + "share " + music + " "
+                + musicPlace + " " + musicGroup + " " + laptopName + " -\n");
+            assertThat(serving.closed).as("step 13: Music closed").last().isEqualTo(List.of(music));
+
+            // 14. His grant taken away: his accounts are gone and Music is closed.
+            McpHttpSession.Answer taken = admin.call("share_set", Map.of("record", musicCode, "to", roelCode,
+                "remove", true));
+            assertThat(taken.error()).as("step 14: " + taken.text()).isFalse();
+            assertWritten(serving, "step 14: nobody signs in", noOne);
+            assertThat(serving.closed).as("step 14: Music closed").last().isEqualTo(List.of(music));
+
+            // 15. Whoever manages the server makes a file password: it reads and writes every served folder. A key
+            //     with no file scope makes no account and carries no form.
+            UUID keeper = ApiSupport.user(PREFIX + "smb-keeper-" + tag + "@example.org", "Keeper " + tag);
+            GrantService.createDirectGrant(GrantSubjectType.USER, keeper, "*", true);
+            ApiKeyService.CreatedKey managing = ApiKeyService.create(holder(keeper), keeper, "nas",
+                InstanceSftpRealm.passwordScopes(holder(keeper), true), null);
+            String managingName = FilePasswords.accountName(managing.row().get(ApiKeyModel.PREFIX));
+            int filmsGroup = folders.get(films).get(SharedFolderModel.GROUP_ID);
+            String managed = "port 445\naddress 192.0.2.10\naccount " + managingName + " "
+                + FilePasswords.ntHash(Secret.of(managing.plaintext())) + " " + Math.min(filmsGroup, musicGroup) + ","
+                + Math.max(filmsGroup, musicGroup) + "\nshare " + films + " " + SharedFolders.hostPathOf(folders
+                .get(films)) + " " + filmsGroup + " - " + managingName + "\nshare " + music + " " + musicPlace + " "
+                + musicGroup + " - " + managingName + "\n";
+            assertWritten(serving, "step 15: every folder, read and written", managed);
+            ApiKeyService.CreatedKey panelKey = ApiKeyService.create(holder(keeper), keeper, "panel",
+                List.of(HohenheimAccess.FILES_ALL.value()), null);
+            assertThat(ApiKeyForms.of(panelKey.row().get(ApiKeyModel.ID), FilePasswords.NT)).as("step 15: no form")
+                .isNull();
+            assertWritten(serving, "step 15: and no account", managed);
+
+            // 16. A file password made before the form existed (the form taken out of the registry while it is
+            //     made): no account, and its line says it cannot be used for SMB.
+            List<Registry.Entry<ApiKeyForms.Form>> forms = ApiKeyForms.FORMS.snapshot();
+            ApiKeyForms.FORMS.remove(FilePasswords.NT);
+            try {
+                ApiKeyService.create(holder(keeper), keeper, "old laptop",
+                    InstanceSftpRealm.passwordScopes(holder(keeper), true), null);
+            } finally {
+                ApiKeyForms.FORMS.restoreSnapshot(forms);
+            }
+            ServedFolders.accountsChanged();
+            assertWritten(serving, "step 16: still the one account", managed);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, holder(keeper), "Sign in"))
+                .as("step 16: each of his file passwords says how it signs in").containsExactly(
+                    "With a file password, one for each computer. Over SMB a computer signs in with the password's own"
+                        + " name, shown with the password when it is made.",
+                    "old laptop: made before this server served folders over SMB, so it cannot be used for SMB. Make a"
+                        + " new file password for that computer.",
+                    "nas: over SMB as " + managingName);
+
+            // 17. Computing the accounts costs the same statements as file passwords and folders grow: a person given
+            //     a folder again (his laptop's password and a phone's) and whoever manages the server (one), then four
+            //     more keys and two more folders shared with him.
+            McpHttpSession.Answer readsAgain = admin.call("share_set", Map.of("record", musicCode, "to", roelCode,
+                "access", HohenheimCapabilities.FILES_READ));
+            assertThat(readsAgain.error()).as("step 17: " + readsAgain.text()).isFalse();
+            ApiKeyService.create(holder(roel), roel, "phone", InstanceSftpRealm.passwordScopes(holder(roel), false),
+                null);
+            ServedAccounts fromPasswords = Objects.requireNonNull(ServedAccounts.REGISTRY.get(FilePasswords.SOURCE));
+            DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(HostModel.class)
+                .getResolvedDatasource());
+            assertThat(fromPasswords.of(host)).as("step 17: three keys, three accounts").hasSize(3);
+            DatasourceProbe.Statements few = probe.statementsOf(() -> fromPasswords.of(host));
+            for (int i = 0; i < 2; i++) {
+                ApiKeyService.create(holder(roel), roel, "tablet " + i,
+                    InstanceSftpRealm.passwordScopes(holder(roel), false), null);
+                ApiKeyService.create(holder(keeper), keeper, "server " + i,
+                    InstanceSftpRealm.passwordScopes(holder(keeper), true), null);
+                String more = "more-" + i + "-" + tag;
+                McpHttpSession.Answer made = admin.call("shared_folder_set", Map.of("server", serverCode, "name",
+                    more));
+                assertThat(made.error()).as("step 17: " + made.text()).isFalse();
+                int moreId = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, more))
+                    .get(SharedFolderModel.ID);
+                cleanUp.push(() -> forgetRow(moreId));
+                McpHttpSession.Answer shared = admin.call("share_set", Map.of("record",
+                    McpCalls.code(SharedFolderModel.MODEL_ID, moreId, operator), "to", roelCode, "access",
+                    HohenheimCapabilities.FILES_READ));
+                assertThat(shared.error()).as("step 17: " + shared.text()).isFalse();
+            }
+            assertThat(fromPasswords.of(host)).as("step 17: seven keys, seven accounts").hasSize(7);
+            few.requireFlat(probe.statementsOf(() -> fromPasswords.of(host)),
+                "step 17: the accounts are computed in the same statements as keys and folders grow");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             FakeHostVolumes.uninstall();
             local.restore();
         }
+    }
+
+    /**
+     * Asserts the last state the helper received, its NT hashes withheld from what a failure prints and then compared
+     * as a fact of their own.
+     */
+    private static void assertWritten(FakeServing serving, String step, String expected) {
+        String actual = serving.written.getLast();
+        assertThat(withheld(actual)).as(step).isEqualTo(withheld(expected));
+        assertThat(actual.equals(expected)).as(step + ": with the NT hashes of the very tokens").isTrue();
+    }
+
+    /** @return the text with every NT hash in it replaced by a mark */
+    private static String withheld(String state) {
+        return state.replaceAll("\\b[0-9a-f]{32}\\b", "<nt hash>");
     }
 
     /** @return whether the server is switched to serve its shared folders, as stored */

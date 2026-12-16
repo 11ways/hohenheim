@@ -1,16 +1,35 @@
 package be.elevenways.hohenheim.server.files;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.model.DiskPoolModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.pool.DiskPools;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.model.ApiKeyModel;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.common.orm.datasource.Db;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.test.support.ServedApp;
-import org.bouncycastle.crypto.digests.MD4Digest;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
@@ -18,11 +37,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -37,10 +55,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * machine's shell) and the door through the production applier, its nft run in the machine.
  *
  * AIDEV-NOTE: the machines, their network and the test server's forward rules for that network are named
- * {@code s3-<random>} and removed at the end, also when a step fails. The door's range is the lower half of the
- * network (10.231.0.0/25): the computer at .10 is inside it, the container at .200 outside, on the same bridge, so
- * the door alone decides (the test server's own forwarding has no say). The states here are built by the test; that
- * ServedFolders computes them from the records is SharedFoldersJourneyTest's. Walked by hand first (2026-12-15):
+ * {@code s3b-<random>} (with the server's two drives) and removed at the end, also when a step fails. The door's
+ * range is the lower half of the network (10.231.0.0/25): the computer at .10 is inside it, the container at .200
+ * outside, on the same bridge, so the door alone decides (the test server's own forwarding has no say). Steps 1 to 6
+ * build the states by hand; from step 7 Hohenheim computes them from its records (a grant, a minted file password, a
+ * pool of drives as they are made by Hohenheim) through the machine's record, whose shell is the machine's.
+ * Walked by hand first (2026-12-15):
  * an import with the time of the last change 0 is refused as a password to change first, so the helper writes now.
  *
  * @author Jelle De Loecker
@@ -54,6 +74,9 @@ class FolderServingLiveTest {
 
     private static final String ROOT = "/srv/hoh-volumes";
 
+    /** The server machine's two drives of step 10's pool, by their device name in it. */
+    private static final List<String> DRIVES = List.of("p1", "p2");
+
     private static LiveIncusHost daystrom;
     private static String prefix;
     private static String server;
@@ -63,7 +86,7 @@ class FolderServingLiveTest {
     void aServerServesItsFoldersOverSmbBehindItsDoorOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        prefix = "s3-" + UUID.randomUUID().toString().substring(0, 6);
+        prefix = "s3b-" + UUID.randomUUID().toString().substring(0, 6);
         server = prefix + "-srv";
         String network = prefix + "n";
         try {
@@ -73,9 +96,17 @@ class FolderServingLiveTest {
             // through, as its incusbr0's are, so the machines fetch their packages.
             daystrom.hostCommand(30, "iptables", "-I", "DOCKER-USER", "-i", network, "-j", "ACCEPT");
             daystrom.hostCommand(30, "iptables", "-I", "DOCKER-USER", "-o", network, "-j", "ACCEPT");
+            for (String drive : DRIVES) {
+                daystrom.hostCommand(120, "incus", "storage", "volume", "create", "default", prefix + "-" + drive,
+                    "--type=block", "size=20GiB");
+            }
             for (String machine : List.of("srv", "cli")) {
                 daystrom.hostCommand(900, "incus", "init", "images:debian/13", prefix + "-" + machine, "--vm", "-c",
                     "limits.cpu=2", "-c", "limits.memory=1GiB", "-c", "security.secureboot=false", "-n", network);
+            }
+            for (String drive : DRIVES) {
+                daystrom.hostCommand(120, "incus", "storage", "volume", "attach", "default", prefix + "-" + drive,
+                    server, drive);
             }
             daystrom.hostCommand(300, "incus", "init", "images:debian/13", prefix + "-out", "-n", network);
             daystrom.hostCommand(30, "incus", "config", "device", "set", server, "eth0", "ipv4.address=10.231.0.2");
@@ -92,22 +123,30 @@ class FolderServingLiveTest {
             String apt = "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq"
                 + " --no-install-recommends ";
             daystrom.hostCommand(900, "sh", "-c", HostShell.quote("incus exec " + server + " -- sh -c "
-                + HostShell.quote(apt + "sudo acl nftables docker.io docker-cli ca-certificates >/dev/null")
+                + HostShell.quote(apt + "sudo acl nftables docker.io docker-cli ca-certificates btrfs-progs attr curl"
+                    + " >/dev/null")
                 + " & a=$!; incus exec " + prefix + "-cli -- sh -c " + HostShell.quote(apt
                 + "cifs-utils smbclient >/dev/null") + " & b=$!; incus exec " + prefix + "-out -- sh -c "
                 + HostShell.quote(apt + "smbclient >/dev/null") + " & c=$!; wait $a && wait $b && wait $c"));
             HostShell.Result pushed = daystrom.hostCommandGiving(Files.readString(HostFixtures.INSTALLER), 120, "incus",
                 "exec", server, "-T", "--", "sh", "-c", HostShell.quote("cat > /root/install-host.sh"));
             assertThat(pushed.exitCode()).as("the installer pushed into the machine: " + pushed.text()).isZero();
+            // Two drives as they are for step 10's pool: Btrfs, a top folder music in the group 8602.
+            in(server, "set -e; for n in p1 p2; do d=$(lsblk -dnr -o NAME,SERIAL | awk -v s=incus_$n '$2 == s"
+                + " { print $1 }'); mkfs.btrfs -q -f -L $n /dev/$d; mkdir -p /mnt/$n; mount /dev/$d /mnt/$n;"
+                + " mkdir /mnt/$n/music; chown 0:8602 /mnt/$n/music; chmod 2775 /mnt/$n/music;"
+                + " echo $n > /mnt/$n/music/on-$n.txt; umount /mnt/$n; done", 120);
             in(server, "mkdir -p " + ROOT + " && useradd --system --user-group --shell /usr/sbin/nologin hohenheim"
-                + " && bash /root/install-host.sh --helper-only --volume-root " + ROOT + " >/dev/null", 300);
+                + " && bash /root/install-host.sh --helper-only --volume-root " + ROOT + " --pool-drive incus_p1"
+                + " --pool-drive incus_p2 >/dev/null", 300);
             lap("machines");
 
             // 0. Samba through the helper, as Install what is missing runs it; two shared folders made as the
             //    volume-group and volume-share arms make them; the app's image fetched for step 3.
             assertThat(in(server, PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.Verb.PROGRAMS_INSTALL,
-                "smbd", "smbcontrol", "pdbedit", "testparm"), 600)).as("step 0: Samba installed")
-                .contains("installed smbd");
+                "smbd", "smbcontrol", "pdbedit", "testparm", "mergerfs", "rsync", "setfattr", "getfattr",
+                "fusermount3"), 600)).as("step 0: Samba and the join installed").contains("installed smbd")
+                .contains("installed mergerfs");
             String helper = PrivilegedHelper.PATH;
             in(server, "for f in Films Music; do mkdir -p " + ROOT + "/shared/$f && g=$(" + helper
                 + " volume-group " + ROOT + "/shared/$f claim) && " + helper + " volume-share " + ROOT
@@ -116,8 +155,8 @@ class FolderServingLiveTest {
             int music = Integer.parseInt(in(server, "stat -c %g " + ROOT + "/shared/Music", 30).trim());
             lap("samba");
 
-            String alice = ntHash("alice-secret-1");
-            String bob = ntHash("bob-secret-2");
+            String alice = FilePasswords.ntHash(Secret.of("alice-secret-1"));
+            String bob = FilePasswords.ntHash(Secret.of("bob-secret-2"));
             assertThat(alice).as("MD4 of the UTF-16LE password, as openssl's legacy md4 says it")
                 .isEqualTo("dde255a5448f99ea534e703c7256ee06");
             int port = RemoteFolderKinds.SMB.servedPort();
@@ -220,9 +259,172 @@ class FolderServingLiveTest {
                 + " " + WorkloadNetworkPolicy.SERVER_DOOR + " >/dev/null 2>&1 && echo door || true", 30).trim())
                 .as("step 6: nothing left").isEqualTo("inactive");
             lap("withdrawn");
+
+            // The machine's record reaches the machine wherever Hohenheim opens its shell itself, every other record
+            // its real one; its firewall is the machine's own nft.
+            HostShell.Shells before = HostShell.SHELLS.installed();
+            HostShell.Shells real = HostShell.SHELLS.require();
+            HostShell.SHELLS.install(row -> row != null && server.equals(row.get(HostModel.NAME)) ? SHELL
+                : real.of(row));
+            WorkloadNetworkPolicy.overrideForTest(door);
+            try {
+                Db.run(APP.database(), () -> {
+                    Row host = Models.get(HostModel.class).createEmptyRow();
+                    host.set(HostModel.NAME, server);
+                    host.set(HostModel.MODE, HostModel.MODE_SSH);
+                    Models.get(HostModel.class).save(host);
+                    fromRecords(Models.get(HostModel.class).findByName(server));
+                });
+            } finally {
+                WorkloadNetworkPolicy.overrideForTest(null);
+                HostShell.SHELLS.restoreInstalled(before);
+            }
         } finally {
             SECONDS.add("whole " + (System.nanoTime() - started) / 1_000_000_000L + " s");
         }
+    }
+
+    /**
+     * Steps 7 to 10, wave S3b: the state computed from records alone, a person's grant and the file password he made,
+     * applied by the helper and signed in to with that very token; then the folder of a pool of drives as they are.
+     */
+    private static void fromRecords(@NonNull Row host) {
+        // 7. A pool of the two drives as they are, made by Hohenheim: one shared folder, tardis, in the group 8602. The
+        //    server's local network is the lower half of the network; switched on, it serves tardis and nobody signs
+        //    in yet.
+        DiskPools pools = new DiskPools();
+        DiskPools.Made made = pools.make(host, new DiskPools.Request("tardis", List.of("incus_p1", "incus_p2"),
+            List.of(), JoinedPoolType.ID.getPath()), SHELL, DiskPools.Progress.NONE);
+        assertThat(made.pool().get(DiskPoolModel.STATE) + " " + made.pool().get(DiskPoolModel.HEALTH))
+            .as("step 7: the pool, ready").isEqualTo("ready healthy");
+        Row folder = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(host.get(HostModel.ID),
+            "tardis"), "step 7: its shared folder");
+        int group = folder.get(SharedFolderModel.GROUP_ID);
+        assertThat(group).as("step 7: the folder's group, from its drives").isEqualTo(8602);
+        String place = SharedFolders.hostPathOf(folder);
+        host.set(HostModel.LAN_PARENT, "enp5s0");
+        Models.get(HostModel.class).save(host);
+        Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(host.get(HostModel.ID)))
+            .assign(LocalNetworkModel.RANGE, "10.231.0.0/25").assign(LocalNetworkModel.ADDRESS, "10.231.0.2")
+            .assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
+        Row serving = Objects.requireNonNull(Models.get(HostModel.class).findById(host.get(HostModel.ID)));
+        serving.set(HostModel.SERVES_FOLDERS, true);
+        Models.get(HostModel.class).save(serving);
+        FolderServing helper = FolderServing.forHost(serving);
+        ServedState inForce = helper.read();
+        assertThat(inForce.shares().stream().map(share -> share.name() + " " + share.path() + " " + share.group()
+            + " " + share.accounts()).toList()).as("step 7: tardis served, nobody signs in")
+            .containsExactly("tardis " + place + " 8602 []");
+        lap("from records");
+
+        // 8. Roel is given tardis to read and write and makes a file password: at once the helper holds its account,
+        //    named by the rule, writing tardis. The second guest signs in over SMB 3 with that very token and that
+        //    name; its new file lands rw-rw-r-- in the folder's group.
+        UUID roel = ApiSupport.user("s3b-roel-" + prefix + "@example.org", "Roel");
+        RecordGrants.grant(GrantSubjectType.USER, roel, SharedFolderModel.MODEL_ID, folder.get(SharedFolderModel.ID),
+            HohenheimCapabilities.FILES_WRITE, true);
+        AccessContext roelHolds = AccessContext.detached(new UserPrincipal(roel, "Roel"));
+        ApiKeyService.CreatedKey laptop = ApiKeyService.create(roelHolds, roel, "laptop",
+            InstanceSftpRealm.passwordScopes(roelHolds, true), null);
+        String name = FilePasswords.accountName(laptop.row().get(ApiKeyModel.PREFIX));
+        assertThat(helper.read().accounts().stream().map(account -> account.name() + " " + account.groups()).toList())
+            .as("step 8: one account, in the folder's group").containsExactly(name + " [8602]");
+        credentials("t", name, laptop.plaintext());
+        in(prefix + "-cli", "umount -l /mnt/a /mnt/b 2>/dev/null; mkdir -p /mnt/t && mount -t cifs"
+            + " //10.231.0.2/tardis /mnt/t -o vers=3.1.1,credentials=/root/t,noperm"
+            + " && echo from-laptop > /mnt/t/music/laptop.txt", 60);
+        assertThat(in(server, "stat -c '%A %g' " + place + "/music/laptop.txt", 30).trim())
+            .as("step 8: rw-rw-r-- in the folder's group").isEqualTo("-rw-rw-r-- 8602");
+        lap("signed in with the token");
+
+        // 9. The file password revoked: its account is gone and tardis closed, so the open session ends; its next
+        //    sign-in fails.
+        assertThat(ApiKeyService.revoke(roel, laptop.row().get(ApiKeyModel.ID))).as("step 9: revoked").isTrue();
+        assertThat(helper.read().accounts()).as("step 9: no account").isEmpty();
+        assertThat(said(prefix + "-cli", "ls /mnt/t/music; sleep 2; ls /mnt/t/music"))
+            .as("step 9: the open session ended").doesNotContain("laptop.txt");
+        assertThat(said(prefix + "-cli", "smbclient //10.231.0.2/tardis -A /root/t.smb -m SMB3 -c ls"))
+            .as("step 9: its sign-in fails").contains("NT_STATUS_LOGON_FAILURE");
+        in(prefix + "-cli", "umount -l /mnt/t", 30);
+        lap("revoked");
+
+        // 10. A drive of the pool goes while it is served: the pool closes and before its place is unmounted the
+        //     share is withdrawn, so a client's request fails and nothing stale answers; the drive back, the pool
+        //     opens and the same account signs in again.
+        ApiKeyService.CreatedKey desktop = ApiKeyService.create(roelHolds, roel, "desktop",
+            InstanceSftpRealm.passwordScopes(roelHolds, true), null);
+        String desktopName = FilePasswords.accountName(desktop.row().get(ApiKeyModel.PREFIX));
+        credentials("d", desktopName, desktop.plaintext());
+        String list = "smbclient //10.231.0.2/tardis -A /root/d.smb -m SMB3 -c 'ls music/*'";
+        assertThat(in(prefix + "-cli", list, 60)).as("step 10: the second password signs in").contains("laptop.txt");
+        // AIDEV-NOTE: the drives' writes reach the disk first. Without it the drive left within Btrfs's commit
+        // interval after the pool was made, its transaction aborted, and back it held its top folder at its root again,
+        // outside shared/tardis, while the pool read healthy (run 9, 2026-12-16): the adoption's moves are not synced
+        // before the pool is called made, a defect of the pool's making reported beside this wave.
+        in(server, "sync", 60);
+        detachDrive("p2");
+        DiskPools.observe(serving);
+        Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(host.get(HostModel.ID), "tardis"));
+        assertThat(pool.get(DiskPoolModel.STATE)).as("step 10: closed").isEqualTo("not_mounted");
+        assertThat(helper.read().shares()).as("step 10: withdrawn").isEmpty();
+        assertThat(said(prefix + "-cli", list)).as("step 10: the request fails, nothing stale answers")
+            .contains("NT_STATUS_").doesNotContain("laptop.txt");
+        attachDrive("p2");
+        DiskPools.observe(serving);
+        pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(host.get(HostModel.ID), "tardis"));
+        assertThat(pool.get(DiskPoolModel.STATE)).as("step 10: open again").isEqualTo("ready");
+        assertThat(in(prefix + "-cli", list, 60)).as("step 10: the same account signs in again")
+            .contains("on-p1.txt");
+        // p2 joins the open pool as its drive answers again (P2: joined last at runtime); its files then show too.
+        String joined = in(server, "for i in $(seq 1 60); do [ -e " + place + "/music/on-p2.txt ] && break; sleep 1;"
+            + " done; ls " + place + "/music | sort | tr '\\n' ' '", 90);
+        DiskPools.observe(serving);
+        pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(host.get(HostModel.ID), "tardis"));
+        String seen = said(server, "findmnt -rn -o TARGET,SOURCE,FSTYPE | grep -E 'pool|p1|p2'; getfattr --only-values"
+            + " -n user.mergerfs.branches /srv/pool/tardis/.mergerfs; echo;"
+            + " lsblk -nr -o NAME,SERIAL,FSTYPE,MOUNTPOINTS;"
+            + " for m in /srv/pool/.tardis/*; do echo \"== $m\"; ls -la $m $m/shared $m/shared/tardis 2>&1; done;"
+            + " dmesg | tail -n 25");
+        assertThat(List.of(pool.get(DiskPoolModel.HEALTH), joined,
+                in(prefix + "-cli", list, 60).contains("laptop.txt")))
+            .as("step 10: the pool's health, its folder in the join, and the file written over SMB served again;"
+                + " the machine: " + seen)
+            .isEqualTo(List.of("healthy", "laptop.txt on-p1.txt on-p2.txt", true));
+        lap("pool");
+        ApiKeyService.revoke(roel, desktop.row().get(ApiKeyModel.ID));
+    }
+
+    /**
+     * Writes a file password's sign-in into the computer as /root/{@code file} (mount.cifs's credentials) and
+     * /root/{@code file}.smb (smbclient's authentication file), through stdin alone.
+     *
+     * AIDEV-NOTE: never in a script: {@link #in} names its script in a failure, and the token is a password.
+     */
+    private static void credentials(@NonNull String file, @NonNull String name, @NonNull String token) {
+        HostShell.Result written = shellOf(prefix + "-cli").runGiving("umask 077; read -r u; read -r p;"
+            + " printf 'username=%s\\npassword=%s\\n' \"$u\" \"$p\" > /root/" + file + "; printf 'username = %s\\n"
+            + "password = %s\\n' \"$u\" \"$p\" > /root/" + file + ".smb", name + "\n" + token + "\n", 30);
+        assertThat(written.exitCode()).as("the sign-in of " + name + " written into the computer").isZero();
+    }
+
+    /** Detaches the server machine's drive {@code drive} on the test server while it runs. */
+    private static void detachDrive(@NonNull String drive) {
+        try {
+            daystrom.hostCommand(120, "incus", "storage", "volume", "detach", "default", prefix + "-" + drive, server);
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+    }
+
+    /** Attaches the server machine's drive {@code drive} again while it runs and waits until udev settled. */
+    private static void attachDrive(@NonNull String drive) {
+        try {
+            daystrom.hostCommand(120, "incus", "storage", "volume", "attach", "default", prefix + "-" + drive, server,
+                drive);
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed);
+        }
+        in(server, "sleep 3; udevadm settle", 60);
     }
 
     @AfterAll
@@ -234,27 +436,21 @@ class FolderServingLiveTest {
         for (String machine : List.of("srv", "cli", "out")) {
             quietly("incus", "delete", "--force", prefix + "-" + machine);
         }
+        for (String drive : DRIVES) {
+            quietly("incus", "storage", "volume", "delete", "default", prefix + "-" + drive);
+        }
         quietly("iptables", "-D", "DOCKER-USER", "-i", prefix + "n", "-j", "ACCEPT");
         quietly("iptables", "-D", "DOCKER-USER", "-o", prefix + "n", "-j", "ACCEPT");
         quietly("incus", "network", "delete", prefix + "n");
         try {
             String left = daystrom.hostCommand("incus", "list", "-f", "csv", "-c", "n") + "\n"
                 + daystrom.hostCommand("incus", "network", "list", "-f", "csv", "-c", "n") + "\n"
+                + daystrom.hostCommand("incus", "storage", "volume", "list", "default", "-f", "csv", "-c", "n") + "\n"
                 + daystrom.hostCommand("iptables", "-S", "DOCKER-USER");
             System.out.println("S3 LEFT " + prefix + ": " + (left.contains(prefix) ? "SOMETHING: " + left : "nothing"));
         } catch (IOException unread) {
             System.out.println("S3 LEFT " + prefix + ": not read - " + unread.getMessage());
         }
-    }
-
-    /** @return the NT hash of a password: MD4 of its UTF-16LE bytes, as Samba checks it */
-    private static @NonNull String ntHash(@NonNull String password) {
-        byte[] bytes = password.getBytes(StandardCharsets.UTF_16LE);
-        MD4Digest md4 = new MD4Digest();
-        md4.update(bytes, 0, bytes.length);
-        byte[] hash = new byte[md4.getDigestSize()];
-        md4.doFinal(hash, 0);
-        return HexFormat.of().formatHex(hash);
     }
 
     private static void lap(@NonNull String what) {

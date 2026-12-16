@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.host.RemoteMounts;
@@ -13,6 +14,7 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.files.FilePasswords;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.instance.FolderOpeners;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
@@ -23,6 +25,7 @@ import be.elevenways.hohenheim.shared.RemoteFolderKind;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.hohenheim.shared.ServerSharedFoldersView;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.auth.server.ApiKeyForms;
 import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.CellMapper;
@@ -66,6 +69,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -158,7 +162,13 @@ public final class SharedFolderParts {
         String mayOpenLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_may_open"));
         Map<String, Microcopy> ways = waysIn(folders, access);
         Map<Integer, List<FolderOpeners.Opener>> openers = FolderOpeners.of(ids);
-        Map<Integer, String> serverNames = serverNames(folders);
+        Map<Integer, Row> servers = servers(folders);
+        Map<Integer, String> serverNames = new HashMap<>();
+        servers.forEach((id, server) -> serverNames.put(id, String.valueOf((Object) server.get(HostModel.NAME))));
+        Map<Integer, String> addresses = localAddresses(servers.keySet());
+        List<ApiKeyForms.Applying> ownPasswords = FilePasswords.ofReader(access);
+        Map<Integer, Set<String>> reaching = ownPasswords.stream().noneMatch(ApiKeyForms.Applying::holds) ? Map.of()
+            : FilePasswords.namesByFolder(ids);
         String mountLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_mount"));
         String usedByLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by"));
         // Where a folder lives on its server and which apps use it are its server's facts: whoever manages the server
@@ -192,6 +202,9 @@ public final class SharedFolderParts {
                 if (way != null) {
                     said.add(new RecordReadLines.Line(anywhereLabel, access.text(way)));
                 }
+                said.add(smbLine(folder, servers, addresses, access));
+                Set<String> opening = reaching.getOrDefault(folderId, Set.of());
+                said.addAll(signInLines(access, ownPasswords, opening));
                 said.add(new RecordReadLines.Line(mayOpenLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
                     .of("sf_read_may_manager").withArg("server", serverNames.getOrDefault(
                         (Integer) folder.get(SharedFolderModel.SERVER_ID), ""))
@@ -227,15 +240,77 @@ public final class SharedFolderParts {
         return ways;
     }
 
-    /** @return the name of each folder's server, by server id, read in one query */
-    private static @NonNull Map<Integer, String> serverNames(@NonNull List<Row> folders) {
+    /** @return each folder's server row, by server id, read in one query */
+    private static @NonNull Map<Integer, Row> servers(@NonNull List<Row> folders) {
         Set<Integer> serverIds = new LinkedHashSet<>();
         folders.forEach(folder -> serverIds.add(folder.get(SharedFolderModel.SERVER_ID)));
-        Map<Integer, String> names = new HashMap<>();
+        Map<Integer, Row> servers = new HashMap<>();
+        if (serverIds.isEmpty()) return servers;
         for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(List.copyOf(serverIds))).all()) {
-            names.put(server.get(HostModel.ID), String.valueOf((Object) server.get(HostModel.NAME)));
+            servers.put(server.get(HostModel.ID), server);
         }
-        return names;
+        return servers;
+    }
+
+    /** @return each server's own address on its local network as last read, by server id, in one query */
+    private static @NonNull Map<Integer, String> localAddresses(@NonNull Set<Integer> serverIds) {
+        Map<Integer, String> addresses = new HashMap<>();
+        if (serverIds.isEmpty()) return addresses;
+        for (Row network : Models.get(LocalNetworkModel.class).find()
+                .where(LocalNetworkModel.SERVER_ID.in(List.copyOf(serverIds))).all()) {
+            String address = network.get(LocalNetworkModel.ADDRESS);
+            if (address != null) addresses.put(network.get(LocalNetworkModel.SERVER_ID), address);
+        }
+        return addresses;
+    }
+
+    /**
+     * @return how the folder is opened as a network folder (FO183 screen 2): its SMB address on the local network
+     *         while its server serves its folders to computers, by the server's name and its address there, else
+     *         that the server does not serve yet and where it is switched on
+     */
+    private static RecordReadLines.@NonNull Line smbLine(@NonNull Row folder, @NonNull Map<Integer, Row> servers,
+                                                         @NonNull Map<Integer, String> addresses,
+                                                         @NonNull AccessContext access) {
+        Integer serverId = folder.get(SharedFolderModel.SERVER_ID);
+        Row server = servers.get(serverId);
+        String name = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
+        if (server == null || !Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
+            return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_network_folder")),
+                access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_not_served").withArg("server", name)));
+        }
+        String address = addresses.get(serverId);
+        return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network")),
+            access.text(HohenheimMicrocopy.SHARED_FOLDER.of(address == null ? "sf_read_smb_named" : "sf_read_smb")
+                .withArg("name", name.toLowerCase(Locale.ROOT))
+                .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
+                .withArg("address", address == null ? "" : address)));
+    }
+
+    /**
+     * @param reaching the SMB names of the file passwords that may open the folder
+     * @return how the reader signs in (FO183 screens 2 and 3): with a file password per computer, then each of the
+     *         reader's own file passwords that opens this folder by its SMB name, and those made before SMB, which
+     *         cannot be used for it
+     */
+    private static @NonNull List<RecordReadLines.Line> signInLines(@NonNull AccessContext access,
+                                                                   @NonNull List<ApiKeyForms.Applying> own,
+                                                                   @NonNull Set<String> reaching) {
+        String label = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_sign_in"));
+        List<RecordReadLines.Line> lines = new ArrayList<>();
+        lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.SHARED_FOLDER
+            .of("sf_read_sign_in_how"))));
+        for (ApiKeyForms.Applying key : own) {
+            String name = FilePasswords.accountName(key.prefix());
+            if (key.holds() && !reaching.contains(name)) {
+                continue;
+            }
+            lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.SHARED_FOLDER
+                .of(key.holds() ? "sf_read_sign_in_key" : "sf_read_sign_in_key_old")
+                .withArg("label", String.valueOf(key.label()))
+                .withArg("name", name))));
+        }
+        return lines;
     }
 
     /**
