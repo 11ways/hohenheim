@@ -36,6 +36,7 @@ import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
 import be.elevenways.zenit.common.task.record.RunStatus;
 import be.elevenways.zenit.common.task.record.StepStatus;
 import be.elevenways.zenit.server.operation.RecordCodes;
+import be.elevenways.zenit.server.task.record.RecordSchedules;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -57,9 +58,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * An app's volumes, config files and schedules through the real MCP endpoint, as an administrator's key: a volume
  * declared, changed, listed and deleted; a config file set, listed, changed and removed, and a template's and a stack
  * service's set and listed by their owner; a schedule made with steps, an exec step among them, listed by its app,
- * changed, run, its run read and deleted, and a back up step an app cannot take refused at save; a command run in the
- * background by app_exec's flag; then a customer's key refused what the customer
- * panel refuses him.
+ * changed, run, its run read and deleted, one the system switched off read with why, and a back up step an app
+ * cannot take refused at save; a command run in the background by app_exec's flag; then a customer's key refused
+ * what the customer panel refuses him.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -335,6 +336,27 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                     RecordScheduleRuns.steps(loadRun).getLast().status()))
                 .as("step 3b: THE ASSERTION, the chain aborted and the load never started")
                 .isEqualTo(List.of(RunStatus.ABORTED.storageKey(), StepStatus.SKIPPED));
+            // 3c. (SV1) The system switched the weekly reindex off at a run, its account refused the work: its read
+            //     says why in plain words, naming that account and what switches it on again; switched on by its
+            //     maker's tool, it says nothing of it any more.
+            String reindexCode = codeIn(reindex.text(), "SC");
+            Models.get(RecordScheduleModel.class).find().where(RecordScheduleModel.ID.eq(reindexId))
+                .assign(RecordScheduleModel.ENABLED, false)
+                .assign(RecordScheduleModel.DISABLED_REASON, RecordSchedules.RUN_AS_REFUSED).updateAll();
+            McpHttpSession.Answer stoppedRead = admin.call("read", Map.of("codes", List.of(reindexCode)));
+            assertThat(stoppedRead.error()).as("step 3c: " + stoppedRead.text()).isFalse();
+            assertThat(stoppedRead.text()).as("step 3c: THE ASSERTION, why it stopped and what to do")
+                .contains("stopped: The system switched this schedule off at a run: "
+                    + UserModel.personName(TenantConduits.operatorUser())
+                    + ", the account it runs as, may no longer do its work.")
+                .doesNotContain("run_as_refused");
+            McpHttpSession.Answer switchedOn = admin.call("schedule_set", Map.of("code", reindexCode,
+                "enabled", true));
+            assertThat(switchedOn.error()).as("step 3c: " + switchedOn.text()).isFalse();
+            assertThat((String) row(RecordScheduleModel.MODEL_ID, reindexId).get(RecordScheduleModel.DISABLED_REASON))
+                .as("step 3c: switched on, no reason left").isNull();
+            assertThat(admin.call("read", Map.of("codes", List.of(reindexCode))).text())
+                .as("step 3c: its read says nothing of a stop").doesNotContain("stopped:");
             McpHttpSession.Answer rechained = admin.call("schedule_set", Map.of("code", scheduleCode,
                 "cron", "30 4 * * *", "steps", List.of(Map.of("action", "stop"))));
             assertThat(rechained.error()).as("step 3: " + rechained.text()).isFalse();
