@@ -100,6 +100,20 @@ public class NetworkModel extends Model {
         .help(HohenheimMicrocopy.OWN_NETWORK.of("net_vpn_help"))
         .build());
 
+    /**
+     * The name servers a way out through an app asks every name that is not the network's own, in order, as addresses
+     * separated by commas; empty asks {@link #DEFAULT_RESOLVERS}.
+     */
+    public static final StringField RESOLVERS = SCHEMA.addField(StringField.builder().name("resolvers")
+        .nullable(true).label(HohenheimMicrocopy.OWN_NETWORK.of("net_resolvers"))
+        .help(HohenheimMicrocopy.OWN_NETWORK.of("net_resolvers_help")).placeholder("1.1.1.1, 9.9.9.9").build());
+
+    /**
+     * What a way out through an app asks when its network names none: public resolvers every VPN provider's tunnel
+     * reaches, where the server's own resolver (usually the local network's router) is one no tunnel reaches.
+     */
+    public static final List<String> DEFAULT_RESOLVERS = List.of("1.1.1.1", "9.9.9.9");
+
     /** The id NetBird gave the group of the network's way in; its setup key puts the way in there. */
     public static final StringField VPN_GROUP = SCHEMA.addField(StringField.builder().name("vpn_group").build());
 
@@ -154,6 +168,12 @@ public class NetworkModel extends Model {
     /** @return the way out a stored row declares */
     public static @NonNull NetworkWayOut wayOutOf(@NonNull Row network) {
         return NetworkWayOut.fromToken(network.get(WAY_OUT));
+    }
+
+    /** @return the name servers a way out through an app asks for this network, in order: its own, else the default */
+    public static @NonNull List<String> resolversOf(@NonNull Row network) {
+        List<String> own = LocalNetworkModel.listOf(network.get(RESOLVERS));
+        return own.isEmpty() ? DEFAULT_RESOLVERS : own;
     }
 
     private static final Noun NOUN = new Noun(Map.of(

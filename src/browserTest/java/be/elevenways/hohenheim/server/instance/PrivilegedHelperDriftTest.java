@@ -103,7 +103,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("37 dc4640061ebdb3518b03c6f89f7a7fa57b1b91a4a1d48240fb81b760ee42d444");
+            .isEqualTo("38 790c9716f43d35530ff1f3dd9ba7b83f3d9da5ba94b4ce3856d52cd425da3cd6");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -509,5 +509,21 @@ class PrivilegedHelperDriftTest {
             .contains("pdbedit -i \"smbpasswd:$SERVE_IMPORT\"").doesNotContain("--set-nt-hash")
             .as("step 25: a served folder's group may carry files-serve's name for it")
             .contains("[ -z \"$named\" ] || [ \"$named\" = \"$SERVE_GROUP_PREFIX$1\" ] || refuse");
+
+        // 26. (G3, 2026-12-16) A network leaving through an app asks its other names through it, helper 38: the
+        //     network-route arm sends the machine's own DNS questions from the bridge's address (its forwarder's)
+        //     through the way out's table beside what arrives on the bridge, with the block's own route there; taking
+        //     it away is the form helper 19 answered, so an older helper still takes away what it wrote.
+        assertThat(PrivilegedHelper.Verb.NETWORK_ROUTE.since()).as("step 26: network-route is since 38").isEqualTo(38);
+        assertThat(PrivilegedHelper.Verb.NETWORK_ROUTE.optional()).as("step 26: and optional").isTrue();
+        assertThat(PrivilegedHelper.NETWORK_ROUTE_AWAY_SINCE).as("step 26: taken away as 19 did").isEqualTo(19);
+        assertThat(body).as("step 26: the forwarder's questions and the bridge's packets go the way out's table")
+            .contains("for rule in \"iif $bridge\" \"from $own ipproto udp dport 53\" \"from $own ipproto tcp dport"
+                + " 53\"; do")
+            .contains("ip route replace \"$block\" dev \"$bridge\" table \"$table\"")
+            .as("step 26: only an address the bridge holds and the block the machine routes on it")
+            .contains("ip -4 -o addr show dev \"$bridge\" | grep -qF \" inet $own/\"")
+            .as("step 26: taking it away takes every rule of the table")
+            .contains("while ip rule del lookup \"$table\" 2>/dev/null; do :; done");
     }
 }

@@ -293,6 +293,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** name -> the create body the daemon API received, as parsed JSON. */
     private final Map<String, Map<String, Object>> createBodies = new LinkedHashMap<>();
 
+    /** network -> container -> the endpoint its connect asked for, as parsed JSON. */
+    private final Map<String, Map<String, Map<String, Object>>> connectBodies = new LinkedHashMap<>();
+
     /** name -> the exit code a finished one-shot reports. */
     private final Map<String, Integer> exitCodes = new LinkedHashMap<>();
 
@@ -499,6 +502,12 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     /** The create body the daemon API received for this container name; null when none was created. */
     public @Nullable Map<String, Object> createBodyOf(@NonNull String name) {
         return this.createBodies.get(name);
+    }
+
+    /** The endpoint a connect of this container to this network asked for; null when none was asked. */
+    public synchronized @Nullable Map<String, Object> connectedEndpointOf(@NonNull String network,
+                                                                         @NonNull String container) {
+        return this.connectBodies.getOrDefault(network, Map.of()).get(container);
     }
 
     /**
@@ -2498,6 +2507,14 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             this.networks.put(name,
                 networkOf(name, labels, subnet, gateway, Boolean.TRUE.equals(spec.get("Internal"))));
             return json(201, Map.of("Id", name, "Warning", ""));
+        }
+        if ("POST".equals(method) && path.startsWith("/networks/") && path.endsWith("/connect")) {
+            Map<String, Object> spec = parse(body);
+            String network = path.substring("/networks/".length(), path.length() - "/connect".length());
+            this.connectBodies.computeIfAbsent(network, any -> new LinkedHashMap<>()).put(
+                String.valueOf(spec.get("Container")), spec.get("EndpointConfig") instanceof Map<?, ?> endpoint
+                    ? (Map<String, Object>) endpoint : Map.of());
+            return response(200, "", "text/plain");
         }
         String name = path.substring("/networks/".length());
         Map<String, Object> network = this.networks.get(name);

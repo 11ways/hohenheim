@@ -37,6 +37,9 @@ import java.util.List;
  * A dynamic DNS name that reports by its own update address (lane hh-gw, 2026-12-16, wave DD2): dynamic_dns_names.way,
  * how a name reports, every existing row dyndns2 through the column's default, and last_answer lengthened to 255 for
  * an answer in a service's own words; in the table this migration makes, so down() changes nothing more.
+ * Where a network leaving through an app asks other names (lane hh-pool, 2026-12-16, wave G3): networks.resolvers, the
+ * addresses its way out asks through the gateway app, null for the default; an added nullable column, so no stored row
+ * changes; down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -158,10 +161,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A member whose folders lie outside the pool's own (lane hh-gw, 2026-12-16).
         builder.alterTable("disk_pool_members", table -> table.addColumn("outside", ColumnType.INTEGER,
             column -> column.nullable(true)));
+        // Where a network leaving through an app asks other names (lane hh-pool, 2026-12-16).
+        builder.alterTable("networks", table -> table.addColumn("resolvers", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(512)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // Where a network leaving through an app asks other names (lane hh-pool, 2026-12-16).
+        builder.alterTable("networks", table -> table.dropColumn("resolvers"));
         // A member whose folders lie outside the pool's own (lane hh-gw, 2026-12-16).
         builder.alterTable("disk_pool_members", table -> table.dropColumn("outside"));
         // A server keeping its own changing address current (lane hh-ddns, 2026-12-15).

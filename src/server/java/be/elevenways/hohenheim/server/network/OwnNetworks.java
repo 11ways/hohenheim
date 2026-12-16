@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.DnsRecordModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.StoredRows;
@@ -213,7 +214,8 @@ public final class OwnNetworks {
         }
         List<Row> networks = Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(ids)).all();
         Map<Integer, List<Row>> memberRows = membersOf(ids);
-        Map<Integer, OwnNetworkState> states = statesOf(networks, memberRows);
+        Map<Integer, Row> servers = serversOf(networks);
+        Map<Integer, OwnNetworkState> states = statesOf(networks, memberRows, servers);
         List<Integer> memberIds = states.values().stream().flatMap(state -> state.members().stream())
             .map(OwnNetworkState.Member::instanceId).toList();
         List<Row> apps = memberIds.isEmpty() ? List.of()
@@ -232,6 +234,8 @@ public final class OwnNetworks {
             }
         }
         Map<String, List<RecordReadLines.Line>> read = new LinkedHashMap<>();
+        Map<Integer, Row> networksById = new HashMap<>();
+        networks.forEach(network -> networksById.put(network.get(NetworkModel.ID), network));
         for (OwnNetworkState state : states.values()) {
             Map<Integer, String> changedFiles = new HashMap<>();
             Set<Integer> byHand = new HashSet<>();
@@ -248,6 +252,12 @@ public final class OwnNetworks {
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_way_out")),
                 access.text(state.wayOut().description())));
             lines.addAll(wayOutLines(state, appsById, names, access));
+            OwnNetworkState.Member gatewayMember = state.gatewayMember();
+            Row server = servers.get((Integer) networksById.get(state.networkId()).get(NetworkModel.SERVER_ID));
+            lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of(
+                "net_read_other_names")), access.text(otherNamesWords(state.wayOut(), state.name(),
+                server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME)),
+                gatewayMember == null ? null : names.get(gatewayMember.instanceId()), state.resolvers()))));
             lines.add(new RecordReadLines.Line(access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_names_under")),
                 state.domain()));
             for (OwnNetworkState.Member member : state.members()) {
@@ -260,7 +270,8 @@ public final class OwnNetworks {
                         member.reachedOverVpn() ? "net_read_over_vpn" : "net_read_not_over_vpn")) : "")
                     + (changedFiles.containsKey(member.instanceId()) ? " " + access.text(guestFileWords(
                         changedFiles.get(member.instanceId()))) : "")
-                    + (byHand.contains(member.instanceId()) ? " " + access.text(byHandWords(state, member)) : "")));
+                    + (byHand.contains(member.instanceId()) ? " " + access.text(byHandWords(state, member)) : "")
+                    + cardWords(state.cardOf(member), state.name(), access)));
             }
             read.put(String.valueOf(state.networkId()), lines);
         }
@@ -311,41 +322,47 @@ public final class OwnNetworks {
     }
 
     /**
-     * An app's read lines saying each card on a network of its own that its running guest could not bring up when it
-     * joined, which comes up at its next start, until it started since (every start stamps the row that runs, an
-     * application's serving release); a bounded number of queries however many apps are read.
+     * An app's read lines naming each card on a network of its own Hohenheim sets up inside it by its name there
+     * ({@link NetworkCard#nameInside}), and saying each such card its running guest could not bring up when it joined,
+     * which comes up at its next start, until it started since (every start stamps the row that runs, an application's
+     * serving release); a bounded number of queries however many apps are read.
      *
-     * @return per app key, its waiting cards' lines
+     * @return per app key, its cards' lines
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> appLines(@NonNull List<Row> apps,
                                                                            @NonNull AccessContext access) {
         if (apps.isEmpty()) return Map.of();
-        List<Row> marked = Models.get(NetworkMemberModel.class).find()
-            .where(NetworkMemberModel.INSTANCE_ID.in(apps.stream().map(app -> (Integer) app.get(InstanceModel.ID))
-                .toList()))
-            .where(NetworkMemberModel.CARD_WAITS_SINCE.isNotNull()).all();
-        if (marked.isEmpty()) return Map.of();
-        Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(apps);
-        List<Row> waiting = new ArrayList<>();
-        for (Row member : marked) {
-            if (stillWaits(member.get(NetworkMemberModel.CARD_WAITS_SINCE),
-                    runtimes.get((Integer) member.get(NetworkMemberModel.INSTANCE_ID)))) {
-                waiting.add(member);
-            }
-        }
-        if (waiting.isEmpty()) return Map.of();
+        List<Row> members = Models.get(NetworkMemberModel.class).findOfApps(apps.stream()
+            .map(app -> (Integer) app.get(InstanceModel.ID)).toList());
+        if (members.isEmpty()) return Map.of();
+        List<Row> marked = members.stream().filter(member -> member.get(NetworkMemberModel.CARD_WAITS_SINCE) != null)
+            .toList();
+        Map<Integer, Row> runtimes = marked.isEmpty() ? Map.of() : ApplicationReleases.runtimeRows(apps);
         Map<Integer, String> names = new HashMap<>();
-        for (Row network : Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(waiting.stream()
+        for (Row network : Models.get(NetworkModel.class).find().where(NetworkModel.ID.in(members.stream()
                 .map(member -> (Integer) member.get(NetworkMemberModel.NETWORK_ID)).distinct().toList())).all()) {
             names.put(network.get(NetworkModel.ID), network.get(NetworkModel.NAME));
         }
-        String label = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_card_waits"));
+        String cardLabel = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_card"));
+        String waitsLabel = access.text(HohenheimMicrocopy.OWN_NETWORK.of("net_read_card_waits"));
         Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
-        for (Row member : waiting) {
-            lines.computeIfAbsent(String.valueOf((Object) member.get(NetworkMemberModel.INSTANCE_ID)),
-                key -> new ArrayList<>()).add(new RecordReadLines.Line(label, access.text(nextStartWords(
-                    names.getOrDefault((Integer) member.get(NetworkMemberModel.NETWORK_ID), "")))));
+        for (Row member : members) {
+            String network = names.getOrDefault((Integer) member.get(NetworkMemberModel.NETWORK_ID), "");
+            List<RecordReadLines.Line> own = lines.computeIfAbsent(String.valueOf((Object) member.get(
+                NetworkMemberModel.INSTANCE_ID)), key -> new ArrayList<>());
+            String inside = NetworkCard.nameInsideOf(member.get(NetworkMemberModel.NETWORK_ID),
+                Boolean.TRUE.equals(member.get(NetworkMemberModel.MANAGES_CARD)),
+                Boolean.TRUE.equals(member.get(NetworkMemberModel.TAKES_WAY_OUT)));
+            if (inside != null) {
+                own.add(new RecordReadLines.Line(cardLabel, access.text(cardNameWords(network, inside))));
+            }
+            Instant since = member.get(NetworkMemberModel.CARD_WAITS_SINCE);
+            if (since != null && stillWaits(since, runtimes.get((Integer) member.get(
+                    NetworkMemberModel.INSTANCE_ID)))) {
+                own.add(new RecordReadLines.Line(waitsLabel, access.text(nextStartWords(network))));
+            }
         }
+        lines.values().removeIf(List::isEmpty);
         return lines;
     }
 
@@ -550,29 +567,23 @@ public final class OwnNetworks {
     /** @return the network's computed state from its rows, its way in and the installation's ending */
     public static @NonNull OwnNetworkState stateOf(@NonNull Row network) {
         int id = network.get(NetworkModel.ID);
-        return Objects.requireNonNull(statesOf(List.of(network), membersOf(List.of(id))).get(id));
+        return Objects.requireNonNull(statesOf(List.of(network), membersOf(List.of(id)), serversOf(List.of(network)))
+            .get(id));
     }
 
     /**
-     * {@link #stateOf} for many networks: their servers, their members' apps and their ways in each read once.
+     * {@link #stateOf} for many networks: their members' apps and their ways in each read once.
      *
      * @param memberRows each network's member rows, oldest first ({@link #membersOf})
+     * @param servers    their servers by id ({@link #serversOf})
      * @return network id to its state, in the order of {@code networks}
      */
     private static @NonNull Map<Integer, OwnNetworkState> statesOf(@NonNull List<Row> networks,
-                                                                  @NonNull Map<Integer, List<Row>> memberRows) {
-        Set<Integer> serverIds = new LinkedHashSet<>();
+                                                                  @NonNull Map<Integer, List<Row>> memberRows,
+                                                                  @NonNull Map<Integer, Row> servers) {
         List<Integer> ids = new ArrayList<>();
         for (Row network : networks) {
-            serverIds.add(network.get(NetworkModel.SERVER_ID));
             ids.add(network.get(NetworkModel.ID));
-        }
-        serverIds.remove(null);
-        Map<Integer, Row> servers = new HashMap<>();
-        if (!serverIds.isEmpty()) {
-            for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(serverIds)).all()) {
-                servers.put(server.get(HostModel.ID), server);
-            }
         }
         Set<Integer> closed = closedAmong(memberRows.values().stream().flatMap(List::stream).toList());
         Map<Integer, Integer> wayIns = VpnWayIns.wayInsOf(ids);
@@ -585,6 +596,37 @@ public final class OwnNetworks {
                 server == null ? null : forwarderFor(OwnNetworkMachine.keyOf(server)), wayIns.get(id)));
         }
         return states;
+    }
+
+    /** @return the servers of these networks by id, read in one statement */
+    private static @NonNull Map<Integer, Row> serversOf(@NonNull List<Row> networks) {
+        Set<Integer> serverIds = new LinkedHashSet<>();
+        for (Row network : networks) {
+            serverIds.add(network.get(NetworkModel.SERVER_ID));
+        }
+        serverIds.remove(null);
+        Map<Integer, Row> servers = new HashMap<>();
+        if (!serverIds.isEmpty()) {
+            for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(serverIds)).all()) {
+                servers.put(server.get(HostModel.ID), server);
+            }
+        }
+        return servers;
+    }
+
+    /**
+     * @return what a read says of a card's name inside its guest or container ({@link NetworkCard#nameInside}), with
+     *         a leading space; empty for a card the daemon names
+     */
+    private static @NonNull String cardWords(@NonNull NetworkCard card, @NonNull String network,
+                                             @NonNull AccessContext access) {
+        String inside = card.nameInside();
+        return inside == null ? "" : " " + access.text(cardNameWords(network, inside));
+    }
+
+    /** @return the words naming an app's card on a network inside it, for a network's and an app's read */
+    public static @NonNull Microcopy cardNameWords(@NonNull String network, @NonNull String inside) {
+        return HohenheimMicrocopy.OWN_NETWORK.of("net_card_named").withArg("network", network).withArg("card", inside);
     }
 
     /** @return each network's member rows, oldest first, read in one statement */
@@ -679,15 +721,24 @@ public final class OwnNetworks {
 
     /**
      * @param gatewayName the app everything leaves through, for {@link NetworkWayOut#APP}
-     * @return where a network's other names are asked, under its "More names": nowhere without a way out
+     * @param resolvers   the name servers its way out through an app asks ({@link OwnNetworkState#resolvers})
+     * @return where a network's other names are asked, under its "More names" and in its read: nowhere without a way
+     *         out, and through the app never by the server's own route, so not while the app is stopped
      */
     public static @NonNull Microcopy otherNamesWords(@NonNull NetworkWayOut way, @NonNull String networkName,
-                                                     @NonNull String serverName, @Nullable String gatewayName) {
+                                                     @NonNull String serverName, @Nullable String gatewayName,
+                                                     @NonNull List<String> resolvers) {
+        Microcopy nowhere = HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_none").withArg("network", networkName);
+        if (way == NetworkWayOut.APP && gatewayName == null) {
+            // Through an app that is not chosen yet: nothing leaves, so no other name is asked anywhere.
+            return nowhere;
+        }
         return switch (way) {
-            case NONE -> HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_none").withArg("network", networkName);
+            case NONE -> nowhere;
             case SERVER -> HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_server").withArg("server", serverName);
             case APP -> HohenheimMicrocopy.OWN_NETWORK.of("net_names_other_app")
-                .withArg("app", gatewayName == null ? "" : gatewayName);
+                .withArg("app", gatewayName).withArg("server", serverName)
+                .withArg("resolvers", String.join(", ", resolvers));
         };
     }
 
@@ -892,6 +943,33 @@ public final class OwnNetworks {
                         .withArg("app", shownNameOf(gatewayApp)));
             }
         }
+        row.set(NetworkModel.RESOLVERS, judgedResolvers(row.afterWrite(NetworkModel.RESOLVERS, stored),
+            row.get(NetworkModel.SUBNET) instanceof String block ? block : stored == null ? null
+                : stored.get(NetworkModel.SUBNET)));
+    }
+
+    /**
+     * The resolvers a network's way out through an app asks, judged: IPv4 addresses, as the forwarder asks from the
+     * bridge's IPv4 address, and never one that would ask itself (the loopback, an unspecified or a multicast address,
+     * or the network's own address).
+     *
+     * @param block the network's block
+     * @return the list as stored, {@code 1.1.1.1, 9.9.9.9}; null for none, which asks the default
+     */
+    private static @Nullable String judgedResolvers(@Nullable String resolvers, @Nullable String block) {
+        List<String> listed = LocalNetworkModel.listOf(resolvers);
+        IpRanges.Range range = OwnNetworkState.blockOf(block);
+        String own = range == null ? null : NetworkSubnets.addressAt(range, OwnNetworkState.GATEWAY_OFFSET);
+        for (String resolver : listed) {
+            byte[] parsed = LocalNetworks.resolverAddress(NetworkModel.RESOLVERS.getName(), resolvers, resolver);
+            if (parsed.length != 4 || LocalNetworks.asksItself(parsed) || (parsed[0] & 0xF0) == 0xE0
+                    || IpRanges.format(parsed).equals(own)) {
+                throw Violations.ofField(NetworkModel.RESOLVERS.getName(), resolvers,
+                    HohenheimMicrocopy.VIOLATIONS.of("network_resolver_refused").withArg("resolver", resolver));
+            }
+        }
+        return listed.isEmpty() ? null : String.join(", ", listed.stream().map(each -> IpRanges.format(
+            Objects.requireNonNull(IpRanges.parseLiteral(each)))).toList());
     }
 
     /**
@@ -1620,14 +1698,28 @@ public final class OwnNetworks {
             IncusClient incus = IncusClients.forHost(incusRow);
             Map<String, Object> config = new LinkedHashMap<>(state.incusConfig());
             String description = "Hohenheim network " + state.name();
-            if (incus.network(state.bridge()) == null) {
+            boolean exists = incus.network(state.bridge()) != null;
+            if (!exists) {
+                // A bridge made for a way out through an app is made asking no other name, so its forwarder asks
+                // nothing before the route below exists; the update after it asks through the gateway app.
+                Map<String, Object> made = new LinkedHashMap<>(config);
+                if (state.routeGateway() != null) {
+                    made.put("raw.dnsmasq", "no-resolv");
+                }
                 Map<String, Object> definition = new LinkedHashMap<>();
                 definition.put("name", state.bridge());
                 definition.put("type", "bridge");
                 definition.put("description", description);
-                definition.put("config", config);
+                definition.put("config", made);
                 incus.createNetwork(definition);
-            } else {
+            }
+            if (exists || state.routeGateway() != null) {
+                // The rules first where it leaves through an app: the forwarder the update restarts asks through the
+                // gateway app from its first question, never by the server's own route before the route below is
+                // written. Taken away only after it, once the forwarder asks there no more.
+                if (state.routeGateway() != null) {
+                    route(machine.shell(), state);
+                }
                 incus.updateNetwork(state.bridge(), Map.of("description", description, "config", config));
             }
             Row dockerRow = machine.docker();
@@ -1640,7 +1732,7 @@ public final class OwnNetworks {
                 }
             }
             machine.policy().applyOwn(state.bridge(), state.forwardRules(), state.inputRules());
-            route(machine.shell(), state.bridge(), state.routeTable(), state.routeGateway());
+            route(machine.shell(), state);
         }
 
         @Override
@@ -1648,7 +1740,7 @@ public final class OwnNetworks {
             String bridge = OwnNetworkState.bridgeOf(networkId);
             List<String> failures = new ArrayList<>();
             try {
-                route(machine.shell(), bridge, OwnNetworkState.ROUTE_TABLE_BASE + networkId, null);
+                route(machine.shell(), bridge, OwnNetworkState.ROUTE_TABLE_BASE + networkId, null, null, null);
             } catch (IOException failed) {
                 failures.add(failed.getMessage());
             }
@@ -1685,17 +1777,28 @@ public final class OwnNetworks {
             }
         }
 
+        /** Writes the route table of the network's way out through an app, or takes it away ({@link #route}). */
+        private static void route(@NonNull HostShell shell, @NonNull OwnNetworkState state) throws IOException {
+            route(shell, state.bridge(), state.routeTable(), state.routeGateway(), state.gateway(), state.subnet());
+        }
+
         /**
          * Writes the route table a way out through an app takes, or takes it away: as root where the machine's shell
          * is root, through the helper's {@code network-route} arm otherwise; a helper too old to have written one has
          * none to take away.
          */
         private static void route(@NonNull HostShell shell, @NonNull String bridge, int table,
-                                  @Nullable String gateway) throws IOException {
+                                  @Nullable String gateway, @Nullable String own, @Nullable String block)
+                throws IOException {
+            boolean routed = gateway != null && own != null && block != null;
             HostShell.Result result = shell.elevated()
-                ? shell.run(OwnNetworkState.routeScript(bridge, table, gateway))
-                : shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.NETWORK_ROUTE, bridge,
-                    String.valueOf(table), gateway == null ? "none" : gateway));
+                ? shell.run(OwnNetworkState.routeScript(bridge, table, routed ? gateway : null,
+                    routed ? own : "", routed ? block : ""))
+                : shell.run(routed
+                    ? PrivilegedHelper.throughHelper(shell, PrivilegedHelper.Verb.NETWORK_ROUTE, bridge,
+                        String.valueOf(table), gateway, own, block)
+                    : PrivilegedHelper.throughHelper(shell, PrivilegedHelper.NETWORK_ROUTE_AWAY_SINCE,
+                        PrivilegedHelper.Verb.NETWORK_ROUTE, bridge, String.valueOf(table), "none"));
             if (result.ok()) {
                 return;
             }

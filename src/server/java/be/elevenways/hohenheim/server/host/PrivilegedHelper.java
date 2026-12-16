@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 37;
+    public static final int VERSION = 38;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -143,6 +143,12 @@ public final class PrivilegedHelper {
      * ({@code map <group>}); asked only for such a folder, so an older helper refuses that in its words.
      */
     public static final int INNER_GROUPS_SINCE = 33;
+
+    /**
+     * The lowest helper whose {@code network-route} arm takes a network's way out away ({@code none}): that form is the
+     * one 19 answered, so an older helper still takes away what it wrote.
+     */
+    public static final int NETWORK_ROUTE_AWAY_SINCE = 19;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -471,10 +477,12 @@ public final class PrivilegedHelper {
         STAGING_OWN("staging-own", 18, false, true),
 
         /**
-         * {@code <bridge> <table> <gateway>|none}: the route table and rule a network of one's own leaves through one
-         * of its apps by, written again from nothing, or taken away; only a network's bridge (since 19).
+         * {@code <bridge> <table> <gateway> <own address> <block> | <bridge> <table> none}: the route table and rules
+         * a network of one's own leaves through one of its apps by, the server's own DNS questions from the bridge's
+         * address among them (since 38; the routes and the bridge's rule alone since 19), written again from nothing,
+         * or taken away; only a network's bridge. Taking away is the form a helper 19 already answered.
          */
-        NETWORK_ROUTE("network-route", 19, false, true),
+        NETWORK_ROUTE("network-route", 38, false, true),
 
         /**
          * {@code <path> <group>}: a shared folder's group, setgid bit and default ACL on the folder itself; only

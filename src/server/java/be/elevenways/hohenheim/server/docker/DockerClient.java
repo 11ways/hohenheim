@@ -774,21 +774,33 @@ public class DockerClient {
      * AIDEV-NOTE: {@code GwPriority} below every other endpoint's (API 1.48+, Docker 28): a container that keeps its
      * own way out keeps its first network's gateway whatever order the daemon sorts its networks in.
      *
+     * AIDEV-NOTE: the daemon numbers a container's cards eth0, eth1 in an order that changes between starts (both
+     * orders seen on Gobelijn, Docker 29.1, 2026-12-16), so a card named by the endpoint option
+     * {@code com.docker.network.endpoint.ifname} (Docker 28+) keeps that name at every start and the connection stays
+     * eth0; a daemon before 28 ignores the option and numbers the cards as it always did.
+     *
      * @param aliases the names Docker's own resolver answers with this address to the other containers on the network
+     * @param ifname  the card's name inside the container, null to leave it to the daemon
      */
-    public void connectContainerAt(String network, String containerId, String ipv4Address, List<String> aliases)
-            throws IOException {
+    public void connectContainerAt(String network, String containerId, String ipv4Address, List<String> aliases,
+                                   @Nullable String ifname) throws IOException {
         Map<String, Object> endpoint = new LinkedHashMap<>();
         endpoint.put("IPAMConfig", Map.of("IPv4Address", ipv4Address));
         if (!aliases.isEmpty()) {
             endpoint.put("Aliases", List.copyOf(aliases));
         }
         endpoint.put("GwPriority", -1000);
+        if (ifname != null) {
+            endpoint.put("DriverOpts", Map.of(ENDPOINT_IFNAME, ifname));
+        }
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("Container", containerId);
         spec.put("EndpointConfig", endpoint);
         request("POST", DockerPaths.network(network) + "/connect", toJson(spec));
     }
+
+    /** The endpoint option a card's name inside the container is given by (Docker 28+). */
+    public static final String ENDPOINT_IFNAME = "com.docker.network.endpoint.ifname";
 
     // -----------------------------------------------------------------------
     // Containers

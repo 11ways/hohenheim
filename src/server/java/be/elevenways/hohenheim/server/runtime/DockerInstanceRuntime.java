@@ -247,11 +247,12 @@ public final class DockerInstanceRuntime
             }
         }
         this.docker.createContainer(spec.handle(), buildSpec(spec, network, kept), spec.hardening());
-        // An extra card joins after the create and before the first start, never as its default route.
+        // An extra card joins after the create and before the first start, never as its default route, under the
+        // name a card Hohenheim sets up has inside (NetworkCard.nameInside), so its connection stays eth0.
         for (NetworkCard card : spec.networkCards()) {
             if (!card.takesWayOut()) {
                 this.docker.connectContainerAt(card.dockerNetwork(), spec.handle(), card.address(),
-                    card.ownNames());
+                    card.ownNames(), card.nameInside());
             }
         }
         if (freshVolume) {
@@ -3253,7 +3254,8 @@ public final class DockerInstanceRuntime
             && settings.get("Networks") instanceof Map<?, ?> held ? held : Map.of();
         if (now != null) {
             if (!networks.containsKey(now.dockerNetwork())) {
-                this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address(), now.ownNames());
+                this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address(), now.ownNames(),
+                    now.nameInside());
             }
             return GuestCardOutcome.NONE;
         }

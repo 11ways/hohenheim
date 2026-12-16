@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=37
+HELPER_VERSION=38
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2890,7 +2890,7 @@ usage() {
     printf '       hohenheim-helper screen-show console|page|nothing < page address\n' >&2
     printf '       hohenheim-helper screen-bright <percent, 1 to 100>\n' >&2
     printf '       hohenheim-helper staging-own <area root>\n' >&2
-    printf '       hohenheim-helper network-route <bridge> <table> <gateway>|none\n' >&2
+    printf '       hohenheim-helper network-route <bridge> <table> <gateway> <own address> <block> | <bridge> <table> none\n' >&2
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
     printf '       hohenheim-helper vpn-route up <https management address> <peer name> <ranges> < setup key\n' >&2
     printf '       hohenheim-helper vpn-route ranges <ranges> | down\n' >&2
@@ -6636,27 +6636,42 @@ case "$verb" in
     network-route)
         # The way out of a network of one's own through one of its apps: a route table of the network's own, a default
         # through the gateway app on the bridge, an unreachable default behind it so nothing falls through to the
-        # machine's own way out while that app is stopped, and the rule sending what arrives on the bridge there.
-        # The routes are replaced in place BEFORE the rule is touched, so the bridge never falls to the main table
-        # while a gateway changes. 'none' takes the rule away, then the table. Only a Hohenheim network's bridge that
-        # exists (h, six base-36 digits, the controller token) and a table of its range (20000 + the network id).
-        [ $# -eq 3 ] || usage
+        # machine's own way out while that app is stopped, the block's own route, and the rules sending there what
+        # arrives on the bridge and the machine's own DNS questions from the bridge's address (its name forwarder's,
+        # since 38), so the network's other names leave through the app too and never by the machine's own route.
+        # The routes are replaced in place BEFORE the rules are touched, so the bridge never falls to the main table
+        # while a gateway changes. 'none' takes every rule of the table away, then the table. Only a Hohenheim
+        # network's bridge that exists (h, six base-36 digits, the controller token), a table of its range (20000 +
+        # the network id), an address the bridge holds and the block the machine routes on it.
+        [ $# -eq 3 ] || [ $# -eq 5 ] || usage
         bridge="$1"; table="$2"; gateway="$3"
         [[ "$bridge" =~ ^h[0-9a-z]{14}$ ]] || refuse "'$bridge' is not a Hohenheim network's bridge"
         [[ "$table" =~ ^[0-9]{5,10}$ ]] && (( table > 20000 && table <= 2147503647 )) \
             || refuse "'$table' is not a network's route table"
         [ -d "/sys/class/net/$bridge" ] || refuse "there is no bridge '$bridge' on this machine"
         if [ "$gateway" != none ]; then
+            [ $# -eq 5 ] || usage
+            own="$4"; block="$5"
             address_shape='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
             [[ "$gateway" =~ $address_shape ]] || refuse "'$gateway' is not an IPv4 address"
+            [[ "$own" =~ $address_shape ]] || refuse "'$own' is not an IPv4 address"
+            [[ "$block" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || refuse "'$block' is not an IPv4 block"
+            ip -4 -o addr show dev "$bridge" | grep -qF " inet $own/" || refuse "$bridge does not hold $own"
+            ip -4 route show table main dev "$bridge" | grep -qE "^${block//./\\.}( |\$)" \
+                || refuse "the machine routes no $block on $bridge"
             ip route replace default via "$gateway" dev "$bridge" table "$table" \
                 && ip route replace unreachable default metric 4000 table "$table" \
+                && ip route replace "$block" dev "$bridge" table "$table" \
                 || refuse "the route through $gateway could not be written"
-            if ! ip rule show | grep -qE "iif $bridge lookup $table( |\$)"; then
-                ip rule add iif "$bridge" lookup "$table" || refuse "the rule of $bridge could not be written"
-            fi
+            for rule in "iif $bridge" "from $own ipproto udp dport 53" "from $own ipproto tcp dport 53"; do
+                if ! ip rule show | grep -qE "$rule lookup $table( |\$)"; then
+                    # shellcheck disable=SC2086 # the rule's words are its selectors
+                    ip rule add $rule lookup "$table" || refuse "the rule '$rule' of $bridge could not be written"
+                fi
+            done
         else
-            while ip rule del iif "$bridge" lookup "$table" 2>/dev/null; do :; done
+            [ $# -eq 3 ] || usage
+            while ip rule del lookup "$table" 2>/dev/null; do :; done
             ip route flush table "$table" 2>/dev/null || true
         fi
         ;;

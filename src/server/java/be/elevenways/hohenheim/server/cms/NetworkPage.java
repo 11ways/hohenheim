@@ -152,7 +152,8 @@ public final class NetworkPage implements RecordTab.Rendered<Row> {
             CmsRoutes.list(request.panelSlug(), HohenheimSlugs.VPN).toUrl(), lines.reach(), lines.names(),
             lines.more(), lines.note(), lines.unanswered(), lines.unansweredText(), namesAdded,
             CmsSupport.tabAction(request, ADD_NAME, HohenheimSlugs.NETWORKS, network, this.slug(), pageUrl),
-            OwnNetworks.otherNamesWords(NetworkModel.wayOutOf(network), state.name(), serverName, gatewayName));
+            OwnNetworks.otherNamesWords(NetworkModel.wayOutOf(network), state.name(), serverName, gatewayName,
+                state.resolvers()));
 
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", String.valueOf((Object) network.get(NetworkModel.NAME)));

@@ -641,11 +641,73 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     ApplicationUpstreams.onItsNetwork(radarr) == null))
                 .as("step 4d: THE ASSERTION, it keeps its published port and its own way out, its card beside it")
                 .isEqualTo(List.of(List.of(7878), true, 1, true));
+            // Its card on the network has the same name at every start, whatever order the daemon numbers the cards
+            // in: its connect names it as an Incus guest's managed card is named, and its read and the network's say
+            // it, so a variable inside it (a VPN client's FWD_IFACE) is set once.
+            String cardInside = NetworkCard.guestNameOf(networkId);
+            InstanceSpec radarrAlone = new DockerContainerKind().specFor(radarr, Map.of("image", "alpine", "tag",
+                "3.22")).withNetworkCards(OwnNetworks.cardsFor(radarr));
+            driver.create(radarrAlone);
+            Map<String, Object> radarrEndpoint = Objects.requireNonNull(daemon.connectedEndpointOf(
+                state.dockerNetwork(), radarrAlone.handle()), "step 4d: its connect");
+            assertThat(radarrEndpoint.get("DriverOpts")).as("step 4d: THE ASSERTION, its card named at its connect")
+                .isEqualTo(Map.of(DockerClient.ENDPOINT_IFNAME, cardInside));
+            String cardNamed = "Its card on " + name + " is named " + cardInside + " inside it, at every start.";
+            assertThat(admin.call("read", Map.of("codes", List.of(radarrCode))).text())
+                .as("step 4d: THE ASSERTION, its read names the card").contains("card: " + cardNamed);
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 4d: and so does the network's").contains("(keeps its own way out) " + cardNamed);
             for (String leaving : List.of("deluge", "radarr")) {
                 assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", leaving, "remove",
                     true)).error()).as("step 4d: " + leaving + " leaves").isFalse();
             }
             HardDeletes.byId(Models.get(SiteModel.class), delugeSiteId);
+
+            times.step("4e");
+            // 4e. The network's other names leave by its way out. Through the gate (an app answering no names), the
+            //     forwarder asks the default resolvers from the bridge's own address, which the way out's route table
+            //     sends through the gate, and Incus's own filter chains stay off (they zero the checksum of what the
+            //     server sends onto the bridge); the read says where and that nothing is answered while the gate is
+            //     stopped. Resolvers that would ask themselves or are no IPv4 address are refused in words; an address
+            //     on the network (an image that brings a resolver) is asked as any other. Through the server the
+            //     forwarder asks where the server does, with none nowhere.
+            String gw = state.gateway();
+            String gateShown = OwnNetworks.shownNameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(gate)));
+            assertThat(machine.last().dnsmasqLines()).as("step 4e: THE ASSERTION, the default asked through the gate")
+                .endsWith("no-resolv", "server=1.1.1.1@" + gw, "server=9.9.9.9@" + gw);
+            assertThat(machine.last().incusConfig()).as("step 4e: Incus's own filter chains off")
+                .containsEntry("ipv4.firewall", "false");
+            assertThat(admin.call("read", Map.of("codes", List.of(networkCode))).text())
+                .as("step 4e: THE ASSERTION, the read says where other names are asked")
+                .contains("other names: Any other name is asked at 1.1.1.1, 9.9.9.9, through " + gateShown + ", its"
+                    + " way out, never by " + incusName + "'s own route: while " + gateShown + " is stopped, no"
+                    + " other name is answered.");
+            assertRefused(admin.call("network_set", Map.of("code", networkCode, "resolvers", "1.1.1.1, ::1")),
+                "step 4e: an IPv6 loopback", "::1 cannot be asked through the way out");
+            assertRefused(admin.call("network_set", Map.of("code", networkCode, "resolvers", gw)),
+                "step 4e: the network's own address", gw + " cannot be asked through the way out");
+            assertRefused(admin.call("network_set", Map.of("code", networkCode, "resolvers", "resolver.example")),
+                "step 4e: no address", "resolver.example is no address");
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "resolvers", gateAddress + " 9.9.9.9"))
+                .error()).as("step 4e: the gate's own and another").isFalse();
+            assertThat((Object) Objects.requireNonNull(Models.get(NetworkModel.class).findById(networkId))
+                .get(NetworkModel.RESOLVERS)).as("step 4e: stored as a list").isEqualTo(gateAddress + ", 9.9.9.9");
+            assertThat(machine.last().dnsmasqLines()).as("step 4e: THE ASSERTION, asked in that order")
+                .endsWith("no-resolv", "server=" + gateAddress + "@" + gw, "server=9.9.9.9@" + gw);
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out", "server")).error())
+                .as("step 4e: through the server").isFalse();
+            assertThat(machine.last().dnsmasqLines()).as("step 4e: THE ASSERTION, asked where the server asks")
+                .noneMatch(line -> line.equals("no-resolv") || line.startsWith("server=" + gateAddress)
+                    || line.startsWith("server=9.9.9.9"));
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out", "none")).error())
+                .as("step 4e: no way out").isFalse();
+            assertThat(machine.last().dnsmasqLines()).as("step 4e: THE ASSERTION, asked nowhere")
+                .endsWith("no-resolv").noneMatch(line -> line.startsWith("server=" + gateAddress));
+            assertThat(admin.call("network_set", Map.of("code", networkCode, "way_out", "app", "gateway_app",
+                gateCode, "resolvers", "")).error()).as("step 4e: through the gate again, the default").isFalse();
+            assertThat(machine.last().dnsmasqLines()).as("step 4e: the default again")
+                .endsWith("no-resolv", "server=1.1.1.1@" + gw, "server=9.9.9.9@" + gw);
 
             times.step("5");
             // 5. A read of the network says its server by code and name and its apps by name and address; a list names

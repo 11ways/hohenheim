@@ -125,7 +125,12 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
      *         guest on several networks names each apart and the kernel's 15 characters are never reached
      */
     public @NonNull String guestName() {
-        return GUEST_NAME_PREFIX + Integer.toString(this.networkId(), 36);
+        return guestNameOf(this.networkId());
+    }
+
+    /** @return {@link #guestName} of a card on the network with that id */
+    public static @NonNull String guestNameOf(int networkId) {
+        return GUEST_NAME_PREFIX + Integer.toString(networkId, 36);
     }
 
     /** @return the id of the network whose card this is, read off its bridge */
@@ -145,7 +150,25 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
 
     /** @return whether Hohenheim sets this card up inside an Incus guest: a managed card beside its own connection */
     public boolean setUpInside() {
-        return this.managed && !this.takesWayOut;
+        return setsUpInside(this.managed, this.takesWayOut);
+    }
+
+    /** @return {@link #setUpInside} of a card with these two facts of its member row */
+    private static boolean setsUpInside(boolean managed, boolean takesWayOut) {
+        return managed && !takesWayOut;
+    }
+
+    /**
+     * @return the name the card has inside its guest or container, {@link #guestName}, for a card Hohenheim sets up
+     *         there; null for a guest's connection (its eth0) and an unmanaged card, which the daemon names
+     */
+    public @Nullable String nameInside() {
+        return this.setUpInside() ? this.guestName() : null;
+    }
+
+    /** @return {@link #nameInside} of a member row's card on the network with that id, from the row's two facts */
+    public static @Nullable String nameInsideOf(int networkId, boolean managed, boolean takesWayOut) {
+        return setsUpInside(managed, takesWayOut) ? guestNameOf(networkId) : null;
     }
 
     /**
@@ -175,8 +198,8 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
         device.put("ipv4.address", this.address);
         device.put("security.mac_filtering", "true");
         device.put("security.ipv4_filtering", String.valueOf(!this.forwards));
-        if (!this.takesWayOut && this.managed) {
-            device.put("name", this.guestName());
+        if (this.nameInside() != null) {
+            device.put("name", this.nameInside());
         }
         return device;
     }

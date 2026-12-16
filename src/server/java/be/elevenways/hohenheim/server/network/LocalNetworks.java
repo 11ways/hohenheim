@@ -366,13 +366,8 @@ public final class LocalNetworks {
             || Boolean.TRUE.equals(row.afterWrite(LocalNetworkModel.NAMES_ON, stored));
         Set<String> own = judged ? ownAddresses(row.afterWrite(LocalNetworkModel.ADDRESS, stored), server) : Set.of();
         for (String resolver : judged ? listed : List.<String>of()) {
-            byte[] parsed = IpRanges.parseLiteral(resolver);
-            if (parsed == null || !(IpLiterals.isIpv4(resolver) || IpLiterals.isIpv6(resolver))) {
-                throw Violations.ofField(LocalNetworkModel.RESOLVERS.getName(), resolvers,
-                    HohenheimMicrocopy.VIOLATIONS.of("local_network_resolver_invalid").withArg("resolver", resolver));
-            }
-            if (IpRanges.matchesAny(IpRanges.LOOPBACK, parsed) || IpRanges.matchesAny(IpRanges.UNSPECIFIED, parsed)
-                    || own.contains(IpRanges.format(parsed))) {
+            byte[] parsed = resolverAddress(LocalNetworkModel.RESOLVERS.getName(), resolvers, resolver);
+            if (asksItself(parsed) || own.contains(IpRanges.format(parsed))) {
                 throw Violations.ofField(LocalNetworkModel.RESOLVERS.getName(), resolvers,
                     HohenheimMicrocopy.VIOLATIONS.of("local_network_resolver_loop").withArg("resolver", resolver)
                         .withArg("server", String.valueOf((Object) server.get(HostModel.NAME))));
@@ -404,6 +399,24 @@ public final class LocalNetworks {
                         .withArg("network", String.valueOf((Object) taken.get(NetworkModel.NAME))));
             }
         }
+    }
+
+    /**
+     * @return a resolver of a list as an address, for every list of resolvers an operator writes
+     * @throws Violations on the list's field when it is no IP address
+     */
+    static byte @NonNull [] resolverAddress(@NonNull String field, @Nullable String list, @NonNull String resolver) {
+        byte[] parsed = IpRanges.parseLiteral(resolver);
+        if (parsed == null || !(IpLiterals.isIpv4(resolver) || IpLiterals.isIpv6(resolver))) {
+            throw Violations.ofField(field, list,
+                HohenheimMicrocopy.VIOLATIONS.of("local_network_resolver_invalid").withArg("resolver", resolver));
+        }
+        return parsed;
+    }
+
+    /** @return whether asking a resolver at that address asks the asking machine itself: a loopback or no address */
+    static boolean asksItself(byte @NonNull [] address) {
+        return IpRanges.matchesAny(IpRanges.LOOPBACK, address) || IpRanges.matchesAny(IpRanges.UNSPECIFIED, address);
     }
 
     /** @return every address of the server: on the network, its public ones, and this machine's own when it is it */

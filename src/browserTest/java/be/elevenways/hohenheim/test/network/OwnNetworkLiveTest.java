@@ -66,7 +66,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nothing leave, way out through an app leaves through it and fails closed when it stops, an app outside the network
  * reaches none of them, an app taken off it reaches none of them at once, and taking it down leaves nothing on the
  * machine. A Docker app from a maintained WireGuard client image is a way out too: given what the way out is given by
- * being it, it tunnels the network out to a WireGuard server of the test's own and fails closed while it stops. A
+ * being it, it tunnels the network out to a WireGuard server of the test's own and fails closed while it stops; the
+ * network's internet names leave through it too, answered by resolvers only the far side holds and by no other card,
+ * and its card on the network keeps one name over restarts. A
  * member that leaves only through such a way out is reached by the server at its address and app port, the way out
  * running or stopped, and an app joining beside its own way out reaches it by name.
  * AIDEV-NOTE: the names are answered by this controller's inside listener, started on the address the machine reaches
@@ -77,7 +79,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * AIDEV-NOTE: the tunnel's provider is one throwaway virtual machine named g1-wg-*, its endpoint a TEST-NET-3 address
  * the machine routes to it (a workload's network refuses private destinations, never a documentation range) and its
  * far side a TEST-NET-2 address nothing but the tunnel reaches; the machine's route and a counting nft table
- * (g1_probe) go with it at the end, also when the test fails.
+ * (g1_probe, and g3_probe counting the network's DNS) go with it at the end, also when the test fails.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -451,15 +453,90 @@ class OwnNetworkLiveTest {
                 Poll.until("the member reaches the far side again", Duration.ofMinutes(2), STEP,
                     () -> farSide(memberHandle).contains("seen " + TUNNEL_CLIENT));
 
+                // 5. (G3) An internet name: the gateway answers no names, yet the member's lookup is answered by the
+                //    network's default resolvers (1.1.1.1 and 9.9.9.9, which only the provider holds beyond the
+                //    tunnel), so it went through the way out; the machine's counters show the forwarder's questions
+                //    leaving on the bridge and none of the network's DNS leaving by any other card (Daystrom has no
+                //    tcpdump: the counters are the capture).
+                String own = state.gateway();
+                host("nft add table inet g3_probe && nft add chain inet g3_probe sent '{ type filter hook postrouting"
+                    + " priority 300; policy accept; }' && nft add rule inet g3_probe sent oifname "
+                    + HostShell.quote(state.bridge()) + " ip saddr " + own + " ip daddr { 1.1.1.1, 9.9.9.9 } udp dport"
+                    + " 53 counter && nft add rule inet g3_probe sent oifname != " + HostShell.quote(state.bridge())
+                    + " ip saddr " + state.subnet() + " meta l4proto { tcp, udp } th dport 53 counter");
+                try {
+                    Poll.until("the member resolves an internet name", Duration.ofMinutes(1), STEP,
+                        () -> resolved(dockerExec(memberHandle), "g3-a." + PROBED_ZONE).contains(PROBED_ANSWER));
+                } catch (AssertionError unresolved) {
+                    System.out.println("=== g3 not resolved; what the machine holds:\n" + quietlyOn("incus network"
+                        + " get " + HostShell.quote(state.bridge()) + " raw.dnsmasq; ip rule | grep "
+                        + state.routeTable() + "; ip route show table " + state.routeTable() + "; nft list table inet"
+                        + " g3_probe; true") + "\n=== provider: " + quietly(provider, "ip -4 addr; pgrep -a dnsmasq"));
+                    throw unresolved;
+                }
+                List<Long> asked = counted(host("nft list chain inet g3_probe sent"));
+                System.out.println("=== g3 an internet name through the gateway: "
+                    + resolved(dockerExec(memberHandle), "g3-a." + PROBED_ZONE).trim() + "\n=== g3 counters " + asked);
+                assertThat(asked).as("step 5: THE ASSERTION, asked on the bridge from its own address, and no DNS of"
+                    + " the network left by another card").hasSize(2)
+                    .satisfies(each -> assertThat(each.get(0)).isPositive())
+                    .satisfies(each -> assertThat(each.get(1)).isZero());
+
+                // 6. Three restarts of the gateway: the network's card has the same name inside it each time, at its
+                //    address, and its own connection stays eth0.
+                OwnNetworkState.Member gwMember = Objects.requireNonNull(state.memberOf(gw));
+                String cardName = Objects.requireNonNull(state.cardOf(gwMember).nameInside());
+                for (int restart = 1; restart <= 3; restart++) {
+                    service.restart(gw, DeployTrigger.MANUAL);
+                    String cards = dockerExec(gwHandle).run("ip -o -4 addr show | awk '{print $2, $4}'");
+                    System.out.println("=== g3 gateway cards after restart " + restart + ": "
+                        + cards.replace('\n', ' '));
+                    assertThat(cards).as("step 6: THE ASSERTION, restart " + restart + ": the network's card by its"
+                        + " name").contains(cardName + " " + gwMember.address() + "/").contains("eth0 ")
+                        .doesNotContain("eth0 " + gwMember.address() + "/");
+                }
+                Poll.until("the member resolves again after the restarts", Duration.ofMinutes(2), STEP,
+                    () -> resolved(dockerExec(memberHandle), "g3-b." + PROBED_ZONE).contains(PROBED_ANSWER));
+
+                // 7. The gateway stopped: no internet name is answered (closed), the network's own names still are by
+                //    its own address (asked there directly: Docker's resolver answers its members' aliases itself),
+                //    and still nothing of the network's DNS left by another card.
+                service.stop(gw);
+                String closedName = resolved(dockerExec(memberHandle), "g3-c." + PROBED_ZONE);
+                String gwName = name(state, gw, "g1-gw");
+                String ownName = dockerExec(memberHandle).run("nslookup " + gwName + " " + own + " 2>/dev/null; true");
+                List<Long> after = counted(host("nft list chain inet g3_probe sent"));
+                System.out.println("=== g3 gateway stopped, an internet name: [" + closedName.trim() + "]\n=== g3 "
+                    + gwName + " at " + own + ": [" + ownName.trim() + "]\n=== g3 counters " + after);
+                assertThat(closedName).as("step 7: THE ASSERTION, closed: no internet name answered")
+                    .doesNotContain(PROBED_ANSWER);
+                assertThat(ownName).as("step 7: THE ASSERTION, the network's own names still answered")
+                    .contains(gwMember.address());
+                assertThat(after.get(1)).as("step 7: nothing left by another card").isZero();
+
                 for (int each : List.of(gw, member)) service.destroy(each);
                 made.clear();
                 Models.get(NetworkModel.class).delete(Models.get(NetworkModel.class).findById(network));
             });
         } finally {
-            host("nft delete table inet g1_probe 2>/dev/null; ip route del " + ENDPOINT + "/32 2>/dev/null; incus"
-                + " delete -f " + HostShell.quote(provider) + " 2>/dev/null; true");
+            host("nft delete table inet g1_probe 2>/dev/null; nft delete table inet g3_probe 2>/dev/null; ip route del "
+                + ENDPOINT + "/32 2>/dev/null; incus delete -f " + HostShell.quote(provider) + " 2>/dev/null; true");
         }
     }
+
+    /** @return the packet counts of an nft chain's listing, in its order */
+    private static List<Long> counted(String chain) {
+        List<Long> counts = new ArrayList<>();
+        Matcher packets = Pattern.compile("counter packets (\\d+)").matcher(chain);
+        while (packets.find()) counts.add(Long.parseLong(packets.group(1)));
+        return counts;
+    }
+
+    /** The zone the provider's resolvers answer for every name under, standing for the internet's names. */
+    private static final String PROBED_ZONE = "example.com";
+
+    /** What the provider's resolvers answer for every name under {@link #PROBED_ZONE}: a TEST-NET-1 address. */
+    private static final String PROBED_ANSWER = "192.0.2.53";
 
     /** A small maintained web answerer, pinned: it says the address a request came from. */
     private static final String WHOAMI = "traefik/whoami";
@@ -596,15 +673,20 @@ class OwnNetworkLiveTest {
         Poll.until("the provider's address", Duration.ofMinutes(3), STEP,
             () -> quietly(vm, "ip -4 -o addr show eth0").contains("inet "));
         Poll.until("the provider's packages", Duration.ofMinutes(2), STEP,
-            () -> quietly(vm, "apk add -q --no-cache wireguard-tools socat util-linux-misc >/dev/null 2>&1"
+            () -> quietly(vm, "apk add -q --no-cache wireguard-tools socat util-linux-misc dnsmasq >/dev/null 2>&1"
                 + " && echo DONE").contains("DONE"));
+        // The network's default resolvers live on the provider alone, beyond the tunnel, answering every name under
+        // the probed zone and nothing else: a lookup answered proves it went through the way out.
         shell(vm, "cd /root && umask 077 && wg genkey > s.key && wg pubkey < s.key > s.pub && wg genkey > c.key"
             + " && wg pubkey < c.key > c.pub && ip link add wg0 type wireguard && ip addr add 10.66.0.1/24 dev wg0"
             + " && wg set wg0 listen-port 51820 private-key s.key peer \"$(cat c.pub)\" allowed-ips " + TUNNEL_CLIENT
             + "/32 && ip link set wg0 up && ip link add ep type dummy && ip addr add " + ENDPOINT + "/32 dev ep"
             + " && ip link set ep up && ip link add far type dummy && ip addr add " + FAR_SIDE + "/32 dev far"
             + " && ip link set far up && setsid -f socat TCP-LISTEN:80,bind=" + FAR_SIDE + ",fork,reuseaddr"
-            + " SYSTEM:'echo seen $SOCAT_PEERADDR' </dev/null >/dev/null 2>&1");
+            + " SYSTEM:'echo seen $SOCAT_PEERADDR' </dev/null >/dev/null 2>&1 && ip link add names type dummy"
+            + " && ip addr add 1.1.1.1/32 dev names && ip addr add 9.9.9.9/32 dev names && ip link set names up"
+            + " && dnsmasq --no-resolv --no-hosts --bind-interfaces --listen-address=1.1.1.1,9.9.9.9"
+            + " --address=/" + PROBED_ZONE + "/" + PROBED_ANSWER);
         String address = quietly(vm, "ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1").trim();
         host("ip route replace " + ENDPOINT + "/32 via " + address);
         return "[Interface]\nPrivateKey = " + quietly(vm, "cat /root/c.key").trim() + "\nAddress = " + TUNNEL_CLIENT

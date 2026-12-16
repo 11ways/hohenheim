@@ -33,16 +33,22 @@ import java.util.Set;
  * VpnWayIns), .10 up to three quarters the members, then an eighth for Incus's own DHCP hand-outs and the last eighth
  * Docker's ip-range: neither engine ever hands out an address a member row holds.
  *
- * @param members  every member, oldest first
+ * @param members   every member, oldest first
  * @param forwarder where the network's forwarder sends its part of the ending ({@code address#port}), null for nowhere
- * @param wayIn    the instance id of the network's way in, null while it has none
+ * @param wayIn     the instance id of the network's way in, null while it has none
+ * @param resolvers the name servers a way out through an app asks every other name, in order
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record OwnNetworkState(int networkId, @NonNull String name, @NonNull String label,
                               IpRanges.@NonNull Range block, @NonNull NetworkWayOut wayOut,
                               @Nullable Integer gatewayInstanceId, @NonNull List<Member> members,
-                              @NonNull String ending, @Nullable String forwarder, @Nullable Integer wayIn) {
+                              @NonNull String ending, @Nullable String forwarder, @Nullable Integer wayIn,
+                              @NonNull List<String> resolvers) {
+
+    public OwnNetworkState {
+        resolvers = List.copyOf(resolvers);
+    }
 
     /** The bridge's offset in its block: the gateway and name server of its members. */
     public static final int GATEWAY_OFFSET = 1;
@@ -95,7 +101,8 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         }
         return new OwnNetworkState(network.get(NetworkModel.ID), network.get(NetworkModel.NAME),
             network.get(NetworkModel.LABEL), block, NetworkModel.wayOutOf(network),
-            network.get(NetworkModel.GATEWAY_INSTANCE_ID), List.copyOf(members), ending, forwarder, wayIn);
+            network.get(NetworkModel.GATEWAY_INSTANCE_ID), List.copyOf(members), ending, forwarder, wayIn,
+            NetworkModel.resolversOf(network));
     }
 
     // -- the block ------------------------------------------------------------
@@ -236,13 +243,21 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
 
     /**
      * The Incus network's config: the bridge's address, NAT only for a way out through the server, no IPv6, Incus's
-     * own corner for DHCP, no names of its own, and the forwarder line passing the network's part of the ending to
-     * the inside listener; internet names go the network's way out, so with none they are not answered.
+     * own corner for DHCP, no names of its own, none of Incus's own filter chains, and the forwarder line passing the
+     * network's part of the ending to the inside listener; internet names go the network's way out, so with none they
+     * are not answered.
+     *
+     * AIDEV-NOTE: ipv4.firewall is off because Incus's output chain for the bridge zeroes the UDP checksum of every
+     * packet the server itself sends onto it that is no DNS or DHCP answer (measured on Daystrom, Incus 7.3,
+     * 2026-12-16): the forwarder's questions through a gateway app then leave the tunnel without a checksum and no
+     * resolver answers them. Its other rules only accept, and this network's own chains (forwardRules, inputRules)
+     * are the one enforcement; its NAT (ipv4.nat) is a separate chain that stays.
      */
     public @NonNull Map<String, String> incusConfig() {
         Map<String, String> config = new LinkedHashMap<>();
         config.put("ipv4.address", this.gateway() + "/" + this.block.prefixLength());
         config.put("ipv4.nat", String.valueOf(this.wayOut.masquerades()));
+        config.put("ipv4.firewall", "false");
         config.put("ipv6.address", "none");
         config.put("ipv4.dhcp.ranges", this.incusRange());
         config.put("dns.mode", "none");
@@ -250,7 +265,12 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
         return config;
     }
 
-    /** @return the lines of the network's name forwarder */
+    /**
+     * The lines of the network's name forwarder: its part of the ending to the inside listener; every other name
+     * nowhere for None, where the server asks it for Through the server, and for Through an app at the network's
+     * resolvers from the bridge's own address, which the route table of the way out sends through the gateway app
+     * ({@link #routeScript}), never by the server's own route; with no gateway on the network, nowhere.
+     */
     public @NonNull List<String> dnsmasqLines() {
         List<String> lines = new ArrayList<>();
         if (this.forwarder != null) {
@@ -263,7 +283,9 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
             case APP -> {
                 lines.add("no-resolv");
                 if (gateway != null) {
-                    lines.add("server=" + gateway.address());
+                    for (String resolver : this.resolvers) {
+                        lines.add("server=" + resolver + "@" + this.gateway());
+                    }
                 }
             }
         }
@@ -353,18 +375,33 @@ public record OwnNetworkState(int networkId, @NonNull String name, @NonNull Stri
 
     /**
      * The route table's commands, as run where the shell is root and as the helper's {@code network-route} arm runs
-     * them: the routes are replaced in place before the rule is added once, so the bridge never falls to the main
-     * table while a gateway changes; with no gateway the rule goes first, then the table. A second run leaves the same.
+     * them: the routes are replaced in place before the rules are added once, so the bridge never falls to the main
+     * table while a gateway changes; with no gateway the rules go first, then the table. A second run leaves the same.
+     *
+     * AIDEV-NOTE: besides what arrives on the bridge, the table takes the server's own DNS questions sent from the
+     * bridge's address (the forwarder's, {@link #dnsmasqLines}), so the network's other names leave through the
+     * gateway app like a member's packet and fail closed with it; the block's own route in the table keeps a resolver
+     * inside the network reached directly. Selected by source, protocol and port 53 alone: the forwarder's answers to
+     * the members and everything else the server sends there keep the main table.
+     *
+     * @param own   the bridge's own address, the forwarder's source
+     * @param block the network's block, {@code 10.10.0.0/24}
      */
-    public static @NonNull String routeScript(@NonNull String bridge, int table, @Nullable String gateway) {
+    public static @NonNull String routeScript(@NonNull String bridge, int table, @Nullable String gateway,
+                                              @NonNull String own, @NonNull String block) {
         if (gateway == null) {
-            return "while ip rule del iif " + bridge + " lookup " + table + " 2>/dev/null; do :; done; ip route flush"
-                + " table " + table + " 2>/dev/null; true";
+            return "while ip rule del lookup " + table + " 2>/dev/null; do :; done; ip route flush table " + table
+                + " 2>/dev/null; true";
         }
-        return "ip route replace default via " + gateway + " dev " + bridge + " table " + table
-            + " && ip route replace unreachable default metric 4000 table " + table
-            + " && { ip rule show | grep -qE 'iif " + bridge + " lookup " + table + "( |$)' || ip rule add iif "
-            + bridge + " lookup " + table + "; }";
+        StringBuilder script = new StringBuilder("ip route replace default via " + gateway + " dev " + bridge
+            + " table " + table + " && ip route replace unreachable default metric 4000 table " + table
+            + " && ip route replace " + block + " dev " + bridge + " table " + table);
+        for (String rule : List.of("iif " + bridge, "from " + own + " ipproto udp dport 53",
+                "from " + own + " ipproto tcp dport 53")) {
+            script.append(" && { ip rule show | grep -qE '").append(rule).append(" lookup ").append(table)
+                .append("( |$)' || ip rule add ").append(rule).append(" lookup ").append(table).append("; }");
+        }
+        return script.toString();
     }
 
     /** @return the subnet's block, as a text an IPv4 member address is checked against */

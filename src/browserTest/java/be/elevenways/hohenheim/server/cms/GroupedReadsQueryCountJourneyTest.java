@@ -879,7 +879,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             String code = Objects.requireNonNull(OwnedInstances.knownAs(engine).code());
             assertThat(OwnNetworks.readLines(List.of(keyOf(many)), operator).get(keyOf(many)))
                 .as("step 2: the read names the database by its code, not reached over the VPN")
-                .anySatisfy(line -> assertThat(List.of(line.name(), line.value().endsWith(
+                .anySatisfy(line -> assertThat(List.of(line.name(), line.value().contains(
                     "(keeps its own way out) (not reached over the VPN)"))).containsExactly(code, true));
             @SuppressWarnings("unchecked")
             NetworkPageView view = (NetworkPageView) ((Map<String, Object>) new NetworkPage().render(request, many)
