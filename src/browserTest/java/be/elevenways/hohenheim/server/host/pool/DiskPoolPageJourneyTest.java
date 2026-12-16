@@ -115,6 +115,10 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 "step 1: a step page draws no tab strip and none of the server's actions");
             assertThat(page.locator("[data-cms-trail]").textContent()).as("step 1: the trail names the step")
                 .contains("Make a pool");
+            assertThat(page.locator("[data-cms-record-lead]").textContent().trim())
+                .as("step 1: the lead under the title, as the board's").isEqualTo("Choose what kind of pool it is.");
+            assertThat(page.locator("[data-cms-record-head] h1").evaluate("h => getComputedStyle(h).fontSize"))
+                .as("step 1: the board's title size").isEqualTo("24px");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-type.png")).setFullPage(true));
 
             // 1b. Board 2 before a reading: what reading takes, nothing else, no tab strip; Read the drives asks first,
@@ -137,12 +141,12 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             page.waitForSelector("[data-cms-operation-run-page] [data-cms-operation-run='succeeded']");
             assertThat(page.locator("[data-cms-operation-run-onward]").getAttribute("href"))
                 .as("step 1b: THE ASSERTION, the read placed on the make page opens it again").isEqualTo(makePage);
-            // AIDEV-NOTE: following the onward link (a soft navigation) drew every tick of this page empty in the
-            // PS1c run (2026-12-16; cause not established: plumage's selection scope seeds a row's tick only from a
-            // checked attribute present when the row registers); a full load draws them, so the page is opened as a
-            // document until that defect is repaired at plumage.
-            navigateToApp(makePage);
+            page.evaluate("() => { window.hhSameDocument = true; }");
+            page.locator("[data-cms-operation-run-onward]").click();
+            page.waitForURL("**" + makePage);
             waitForHydration();
+            assertThat(page.evaluate("() => window.hhSameDocument === true")).as("step 1b: reached by a soft navigation,"
+                + " as an operator does").isEqualTo(true);
 
             // 1c. The drives as read, when (ISO date, 24 h) and that only a restart forgets it: three taken, the others
             //     refused in their row's words; the pool of the three, the folders found largest first with what each
@@ -152,8 +156,8 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                     + " reading; the page then asks for a new one\\.");
             assertThat(page.locator("[data-hh-pool-candidate]").allTextContents()).as("step 1c: every drive")
                 .hasSize(6);
-            assertThat(page.locator("[data-hh-pool-candidate] pl-table-select-row[checked]").count())
-                .as("step 1c: the three that may be taken, ticked").isEqualTo(3);
+            assertCount("[data-hh-pool-candidate] pl-table-select-row[checked]", 3,
+                "step 1c: THE ASSERTION, the three that may be taken drawn ticked after the soft navigation");
             assertThat(page.locator("[data-hh-pool-refused]").allTextContents()).as("step 1c: the refused, in words")
                 .containsExactly("Refused: it holds 1 snapshot, snap-2024. In a pool it would show as a folder and count"
                         + " its files twice. Remove it, then tick it.",
@@ -173,6 +177,17 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("1 file is on two drives with different content. The drive higher in the list shows.");
             assertThat(page.locator("[data-hh-pool-plan-in-no-folder]").textContent()).as("step 1c: in no folder")
                 .isEqualTo("1 file lies beside the folders. It stays on its drive; no app sees it.");
+            assertThat((Boolean) page.locator("[data-hh-pool-plan] pl-card-header").evaluate("head => {"
+                    + " const t = head.querySelector('pl-card-title').getBoundingClientRect();"
+                    + " const d = head.querySelector('pl-card-description').getBoundingClientRect();"
+                    + " return d.left > t.right && d.top < t.bottom; }"))
+                .as("step 1c: the count beside the heading, as the board").isTrue();
+            page.waitForSelector("[data-hh-pool-refused][data-spanning] >> nth=2");
+            assertThat(page.locator("[data-hh-pool-refused]").evaluateAll("cells => cells.map(cell =>"
+                    + " getComputedStyle(cell).borderBottomStyle + ' ' + getComputedStyle("
+                    + "cell.querySelector('.pl-table-detail-cell__content')).borderBottomStyle)"))
+                .as("step 1c: a refused line's rule spans its row, never a short rule under the tick column")
+                .isEqualTo(List.of("none solid", "none solid", "none none"));
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-preview.png")).setFullPage(true));
 
             // 1d. A change of the ticks asks the page again with them, walking nothing: without argon the path on two
@@ -182,6 +197,8 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             waitForHydration();
             assertThat(page.locator("[data-hh-pool-plan-count]").textContent()).as("step 1d: two ticked")
                 .isEqualTo("2 drives. Nothing is touched yet.");
+            assertCount("[data-hh-pool-candidate] pl-table-select-row[checked]", 2,
+                "step 1d: the ticks drawn agree with the count");
             assertThat(page.locator("[data-hh-pool-folder]").allTextContents()).as("step 1d: argon's folders gone")
                 .containsExactly("videos1.3 GBGroup 8002", "downloads400 MBAnyone", "audio300 MBGroup 8003");
             assertCount("[data-hh-pool-plan-on-two-drives]", 0, "step 1d: no path on two of them");

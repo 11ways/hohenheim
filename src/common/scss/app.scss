@@ -19,6 +19,13 @@
 }
 
 @layer patterns {
+    // Hohenheim's boards draw every page title at 24px (their words.css h1, FO184 and the rest): the product's
+    // title, declared once on its body as plumage's page frame asks (pl-page-header's four knobs), at every width.
+    body {
+        --pl-page-title-size: var(--pl-font-size-2xl);
+        --pl-page-title-line: 2rem;
+    }
+
     // Access-list rule tree (the list's Rules tab): nesting is an indent depth on a
     // flat list, so one loop renders any depth and the rows stay scannable.
     .hh-rule-tree {

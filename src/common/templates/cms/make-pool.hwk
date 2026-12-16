@@ -68,7 +68,7 @@
         {% /if %}
         {% if view.drives.pool != null %}
         <pl-card data-hh-pool-plan>
-            <pl-card-header>
+            <pl-card-header leadInline={% true %}>
                 <pl-card-title headingLevel="2">{{ t("pool_make_the_pool", scope: "disk_pool") }}</pl-card-title>
                 <pl-card-description data-hh-pool-plan-count>{{ view.drives.pool.count }}</pl-card-description>
             </pl-card-header>
