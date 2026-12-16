@@ -7,7 +7,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageLevel;
 import be.elevenways.hohenheim.test.host.HostFixtures;
-import be.elevenways.hohenheim.test.live.LiveLane;
+import be.elevenways.hohenheim.test.host.LiveTestServer;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -43,16 +43,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("slow")
 class ServerUsageLiveTest extends HohenheimHttpTestBase {
 
-    /** The server read; override with {@code -Dhohenheim.live.usage.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.usage.host", "root@10.47.1.99");
-
     private static final Pattern PROCESSOR = Pattern.compile("processor: average ([0-9.]+) cores");
 
     @Test
     void aRealServersReadingShowsItsBusyCoresAndAToolSaysSo() throws Exception {
-        HostShell shell = HostFixtures.plainSsh(HOST);
-        HostShell.Result reachable = shell.run("echo ok");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(), "no ssh to " + HOST + ": " + reachable.text());
+        // The server read: -Dhohenheim.live.usage.host=user@host, else the enrolled test server.
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.usage.host");
+        HostShell shell = live.shell();
+        String host = live.target();
         String tag = McpCalls.letters();
         Deque<Runnable> cleanUp = new ArrayDeque<>();
         try {
@@ -69,7 +67,7 @@ class ServerUsageLiveTest extends HohenheimHttpTestBase {
             Instant began = Now.instant();
             HostShell.Result raw = shell.run(script);
             long took = Duration.between(began, Now.instant()).toMillis();
-            assertThat(raw.ok()).as("step 1: the script ran on " + HOST + ": " + raw.text()).isTrue();
+            assertThat(raw.ok()).as("step 1: the script ran on " + host + ": " + raw.text()).isTrue();
             HostReadings.Reading first = HostReadings.parse(raw.text());
             System.out.println("USAGE LIVE: one read over ssh took " + took + " ms, its output "
                 + raw.text().length() + " characters");

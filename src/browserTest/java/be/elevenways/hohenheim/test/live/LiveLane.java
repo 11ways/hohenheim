@@ -156,9 +156,10 @@ public final class LiveLane {
     }
 
     /**
-     * Abort, never probing anything, when {@code need} acts on another machine and this run did not declare it.
+     * Abort, never probing anything, when {@code need} acts on another machine and this run did not declare it; the
+     * first thing every gate that reaches another machine asks (LiveTestServer).
      */
-    private static void requireRequested(@NonNull Need need) {
+    public static void requireRequested(@NonNull Need need) {
         if (need.reachesAnotherMachine() && !required.contains(need)) {
             skip(need, "not requested: a run acts on another machine only when it declares "
                 + "-Dhohenheim.live.require=" + need.key());

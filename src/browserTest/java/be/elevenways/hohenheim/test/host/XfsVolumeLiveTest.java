@@ -28,9 +28,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 @Tag("slow")
 class XfsVolumeLiveTest {
 
-    /** The live host; override with {@code -Dhohenheim.live.xfs.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.xfs.host",
-        System.getProperty("hohenheim.live.btrfs.host", "root@10.47.1.99"));
+    /** The live host: {@code -Dhohenheim.live.xfs.host} or {@code .btrfs.host}, else the enrolled test server. */
+    private static String host;
 
     private static String base;
     private static String root;
@@ -38,14 +37,14 @@ class XfsVolumeLiveTest {
 
     @BeforeAll
     static void setUp() {
-        shell = HostFixtures.plainSsh(HOST);
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.xfs.host", "hohenheim.live.btrfs.host");
+        shell = live.shell();
+        host = live.target();
 
-        HostShell.Result reachable = shell.run("echo ok");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(), "no ssh to " + HOST + ": " + reachable.text());
         HostShell.Result tools = shell.run("command -v mkfs.xfs && command -v xfs_quota && command -v xfs_io"
             + " && [ \"$(id -u)\" = 0 ]");
         LiveLane.require(LiveLane.Need.REMOTE_HOST, tools.ok(),
-            HOST + " has no xfsprogs or is not reached as root: " + tools.text());
+            host + " has no xfsprogs or is not reached as root: " + tools.text());
 
         base = "/var/tmp/hohenheim-xfs-livetest-" + UUID.randomUUID();
         root = base + "/fast";

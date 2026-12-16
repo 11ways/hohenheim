@@ -42,8 +42,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Tag("slow")
 class ZfsVolumeLiveTest {
 
-    /** The ZFS host; override with {@code -Dhohenheim.live.zfs.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.zfs.host", "root@starfleet.life");
+    /**
+     * The ZFS host: {@code -Dhohenheim.live.zfs.host=user@host}, else the enrolled test server.
+     *
+     * AIDEV-NOTE: until 2026-12-16 this defaulted to starfleet.life, a production server; no test server here has
+     * ZFS at {@link #POOL_PATH} yet, so a run declaring remote-host fails at the probe below until one is named.
+     */
+    private static String host;
 
     /** The mountpoint of a dataset on that host the test makes its own dataset below. */
     private static final String POOL_PATH = System.getProperty("hohenheim.live.zfs.path", "/srv/hohenheim-zfs");
@@ -54,10 +59,12 @@ class ZfsVolumeLiveTest {
 
     @BeforeAll
     static void setUp() {
+        host = LiveTestServer.target("hohenheim.live.zfs.host");
         shell = new SshShell();
+        LiveTestServer.establish(LiveLane.Need.REMOTE_HOST, host, shell);
         HostShell.Result probe = shell.run("zfs list -H -o name " + HostShell.quote(POOL_PATH));
         LiveLane.require(LiveLane.Need.REMOTE_HOST, probe.ok() && !probe.text().isBlank(),
-            POOL_PATH + " on " + HOST + " is not a ZFS dataset: " + probe.text());
+            POOL_PATH + " on " + host + " is not a ZFS dataset: " + probe.text());
         String name = "hohenheim-livetest-" + UUID.randomUUID().toString().substring(0, 8);
         dataset = probe.text().trim() + "/" + name;
         root = POOL_PATH + "/" + name;
@@ -187,7 +194,7 @@ class ZfsVolumeLiveTest {
 
         private static @NonNull List<String> argv(@NonNull String script) {
             return List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o",
-                "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", HOST, "sh", "-c", HostShell.quote(script));
+                "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", host, "sh", "-c", HostShell.quote(script));
         }
 
         private static @NonNull Result outcome(@NonNull Subprocess process, boolean stderrText) {

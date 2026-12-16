@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.InstanceRowCleanup;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.host.LiveBtrfsRoot;
+import be.elevenways.hohenheim.test.host.LiveTestServer;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -51,9 +52,8 @@ class NotKeptFolderLiveTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    /** The live host; override with {@code -Dhohenheim.live.xfs.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.xfs.host",
-        System.getProperty("hohenheim.live.btrfs.host", "root@10.47.1.99"));
+    /** The live host: {@code -Dhohenheim.live.xfs.host} or {@code .btrfs.host}, else the enrolled test server. */
+    private static String host;
 
     private static HostShell shell;
     private static LiveBtrfsRoot btrfs;
@@ -62,12 +62,14 @@ class NotKeptFolderLiveTest {
 
     @BeforeAll
     static void setUp() {
-        shell = HostFixtures.plainSsh(HOST);
-        btrfs = LiveBtrfsRoot.carve(shell, HOST);
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.xfs.host", "hohenheim.live.btrfs.host");
+        shell = live.shell();
+        host = live.target();
+        btrfs = LiveBtrfsRoot.carve(shell, host);
         HostShell.Result tools = shell.run("command -v mkfs.xfs && command -v xfs_quota && command -v xfs_io"
             + " && [ \"$(id -u)\" = 0 ]");
         LiveLane.require(LiveLane.Need.REMOTE_HOST, tools.ok(),
-            HOST + " has no xfsprogs or is not reached as root: " + tools.text());
+            host + " has no xfsprogs or is not reached as root: " + tools.text());
         base = "/var/tmp/v1-not-kept-" + UUID.randomUUID();
         scratch = base + "/scratch";
         HostShell.Result made = shell.run("mkdir -p " + HostShell.quote(scratch) + " && truncate -s 320M "
@@ -104,7 +106,7 @@ class NotKeptFolderLiveTest {
 
             @Override
             public @NonNull String storageOf(@NonNull Row server) {
-                return "live:" + HOST;
+                return "live:" + host;
             }
         });
         try {

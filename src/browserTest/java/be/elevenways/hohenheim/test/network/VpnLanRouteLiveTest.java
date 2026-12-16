@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test.network;
 
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
+import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.vpn.VpnConnections;
@@ -80,7 +81,8 @@ class VpnLanRouteLiveTest {
     private static final String SERVER = "live-vr2-router";
     private static final String CONTAINER = "vr2-router";
     private static final String API_HOST = "vpn.vr2.test";
-    private static final String API = "https://10.47.1.99:18443";
+    /** The test NetBird's API on the established test server's own address, port 18443. */
+    private static String api;
     private static final String DEVICE = "vr2-device";
     private static final String DEVICE_GROUP = "vr2 devices";
     private static final String TARGET = "192.168.77.10";
@@ -101,6 +103,7 @@ class VpnLanRouteLiveTest {
     @BeforeAll
     static void setUp() throws Exception {
         remote = LiveIncusHost.requirePrimary();
+        api = "https://" + HostKeys.parseTarget(remote.trustTarget()).host() + ":18443";
         datasource = APP.database();
         // The relay speaks to the test NetBird over its TLS, trusting the test CA alone.
         KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
@@ -143,7 +146,7 @@ class VpnLanRouteLiveTest {
         relay.setHttpsConfigurator(new HttpsConfigurator(route.serverContext()));
         relay.createContext("/api/", VpnLanRouteLiveTest::forward);
         relay.start();
-        VpnWayIns.overrideManagementForTest(API);
+        VpnWayIns.overrideManagementForTest(api);
     }
 
     @AfterAll
@@ -235,7 +238,7 @@ class VpnLanRouteLiveTest {
             remoteGiving(key, "sh", "-c", HostShell.quote("read -r K && docker run -d --name " + DEVICE
                 + " --cap-add NET_ADMIN --cap-add SYS_RESOURCE --device /dev/net/tun -e NB_SETUP_KEY=\"$K\""
                 + " -v " + CA + ":/vr2-ca.pem:ro -e SSL_CERT_FILE=/vr2-ca.pem"
-                + " -e NB_MANAGEMENT_URL=" + API + " -e NB_HOSTNAME=" + DEVICE + " netbirdio/netbird:"
+                + " -e NB_MANAGEMENT_URL=" + api + " -e NB_HOSTNAME=" + DEVICE + " netbirdio/netbird:"
                 + VpnLanRoute.CLIENT_VERSION + " >/dev/null"));
             Poll.until("the device reaches " + TARGET, Duration.ofMinutes(3), STEP,
                 () -> deviceAsks().contains("vr2-reached"));
@@ -324,7 +327,7 @@ class VpnLanRouteLiveTest {
     /** Passes one API exchange on to the test NetBird, as it came. */
     private static void forward(HttpExchange exchange) throws IOException {
         byte[] sent = exchange.getRequestBody().readAllBytes();
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(API + exchange.getRequestURI()))
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(api + exchange.getRequestURI()))
             .timeout(Duration.ofSeconds(20)).method(exchange.getRequestMethod(), sent.length == 0
                 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(sent));
         for (String header : List.of("Authorization", "Content-Type", "Accept")) {

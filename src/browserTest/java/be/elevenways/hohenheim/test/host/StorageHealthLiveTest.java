@@ -6,7 +6,6 @@ import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
-import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -34,14 +33,11 @@ class StorageHealthLiveTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    /** The server read; override with {@code -Dhohenheim.live.storage.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.storage.host", "root@10.47.1.99");
-
     @Test
     void aServersStorageReadsFromItsOwnToolsAndNothingUnknownReadsHealthy() {
-        HostShell shell = HostFixtures.plainSsh(HOST);
-        HostShell.Result reachable = shell.run("echo ok");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(), "no ssh to " + HOST + ": " + reachable.text());
+        // The server read: -Dhohenheim.live.storage.host=user@host, else the enrolled test server.
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.storage.host");
+        HostShell shell = live.shell();
         String facts = shell.run("ls /sys/fs/btrfs | grep -c -- - ; cat /sys/fs/btrfs/*/devinfo/*/error_stats"
             + " /sys/fs/btrfs/*/devinfo/*/missing 2>/dev/null | awk '{s += $NF} END {print s + 0}';"
             + " command -v smartctl >/dev/null && echo smartctl;"
@@ -53,7 +49,7 @@ class StorageHealthLiveTest {
 
         // 1. The read runs to its end over the real shell, every source answering in time.
         HostStorage.Read read = HostStorage.read(shell);
-        assertThat(read).as("step 1: the read ran to its end on " + HOST).isNotNull();
+        assertThat(read).as("step 1: the read ran to its end on " + live.target()).isNotNull();
         List<StorageDevice> devices = HostStorage.merged(null, read);
         assertThat(read.answers().get(StorageHealthSources.BTRFS.id()).answered())
             .as("step 1: the btrfs source answered").isTrue();

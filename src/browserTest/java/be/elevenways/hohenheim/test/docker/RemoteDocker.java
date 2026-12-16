@@ -5,9 +5,11 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
+import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NetworkPosture;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.host.LiveRemoteHost;
+import be.elevenways.protoblast.common.util.Cleanups;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -58,5 +60,30 @@ public final class RemoteDocker {
         return new DockerInstanceRuntime(docker, new WorkloadNetworkPolicy((args, stdin) -> {
             throw new AssertionError("a shared-bridge workload asks no nft");
         }, () -> true), NetworkPosture.SHARED_BRIDGE, Egress.OPEN, null, server);
+    }
+
+    /**
+     * Removes each app's container and its image's kept volumes, every removal tried whatever another threw.
+     *
+     * AIDEV-NOTE: a removal stopping at the first that threw is how a class leaves volumes on a shared host; the
+     * {@code mb2-} PostgreSQL volumes left on 2026-12-16 came from a version that removed no volume at all.
+     *
+     * @throws UncheckedIOException the first removal that failed, the later ones suppressed on it
+     */
+    public static void removeApps(@NonNull DockerInstanceRuntime runtime, @NonNull InstanceSpec... apps) {
+        Cleanups removals = new Cleanups();
+        for (InstanceSpec app : apps) {
+            removals.add(() -> removing(() -> runtime.removeImageVolumes(app)));
+            removals.add(() -> removing(() -> runtime.destroy(app.handle())));
+        }
+        removals.runReversed();
+    }
+
+    private static void removing(@NonNull Body removal) {
+        try {
+            removal.run();
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
     }
 }

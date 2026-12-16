@@ -79,9 +79,10 @@ public final class LiveRemoteHost {
     }
 
     /**
-     * THE gate of every live-remote class: the configured host with its ssh port answering,
-     * or a {@code remote-host} skip naming what is missing -- never a setUp failure for a
-     * host that is merely down (the {@link LiveIncusHost#requirePrimary} rule).
+     * THE gate of every live-remote class: the configured host with its ssh port answering, or a {@code remote-host}
+     * skip naming what is missing -- never a setUp failure for a host that is merely down (the
+     * {@link LiveIncusHost#requirePrimary} rule); then established a test server over its own pinned lane
+     * ({@link LiveTestServer}), the enrolment itself vouching for nothing.
      */
     public static @NonNull LiveRemoteHost requireAvailable() {
         LiveRemoteHost host = configured();
@@ -90,7 +91,19 @@ public final class LiveRemoteHost {
         HostKeys.Target ssh = HostKeys.parseTarget(host.target);
         LiveLane.requireReachable(LiveLane.Need.REMOTE_HOST, "ssh lane " + host.target,
             ssh.host(), ssh.port() > 0 ? ssh.port() : SSH_PORT);
+        LiveTestServer.establish(LiveLane.Need.REMOTE_HOST, host.target, host.pinnedShell());
         return host;
+    }
+
+    /** @return a shell whose every script is one exchange over {@link #verifiedShell}; unreached is a failed result */
+    private @NonNull HostShell pinnedShell() {
+        return (script, timeoutSeconds) -> {
+            try {
+                return new HostShell.Result(0, verifiedShell().exec(script));
+            } catch (IOException | RuntimeException failed) {
+                return new HostShell.Result(255, String.valueOf(failed.getMessage()));
+            }
+        };
     }
 
     /** {@code [user@]host[:port]} as the product's own target parser takes it. */

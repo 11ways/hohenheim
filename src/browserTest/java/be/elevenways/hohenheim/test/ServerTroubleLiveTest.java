@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveTestServer;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -49,16 +50,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("slow")
 class ServerTroubleLiveTest extends HohenheimHttpTestBase {
 
-    /** The machine the container runs on; override with {@code -Dhohenheim.live.trouble.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.trouble.host", "root@10.47.1.99");
-
     private static final String ADDRESS = "ops@server-trouble-live.example.test";
 
     @Test
     void aRealFilesystemAndARealMemoryShortageEachAlertOnceEachWay() throws Exception {
-        HostShell machine = HostFixtures.plainSsh(HOST);
+        // The machine the container runs on: -Dhohenheim.live.trouble.host=user@host, else the enrolled test server.
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.trouble.host");
+        HostShell machine = live.shell();
+        String host = live.target();
         HostShell.Result reachable = machine.run("incus list -f csv -c n >/dev/null && echo ok");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(), "no Incus over ssh at " + HOST + ": "
+        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(), "no Incus over ssh at " + host + ": "
             + reachable.text());
         String tag = McpCalls.letters().toLowerCase();
         String container = "n3-trouble-" + tag;
@@ -148,7 +149,7 @@ class ServerTroubleLiveTest extends HohenheimHttpTestBase {
                 .containsExactly(container + " has memory to spare again");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
-            System.out.println("TROUBLE LIVE: left on " + HOST + ": "
+            System.out.println("TROUBLE LIVE: left on " + host + ": "
                 + machine.run("incus list -f csv -c n | grep -c '^" + container + "$' || true").text().trim()
                 + " container named " + container);
         }

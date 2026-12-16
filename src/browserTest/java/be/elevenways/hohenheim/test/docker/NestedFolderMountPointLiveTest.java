@@ -12,7 +12,7 @@ import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
-import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveTestServer;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.common.Zenit;
@@ -57,9 +57,6 @@ class NestedFolderMountPointLiveTest {
     @RegisterExtension
     static final ServedApp APP = HohenheimServedApp.app();
 
-    /** The live host, reached over plain ssh as root; override with {@code -Dhohenheim.live.docker.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.docker.host", "root@10.47.1.99");
-
     /** The server name the runtime's daemon is read under. */
     private static final String SERVER = "rl1-daystrom";
 
@@ -71,9 +68,13 @@ class NestedFolderMountPointLiveTest {
 
     @Test
     void aNestedFoldersMountPointIsTheAppsAndOneBoundNoMoreLeavesNothingItCannotUse() {
-        HostShell shell = HostFixtures.plainSsh(HOST);
+        // The live host, reached over plain ssh as root: -Dhohenheim.live.docker.host=user@host, else the enrolled
+        // test server.
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.docker.host");
+        HostShell shell = live.shell();
+        String host = live.target();
         HostShell.Result reached = shell.run("docker version --format '{{.Server.Version}}'");
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reached.ok(), HOST + " answers no Docker over ssh: "
+        LiveLane.require(LiveLane.Need.REMOTE_HOST, reached.ok(), host + " answers no Docker over ssh: "
             + reached.text());
         String root = "/var/tmp/rl1-" + UUID.randomUUID();
         String data = root + "/" + INSTANCE + "/data";
@@ -81,14 +82,14 @@ class NestedFolderMountPointLiveTest {
         HostShell.Result made = shell.run("mkdir -p " + HostShell.quote(data) + " " + HostShell.quote(analysis)
             + " && chown " + USER + ":" + USER + " " + HostShell.quote(data) + " " + HostShell.quote(analysis)
             + " && chmod 0700 " + HostShell.quote(data) + " " + HostShell.quote(analysis));
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, made.ok(), HOST + " made no folders as root: " + made.text());
+        LiveLane.require(LiveLane.Need.REMOTE_HOST, made.ok(), host + " made no folders as root: " + made.text());
         String saved = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
         Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root);
         String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, INSTANCE);
         try {
             Db.run(APP.database(), () -> {
                 List<String> dial = new ArrayList<>(List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                    HOST));
+                    host));
                 dial.addAll(ProcessDockerTransport.DIAL_STDIO);
                 DockerClient docker = new DockerClient(new ProcessDockerTransport(dial));
                 LiveLane.requireImage(docker, TestImages.ALPINE);

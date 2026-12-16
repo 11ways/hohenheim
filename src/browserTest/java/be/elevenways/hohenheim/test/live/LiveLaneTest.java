@@ -3,6 +3,8 @@ package be.elevenways.hohenheim.test.live;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.test.host.LiveTestServer;
 import be.elevenways.hohenheim.test.live.LiveLane.Need;
 import org.junit.jupiter.api.Test;
 import org.opentest4j.TestAbortedException;
@@ -14,8 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.Set;
 import org.junit.jupiter.api.Tag;
 
@@ -141,6 +145,81 @@ class LiveLaneTest {
             .as("step 3: naming the declared need and the unreachable endpoint")
             .contains("REQUIRED").contains("[live:incus-host] incus daemon (127.0.0.1:" + closedPort
                 + ") unreachable: ");
+    }
+
+    /**
+     * The test-server gate (LiveTestServer): another machine is used only when the run declared it AND the machine says
+     * itself, by its marker read over the class's own connection, that it is a test server; every other answer FAILS
+     * the declaring run naming the target and what is missing, and the machine is named once.
+     */
+    @Test
+    void anotherMachineIsUsedOnlyWhenItSaysItselfThatItIsATestServer() {
+        String run = Long.toString(System.nanoTime(), 36);
+        String declares = "@@declares " + LiveTestServer.DECLARATION;
+        List<String> asked = new ArrayList<>();
+        Map<String, HostShell.Result> machines = new LinkedHashMap<>();
+        machines.put("root@unmarked-" + run, new HostShell.Result(0, "@@machine unmarked"));
+        machines.put("root@open-" + run, new HostShell.Result(0, "@@machine open\n@@owner 0 666\n" + declares));
+        machines.put("root@user-" + run, new HostShell.Result(0, "@@machine user\n@@owner 1000 644\n" + declares));
+        machines.put("root@other-" + run, new HostShell.Result(0, "@@machine other\n@@owner 0 644\n@@declares hi"));
+        machines.put("root@down-" + run, new HostShell.Result(255, "ssh: connect to host down port 22: refused"));
+        machines.put("root@marked-" + run, new HostShell.Result(0, "** WARNING: connection is not using a"
+            + " post-quantum key exchange algorithm.\n@@machine marked\n@@owner 0 644\n" + declares));
+        Function<String, HostShell> shellOf = target -> (script, timeoutSeconds) -> {
+            asked.add(target);
+            return machines.get(target);
+        };
+
+        // 1. A run that did not declare remote-host: aborted before anything is read, the marked machine included.
+        Throwable[] undeclared = new Throwable[1];
+        String marked = "root@marked-" + run;
+        LiveLane.withRequired(Set.of(), () -> undeclared[0] = catchThrowable(
+            () -> LiveTestServer.establish(Need.REMOTE_HOST, marked, shellOf.apply(marked))));
+        assertThat(List.of(undeclared[0] instanceof TestAbortedException, asked))
+            .as("step 1: never read without the run's declaration").containsExactly(true, List.of());
+
+        // 2. THE ASSERTION, in a declaring run every machine that does not say itself that it is a test server is
+        //    refused, failing the run in words naming it and what is missing: none, open to others, another
+        //    owner's, other words, not reached; an address beside it the marker does not vouch for, before a read.
+        Map<String, String> refusals = new LinkedHashMap<>();
+        LiveLane.withRequired(Set.of(Need.REMOTE_HOST, Need.INCUS_HOST), () -> {
+            for (String target : machines.keySet()) {
+                if (!target.equals(marked)) {
+                    Throwable refused = catchThrowable(() -> LiveTestServer.establish(Need.REMOTE_HOST, target,
+                        shellOf.apply(target)));
+                    refusals.put(target, refused instanceof AssertionError && !(refused instanceof
+                        TestAbortedException) ? refused.getMessage() : String.valueOf(refused));
+                }
+            }
+            Throwable elsewhere = catchThrowable(() -> LiveTestServer.establish(Need.INCUS_HOST, marked,
+                shellOf.apply(marked), "10.0.0.9"));
+            refusals.put("daemon", String.valueOf(elsewhere.getMessage()));
+        });
+        String not = ": not established as a test server, ";
+        assertThat(refusals).as("step 2: THE ASSERTION, each refused in its words").satisfies(said -> {
+            assertThat(said.get("root@unmarked-" + run)).startsWith("live lane REFUSED root@unmarked-" + run + not
+                + "unmarked has no " + LiveTestServer.MARKER + ".").contains("An operator marks a test server once");
+            assertThat(said.get("root@open-" + run)).contains(not + LiveTestServer.MARKER + " on open is not root's"
+                + " alone (owner 0, mode 666)");
+            assertThat(said.get("root@user-" + run)).contains(not + LiveTestServer.MARKER + " on user is not root's"
+                + " alone (owner 1000, mode 644)");
+            assertThat(said.get("root@other-" + run)).contains(not + LiveTestServer.MARKER + " on other does not"
+                + " declare it a test server");
+            assertThat(said.get("root@down-" + run)).contains(not + "its marker could not be read (exit 255): ssh:");
+            assertThat(said.get("daemon")).startsWith("live lane REFUSED " + marked + not + "the class also reaches"
+                + " 10.0.0.9");
+        });
+        assertThat(asked).as("step 2: the daemon elsewhere refused before its machine was read")
+            .doesNotContain(marked);
+
+        // 3. The marked machine passes, an ssh advisory merged into its answer or not, and is read once: a second
+        //    class of the run reaching it asks nothing more.
+        LiveLane.withRequired(Set.of(Need.REMOTE_HOST), () -> {
+            LiveTestServer.establish(Need.REMOTE_HOST, marked, shellOf.apply(marked));
+            LiveTestServer.establish(Need.REMOTE_HOST, marked, shellOf.apply(marked), "marked-" + run);
+        });
+        assertThat(asked.stream().filter(marked::equals).count()).as("step 3: THE ASSERTION, passed, read once")
+            .isEqualTo(1L);
     }
 
     /**

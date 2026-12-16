@@ -111,9 +111,11 @@ class DockerAppRuntimeLiveTest {
                 })).as("step 4: THE ASSERTION, the command's own end and output")
                     .isEqualTo(new ExecFollowSupport.ExecReading(true, false, 5, "before\nafter\ndone\n"));
 
-                // 5. The cause, measured on Daystrom 2026-12-16: a command run bare (as in an app without a shell)
-                //    that prints on both streams after its follower is gone loses its stream, and Docker reads it
-                //    ended with 126, its own word, while it runs on; read, that is no exit code at all.
+                // 5. A command run bare (as in an app without a shell) that prints on both streams after its follower
+                //    is gone: where Docker lost its stream it reads it ended with 126, its own word, while it runs on,
+                //    and the reading says no exit code at all; where Docker kept the stream, its own exit code.
+                //    AIDEV-NOTE: the 126 was measured on starfleet.life's Docker 20.10 (2026-12-16 17:0xZ, the run
+                //    the enrolment file sent there, not Daystrom); Daystrom's Docker keeps the stream and says 5.
                 AtomicReference<String> bare = new AtomicReference<>();
                 docker.execFramed(spec.handle(), List.of("sh", "-c",
                         "sleep 1; echo out; echo err >&2; sleep 1; exit 5"),
@@ -121,16 +123,17 @@ class DockerAppRuntimeLiveTest {
                         bare.set(exec);
                         letGo.run();
                     });
-                assertThat(Poll.value("step 5: Docker reads it ended", Duration.ofSeconds(20), Duration.ofMillis(250),
-                    () -> {
+                ExecFollowSupport.ExecReading ended = Poll.value("step 5: Docker reads it ended", Duration.ofSeconds(
+                    20), Duration.ofMillis(250), () -> {
                         ExecFollowSupport.ExecReading reading = read(runtime, spec, bare.get());
                         return reading.running() ? null : reading;
-                    })).as("step 5: no exit code established").isEqualTo(new ExecFollowSupport.ExecReading(true,
-                    false, null, ""));
-                assertThat(Objects.requireNonNull(docker.execState(bare.get())).exitCode())
-                    .as("step 5: Docker's own word for the stream it lost").isEqualTo(126);
+                    });
+                int dockerSaid = Objects.requireNonNull(docker.execState(bare.get())).exitCode();
+                assertThat(ended).as("step 5: THE ASSERTION, Docker's %s read as %s", dockerSaid,
+                    dockerSaid == 126 ? "no exit code" : "the command's own").isEqualTo(new ExecFollowSupport
+                    .ExecReading(true, false, dockerSaid == 126 ? null : 5, ""));
             } finally {
-                runtime.destroy(spec.handle());
+                RemoteDocker.removeApps(runtime, spec);
             }
         });
     }
@@ -161,10 +164,7 @@ class DockerAppRuntimeLiveTest {
                 assertThat(psql(docker, sized)).as("step 2: THE ASSERTION, at 256 MB").contains("(1 row)")
                     .doesNotContain("ERROR");
             } finally {
-                runtime.destroy(sized.handle());
-                runtime.destroy(plain.handle());
-                runtime.removeImageVolumes(sized);
-                runtime.removeImageVolumes(plain);
+                RemoteDocker.removeApps(runtime, sized, plain);
             }
         });
     }

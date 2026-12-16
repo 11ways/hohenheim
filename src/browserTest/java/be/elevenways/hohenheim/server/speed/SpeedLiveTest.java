@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.LiveTestServer;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
@@ -64,21 +65,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("slow")
 class SpeedLiveTest extends HohenheimHttpTestBase {
 
-    /** The live server; override with {@code -Dhohenheim.live.speed.host=user@host}. */
-    private static final String HOST = System.getProperty("hohenheim.live.speed.host", "root@10.47.1.99");
+    /** The live server: {@code -Dhohenheim.live.speed.host=user@host}, else the enrolled test server. */
+    private static String host;
 
     @Test
     void theRealProgramMeasuresARealServerThroughHohenheimsOwnRunAndLeavesNothingBehind() throws Exception {
-        HostShell live = ssh(HOST);
-        HostShell.Result reachable = live.run("echo ok", 20);
-        LiveLane.require(LiveLane.Need.REMOTE_HOST, reachable.ok(), "no ssh to " + HOST + ": " + reachable.text());
+        host = LiveTestServer.target("hohenheim.live.speed.host");
+        HostShell live = ssh(host);
+        LiveTestServer.establish(LiveLane.Need.REMOTE_HOST, host, live);
         String tag = McpCalls.letters();
         HostModel hosts = Models.get(HostModel.class);
         Row row = hosts.createEmptyRow();
         row.set(HostModel.NAME, "bh1-speed-" + tag);
         row.set(HostModel.RUNTIME, HostModel.RUNTIME_DOCKER);
         row.set(HostModel.MODE, HostModel.MODE_SSH);
-        row.set(HostModel.SSH_TARGET, HOST);
+        row.set(HostModel.SSH_TARGET, host);
         hosts.save(row);
         int serverId = row.get(HostModel.ID);
         HostShell.Shells shellsBefore = HostShell.SHELLS.installed();
@@ -210,7 +211,7 @@ class SpeedLiveTest extends HohenheimHttpTestBase {
             }
         });
         Row stored = Objects.requireNonNull(Models.get(SpeedRunModel.class).findById(runId));
-        System.out.println("SPEED LIVE: " + HOST + " tested folder " + tested + ", disk " + disk + ", outcome "
+        System.out.println("SPEED LIVE: " + host + " tested folder " + tested + ", disk " + disk + ", outcome "
             + outcome.key() + " in " + Duration.between(began, Now.instant()).toSeconds() + " s, families " + heard
             + ", archive " + stored.get(SpeedRunModel.ARCHIVE) + ", reason " + stored.get(SpeedRunModel.REASON)
             + ", refusal " + String.valueOf((Object) stored.get(SpeedRunModel.REFUSAL)).replace('\n', ' '));

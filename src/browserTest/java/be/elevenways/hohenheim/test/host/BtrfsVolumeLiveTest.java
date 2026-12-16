@@ -36,18 +36,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Tag("slow")
 class BtrfsVolumeLiveTest {
 
-    /** The btrfs host; override with {@code -Dhohenheim.live.btrfs.host=user@host}. */
-    private static final String HOST =
-        System.getProperty("hohenheim.live.btrfs.host", "root@10.47.1.99");
-
     private static LiveBtrfsRoot carved;
     private static String root;
     private static HostShell shell;
 
     @BeforeAll
     static void setUp() {
-        shell = HostFixtures.plainSsh(HOST);
-        carved = LiveBtrfsRoot.carve(shell, HOST);
+        // The btrfs host: -Dhohenheim.live.btrfs.host=user@host, else the enrolled test server.
+        LiveTestServer.Reached live = LiveTestServer.overSsh("hohenheim.live.btrfs.host");
+        shell = live.shell();
+        carved = LiveBtrfsRoot.carve(shell, live.target());
         root = carved.root();
     }
 

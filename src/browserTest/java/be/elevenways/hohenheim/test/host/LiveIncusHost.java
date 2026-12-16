@@ -191,15 +191,31 @@ public final class LiveIncusHost {
                                                            LiveLane.Need need,
                                                            boolean daemon) {
         LiveLane.require(need, host != null, absent);
+        String daemonHost = null;
         if (daemon) {
             IncusEndpoint endpoint = IncusEndpoint.parse(host.url);
+            daemonHost = endpoint.host();
             LiveLane.requireReachable(need, "incus daemon " + host.url,
                 endpoint.host(), endpoint.port());
         }
         HostKeys.Target ssh = HostKeys.parseTarget(host.trustTarget);
         LiveLane.requireReachable(need, "ssh lane " + host.trustTarget,
             ssh.host(), ssh.port() > 0 ? ssh.port() : SSH_PORT);
+        // The enrolment vouches for nothing: the machine itself does, over the lane every operator act here takes.
+        LiveTestServer.establish(need, host.trustTarget, host.operatorShell(),
+            daemonHost == null ? new String[0] : new String[] {daemonHost});
         return host;
+    }
+
+    /** @return the operator ssh lane as a shell, stdout and stderr merged; unreached is a failed result */
+    private @NonNull HostShell operatorShell() {
+        return (script, timeoutSeconds) -> {
+            try {
+                return hostCommandGiving("", timeoutSeconds, "sh", "-c", HostShell.quote(script));
+            } catch (IOException unreached) {
+                return new HostShell.Result(255, String.valueOf(unreached.getMessage()));
+            }
+        };
     }
 
     private static LiveIncusHost fromConfig(String urlKey, String fingerprintKey,
