@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 39;
+    public static final int VERSION = 40;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -570,7 +570,16 @@ public final class PrivilegedHelper {
          * closed, and what is in force read back. Asked only of a server switched to serve its shared folders, so an
          * older helper refuses that in words (since 36).
          */
-        FILES_SERVE("files-serve", 36, false, true);
+        FILES_SERVE("files-serve", 36, false, true),
+
+        /**
+         * {@code <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds>}: Repair access of a
+         * shared folder of {@code <area>/shared/<name>}, or of its one top folder: every entry walked set as
+         * {@link #VOLUME_SHARE} gives a new folder, or with preview only counted, at most so many entries and seconds a
+         * call, each printing where the next goes on (AccessWalk). Asked only by an operator's repair, so an older
+         * helper refuses that in words (since 40).
+         */
+        VOLUME_REPAIR("volume-repair", 40, false, true);
 
         private final String token;
         private final int since;

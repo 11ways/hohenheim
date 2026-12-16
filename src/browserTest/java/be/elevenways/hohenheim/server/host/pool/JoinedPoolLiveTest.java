@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
@@ -53,10 +54,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * sparse block volumes holding Btrfs filesystems full of files, the REAL helper installed into it by install-host.sh
  * with those drives allowed, mergerfs installed from its pinned release by the making itself (nothing installed by
  * hand), and Hohenheim judging, making, closing and opening the pool through its host shell seam; a Docker container
- * and an unprivileged Incus system container write through the pool's folder, and a Hohenheim app on the machine's
- * Docker daemon is stopped and started by the pool's watch as hardware loses and returns a drive.
+ * and an unprivileged Incus system container write through the pool's folder, Repair access walks its drives (preview,
+ * repair, a second repair that changes nothing, then writers that change what another made), and a Hohenheim app on
+ * the machine's Docker daemon is stopped and started by the pool's watch as hardware loses and returns a drive.
  *
- * AIDEV-NOTE: the machine and its volumes are named {@code p2d-<random>} and deleted at the end, also when a step
+ * AIDEV-NOTE: the machine and its volumes are named {@code ra1-<random>} (the last wave that ran it on the shared test
+ * server) and deleted at the end, also when a step
  * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
  * still takes new files. The pool belongs to the controller's own server record, whose shell is the machine's and whose
  * Docker daemon is the machine's (reached over the test server's ssh and {@code incus exec}), so Hohenheim deploys,
@@ -84,7 +87,7 @@ class JoinedPoolLiveTest {
     void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        vm = "p2d-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "ra1-" + UUID.randomUUID().toString().substring(0, 8);
         String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
         try {
             for (String drive : DRIVES) {
@@ -267,6 +270,106 @@ class JoinedPoolLiveTest {
             .as("step 4: FUSE passthrough on").isEqualTo("rw");
         lap("writers");
 
+        // 4b. (RA1) Repair access on real drives, shaped as Gobelijn's: a top folder of another group (backups,
+        //     1000:1000), a root-owned 0755 folder in audio with a root file, a file moved by rename from downloads
+        //     into videos (keeping 8003), a link pointing outside the folder, and 50,000 files on a1 to time it. An
+        //     application-shaped writer (its own number, the folder's groups as extra groups, umask 022) is refused
+        //     in the root-owned folder before the repair.
+        String a1Folder = a1 + "/shared/tardis";
+        // backups is made as Gobelijn's is (1000:1000 0755, no default ACL, no setgid bit), not as the folder's
+        // default ACL and setgid bit would make it.
+        in("cd " + folderPath + " && mkdir backups && setfacl -b backups && chmod g-s backups && chmod 0755 backups"
+            + " && chown 1000:1000 backups && echo b > backups/b && chmod 0644 backups/b"
+            + " && chown 1000:1000 backups/b && mkdir audio/music && chmod 0755 audio/music"
+            + " && echo x > audio/music/a.flac"
+            + " && echo m > downloads/moved.nfo && chgrp 8003 downloads/moved.nfo && mv downloads/moved.nfo"
+            + " videos/moved.nfo && ln -s /etc/shadow audio/music/link && mkdir -p " + a1Folder + "/audio/bulk && cd "
+            + a1Folder + "/audio/bulk && for d in $(seq 1 100); do mkdir d$d && (cd d$d && seq 1 500 | xargs touch);"
+            + " done", 300);
+        String writer = "docker run --rm --user 8004:8004 --group-add 8002 --group-add 8003 -v " + folderPath
+            + ":/data alpine:3.21 sh -c ";
+        assertThat(SHELL.run(writer + "'umask 022; touch /data/audio/music/before.flac' 2>&1", 120).text())
+            .as("step 4b: a writer refused in the root-owned folder before the repair").contains("Permission denied");
+        String stats = "sleep 2; cd " + folderPath + " && stat -c '%n %u:%g %a' audio audio/music audio/music/a.flac"
+            + " videos/moved.nfo downloads/docker.mkv backups backups/b /etc/shadow";
+        assertThat(in(stats, 30)).as("step 4b: before").isEqualTo("audio 8001:8003 775\naudio/music 0:0 755\n"
+            + "audio/music/a.flac 0:0 644\nvideos/moved.nfo 0:8003 644\ndownloads/docker.mkv 8004:8003 644\n"
+            + "backups 1000:1000 755\nbackups/b 1000:1000 644\n/etc/shadow 0:42 640");
+        // Each drive's entries by inode, link names apart: what changed is counted once per file, as the walk does.
+        String snapshot = "for m in /srv/pool/.tardis/*; do (cd $m/shared/tardis && find . -path ./backups -prune -o"
+            + " ! -type l -printf \"${m##*/} %i %G %m\\n\"); done | sort -u";
+        in(snapshot + " > /root/ra1-before", 120);
+        //     The preview counts and changes nothing: every drive's groups and rights read back the same.
+        Row tardis = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folder.get(
+            SharedFolderModel.ID)));
+        String previewed = said(AccessRepairs.preview(tardis, null));
+        assertThat(in(snapshot + " | cmp - /root/ra1-before && echo same", 120)).as("step 4b: the preview changed"
+            + " nothing").isEqualTo("same");
+        //     The repair: per top folder its own group, backups left alone and named, owners kept, the link's target
+        //     untouched; its counts are exactly what changed on the drives, and they are the preview's.
+        long walking = System.nanoTime();
+        String repaired = said(AccessRepairs.repair(tardis, null, new AccessRepairs.Progress() {
+            @Override
+            public void walked(AccessRepairs.@NonNull Tally tally) {
+            }
+
+            @Override
+            public boolean stopRequested() {
+                return false;
+            }
+        }));
+        long walkMs = (System.nanoTime() - walking) / 1_000_000L;
+        AccessRepairs.Tally tally = Objects.requireNonNull(AccessRepairs.lastOf(Objects.requireNonNull(
+            Models.get(SharedFolderModel.class).findById(folder.get(SharedFolderModel.ID)))));
+        SECONDS.add("repair access: " + tally.walked() + " entries in " + walkMs + " ms, "
+            + (tally.walked() * 1000L / Math.max(1L, walkMs)) + " entries/s, " + tally.entries() + " changed");
+        assertThat(in(stats, 30)).as("step 4b: THE ASSERTION, after").isEqualTo("audio 8001:8003 2775\n"
+            + "audio/music 0:8003 2775\naudio/music/a.flac 0:8003 664\nvideos/moved.nfo 0:8002 664\n"
+            + "downloads/docker.mkv 8004:8003 664\nbackups 1000:1000 755\nbackups/b 1000:1000 644\n"
+            + "/etc/shadow 0:42 640");
+        String changed = in(snapshot + " > /root/ra1-after; awk 'NR == FNR { g[$1 \" \" $2] = $3; m[$1 \" \" $2] = $4;"
+            + " next } ($1 \" \" $2) in g { if (g[$1 \" \" $2] != $3) G++; if (m[$1 \" \" $2] != $4) M++ }"
+            + " END { print G + 0, M + 0 }' /root/ra1-before /root/ra1-after", 120);
+        assertThat(tally.groups() + " " + tally.modes()).as("step 4b: THE ASSERTION, its counts are what changed")
+            .isEqualTo(changed);
+        assertThat(tally.walked()).as("step 4b: the 50,000 files walked").isGreaterThan(50_000L);
+        assertThat(repaired).as("step 4b: its words").contains("Access of tardis repaired, walked: ")
+            .contains("backups keeps its own group 1000: no app of this folder reaches it.")
+            .contains("Each of its 3 drives was walked on its own.");
+        String counts = repaired.substring(repaired.indexOf("changed: ") + "changed: ".length(),
+            repaired.indexOf(").") + 2);
+        assertThat(previewed).as("step 4b: the preview said the same counts (" + counts + ")")
+            .contains("it would change " + counts).contains("Nothing was changed.");
+        //     A second repair changes nothing.
+        String again = said(AccessRepairs.repair(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+            .findById(folder.get(SharedFolderModel.ID))), null, new AccessRepairs.Progress() {
+                @Override
+                public void walked(AccessRepairs.@NonNull Tally seen) {
+                }
+
+                @Override
+                public boolean stopRequested() {
+                    return false;
+                }
+            }));
+        assertThat(again).as("step 4b: THE ASSERTION, a second repair changes nothing")
+            .contains("changed: 0 (their group: 0, the group's rights: 0, the group's rights on what is made in a"
+                + " folder: 0).");
+        //     The writer creates, renames and deletes in audio and in the once root-owned folder; a second writer
+        //     edits the first one's file.
+        in(writer + "'umask 022; echo a > /data/audio/new.flac && mv /data/audio/new.flac /data/audio/kept.flac"
+            + " && echo n > /data/audio/music/n.flac && mv /data/audio/music/n.flac /data/audio/music/m.flac"
+            + " && rm /data/audio/music/a.flac'", 120);
+        in("docker run --rm --user 8005:8005 --group-add 8002 --group-add 8003 -v " + folderPath + ":/data alpine:3.21"
+            + " sh -c 'umask 022; echo more >> /data/audio/kept.flac && echo more >> /data/audio/music/m.flac'", 120);
+        assertThat(in("sleep 2; cd " + folderPath + " && stat -c '%n %u:%g %a' audio/kept.flac audio/music/m.flac"
+            + " && cat audio/kept.flac audio/music/m.flac && ls audio/music", 30))
+            .as("step 4b: THE ASSERTION, both writers changed what the other made, in the folder's group")
+            .isEqualTo("audio/kept.flac 8004:8003 664\naudio/music/m.flac 8004:8003 664\na\nmore\nn\nmore\n"
+                + "link\nm.flac");
+        in("rm -rf " + a1Folder + "/audio/bulk /root/ra1-before /root/ra1-after", 120);
+        lap("repair access");
+
         // 5. A block of film.mkv overwritten on a1 below Btrfs: read through the join, an error, never a shorter file.
         in("f=" + a1 + "/shared/tardis/videos/film.mkv; dev=$(findmnt -n -o SOURCE " + a1 + ");"
             + " l=$(filefrag -v $f | awk '$1 == \"0:\" { sub(/\\.\\./, \"\", $4); print $4 }');"
@@ -430,8 +533,9 @@ class JoinedPoolLiveTest {
         lap("hardware return");
 
         // 12. Taken apart once the reader let go and the writers stopped: release ran, nothing mounted, the units and
-        //     the rule gone, every drive keeps its files with step 3's owners, groups and modes, and the folder and its
-        //     numbers are gone from Hohenheim and from the machine's ledger with nothing pending.
+        //     the rule gone, every drive keeps its files with the owners, groups and modes step 4b's repair left
+        //     (downloads gained its setgid bit), and the folder and its numbers are gone from Hohenheim and from the
+        //     machine's ledger with nothing pending.
         in("echo done > /run/p2b-reader; sleep 2", 120);
         Map<String, String> uuids = new LinkedHashMap<>();
         for (String drive : List.of("incus_a1", "incus_a2", "incus_a3")) {
@@ -448,8 +552,8 @@ class JoinedPoolLiveTest {
             kept.append(in("mkdir -p /mnt/k && mount -o ro /dev/disk/by-uuid/" + uuid + " /mnt/k && cd /mnt/k/shared/"
                 + "tardis && stat -c '%n %u:%g %a' videos downloads; cd /; umount /mnt/k", 60)).append('\n');
         }
-        assertThat(kept.toString()).as("step 12: every drive keeps its folders as step 3 found them")
-            .isEqualTo(("videos 8001:8002 2775\ndownloads 8003:8003 777\n").repeat(3));
+        assertThat(kept.toString()).as("step 12: every drive keeps its folders as the repair left them")
+            .isEqualTo(("videos 8001:8002 2775\ndownloads 8003:8003 2777\n").repeat(3));
         assertThat(Models.get(SharedFolderModel.class).findNamed(server.get(HostModel.ID), "tardis"))
             .as("step 12: the folder is gone").isNull();
         assertThat(Models.get(SharedGroupReleaseModel.class).find().noCache()

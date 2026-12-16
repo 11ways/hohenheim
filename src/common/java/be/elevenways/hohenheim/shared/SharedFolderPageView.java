@@ -27,6 +27,8 @@ import java.util.List;
  * @param fromComputers how the reader opens a folder of its server's own storage from his computers, null for one on
  *                      another machine
  * @param madePassword the file password just made, shown this once; null on every other render
+ * @param repaired   when its access was last repaired and what that changed, null while it never was or for a reader
+ *                   who does not manage its server (Repair access)
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -35,7 +37,8 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
                                    @NonNull List<Use> uses, @NonNull Microcopy group, @Nullable Microcopy away,
                                    @Nullable Microcopy awayDetail, @Nullable Microcopy computers,
                                    @Nullable Microcopy seen, @Nullable Microcopy refused, boolean manages,
-                                   @Nullable FromComputers fromComputers, @Nullable MadePassword madePassword) {
+                                   @Nullable FromComputers fromComputers, @Nullable MadePassword madePassword,
+                                   @Nullable Microcopy repaired) {
 
     /**
      * One app using it.

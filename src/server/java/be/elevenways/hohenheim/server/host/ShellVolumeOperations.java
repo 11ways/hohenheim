@@ -135,6 +135,19 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         return new FolderFileTree(this.shell, this.helperMinimum);
     }
 
+    /**
+     * Through the helper alone, as {@link #share}: its arm decides the groups by the folder's own kind (files_groups),
+     * walks a pool's drives under their own mounts and follows no link. Given the call's seconds and a minute more.
+     */
+    @Override
+    public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
+                                          @Nullable String cursor, int mostEntries, int mostSeconds) {
+        return AccessWalk.parse(this.shell.run(PrivilegedHelper.throughHelper(this.shell,
+            PrivilegedHelper.Verb.VOLUME_REPAIR, hostPath, repair ? "repair" : "preview", top == null ? "-" : top,
+            cursor == null ? "-" : cursor, String.valueOf(mostEntries), String.valueOf(mostSeconds)),
+            mostSeconds + 60L));
+    }
+
     @Override
     public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
         try {

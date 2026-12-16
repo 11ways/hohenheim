@@ -3,7 +3,9 @@ package be.elevenways.hohenheim.test.instance;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
@@ -23,11 +25,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -104,6 +108,12 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The group each file written into a fake host's shared folder landed in, by its path in the fake tree. */
     public static final Map<String, Integer> FOLDER_FILE_GROUPS = new ConcurrentHashMap<>();
 
+    /**
+     * What each walk of a shared folder answers, in turn, as the helper's volume-repair arm prints it (what a walk
+     * sets is the kernel's truth: JoinedPoolLiveTest walks real drives).
+     */
+    public static final Deque<HostShell.Result> WALKS = new ConcurrentLinkedDeque<>();
+
     /** What a fake host's volume storage counts, as btrfs's quota accounting does or does not. */
     public enum Accounting {
         /** It counts every folder. */
@@ -144,6 +154,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         RESTORE_FAILS.clear();
         CREATE_FAILS.clear();
         FOLDER_FILE_GROUPS.clear();
+        WALKS.clear();
         return fake;
     }
 
@@ -463,6 +474,18 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         @Override
         public @NonNull InstanceFileSupport folderFiles() {
             return new FakeFolderFiles(FakeHostVolumes.this, this.server);
+        }
+
+        /** Answers each walk with the next of {@link #WALKS}, the helper's own text, read as a real host's is. */
+        @Override
+        public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
+                                              @Nullable String cursor, int mostEntries, int mostSeconds) {
+            SEEN.add("walk " + hostPath + " " + (repair ? "repair" : "preview") + " " + top + " " + cursor);
+            HostShell.Result answer = WALKS.poll();
+            if (answer == null) {
+                throw new IllegalStateException("walked " + hostPath + " with no walk the test scripted");
+            }
+            return AccessWalk.parse(answer);
         }
 
         @Override

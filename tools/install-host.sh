@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=39
+HELPER_VERSION=40
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2055,6 +2055,8 @@ JOIN_MOUNT_TIMEOUT=15min
 # The account a shared folder's files are reached as from outside (volume-files, since 35): no login and no home,
 # made by the helper the first time it is needed, in no group but its own, given a folder's groups only for one verb.
 FILES_USER=hohenheim-files
+# Where volume-repair holds one lock per folder (since 40), so two repairs of one folder never walk it at once.
+REPAIR_LOCKS=/run/hohenheim-repair
 
 refuse() {
     printf 'hohenheim-helper: refused: %s\n' "$*" >&2
@@ -2904,6 +2906,7 @@ usage() {
     printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
+    printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds>\n' >&2
     exit 64
 }
 
@@ -3171,6 +3174,282 @@ files_as() {
     shift
     exec setpriv --reuid="$FILES_UID" --regid="$FILES_GROUP" --groups="$FILES_GROUPS" --no-new-privs \
         --inh-caps=-all --bounding-set=-all -- bash -c "$script" volume-files "$@"
+}
+
+# Walks a shared folder for volume-repair (since 40): perl, one process and one pass, every entry reached through the
+# directory handle it lies in, never by a path, so no link raced in is ever followed. Arguments: preview|repair, 1 for
+# a join (each top folder keeps its own group when it is one of the folder's groups, any other is left alone and
+# named), the folder's group, the folder's groups (comma separated), the one top folder or "", where an earlier call
+# stopped (hex) or "", the most entries and seconds this call walks, the folder as the join shows it, then each place
+# walked as <key>=<path> (a join's drive by its UUID, "-" for a plain folder). A directory gets its group, the setgid
+# bit, group rwx and a default ACL giving that group rwx; a file its group and group rw; owners and other's bits never
+# change; links, set-id files, other kinds and what lies on another filesystem are counted and left. A file of several
+# names keeps any of the folder's groups it has (two top folders link one file: neither takes it from the other).
+# Prints @@<count> lines, @@top/@@foreign <hex name> <group>, up to ten @@sample lines, @@absent for a top folder that
+# is not there, then @@next <hex> (where to go on) or @@done; a failure prints them too, then refuses in words.
+# AIDEV-NOTE: the default ACLs are read and set in batches by getfacl and setfacl on /proc/<pid>/fd/<n> of the
+# walker's own open directories (measured on daystrom 2026-12-16: both follow that link to the very directory), so
+# no process is started per entry and no path is followed. A file is opened (O_NOFOLLOW, O_NONBLOCK) only when it
+# needs a change, and changed only when what was opened is the regular file lstat saw.
+access_walk() {
+    perl - "$@" <<'ACCESSWALK'
+use strict;
+use warnings;
+use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK O_NOCTTY S_ISDIR S_ISREG S_ISLNK);
+use Errno;
+my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $view, @roots) = @ARGV;
+my $repair = $mode eq 'repair';
+my %in = map { $_ => 1 } split /,/, $groups;
+my $deadline = time + $seconds;
+my %n = map { $_ => 0 } qw(walked entries groups modes acls world links other elsewhere);
+my (@samples, @batch, %tops, %foreign, %top_gid, %linked);
+my ($last, $rootkey, $stopped, $failing, $batch_from) = ('', '', 0, 0, '');
+my @seen_top = length $top ? lstat("$view/$top") : ();
+my $found_top = !length $top || (@seen_top && S_ISDIR($seen_top[2]));
+my @resume = length $cursor ? split(m{/}, pack('H*', $cursor)) : ();
+
+sub hex_of { return unpack('H*', $_[0]); }
+
+sub report {
+    print "\@\@$_ $n{$_}\n" for sort keys %n;
+    print "\@\@drives ", scalar(@roots), "\n";
+    print "\@\@top ", hex_of($_), " $tops{$_}\n" for sort keys %tops;
+    print "\@\@foreign ", hex_of($_), " $foreign{$_}\n" for sort keys %foreign;
+    print "\@\@sample $_\n" for @samples;
+    print "\@\@absent\n" unless $found_top;
+    print $stopped ? "\@\@next " . hex_of($last) . "\n" : "\@\@done\n";
+}
+
+sub fail {
+    my ($words) = @_;
+    if (!$failing) {
+        $failing = 1;
+        flush();
+    }
+    $stopped = 1;
+    report();
+    print STDERR "hohenheim-helper: refused: $words; the walk stopped there\n";
+    exit 77;
+}
+
+sub sample {
+    my ($path, $og, $ng, $om, $nm, $acl) = @_;
+    push @samples, join(' ', $og, $ng, sprintf('%o', $om), sprintf('%o', $nm), $acl ? 'acl' : '-', hex_of($path))
+        if @samples < 10;
+}
+
+sub over {
+    $stopped = 1 if $n{walked} >= $most || time >= $deadline;
+    return $stopped;
+}
+
+sub flush {
+    return unless @batch;
+    # A batch whose access cannot be read or set leaves the walk where it was before the batch's first folder.
+    my $from = $batch_from;
+    my @paths = map { "/proc/$$/fd/" . fileno($_->[0]) } @batch;
+    my (%lines, $file);
+    open(my $out, '-|', 'getfacl', '-d', '-n', '-p', '--', @paths)
+        or do { $last = $from; fail("getfacl could not be started: $!"); };
+    while (my $line = <$out>) {
+        chomp $line;
+        if ($line =~ m{^# file: (.*)$}) { $file = $1; next; }
+        $lines{$file}{$line} = 1 if defined $file && length $line;
+    }
+    close($out) or do { $last = $from; fail('the default access of the folders walked could not be read'); };
+    my %wanted;
+    for my $i (0 .. $#batch) {
+        my ($fh, $gid, $path, $og, $om, $nm, $changed) = @{ $batch[$i] };
+        my $has = $lines{$paths[$i]} || {};
+        my $acl = !($has->{"group:$gid:rwx"} && $has->{'mask::rwx'});
+        if ($acl) { $n{acls}++; push @{ $wanted{$gid} }, $paths[$i]; }
+        if ($changed || $acl) { $n{entries}++; sample($path, $og, $gid, $om, $nm, $acl); }
+    }
+    if ($repair) {
+        for my $gid (sort keys %wanted) {
+            system('setfacl', '-m', "d:g:$gid:rwx", '--', @{ $wanted{$gid} }) == 0
+                or do { $last = $from; fail('the default access of the folders walked could not be set'); };
+        }
+    }
+    @batch = ();
+}
+
+sub fix_dir {
+    my ($fh, $st, $gid, $path) = @_;
+    my $mode = $st->[2] & 07777;
+    my $want = $mode | 02070;
+    my ($ch_g, $ch_m) = ($st->[5] != $gid, $mode != $want);
+    $n{world}++ if $mode & 0002;
+    if ($repair && $ch_g) { chown(-1, $gid, $fh) or fail("the group of '$path' could not be set: $!"); }
+    if ($repair && $ch_m) { chmod($want, $fh) or fail("the mode of '$path' could not be set: $!"); }
+    $n{groups}++ if $ch_g;
+    $n{modes}++ if $ch_m;
+    $batch_from = $last unless @batch;
+    push @batch, [$fh, $gid, $path, $st->[5], $mode, $want, $ch_g || $ch_m];
+    flush() if @batch >= 200;
+}
+
+sub fix_file {
+    my ($name, $st, $gid, $path) = @_;
+    # A file of several names is judged at its first name this call walks, never counted again at another.
+    return if $st->[3] > 1 && $linked{"$st->[0]:$st->[1]"}++;
+    my $mode = $st->[2] & 07777;
+    $n{world}++ if $mode & 0002;
+    if ($mode & 06000) { $n{other}++; return; }
+    my $ch_g = $st->[3] > 1 ? !$in{ $st->[5] } : $st->[5] != $gid;
+    my $want = $mode | 0060;
+    my $ch_m = $mode != $want;
+    return unless $ch_g || $ch_m;
+    if ($repair) {
+        my $fh;
+        if (!sysopen($fh, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY)) {
+            return if $!{ENOENT} || $!{ELOOP};
+            fail("'$path' could not be opened: $!");
+        }
+        my @fs = stat($fh);
+        # Changed since it was looked at (another name, another group or mode): the next walk judges it again.
+        return unless @fs && $fs[0] == $st->[0] && $fs[1] == $st->[1] && S_ISREG($fs[2])
+            && $fs[2] == $st->[2] && $fs[5] == $st->[5];
+        if ($ch_g) { chown(-1, $gid, $fh) or fail("the group of '$path' could not be set: $!"); }
+        if ($ch_m) { chmod($want, $fh) or fail("the mode of '$path' could not be set: $!"); }
+    }
+    $n{groups}++ if $ch_g;
+    $n{modes}++ if $ch_m;
+    $n{entries}++;
+    sample($path, $st->[5], $ch_g ? $gid : $st->[5], $mode, $want, 0);
+}
+
+# The entry $name of the directory $pfh (the working directory), $resume defined once it was handled before.
+sub entry {
+    my ($pfh, $name, $path, $gid, $resume, $dev, $depth) = @_;
+    my @st = lstat($name);
+    if (!@st) {
+        return if $!{ENOENT};
+        fail("'$path' could not be read: $!");
+    }
+    # The entry counts as walked, and the walk goes on after it, only once its own work is done: a failure there
+    # leaves the cursor before it, so the next call does it again.
+    my $key = "$rootkey/$path";
+    if (!defined $resume) {
+        return if over();
+        if (S_ISLNK($st[2])) { $n{links}++; }
+        elsif (S_ISREG($st[2])) { fix_file($name, \@st, $gid, $path); }
+        elsif (!S_ISDIR($st[2])) { $n{other}++; }
+        elsif ($st[0] != $dev) { $n{elsewhere}++; }
+        if (!S_ISDIR($st[2]) || $st[0] != $dev) {
+            $n{walked}++;
+            $last = $key;
+            return;
+        }
+    }
+    return if !S_ISDIR($st[2]) || $st[0] != $dev;
+    my $fh;
+    if (!sysopen($fh, $name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+        return if $!{ENOENT} || $!{ELOOP} || $!{ENOTDIR};
+        fail("'$path' could not be opened: $!");
+    }
+    my @fs = stat($fh);
+    return unless @fs && $fs[0] == $st[0] && $fs[1] == $st[1];
+    if (!defined $resume) {
+        fix_dir($fh, \@fs, $gid, $path);
+        $n{walked}++;
+        $last = $key;
+    }
+    chdir($fh) or fail("'$path' could not be entered: $!");
+    children($path, $gid, $resume, $dev, $depth + 1);
+    chdir($pfh) or fail("the folder holding '$path' could not be entered again: $!");
+}
+
+# Every entry of the working directory, sorted, from where $resume says on.
+sub children {
+    my ($path, $gid, $resume, $dev, $depth) = @_;
+    opendir(my $dh, '.') or fail("'$path' could not be listed: $!");
+    my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    sysopen(my $here, '.', O_RDONLY | O_DIRECTORY) or fail("'$path' could not be held: $!");
+    my $from = $resume && @$resume ? $resume->[0] : undef;
+    for my $name (@names) {
+        last if $stopped;
+        my $sub;
+        if (defined $from) {
+            next if $name lt $from;
+            $sub = [ @{$resume}[1 .. $#$resume] ] if $name eq $from;
+        }
+        my $g = $gid;
+        if ($depth == 0) {
+            next if length $top && $name ne $top;
+            if ($joined) {
+                my @st = lstat($name);
+                next unless @st;
+                if (S_ISDIR($st[2])) {
+                    if (exists $top_gid{$name}) { $g = $top_gid{$name}; }
+                    elsif (exists $foreign{$name}) { next; }
+                    elsif ($in{ $st[5] }) { $g = $tops{$name} = $top_gid{$name} = $st[5]; }
+                    else { $foreign{$name} = $st[5]; next; }
+                }
+            }
+        }
+        entry($here, $name, length $path ? "$path/$name" : $name, $g, $sub, $dev, $depth);
+    }
+}
+
+# The place $path, entered part by part from / without following a link; undef where it is not there.
+sub open_root {
+    my ($path) = @_;
+    sysopen(my $fh, '/', O_RDONLY | O_DIRECTORY) or fail("/ could not be opened: $!");
+    chdir($fh) or fail("/ could not be entered: $!");
+    for my $part (grep { length } split m{/}, $path) {
+        my $next;
+        if (!sysopen($next, $part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+            return undef if $!{ENOENT};
+            fail("'$path' could not be entered at '$part': $!");
+        }
+        chdir($next) or fail("'$path' could not be entered at '$part': $!");
+        $fh = $next;
+    }
+    return $fh;
+}
+
+if (!$found_top) {
+    report();
+    exit 0;
+}
+if ($joined) {
+    opendir(my $vh, $view) or fail("'$view' could not be listed: $!");
+    for my $name (sort grep { $_ ne '.' && $_ ne '..' } readdir $vh) {
+        next if length $top && $name ne $top;
+        my @st = lstat("$view/$name");
+        next unless @st && S_ISDIR($st[2]);
+        if ($in{ $st[5] }) { $tops{$name} = $top_gid{$name} = $st[5]; } else { $foreign{$name} = $st[5]; }
+    }
+    closedir $vh;
+}
+my $first = @resume ? shift @resume : undef;
+for my $root (sort { $a->[0] cmp $b->[0] } map { [ split /=/, $_, 2 ] } @roots) {
+    last if $stopped;
+    my ($key, $path) = @$root;
+    my $resume;
+    if (defined $first) {
+        next if $key lt $first;
+        $resume = [@resume] if $key eq $first;
+    }
+    $rootkey = $key;
+    my $rfh = open_root($path);
+    # Every place walked holds the folder (each drive of a pool got it when the pool was made): one that does not, a
+    # drive gone while the walk ran, ends it in words, never as done.
+    $rfh or fail("the folder is not on the drive $key");
+    my @st = stat($rfh);
+    if (!defined $resume) {
+        last if over();
+        fix_dir($rfh, \@st, $own, '');
+        $n{walked}++;
+        $last = $key;
+    }
+    children('', $own, $resume, $st[0], 0);
+}
+flush();
+report();
+ACCESSWALK
 }
 
 # Lets the machine's root map group $1 straight into an unprivileged guest: "root:<group>:1" in $SUBGID, only where
@@ -7240,6 +7519,72 @@ case "$verb" in
                 ;;
             *) usage ;;
         esac
+        ;;
+    volume-repair)
+        # Repair access (since 40): every entry of a shared folder of <area>/shared/<name>, or of its one top folder,
+        # set as volume-share gives a new folder (access_walk), or with preview only counted and changed nothing. On a
+        # pool of drives as they are each drive is walked under its own mount, never through the join, every top folder
+        # in its own group when that is one of the folder's (files_groups), any other left alone and named. A call walks
+        # at most <most entries> entries and <most seconds> seconds and says where to go on; the cursor it printed,
+        # given back, goes on from there. One repair of a folder at a time; a drive not mounted stops it before a step.
+        [ $# -eq 6 ] || usage
+        case "$2" in preview|repair) ;; *) usage ;; esac
+        [[ "$5" =~ ^[1-9][0-9]{0,7}$ ]] && [[ "$6" =~ ^[1-9][0-9]{0,3}$ ]] || usage
+        volume "$1"
+        rel="$BELOW"
+        case "$rel" in
+            shared/*) ;;
+            *) refuse "'$1' is not a shared folder" ;;
+        esac
+        top="$3"
+        if [ "$top" = - ]; then
+            top=""
+        else
+            case "$top" in
+                ''|.|..|-*|*/*|*$'\n'*) refuse "'$top' is not the name of a top folder" ;;
+            esac
+        fi
+        cursor="$4"
+        if [ "$cursor" = - ]; then
+            cursor=""
+        else
+            [[ "$cursor" =~ ^([0-9a-f]{2}){1,4096}$ ]] || refuse "'$cursor' is not where a repair stopped"
+        fi
+        folder="$VOLUME_ROOT/$rel"
+        enter "$VOLUME_ROOT" "$rel"
+        cd / || refuse "cannot leave '$1'"
+        command -v perl >/dev/null 2>&1 || refuse "perl is missing, so no folder can be walked; nothing was changed"
+        command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 \
+            || refuse "getfacl or setfacl is missing (package acl); nothing was changed"
+        files_groups "$folder"
+        mkdir -p -- "$REPAIR_LOCKS" || refuse "the lock of a repair cannot be made; nothing was changed"
+        exec 7>"$REPAIR_LOCKS/$(printf '%s' "$folder" | sha256sum | cut -c 1-32).lock" \
+            || refuse "the lock of a repair cannot be opened; nothing was changed"
+        flock -n 7 || refuse "another repair of '$1' runs now; nothing was changed"
+        joined=0
+        places=()
+        if on_join; then
+            joined=1
+            pool="${VOLUME_ROOT#"$POOL_MOUNTS"/}"
+            pool_name "$pool"
+            branches="$(getfattr --only-values -n user.mergerfs.branches -- "$VOLUME_ROOT/.mergerfs" 2>/dev/null)" \
+                || refuse "the drives of pool $pool cannot be read, so nothing was walked"
+            IFS=: read -r -a parts <<< "$branches"
+            for part in "${parts[@]}"; do
+                point="${part%%=*}"
+                case "$point" in
+                    "$POOL_MOUNTS/.$pool/"*) ;;
+                    *) refuse "'$point' is no drive of pool $pool" ;;
+                esac
+                uuid="${point#"$POOL_MOUNTS/.$pool/"}"
+                join_uuid "$uuid"
+                mountpoint -q -- "$point" || refuse "the drive $uuid of pool $pool is not mounted, so nothing was walked"
+                places+=("$uuid=$point/$rel")
+            done
+        else
+            places=("-=$folder")
+        fi
+        access_walk "$2" "$joined" "$FILES_GROUP" "$FILES_GROUPS" "$top" "$cursor" "$5" "$6" "$folder" "${places[@]}"
         ;;
     *)
         usage

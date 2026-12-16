@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.files.FilePasswords;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.FolderOpeners;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
@@ -173,6 +174,7 @@ public final class SharedFolderParts {
             : FilePasswords.namesByFolder(ids);
         String mountLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_mount"));
         String usedByLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by"));
+        String repairedLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_repair_label"));
         // Where a folder lives on its server and which apps use it are its server's facts: whoever manages the server
         // reads them; a person it is shared with reads how he opens it and who may (FO183 screen 2), never another
         // app's code.
@@ -216,6 +218,11 @@ public final class SharedFolderParts {
                         .of("sf_read_may_holder").withArg("who", opener.who())
                         .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of(opener.writes() ? "sf_read_write"
                             : "sf_read_only")))));
+                }
+                // When its access was last repaired and what that changed: its server's fact, said to its managers.
+                Microcopy repaired = manages ? AccessRepairs.lastWords(folder) : null;
+                if (repaired != null) {
+                    said.add(new RecordReadLines.Line(repairedLabel, access.text(repaired)));
                 }
             }
             lines.put(String.valueOf(folderId), said);
@@ -557,6 +564,8 @@ public final class SharedFolderParts {
             .writes(ResourceMutations.rows().create().update().delete().build())
             .deleteConfirmation(DeleteConfirmation.<Row>of(deleteBody(null))
                 .forRow((folder, request) -> deleteBody(folder)))
+            // Repair access (FO183 screen 7 draws it on the area's line, not built yet): the folder's own record band.
+            .actions(List.of(SharedFolderActions.placed()))
             .tabs(ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new SharedFolderPage())).withHistory()
                 .withContributions())
             .build();

@@ -222,6 +222,18 @@ public class SharedFolderModel extends Model {
         .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(InstanceModel.MODEL_ID)))
         .filterable(false).build());
 
+    /**
+     * The last Repair access of the folder, as AccessRepairs keeps it (JSON): which top folder, how far it got, what it
+     * counted and changed, where an interrupted one goes on; null while none ever ran. Written by an update of the row
+     * alone, never a save: a walk's progress is no change of the folder's history.
+     */
+    public static final TextField ACCESS_REPAIR = SCHEMA.addField(TextField.builder().name("access_repair")
+        .nullable(true).build());
+
+    /** When the last Repair access of the folder ended (done, stopped or failed); null while none ever ended. */
+    public static final DateTimeField ACCESS_REPAIRED_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("access_repaired_at").nullable(true).build());
+
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.optional().changes());
 
     static {

@@ -178,6 +178,17 @@ public interface VolumeOperations {
     @NonNull InstanceFileSupport folderFiles();
 
     /**
+     * Walks a shared folder for Repair access, one call of at most {@code mostEntries} entries and {@code mostSeconds}
+     * seconds: with {@code repair} every entry set as {@link #share} gives a new folder, without it only counted.
+     *
+     * @param top    the one top folder walked, by name; null for the whole folder
+     * @param cursor where an earlier call stopped ({@link AccessWalk#next}); null to begin
+     * @return what the call walked, its refusal included, never thrown
+     */
+    @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
+                                   @Nullable String cursor, int mostEntries, int mostSeconds);
+
+    /**
      * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
      *
      * AIDEV-NOTE: never the live volume: a snapshot is the one point in time the whole volume is read at, so the
@@ -354,6 +365,10 @@ public interface VolumeOperations {
         @Override public void releaseGroup(@NonNull String hostPath) { throw refuse(); }
         @Override public @NonNull Map<String, Integer> sharedGroups() { throw refuse(); }
         @Override public @NonNull InstanceFileSupport folderFiles() { throw refuse(); }
+        @Override public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
+                                                        @Nullable String cursor, int mostEntries, int mostSeconds) {
+            throw refuse();
+        }
 
         @Override public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
             throw refuse();

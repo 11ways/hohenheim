@@ -40,6 +40,8 @@ import java.util.List;
  * Where a network leaving through an app asks other names (lane hh-pool, 2026-12-16, wave G3): networks.resolvers, the
  * addresses its way out asks through the gateway app, null for the default; an added nullable column, so no stored row
  * changes; down() drops it first.
+ * A shared folder's Repair access (lane hh-gw, 2026-12-16, wave RA1): shared_folders.access_repair, the last repair's
+ * state, and access_repaired_at, when it ended; two nullable columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -164,10 +166,20 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // Where a network leaving through an app asks other names (lane hh-pool, 2026-12-16).
         builder.alterTable("networks", table -> table.addColumn("resolvers", ColumnType.STRING,
             column -> column.nullable(true).maxLength(512)));
+        // A shared folder's Repair access (lane hh-gw, 2026-12-16).
+        builder.alterTable("shared_folders", table -> {
+            table.addColumn("access_repair", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("access_repaired_at", ColumnType.DATETIME, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A shared folder's Repair access (lane hh-gw, 2026-12-16).
+        builder.alterTable("shared_folders", table -> {
+            table.dropColumn("access_repaired_at");
+            table.dropColumn("access_repair");
+        });
         // Where a network leaving through an app asks other names (lane hh-pool, 2026-12-16).
         builder.alterTable("networks", table -> table.dropColumn("resolvers"));
         // A member whose folders lie outside the pool's own (lane hh-gw, 2026-12-16).

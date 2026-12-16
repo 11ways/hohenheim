@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * only a group of the shared window and only the one the machine's ledger lets that folder hold, volume-group hands
  * each folder one number of the machine's (never one a folder on its storage holds), lets unprivileged guests map it
  * and takes that back with the number, every other path or argument refused before anything changes, and
- * volume-write puts a folder's archived content back confined to it.
+ * volume-write puts a folder's archived content back confined to it, and volume-repair walks no other folder.
  * AIDEV-NOTE: run for real as NftHelperConfinementTest runs the nft arms (bash, the helper body the installer writes,
  * an unprivileged user namespace whose root maps no group of the window): a call volume-share accepts goes on to
  * chgrp, which then fails for want of that group, so its proof is "refused" (exit 77) versus "handed on", and a share
@@ -132,6 +132,24 @@ class VolumeShareConfinementTest {
         Result result = run("volume-group", whole(path), "claim");
         assertThat(result.exitCode()).as(shape + " is refused (" + result.stderr().trim() + ")").isEqualTo(REFUSED);
         assertThat(result.stdout()).as(shape + " is handed no number").isBlank();
+    }
+
+    /** @return per refused repair: what it is, its path below the root (or a whole path), its top folder and cursor */
+    static Stream<Arguments> refusedRepairs() {
+        return Stream.concat(refusedPaths().map(path -> Arguments.of(path.get()[0], path.get()[1], "-", "-")),
+            Stream.of(Arguments.of("a symlinked shared folder", "/shared/linked", "-", "-"),
+                Arguments.of("a top folder a step up", "/shared/films", "..", "-"),
+                Arguments.of("a top folder that is a path", "/shared/films", "videos/../../42", "-"),
+                Arguments.of("a cursor that is no walk's", "/shared/films", "-", "../etc")));
+    }
+
+    /** (RA1) Repair access walks only a shared folder of an area, by its own top folder's name and its own cursor. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("refusedRepairs")
+    void noOtherFolderIsRepaired(String shape, String path, String top, String cursor) {
+        Result result = run("volume-repair", whole(path), "repair", top, cursor, "100", "5");
+        assertThat(result.exitCode()).as(shape + " is refused (" + result.stderr().trim() + ")").isEqualTo(REFUSED);
+        assertThat(result.stderr()).as(shape + " says so").contains("hohenheim-helper: refused:");
     }
 
     /** A call with a third argument (the old "all" walk) is the usage, never a recursive chgrp. */

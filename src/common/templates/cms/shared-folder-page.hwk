@@ -2,8 +2,9 @@
     on <server>" as its heading's lead, the warning that a folder on another machine is away, its facts (where it
     lives, what it holds, the room left), the apps using it with where it is inside each, whether each may write and
     each one's Take away, how the reader opens it from his computers with Make a file password, then whose its files
-    are and, for a folder on another machine, where a computer opens it. A person it is shared with reads only how he
-    opens it; a file password just made is shown once in a dialog over the page. -#}
+    are, when their access was last repaired and, for a folder on another machine, where a computer opens it. A
+    person it is shared with reads only how he opens it; a file password just made is shown once in a dialog over the
+    page. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: SharedFolderPageView %}
@@ -115,6 +116,7 @@
         </pl-section-header>
         <p class="text-muted" data-hh-shared-folder-group>{{ view.group }}</p>
         {% if view.computers != null %}<p class="text-muted" data-hh-shared-folder-computers>{{ view.computers }}</p>{% /if %}
+        {% if view.repaired != null %}<p class="text-muted" data-hh-shared-folder-repaired>{{ view.repaired }}</p>{% /if %}
     </section>
     {% /if %}
 </section>

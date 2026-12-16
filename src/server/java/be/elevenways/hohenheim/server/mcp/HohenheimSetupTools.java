@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.cms.LocalNetworkParts;
 import be.elevenways.hohenheim.server.cms.NetworkMemberParts;
 import be.elevenways.hohenheim.server.cms.NetworkParts;
 import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
+import be.elevenways.hohenheim.server.cms.SharedFolderActions;
 import be.elevenways.hohenheim.server.cms.SharedFolderParts;
 import be.elevenways.hohenheim.server.cms.SharedFolderUseParts;
 import be.elevenways.hohenheim.server.cms.TemplateChildParts;
@@ -60,6 +61,7 @@ final class HohenheimSetupTools {
     private static final String NEGOTIATE_KEY = "negotiate_key";
     private static final String NETWORK = "network";
     private static final String LOCAL_NETWORK = "local_network";
+    private static final String REPAIR_ACCESS = "repair_access";
 
     private HohenheimSetupTools() {
     }
@@ -130,12 +132,17 @@ final class HohenheimSetupTools {
             .route(OwnNetworkNameParts.WRITES.set(), HohenheimMcpAnswers::changed)
             .build();
         // A shared folder: made on its server, changed by its code; deleted by the delete tool, refused while used.
+        // repair_access preview counts what Repair access would change (nothing changed), run starts it as a run.
         McpHostTool sharedFolderSet = McpCodeTool.builder("shared_folder_set",
                 HohenheimTools.words("mcp_tool_shared_folder_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_shared_folder_set"))
+            .optionalChoice(REPAIR_ACCESS, HohenheimTools.words("mcp_shared_folder_repair_access"),
+                List.of("preview", "run"))
             .creates(SharedFolderParts.WRITES.create(), null, List.of("server", SharedFolderModel.NAME.getInputName()),
                 HohenheimTools.words("shared_folder_thing"))
             .route(SharedFolderParts.WRITES.change(), HohenheimMcpAnswers::changed)
+            .route(SharedFolderActions.PREVIEW_REPAIR, HohenheimMcpAnswers::said, REPAIR_ACCESS, "preview")
+            .route(SharedFolderActions.REPAIR, null, REPAIR_ACCESS, "run")
             .build();
         // An app's use of a shared folder: given under the app, changed by its code; taken away by the delete tool.
         McpHostTool sharedFolderAppSet = McpCodeTool.builder("shared_folder_app_set",
