@@ -111,7 +111,6 @@ import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
-import be.elevenways.zenit.test.support.TestAccessContexts;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import org.apache.sshd.sftp.common.SftpConstants;
@@ -1931,16 +1930,24 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(serving.written).as("step 9: nothing more written").hasSize(5);
 
             // 10. File passwords become its accounts (wave S3b); the stand-in source gives none from here. Switched
-            //     off, a folder's read says it is no network folder yet; switched on, the local network line names
-            //     it, and nobody may sign in yet.
+            //     off, a folder's read says it is no network folder yet; switched on, the switch answers before Samba is
+            //     installed and the shares written (both in the background): meanwhile the read says it installs and
+            //     claims no address; once that settled, the local network line names it, and nobody may sign in yet.
             given.clear();
             assertThat(FilePasswords.ntHash(Secret.of("alice-secret-1"))).as("step 10: the NT hash, as openssl's"
                 + " legacy md4 says it").isEqualTo("dde255a5448f99ea534e703c7256ee06");
             assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "As a network folder"))
                 .as("step 10: not served yet").containsExactly("Not yet: " + serverName + " does not serve its shared"
                     + " folders to computers. That is one switch on " + serverName + "'s page.");
+            serving.hold = new CountDownLatch(1);
             McpHttpSession.Answer again = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
             assertThat(again.error()).as("step 10: " + again.text()).isFalse();
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "On the local network"))
+                .as("step 10: installing, no address yet").containsExactly("Installing Samba on " + serverName
+                    + ". Its folders answer when that is done.");
+            assertThat(serving.written).as("step 10: nothing written while it installs").hasSize(5);
+            serving.hold.countDown();
+            settle("step 10");
             String noOne = "port 445\naddress 192.0.2.10\n" + filmsShare + "share " + music + " " + musicPlace + " "
                 + musicGroup + " - -\n";
             assertWritten(serving, "step 10: served, nobody signs in", noOne);
@@ -2406,6 +2413,14 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 + " - note.previousElementSibling.getBoundingClientRect().bottom - large); }");
             assertThat(((Number) noteStep).intValue()).as("step 5: the closing note a large step under the list")
                 .isZero();
+            // Close stands under the note by the dialog footer's own step alone: no gap of the form's, and none of
+            // the empty summary's (the board draws its own panel a large step; plumage's every dialog an extra-large).
+            Object closeStep = page.locator(dialog + " [data-cms-action-input-note]").evaluate("note => {"
+                + " const footer = note.closest('form').querySelector('pl-alert-dialog-footer');"
+                + " return Math.round(footer.querySelector('[data-cms-confirm-done]').getBoundingClientRect().top"
+                + " - note.getBoundingClientRect().bottom - parseFloat(getComputedStyle(footer).marginTop)); }");
+            assertThat(((Number) closeStep).intValue()).as("step 5: Close the dialog footer's own step under the note")
+                .isZero();
             assertThat(page.locator(dialog + " [data-cms-confirm-close]").count()).as("step 5: no X: Close closes it")
                 .isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s4-shared.png")).setFullPage(true));
@@ -2452,14 +2467,14 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .isEqualTo("Refused (forbidden): Only whoever manages " + serverName + " shares this folder.");
             Throwable roelShares = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
                     SharingOperations.SHARE, CmsPlacementSurface.ADMIN_ACTION)
-                .caller(AccessContext.detached(TestAccessContexts.authenticated(roel, "Roel " + tag)))
+                .caller(AccessContext.of(TenantConduits.stubFor(new UserPrincipal(roel, "Roel " + tag))))
                 .subjects(List.of(GrantMatrixOperations.SharedRecord.of(SharedFolderModel.MODEL_ID,
                     String.valueOf(musicId))))
                 .form(Map.of("to", miraEmail, "access", HohenheimCapabilities.FILES_READ))));
             assertThat(roelShares).as("step 6b: signed in, refused").isInstanceOfSatisfying(DomainRefusal.class,
                 refused -> assertThat(List.of(refused.reason().code(), said(refused.shown()),
                         refused.shown().resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver())))
-                    .as("step 6b: forbidden, in its words, en and nl")
+                    .as("step 6b: forbidden, in its words, en and nl (" + refused.getMessage() + ")")
                     .containsExactly("FORBIDDEN", "Only whoever manages " + serverName + " shares this folder.",
                         "Alleen wie " + serverName + " beheert, deelt deze map."));
             assertThat(DeleteImpact.folderSharedWith(musicId)).as("step 6b: no grant written")

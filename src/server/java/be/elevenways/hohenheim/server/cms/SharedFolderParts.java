@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.files.FilePasswords;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.FolderOpeners;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
@@ -276,8 +277,9 @@ public final class SharedFolderParts {
 
     /**
      * @return how the folder is opened as a network folder (FO183 screen 2): its SMB address on the local network
-     *         while its server serves its folders to computers, by the server's machine name and its address there,
-     *         else that the server does not serve yet and where it is switched on
+     *         while its server serves its folders to computers, by the server's machine name and its address there;
+     *         while the switch just turned on still installs Samba, that it does; else that the server does not serve
+     *         yet and where it is switched on
      */
     private static RecordReadLines.@NonNull Line smbLine(@NonNull Row folder, @NonNull Map<Integer, Row> servers,
                                                          @NonNull Map<Integer, String> addresses,
@@ -288,6 +290,11 @@ public final class SharedFolderParts {
         if (server == null || !Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
             return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_network_folder")),
                 access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_not_served").withArg("server", name)));
+        }
+        if (ServedFolders.installing(serverId)) {
+            // The switch answered before Samba was installed and the shares written: no address is claimed yet.
+            return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network")),
+                access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing").withArg("server", name)));
         }
         SmbHost host = smbHost(server, addresses.get(serverId));
         String folderName = String.valueOf((Object) folder.get(SharedFolderModel.NAME));

@@ -458,7 +458,12 @@ public final class ServedFolderScreens {
         String serverName = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
         List<SharedFolderPageView.Way> ways = new ArrayList<>();
         Microcopy notServed = null;
-        if (server != null && serves(server)) {
+        if (server != null && serves(server) && ServedFolders.installing(server.get(HostModel.ID))) {
+            // Switched on, Samba still installing: no address is offered until the shares are written.
+            ways.add(new SharedFolderPageView.Way("local", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_local"), "",
+                null, null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing").withArg("server", serverName),
+                null));
+        } else if (server != null && serves(server)) {
             SharedFolderParts.SmbHost host = SharedFolderParts.smbHost(server);
             String reached = host.name() != null ? host.name() : host.address();
             ways.add(reached == null
