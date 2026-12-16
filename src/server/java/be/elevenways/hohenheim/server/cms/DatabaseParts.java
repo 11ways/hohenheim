@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.InstanceOperations;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.database.DatabaseService;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
@@ -259,7 +260,9 @@ public final class DatabaseParts {
         .add(DatabaseModel.FAILURE_REASON)
         // Where its dumps go and how many it keeps (board FO128 screen 5b); both empty follow the server's settings.
         .add(RelationPick.of(DatabaseModel.BACKUP_TARGET_ID, BackupTargetModel.MODEL_ID).creatable(false)
-            .clearable(true).build())
+            .clearable(true)
+            // Under the picker, whether the storage its dumps go to shares drives with its data (AreaStorages).
+            .help(record -> record instanceof Row database ? AreaStorages.besideDumps(database) : null).build())
         .add(DatabaseModel.DUMPS_KEPT)
         // The board's lines: the name beside the app that uses it, the kind beside the server it goes on.
         .row(DatabaseModel.NAME.getName(), DatabaseRecordWrites.USED_BY.getName())
@@ -599,6 +602,19 @@ public final class DatabaseParts {
             if (move != null) said.add(new RecordReadLines.Line(InstanceOperationHandlers.MUST_MOVE,
                 access.text(move)));
             said.addAll(engineLines(engine, access));
+            // Whether the dumps of each of its databases share drives with its data, to an operator: the storage on
+            // this machine is theirs (AreaStorages, the derivation an app's read says).
+            if (HohenheimAccess.isAdmin(access)) {
+                for (Row database : DatabaseEngines.databasesOn(id)) {
+                    Microcopy beside = AreaStorages.besideDumps(database);
+                    if (beside != null) {
+                        said.add(new RecordReadLines.Line(InstanceOperationHandlers.BESIDE_DATA, access.text(
+                            HohenheimMicrocopy.INSTANCE.of("backup_beside_of")
+                                .withArg("name", String.valueOf((Object) database.get(DatabaseModel.NAME)))
+                                .withArg("beside", beside))));
+                    }
+                }
+            }
             lines.put(key, said);
         }
         return lines;
@@ -663,6 +679,11 @@ public final class DatabaseParts {
             }
             Row engine = DatabaseModel.isShared(database) ? null : servingEngine;
             if (engine != null) said.addAll(engineLines(engine, access));
+            // Whether its dumps share drives with its data, to an operator (AreaStorages, as an app's read says it).
+            Microcopy beside = HohenheimAccess.isAdmin(access) ? AreaStorages.besideDumps(database) : null;
+            if (beside != null) {
+                said.add(new RecordReadLines.Line(InstanceOperationHandlers.BESIDE_DATA, access.text(beside)));
+            }
             lines.put(String.valueOf(id), said);
         }
         return lines;

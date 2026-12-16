@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.project.Projects;
 import be.elevenways.hohenheim.server.task.BackupDatabases;
@@ -88,7 +89,7 @@ final class DatabaseOverview {
 
         List<WidgetInstance> side = new ArrayList<>();
         side.add(CardWidget.ofFacts(HohenheimMicrocopy.DATABASE_OVERVIEW.of("backups"),
-            backupFacts(database, locales, resolver)));
+            backupFacts(database, HohenheimAccess.isAdmin(access), locales, resolver)));
         if (id != null) {
             side.add(AppOverview.recent(Models.get(DatabaseModel.class), id, access));
         }
@@ -214,10 +215,11 @@ final class DatabaseOverview {
     }
 
     /**
-     * The complete dumps on the backup target, newest first, under the retention they are kept to, and when the
-     * nightly dump runs next and the last one was taken.
+     * The complete dumps on the backup target, newest first, under the retention they are kept to, when the nightly
+     * dump runs next and the last one was taken, and to an operator whether they share drives with its data.
      */
-    private static @NonNull List<WidgetFact> backupFacts(@NonNull Row database, @NonNull LocaleChain locales,
+    private static @NonNull List<WidgetFact> backupFacts(@NonNull Row database, boolean operator,
+                                                         @NonNull LocaleChain locales,
                                                          @Nullable MessageResolver resolver) {
         List<WidgetFact> facts = new ArrayList<>();
         if (Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
@@ -243,6 +245,11 @@ final class DatabaseOverview {
         if (dumps.isEmpty()) {
             facts.add(WidgetFact.of(text("backup_never", locales, resolver),
                 DatabaseParts.neverBackedUpDetail(database).resolve(locales, resolver)));
+        }
+        // Whether those dumps share drives with its data, to an operator (AreaStorages, as an app's read says it).
+        Microcopy beside = operator ? AreaStorages.besideDumps(database) : null;
+        if (beside != null) {
+            facts.add(WidgetFact.of(text("dumps_drives", locales, resolver), beside.resolve(locales, resolver)));
         }
         return facts;
     }

@@ -2,8 +2,10 @@ package be.elevenways.hohenheim.server.backup;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.BackupStatus;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.BootSettle;
 import be.elevenways.protoblast.common.Blast;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
@@ -18,6 +20,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import be.elevenways.zenit.server.storage.StorageAdapter;
@@ -31,6 +34,10 @@ import be.elevenways.zenit.server.storage.StorageAdapter;
  * is a synchronous in-process operation, so none recorded before this process existed can still run. A target that
  * refuses the removal keeps the key in the FAILED row's error, so the evidence still names what may survive remotely.
  *
+ * AIDEV-NOTE: a row whose storage is closed (a storage area whose drive is away, AreaStorages) is NOT settled: whether
+ * its copy was written is not known while nothing can be read there, so it stays uploading with its error saying so,
+ * its stamps untouched, and is settled once a backup or dump opens that storage again ({@link #settleOpened}).
+ *
  * @param lane the log prefix ("BACKUP", "DUMP")
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -41,34 +48,81 @@ public record UploadLedger(@NonNull Class<? extends Model> model, @NonNull Integ
                            @NonNull DateTimeField createdAt, @NonNull DateTimeField updatedAt,
                            @NonNull String lane) {
 
-    /** Settles every row of this ledger an earlier process left uploading. */
+    /** What a row interrupted while its storage was closed says until it is settled. */
+    public static final String UNKNOWN = "Interrupted by a controller restart mid-upload while its storage was closed:"
+        + " whether its copy was written is not known; it is settled when the storage is open again";
+
+    /** Settles every row of this ledger an earlier process left uploading, but those whose storage is closed. */
     public void settleInterrupted() {
-        Model ledger = Models.get(this.model);
-        List<Row> stuck = ledger.find().where(this.status.eq(BackupStatus.UPLOADING.key())).all();
-        for (Row row : stuck) {
-            Instant written = row.get(this.updatedAt);
-            if (written == null) {
-                written = row.get(this.createdAt);
-            }
-            if (BootSettle.writtenByThisProcess(written)) {
-                continue;   // written by THIS process: a live upload, not a corpse
-            }
-            String key = row.get(this.remoteKey);
-            String error = "Interrupted by a controller restart mid-upload";
-            if (key != null && !key.isBlank()) {
-                try {
-                    BackupStorages.delete(BackupStorages.forTarget(row.get(this.targetId)), key);
-                } catch (IOException | RuntimeException unreachable) {
-                    error += "; the possibly-committed artifact could not be removed"
-                        + " and may remain on the target under " + key;
-                    Blast.log(this.lane + ": could not remove interrupted upload", key);
-                }
-            }
-            row.set(this.status, BackupStatus.FAILED.key());
-            row.set(this.error, error);
-            ledger.saveWritten(row);
-            Blast.log(this.lane + ": settled interrupted upload row", key, "as failed");
+        for (Row row : this.stuck(null)) {
+            this.settle(row, null);
         }
+    }
+
+    /**
+     * Settles the rows an earlier process left uploading to one storage, now open: what a backup or dump that opened
+     * it runs first, so a row left while it was closed is settled once it is there again.
+     */
+    public void settleOpened(int storageId, @NonNull StorageAdapter opened) {
+        for (Row row : this.stuck(storageId)) {
+            this.settle(row, opened);
+        }
+    }
+
+    /** @return the rows an earlier process left uploading, to one storage or to any for null */
+    private @NonNull List<Row> stuck(@Nullable Integer storageId) {
+        var query = Models.get(this.model).find().where(this.status.eq(BackupStatus.UPLOADING.key()));
+        if (storageId != null) {
+            query = query.where(this.targetId.eq(storageId));
+        }
+        List<Row> stuck = new ArrayList<>();
+        for (Row row : query.all()) {
+            if (!BootSettle.writtenByThisProcess(this.writtenAt(row))) {
+                stuck.add(row);   // a row written by THIS process is a live upload, not a corpse
+            }
+        }
+        return stuck;
+    }
+
+    /** @return when a row was last written */
+    private @Nullable Instant writtenAt(@NonNull Row row) {
+        Instant written = row.get(this.updatedAt);
+        return written != null ? written : row.get(this.createdAt);
+    }
+
+    /**
+     * Settles one interrupted row FAILED, its possibly-committed artifact removed through {@code opened} or its
+     * storage as resolved now; a row whose storage is closed is left uploading, saying its outcome is not known.
+     */
+    private void settle(@NonNull Row row, @Nullable StorageAdapter opened) {
+        Model ledger = Models.get(this.model);
+        String key = row.get(this.remoteKey);
+        if (opened == null) {
+            Integer storageId = row.get(this.targetId);
+            Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
+            Microcopy closed = storage == null ? null : AreaStorages.closedWords(storage);
+            if (closed != null) {
+                // Its stamps kept as they were: it stays an earlier process's row, settled once the storage opens.
+                ledger.find().where(this.id.eq(row.get(this.id))).assign(this.error, UNKNOWN)
+                    .assign(this.updatedAt, this.writtenAt(row)).updateAll();
+                Blast.log(this.lane + ": interrupted upload", key, "left unsettled: its storage is closed");
+                return;
+            }
+        }
+        String error = "Interrupted by a controller restart mid-upload";
+        if (key != null && !key.isBlank()) {
+            try {
+                BackupStorages.delete(opened != null ? opened : BackupStorages.forTarget(row.get(this.targetId)), key);
+            } catch (IOException | RuntimeException unreachable) {
+                error += "; the possibly-committed artifact could not be removed"
+                    + " and may remain on the target under " + key;
+                Blast.log(this.lane + ": could not remove interrupted upload", key);
+            }
+        }
+        row.set(this.status, BackupStatus.FAILED.key());
+        row.set(this.error, error);
+        ledger.saveWritten(row);
+        Blast.log(this.lane + ": settled interrupted upload row", key, "as failed");
     }
 
     /**

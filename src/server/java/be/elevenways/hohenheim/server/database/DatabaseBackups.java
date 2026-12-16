@@ -282,6 +282,8 @@ public final class DatabaseBackups {
         StorageAdapter target = destination.target();
         // Usable BEFORE the dump: a dead storage must not cost the engine a dump nobody can keep.
         BackupStorages.requireUsable(target);
+        // It is open: a dump an earlier process left there while it was closed is settled now (UploadLedger).
+        LEDGER.settleOpened(destination.targetId(), target);
 
         DatabaseDumpModel dumps = Models.get(DatabaseDumpModel.class);
         Row dump = dumps.createEmptyRow();

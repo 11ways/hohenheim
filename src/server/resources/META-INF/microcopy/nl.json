@@ -27233,5 +27233,16 @@
   "nightly_dump_value": {"text": "Volgende: {$next}. Laatste: {$last}.", "scope": "database_overview"},
   "nightly_dump_at": {"text": "{$at :datetime}", "scope": "database_overview"},
   "nightly_dump_next_unknown": {"text": "niet bekend, op deze server is geen nachtelijke backup gepland", "scope": "database_overview"},
-  "nightly_dump_last_none": {"text": "nog geen", "scope": "database_overview"}
+  "nightly_dump_last_none": {"text": "nog geen", "scope": "database_overview"},
+  "area_choice": {"text": "{$area}. {$protects}", "scope": "backup_target"},
+  "area_choice_unable": {"text": "{$reason} {$area}", "scope": "backup_target"},
+  "area_protects_unknown": {"text": "Waartegen het beschermt, is niet bekend: er ligt geen pool van Hohenheim onder.", "scope": "backup_target"},
+  "area_unable_shared_only": {"text": "Het is {$kind}, dat alleen gedeelde mappen houdt.", "scope": "backup_target"},
+  "area_unable_closed": {"text": "Zijn pool {$reason}.", "scope": "backup_target"},
+  "area_unable_taken": {"text": "Het houdt al de back-ups van opslag {$other}.", "scope": "backup_target"},
+  "area_notice": {"text": "Deze opslag houdt haar back-ups op {$area}. Die plaats kan niet veranderen: haar back-ups zouden achterblijven. Wilt u back-ups elders houden, voeg dan een nieuwe opslag toe.", "scope": "backup_target"},
+  "backup_target_area_choice": {"text": "Waar de back-ups bewaard worden: een opslaggebied van deze server, waarop Hohenheim de map maakt, of leeg gelaten, een opslag van de soort die u hieronder kiest (een map die u typt, onder meer). De opslag is gesloten zolang de schijf van het gebied weg is.", "scope": "help"},
+  "backup_target_area_stays": {"text": "Opslag {$name} houdt haar back-ups in {$folder} op {$area}; een andere map of soort zou er geen enkele verplaatsen. Voeg liever een nieuwe opslag toe. Er is niets gewijzigd.", "scope": "violations"},
+  "backup_beside_of": {"text": "{$name}: {$beside}", "scope": "instance"},
+  "dumps_drives": {"text": "Schijven", "scope": "database_overview"}
 }

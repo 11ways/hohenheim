@@ -2,11 +2,14 @@ package be.elevenways.hohenheim.server.backup;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -14,6 +17,7 @@ import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.validation.Violations;
@@ -114,10 +118,27 @@ public final class AreaStorages {
      *                    is the area's, made only by putting the storage on the area
      */
     public static void requireThere(@NonNull Row storage, @NonNull Row server, @NonNull HostShell shell) {
+        Microcopy closed = closed(storage, server, shell);
+        if (closed != null) {
+            throw Violations.ofForm(closed);
+        }
+    }
+
+    /**
+     * @return why a stored storage lying on a further area of this machine is closed now, in
+     *         {@code backup_target_area_away}'s words; null for one that is open or on no such area
+     */
+    public static @Nullable Microcopy closedWords(@NonNull Row storage) {
+        Row server = HostModel.localHostRow();
+        return closed(storage, server, HostShell.forHost(server));
+    }
+
+    /** @return {@link #requireThere}'s refusal in words, null for a storage that is there */
+    private static @Nullable Microcopy closed(@NonNull Row storage, @NonNull Row server, @NonNull HostShell shell) {
         Path folder = folderOf(storage);
         StorageAreas.Area area = folder == null ? null : lyingOn(folder, StorageAreas.of(server));
         if (area == null || area.first()) {
-            return;
+            return null;
         }
         Microcopy away = DiskPools.placeAway(server, area.root());
         if (away == null) {
@@ -137,11 +158,9 @@ public final class AreaStorages {
                 away = HohenheimMicrocopy.BACKUP_TARGET.of("area_folder_missing").withArg("folder", folder.toString());
             }
         }
-        if (away != null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_away")
-                .withArg("name", String.valueOf((Object) storage.get(BackupTargetModel.NAME)))
-                .withArg("area", area.words()).withArg("reason", away));
-        }
+        return away == null ? null : HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_away")
+            .withArg("name", String.valueOf((Object) storage.get(BackupTargetModel.NAME)))
+            .withArg("area", area.words()).withArg("reason", away);
     }
 
     /** What {@link #probe} prints for a folder that is there. */
@@ -227,23 +246,107 @@ public final class AreaStorages {
             throw Violations.ofField(AREA, wanted, HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_folder_given")
                 .withArg("area", area.words()).withArg("folder", folder.toString()));
         }
+        Unfit unfit = unfit(area, server, id);
+        if (unfit != null) {
+            throw Violations.ofField(AREA, wanted, unfit.refusal());
+        }
+        return folder;
+    }
+
+    /**
+     * Why an area cannot hold a storage, as one judgement in two shapes: the refusal a call naming it gets, and the
+     * reason a form's choice of areas draws beside it.
+     */
+    private record Unfit(@NonNull Microcopy refusal, @NonNull Microcopy reason) {
+    }
+
+    /**
+     * @param storageId the storage put there, null for a new one: its own folder never takes the area
+     * @return why the area cannot hold that storage (shared folders only, closed, another storage's already), null
+     *         when it can
+     */
+    private static @Nullable Unfit unfit(StorageAreas.@NonNull Area area, @NonNull Row server,
+                                         @Nullable Object storageId) {
         if (area.kind().sharedFoldersOnly()) {
-            throw Violations.ofField(AREA, wanted, HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_shared_only")
-                .withArg("area", area.words()).withArg("kind", area.kind().label()));
+            return new Unfit(HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_shared_only")
+                .withArg("area", area.words()).withArg("kind", area.kind().label()),
+                HohenheimMicrocopy.BACKUP_TARGET.of("area_unable_shared_only").withArg("kind", area.kind().label()));
         }
         Microcopy away = DiskPools.placeAway(server, area.root());
         if (away != null) {
-            throw Violations.ofField(AREA, wanted, HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_closed")
-                .withArg("area", area.words()).withArg("reason", away));
+            return new Unfit(HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_closed")
+                .withArg("area", area.words()).withArg("reason", away),
+                HohenheimMicrocopy.BACKUP_TARGET.of("area_unable_closed").withArg("reason", away));
         }
+        Path folder = folderOn(area);
         for (Row other : Models.get(BackupTargetModel.class).find().all()) {
-            if (!Objects.equals(other.get(BackupTargetModel.ID), id) && folder.equals(folderOf(other))) {
-                throw Violations.ofField(AREA, wanted, HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_taken")
-                    .withArg("area", area.words())
-                    .withArg("other", String.valueOf((Object) other.get(BackupTargetModel.NAME))));
+            if (!Objects.equals(other.get(BackupTargetModel.ID), storageId) && folder.equals(folderOf(other))) {
+                String named = String.valueOf((Object) other.get(BackupTargetModel.NAME));
+                return new Unfit(HohenheimMicrocopy.VIOLATIONS.of("backup_target_area_taken")
+                    .withArg("area", area.words()).withArg("other", named),
+                    HohenheimMicrocopy.BACKUP_TARGET.of("area_unable_taken").withArg("other", named));
             }
         }
-        return folder;
+        return null;
+    }
+
+    /**
+     * The storage areas of this machine as a form's choice of where a storage keeps its backups: each by its name, its
+     * mount point the value ({@link StorageAreas#named} takes it, unique on the machine), described as a server's read
+     * says it (kind, what it offers, its room measured now) and by what its pool protects against; an area that cannot
+     * hold the storage is offered disabled, saying why, never left out.
+     *
+     * @param storageId the storage the form edits, null on a create
+     */
+    public static @NonNull List<FieldOption<String>> choices(@Nullable Object storageId) {
+        Row server = HostModel.localHostRow();
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (StorageAreas.Area area : StorageAreas.of(server)) {
+            Microcopy protects = DiskPools.placeProtects(server, area.root());
+            Microcopy described = HohenheimMicrocopy.BACKUP_TARGET.of("area_choice")
+                .withArg("area", StorageAreas.areaWords(server, area)).withArg("protects", protects != null ? protects
+                    : HohenheimMicrocopy.BACKUP_TARGET.of("area_protects_unknown"));
+            FieldOption<String> option = FieldOption.of(area.root(), area.name());
+            Unfit unfit = unfit(area, server, storageId);
+            // A disabled card draws its reason as its description: the reason first, then what the area is.
+            options.add(unfit == null ? option.withDescription(described) : option.disabledBecause(unfit.reason())
+                .withDescription(HohenheimMicrocopy.BACKUP_TARGET.of("area_choice_unable")
+                    .withArg("reason", unfit.reason()).withArg("area", described)));
+        }
+        return options;
+    }
+
+    /**
+     * @return the mount point of the area of this machine a storage was put on (its folder the one Hohenheim made
+     *         there), null for any other storage, a typed folder lying on an area included
+     */
+    public static @Nullable String putOnRoot(@NonNull Row storage) {
+        Path folder = folderOf(storage);
+        StorageAreas.Area area = folder == null ? null : lyingOn(folder, StorageAreas.of(HostModel.localHostRow()));
+        return area != null && folder.equals(folderOn(area)) ? area.root() : null;
+    }
+
+    /**
+     * Refuses a change that takes a stored storage's folder off the further area it lies on, to another folder or
+     * another kind: its backups stay where they are, so the change would move none of them.
+     *
+     * AIDEV-NOTE: refused rather than only said (B2, my decision): its backup rows would name a storage that holds
+     * none of their copies, and a restore would read their absence. Another place is a new storage; the first area
+     * (the installer's own) keeps the change it always had.
+     *
+     * @throws Violations {@code backup_target_area_stays} naming the storage, its folder and its area
+     */
+    public static void requireStays(@NonNull Row storage) {
+        Object id = storage.get(BackupTargetModel.ID);
+        Row stored = id == null ? null : Models.get(BackupTargetModel.class).findById(id);
+        Path had = stored == null ? null : folderOf(stored);
+        StorageAreas.Area area = had == null ? null : lyingOn(had, StorageAreas.of(HostModel.localHostRow()));
+        if (area == null || area.first() || had.equals(folderOf(storage))) {
+            return;
+        }
+        throw Violations.ofField(BackupTargetModel.SETTINGS.getName(), null, HohenheimMicrocopy.VIOLATIONS
+            .of("backup_target_area_stays").withArg("name", String.valueOf((Object) stored.get(BackupTargetModel.NAME)))
+            .withArg("folder", had.toString()).withArg("area", area.words()));
     }
 
     /**
@@ -300,9 +403,33 @@ public final class AreaStorages {
      */
     public static @Nullable Microcopy besideData(@NonNull Row app) {
         InstanceBackups.Target target = InstanceBackups.targetOf(app);
-        Row storage = target == null ? null : Models.get(BackupTargetModel.class).findById(target.id());
+        return beside(target == null ? null : Models.get(BackupTargetModel.class).findById(target.id()), app);
+    }
+
+    /**
+     * {@link #besideData} for a database: the storage its dumps go to (its own, else the installation's default)
+     * against the folders of the engine serving it (its own, or its database server's).
+     *
+     * @return the words, null for a temporary database, one whose dumps no storage takes, or one nothing serves yet
+     */
+    public static @Nullable Microcopy besideDumps(@NonNull Row database) {
+        Integer databaseId = database.get(DatabaseModel.ID);
+        if (databaseId == null || Boolean.TRUE.equals(database.get(DatabaseModel.EPHEMERAL))) {
+            return null;
+        }
+        Row engine = DatabaseInstances.owned(databaseId);
+        return engine == null ? null
+            : beside(DatabaseBackups.targetRowFor(database.get(DatabaseModel.BACKUP_TARGET_ID)), engine);
+    }
+
+    /**
+     * THE derivation of {@link #besideData} and {@link #besideDumps}.
+     *
+     * @param holder the app or engine whose folders hold the data
+     */
+    private static @Nullable Microcopy beside(@Nullable Row storage, @NonNull Row holder) {
         Path folder = storage == null ? null : folderOf(storage);
-        Integer appId = app.get(InstanceModel.ID);
+        Integer appId = holder.get(InstanceModel.ID);
         if (folder == null || appId == null) {
             return null;
         }
@@ -310,8 +437,8 @@ public final class AreaStorages {
         if (volumes.isEmpty()) {
             return null;
         }
-        String named = Objects.requireNonNull(target, "a storage was found by its target").name();
-        Integer hostId = app.get(InstanceModel.HOST_ID);
+        String named = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
+        Integer hostId = holder.get(InstanceModel.HOST_ID);
         Row appServer = hostId == null ? null : HostModel.hostsByStoredId(List.of(hostId)).get(hostId);
         if (appServer == null) {
             return HohenheimMicrocopy.INSTANCE.of("backup_beside_unknown").withArg("storage", named);

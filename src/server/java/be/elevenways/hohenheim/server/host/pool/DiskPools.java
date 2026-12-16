@@ -1858,6 +1858,20 @@ public final class DiskPools {
     }
 
     /**
+     * @return what the pool whose place {@code root} of the server is protects against, as the choice of its kind
+     *         says it; null for no pool's place or a pool of a type this build does not know
+     */
+    public static @Nullable Microcopy placeProtects(@NonNull Row server, @NonNull String root) {
+        for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
+            if (root.equals(pool.get(DiskPoolModel.MOUNT_POINT))) {
+                DiskPoolType type = typeOf(pool);
+                return type == null ? null : type.protects();
+            }
+        }
+        return null;
+    }
+
+    /**
      * @return the apps of the server that use the pool's place, by id, each once: those its shared folders are given
      *         to, and those whose own folders (an app's, a database server's) lie on its area
      */

@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.HohenheimRefusalReason;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageAreas;
@@ -2611,12 +2612,13 @@ class InstanceBackupsTest {
      * A storage on a storage area of this machine follows its area (B1, Gobelijn's backups off the drives of the
      * data). 1. Put on the area by its name: a folder storage whose folder Hohenheim made there, the service's own;
      * an area of shared folders only, a second storage on the same area and an unknown area refused in words, nothing
-     * made. 2. Two backups land in that folder, and the area keeps it: giving the area up is refused naming the storage.
-     * 3. The area's drive away (its mount point empty, the folder gone from beneath it): the next backup is refused
-     * in words before a row is written, a restore and a retention prune are refused too, every row kept, and NOTHING
-     * is made beneath the mount point. 4. Its pool closed: refused in the pool's words. 5. The drive back: the next
-     * backup lands and the first restores as a new app. 6. A storage too small for a backup is refused before anything
-     * stops, naming what is free and what is needed.
+     * made, and its folder never moved off the area. 2. Two backups land in that folder, and the area keeps it: giving
+     * the area up is refused naming the storage. 3. The area's drive away (its mount point empty, the folder gone from
+     * beneath it): the next backup is refused in words before a row is written, a restore and a retention prune are
+     * refused too, every row kept, and NOTHING is made beneath the mount point; an upload an earlier process left there
+     * stays not known. 4. Its pool closed: refused in the pool's words. 5. The drive back: the next backup lands and
+     * settles that upload, and the first restores as a new app. 6. A storage too small for a backup is refused before
+     * anything stops, naming what is free and what is needed.
      */
     @Test
     void aStorageOnAStorageAreaFollowsItsArea() throws Exception {
@@ -2656,6 +2658,11 @@ class InstanceBackupsTest {
                         .as("step 1: " + refused.getKey() + " refused in words").isEqualTo(refused.getValue() + " ");
                 }
                 assertThat(entries(tardis)).as("step 1: nothing made on the area of shared folders").isEmpty();
+                Row elsewhere = Models.get(BackupTargetModel.class).findById(storageId);
+                elsewhere.set(BackupTargetModel.SETTINGS, Map.of("folder", tardis.toString()));
+                assertThat(violationKeys(catchThrowable(() -> AreaStorages.requireStays(elsewhere))))
+                    .as("step 1: (B2) its folder does not leave the area: its backups would stay behind")
+                    .isEqualTo("backup_target_area_stays ");
 
                 // 2. Two backups land in that folder; the area keeps the storage, so it is not given up.
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
@@ -2689,6 +2696,22 @@ class InstanceBackupsTest {
                     .as("step 3: no row written, none pruned").isEqualTo(rows);
                 assertThat(entries(root)).as("step 3: NOTHING beneath the mount point").isEmpty();
 
+                // 3b. (B2) An upload an earlier process left on it, its copy maybe written: while the storage is closed
+                //     the boot settle cannot read that, so the row stays uploading and says so, never FAILED on absence.
+                String interruptedKey = "b2-interrupted-" + instanceId + ".hib";
+                try {
+                    Files.writeString(aside.resolve(interruptedKey), "committed-mid-crash");
+                } catch (IOException impossible) {
+                    throw new UncheckedIOException(impossible);
+                }
+                int interrupted = uploadingRow(instanceId, storageId, interruptedKey, Instant.ofEpochMilli(
+                    ManagementFactory.getRuntimeMXBean().getStartTime()).minusSeconds(3600));
+                InstanceBackups.recoverInterrupted();
+                Row unsettled = Models.get(InstanceBackupModel.class).findById(interrupted);
+                assertThat(unsettled.get(InstanceBackupModel.STATUS) + " " + unsettled.get(InstanceBackupModel.ERROR))
+                    .as("step 3b: not known, not failed").isEqualTo(InstanceBackupModel.STATUS_UPLOADING + " "
+                        + UploadLedger.UNKNOWN);
+
                 // 4. Its pool closed: refused in the pool's words, its folder there or not.
                 moved(aside, folder);
                 pool.set(DiskPoolModel.SERVER_ID, local);
@@ -2710,6 +2733,11 @@ class InstanceBackupsTest {
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.RETENTION, 7);
                 int next = backups.backupNow(instanceId);
                 assertThat(Files.exists(folder.resolve(remoteKeyOf(next)))).as("step 5: the next one lands").isTrue();
+                // 5b. Opened again by that backup, the storage settles the interrupted upload: FAILED, its copy gone.
+                Row settled = Models.get(InstanceBackupModel.class).findById(interrupted);
+                assertThat(settled.get(InstanceBackupModel.STATUS) + " " + Files.exists(folder.resolve(interruptedKey)))
+                    .as("step 5b: settled once the storage is open").isEqualTo(InstanceBackupModel.STATUS_FAILED
+                        + " false");
                 int copy = backups.restoreToNew(first, "b1-restored", hostId).instanceId();
                 restored.add(copy);
                 assertThat(copy).as("step 5: the first restored, as a new app").isNotEqualTo(instanceId);

@@ -56,6 +56,7 @@ import be.elevenways.zenit.test.support.EndpointConduit;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.server.operation.OperationPipeline;
 import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.hohenheim.server.database.DatabaseWrites;
 import be.elevenways.hohenheim.server.database.EngineHost;
@@ -709,6 +710,26 @@ class DatabasesPageJourneyTest extends HohenheimHttpTestBase {
                     daemon.anonymousVolumesOf(handle).size(), daemon.hasVolume(keptConfig)))
                 .as("step 1: it runs, the volume its image declares kept, none anonymous")
                 .containsExactly(true, DatabaseVerdict.State.RUNNING, 0, true);
+
+            // 1b. (B2) Its dumps go to a folder storage on no storage area: the database's read, its page and the
+            //     form where its storage is chosen say whether they share drives with its data, and so does its
+            //     server's read for each of its databases, by the one derivation an app's read uses: not known here.
+            Row dumps = row(cleanup, Models.get(BackupTargetModel.class), Map.of(BackupTargetModel.NAME.getName(),
+                PREFIX + "b2-dumps", BackupTargetModel.KIND.getName(), LocalFolderStorageKind.ID.toString(),
+                BackupTargetModel.SETTINGS.getName(), Map.of(LocalFolderStorageKind.FOLDER.getName(),
+                    Files.createTempDirectory("b2-dumps").toString())));
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(shop.get(DatabaseModel.ID)))
+                .assign(DatabaseModel.BACKUP_TARGET_ID, dumps.get(BackupTargetModel.ID)).updateAll();
+            String beside = "Its backups go to " + PREFIX + "b2-dumps; whether those share drives with its data is"
+                + " not known.";
+            assertThat(admin.call("read", Map.of("codes", List.of(shopCode, serverCode))).text())
+                .as("step 1b: the database's read and its server's").contains("backups beside data: " + beside)
+                .contains("backups beside data: " + PREFIX + "power-shop: " + beside);
+            String shopPath = "/admin/" + HohenheimSlugs.DATABASES + "/" + shop.get(DatabaseModel.ID);
+            assertThat(adminGet(shopPath + "/page/overview").body()).as("step 1b: its page").contains(beside);
+            assertThat(adminGet(shopPath).body()).as("step 1b: under the pick of its storage").contains(beside);
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(shop.get(DatabaseModel.ID)))
+                .assign(DatabaseModel.BACKUP_TARGET_ID, (Integer) null).updateAll();
 
             // 2. Stopped by tool: the answer says which database and app cannot reach it now; it reads not running,
             //    and the app's read says its database is down, in the verdict's words.

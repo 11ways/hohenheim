@@ -27233,5 +27233,16 @@
   "nightly_dump_value": {"text": "Next: {$next}. Last: {$last}.", "scope": "database_overview"},
   "nightly_dump_at": {"text": "{$at :datetime}", "scope": "database_overview"},
   "nightly_dump_next_unknown": {"text": "not known, no nightly backup is scheduled on this server", "scope": "database_overview"},
-  "nightly_dump_last_none": {"text": "none yet", "scope": "database_overview"}
+  "nightly_dump_last_none": {"text": "none yet", "scope": "database_overview"},
+  "area_choice": {"text": "{$area}. {$protects}", "scope": "backup_target"},
+  "area_choice_unable": {"text": "{$reason} {$area}", "scope": "backup_target"},
+  "area_protects_unknown": {"text": "What it protects against is not known: no pool of Hohenheim's lies under it.", "scope": "backup_target"},
+  "area_unable_shared_only": {"text": "It is {$kind}, which holds shared folders only.", "scope": "backup_target"},
+  "area_unable_closed": {"text": "Its pool {$reason}.", "scope": "backup_target"},
+  "area_unable_taken": {"text": "It keeps the backups of storage {$other} already.", "scope": "backup_target"},
+  "area_notice": {"text": "This storage keeps its backups on {$area}. Its place cannot change: its backups would stay behind. To keep backups elsewhere, add a new storage.", "scope": "backup_target"},
+  "backup_target_area_choice": {"text": "Where the backups are kept: an area of this server, whose folder Hohenheim makes, or left empty, a storage of the kind you choose below (a folder you type among them). The storage is closed while its area's drive is away.", "scope": "help"},
+  "backup_target_area_stays": {"text": "Storage {$name} keeps its backups in {$folder} on {$area}; another folder or kind would move none of them. Add a new storage instead. Nothing was changed.", "scope": "violations"},
+  "backup_beside_of": {"text": "{$name}: {$beside}", "scope": "instance"},
+  "dumps_drives": {"text": "Drives", "scope": "database_overview"}
 }

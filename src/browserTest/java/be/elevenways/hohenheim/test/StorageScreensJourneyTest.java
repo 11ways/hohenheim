@@ -3,16 +3,22 @@ package be.elevenways.hohenheim.test;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
 import be.elevenways.hohenheim.server.files.SitePicks;
 import be.elevenways.hohenheim.server.host.HostPins;
+import be.elevenways.hohenheim.server.host.JoinedVolumeKind;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
+import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.stack.StackServiceSecretsTest;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
@@ -276,6 +282,53 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             shoot("storage-add-nl");
         } finally {
             page.setExtraHTTPHeaders(Map.of());
+        }
+
+        // 8. (B2) Where a storage keeps its backups is one choice: an area of this server, each by its name, what it
+        //    is, its room and what it protects against, or left empty a kind and its settings. An area that cannot
+        //    hold a storage (shared folders only) is a card offered disabled with its reason, never left out. Chosen
+        //    and saved, the storage is a folder Hohenheim made on that area, and its form says it stays there.
+        Path rustyRoot = Files.createTempDirectory("b2-rusty");
+        Path tardisRoot = Files.createTempDirectory("b2-tardis");
+        List<Integer> areas = List.of(
+            HostFixtures.plantArea(HostModel.localHostId(), "b2rusty" + tag, rustyRoot.toString(), HostFixtures.xfs()),
+            HostFixtures.plantArea(HostModel.localHostId(), "b2tardis" + tag, tardisRoot.toString(),
+                VolumeBackendRegistry.require(JoinedVolumeKind.ID)));
+        String rusty = "Rusty backups " + tag;
+        try {
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/new");
+            waitForHydration();
+            String cards = "pl-choice-group[name='" + AreaStorages.AREA + "'] pl-choice-card";
+            Locator able = page.locator(cards + "[data-value='" + rustyRoot + "']");
+            Locator unable = page.locator(cards + "[data-value='" + tardisRoot + "']");
+            assertThat(able.textContent()).as("step 8: an area by its name, what it is, its room, its protection")
+                .contains("b2rusty" + tag, "free", "What it protects against is not known");
+            assertThat(unable.textContent()).as("step 8: the area that cannot hold one, with its reason")
+                .contains("b2tardis" + tag, "which holds shared folders only");
+            assertThat(unable.locator("button").isDisabled()).as("step 8: and not to be chosen").isTrue();
+            shoot("storage-add-area");
+            this.made.add(rusty);
+            fill("name", rusty);
+            able.locator("button").click();
+            waitForReactiveIdle();
+            assertThat(page.locator("pl-toggle-group[name='kind']").isVisible())
+                .as("step 8: no kind asked while an area holds the choice").isFalse();
+            page.locator(".cms-form-actions pl-button[type='submit']").first().click();
+            page.waitForURL("**/" + RecordOverview.SLUG + "**");
+            Row onArea = Objects.requireNonNull(Models.get(BackupTargetModel.class).find()
+                .where(BackupTargetModel.NAME.eq(rusty)).first(), "step 8: saved");
+            Path areaFolder = rustyRoot.resolve(PrivilegedHelper.BACKUPS_FOLDER);
+            assertThat(onArea.get(BackupTargetModel.KIND) + " " + RawValues.map(onArea.get(BackupTargetModel.SETTINGS))
+                .get(LocalFolderStorageKind.FOLDER.getName()) + " " + Files.isDirectory(areaFolder))
+                .as("step 8: a folder on this server, the one Hohenheim made on the area")
+                .isEqualTo(LocalFolderStorageKind.ID + " " + areaFolder + " true");
+            navigateToApp("/admin/" + HohenheimSlugs.BACKUP_TARGETS + "/" + onArea.get(BackupTargetModel.ID));
+            waitForHydration();
+            assertThat(page.content()).as("step 8: its form says it stays on its area")
+                .contains("keeps its backups on the b2rusty" + tag + " area", "Its place cannot change");
+        } finally {
+            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(rusty)).delete();
+            Models.get(StorageAreaModel.class).find().where(StorageAreaModel.ID.in(areas)).delete();
         }
     }
 

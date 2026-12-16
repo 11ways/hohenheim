@@ -378,6 +378,10 @@ public final class InstanceBackups {
         }
         History.event(Models.get(InstanceModel.class), instanceId,
             Change.fact(HohenheimActivityAction.BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
+        // Its storage took this backup: an upload an earlier process left there while it was closed is settled now.
+        if (targetId != null) {
+            LEDGER.settleOpened(targetId, target);
+        }
         return backupId;
     }
 

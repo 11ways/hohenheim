@@ -81,6 +81,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.files.SiteFiles;
+import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.zenit.widget.common.builtin.ItemListWidget;
 import be.elevenways.zenit.widget.common.data.UsageData;
@@ -138,15 +139,24 @@ public final class BackupTargetParts {
 
     /**
      * The storage area of this server a folder storage is put on, by its name or mount point as volume_set names one:
-     * backup_target_set's create alone takes it.
+     * backup_target_set's create takes it by either, the administrator's form as a choice of the areas by mount point.
      *
-     * AIDEV-NOTE: not on the panel's form yet: a resource form writes an entry from a save hook only when it is
-     * field-less, and zenit's Select of a field counts as a column (FormEntry#hasColumn), which the panel's
-     * registration refuses (found 2026-12-16). The picker waits for a field-less entry or the board's screen.
+     * AIDEV-NOTE: on the form it is a Select over this form-only field, which no column of the storage backs: the
+     * save hook declaring it (zenit-cms RowBuilder#beforeSave(Set, ..)) turns the choice into the kind and the folder
+     * (AreaStorages.putOn), and the reads supply it back from the folder (AreaStorages.putOnRoot). While it holds an
+     * area the kind and its settings are not asked: the folder is Hohenheim's to make.
      */
     static final StringField AREA = StringField.builder(AreaStorages.AREA)
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
         .help(HohenheimMicrocopy.HELP.of("backup_target_area")).build();
+
+    /** The administrator's choice of the area: every area of this server, one that cannot hold it saying why. */
+    private static final Select<String> AREA_CHOICE = Select.of(AREA)
+        .options(OptionSource.dynamic(context -> AreaStorages.choices(context.record() instanceof Row storage
+            ? storage.get(BackupTargetModel.ID) : null)))
+        .presentation(Select.Presentation.CARDS).clearable(true)
+        .contextHelp(context -> HohenheimMicrocopy.HELP.of("backup_target_area_choice"))
+        .build();
 
     /** The list's columns no field backs. */
     static final String FAILURE_COLUMN = "failure";
@@ -158,15 +168,21 @@ public final class BackupTargetParts {
     static final String ADDED_BY_DETAIL_COLUMN = "added_by_detail";
     static final String KIND_COLUMN = "kind_words";
 
-    /** The administrator's form: every kind the registry holds. */
+    /**
+     * The administrator's form: where the backups are kept is one choice, an area of this server or, left empty,
+     * every kind the registry holds with its settings (a folder typed among them).
+     */
     private static final FormSpec ADMIN_FORM = FormSpec.builder()
         .createTitle(HohenheimMicrocopy.BACKUP_TARGET.of("add_storage"))
         .add(BackupTargetModel.NAME)
+        .add(AREA_CHOICE)
         .add(Select.of(BackupTargetModel.KIND).options(FieldFormEntryDefaults.enumOptionSource(BackupTargetModel.KIND))
             .presentation(Select.Presentation.SEGMENTS).build())
         .add(Nested.of(BackupTargetModel.SETTINGS).schemaFrom(BackupTargetModel.KIND.getName()).unheaded().build())
         .add(BackupTargetModel.SHARED)
         .add(BackupTargetModel.PRIVATE_ADDRESSES_ALLOWED)
+        .showWhenEmpty(BackupTargetModel.KIND.getName(), AreaStorages.AREA)
+        .showWhenEmpty(BackupTargetModel.SETTINGS.getName(), AreaStorages.AREA)
         .build();
 
     /** A customer's form: only the kinds a tenant may declare. */
@@ -323,6 +339,12 @@ public final class BackupTargetParts {
                 row.set(BackupTargetModel.NAME, values.get(BackupTargetModel.NAME));
                 row.set(BackupTargetModel.KIND, values.get(BackupTargetModel.KIND));
                 row.set(BackupTargetModel.SETTINGS, revealed(RawValues.map(values.get(SETTINGS))));
+                // An area chosen on the operator's form: the folder its save makes there, made by its Test too, so
+                // the Test checks the very folder the save writes to (an S3 Test writes a small file there likewise).
+                Object area = trying == TRY ? values.get(AreaStorages.AREA) : null;
+                if (area != null && !String.valueOf(area).isBlank()) {
+                    AreaStorages.putOn(row, String.valueOf(area));
+                }
                 AreaStorages.requireThere(row);
                 DeclaredStorage declaration = HohenheimStorages.declarationOf(row,
                     HohenheimStorages.ownerOfCreator(call.access()));
@@ -353,8 +375,16 @@ public final class BackupTargetParts {
             .showInNav(false)
             .standsUnder(HohenheimSlugs.STORAGES)
             .writes(ResourceMutations.rows().create().update().delete(DELETE)
-                .beforeSave(save -> judgeBeforeSave(save.row(), save.isCreate()
-                    ? HohenheimStorages.ownerOfCreator(save.access()) : HohenheimStorages.ownerOf(save.row())))
+                // The area chosen becomes the kind and the folder before the save's own check judges them.
+                .beforeSave(Set.of(AreaStorages.AREA), save -> {
+                    Object area = save.values().get(AreaStorages.AREA);
+                    if (area != null && !String.valueOf(area).isBlank()
+                            && !String.valueOf(area).equals(AreaStorages.putOnRoot(save.row()))) {
+                        AreaStorages.putOn(save.row(), String.valueOf(area));
+                    }
+                    judgeBeforeSave(save.row(), save.isCreate()
+                        ? HohenheimStorages.ownerOfCreator(save.access()) : HohenheimStorages.ownerOf(save.row()));
+                })
                 .build())
             .tabs(ResourceTabs.<Row>of(List.of(overview())).withHistory().withContributions())
             .build();
@@ -421,7 +451,7 @@ public final class BackupTargetParts {
             .reads(ResourceReads.rows().pageBatch(BackupTargetParts::cells).mapValues(BackupTargetParts::readable))
             .list(list.build())
             .form(ResourceForm.<Row>of(form).landingTab(RecordOverview.SLUG).savesAtFootOnly()
-                .notice((storage, access) -> followsNotice(storage)).build())
+                .notice((storage, access) -> noticeOf(storage)).build())
             .actions(List.of(PanelAction.<Row, TestOutcome>places(TEST, ActionPlacement.ROW,
                     (request, outcome) -> testWords(Objects.requireNonNull(outcome, "a test answers")))
                 .label(HohenheimMicrocopy.BACKUP_TARGET.of("test_connection"))
@@ -464,23 +494,36 @@ public final class BackupTargetParts {
 
     /**
      * @return the record's values with its settings as every reader shows them
-     *         ({@link HohenheimStorages#readableSettings}), the stored ones untouched when they already are
+     *         ({@link HohenheimStorages#readableSettings}), the stored ones untouched when they already are, and the
+     *         area it was put on, which no column holds
      */
     private static @NonNull Map<String, Object> readable(@NonNull Row storage, @NonNull Map<String, Object> values) {
         Map<String, Object> stored = RawValues.map(storage.get(BackupTargetModel.SETTINGS));
         Map<String, Object> shown = HohenheimStorages.readableSettings(storage);
-        if (shown.equals(stored)) {
+        String area = AreaStorages.putOnRoot(storage);
+        if (shown.equals(stored) && area == null) {
             return values;
         }
         Map<String, Object> mapped = new LinkedHashMap<>(values);
         mapped.put(BackupTargetModel.SETTINGS.getName(), shown);
+        if (area != null) {
+            mapped.put(AreaStorages.AREA, area);
+        }
         return mapped;
     }
 
-    /** @return what an SSH-era storage's form says it follows, null for any other storage */
-    private static @Nullable Microcopy followsNotice(@NonNull Row storage) {
+    /**
+     * @return what a storage's form says above it: that an SSH-era storage follows its server, or that one on a
+     *         further storage area stays there; null for any other storage
+     */
+    private static @Nullable Microcopy noticeOf(@NonNull Row storage) {
         String host = HohenheimStorages.hostRecordOf(storage);
-        return host == null ? null : HohenheimMicrocopy.BACKUP_TARGET.of("follows_host_notice").withArg("host", host);
+        if (host != null) {
+            return HohenheimMicrocopy.BACKUP_TARGET.of("follows_host_notice").withArg("host", host);
+        }
+        StorageAreas.Area area = storage.get(BackupTargetModel.ID) == null ? null : AreaStorages.areaOf(storage);
+        return area == null || area.first() ? null
+            : HohenheimMicrocopy.BACKUP_TARGET.of("area_notice").withArg("area", area.words());
     }
 
     /**
@@ -534,7 +577,9 @@ public final class BackupTargetParts {
                 HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_exists").withArg("name", name));
         }
         HohenheimStorages.keepSwitchesOperators(row, owner);
-        // A typed folder on a storage area is the area's: there, or refused, before its trial makes it.
+        // A folder kept on a storage area stays there (its backups would not move), and a typed folder on one is the
+        // area's: there, or refused, before its trial makes it.
+        AreaStorages.requireStays(row);
         AreaStorages.requireThere(row);
         DeclaredStorage declaration = HohenheimStorages.declarationOf(row, owner);
         StorageTrial trial = StorageKinds.trial(declaration);
