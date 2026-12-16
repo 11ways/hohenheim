@@ -2064,6 +2064,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .as("step 5: alone").isEqualTo("Only whoever manages " + serverName + ".");
             page.locator("[data-hh-shared-folder-may-open] pl-button").click();
             page.waitForSelector(dialog + " [data-hh-share-folder-person]");
+            // The view's own words (t()) arrive with the translation bundle's batched miss, after its first paint: the
+            // confirm dialog names its input view at runtime under no template set (zenit-cms confirm-dialog).
+            page.waitForCondition(() -> page.locator(dialog).textContent().contains("Each person signs in"));
             assertThat(page.locator(dialog).textContent()).as("step 5: the dialog in the board's words")
                 .contains("Share " + music).contains("Shared folder on " + serverName).contains("Person")
                 .contains("Opens and copies files, never changes one.").contains("Adds, changes and deletes files.")
@@ -2111,7 +2114,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .contains("Make a file password").contains("Name of the computer").contains("It may")
                 .contains("It can never change or delete a file.")
                 .contains("It adds, changes and deletes files, where you may.")
-                .contains("It opens every shared folder you may open.");
+                .contains("It opens every shared folder you may open.")
+                // The fields' help is the assistant's description of each argument, never drawn under its name.
+                .doesNotContain("your file passwords are listed by it").doesNotContain("What it may do with the files");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-form.png")).setFullPage(true));
             page.locator(dialog + " pl-input[name='computer'] input").fill("laptop");
             page.locator(dialog + " pl-button[data-cms-confirm-ok]").click();

@@ -89,14 +89,18 @@ public final class ServedFolderScreens {
     /** The "It may" choice of a file password that reads and writes. */
     static final String WRITE = "write";
 
-    /** The name of the computer a file password is for: its label among the account's keys. */
+    /**
+     * The name of the computer a file password is for: its label among the account's keys. Its help is the tool's
+     * description of the argument; the dialog words it under its own label ({@link #MAKE_PASSWORD_PLACED}).
+     */
     static final StringField COMPUTER = StringField.builder("computer")
         .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_computer")).help(HohenheimMicrocopy.SHARED_FOLDER.of(
             "fp_computer_help")).placeholder("laptop").required().build();
 
-    /** What a file password may do: read, or read and write. */
+    /** What a file password may do: read, or read and write. Its help, like {@link #COMPUTER}'s, is for assistants. */
     static final StringField MAY = StringField.builder("may")
-        .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_may")).required().build();
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_may")).help(HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_help"))
+        .required().build();
 
     /** What Make a file password asks. */
     public record MakeInput(@Nullable String computer, @Nullable String may) {
@@ -184,6 +188,9 @@ public final class ServedFolderScreens {
             .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_confirm")).build())
         .inputValues((folder, request) -> Map.of(MAY.getName(), HohenheimAccess.hasFolderCapability(
             request.access(), folder.get(SharedFolderModel.ID), HohenheimCapabilities.FILES_WRITE) ? WRITE : READ))
+        // The board draws no help under either entry: the fields' help says them to assistants only.
+        .entryLabel(COMPUTER.getName(), (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("fp_computer"))
+        .entryLabel(MAY.getName(), (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("fp_may"))
         .build();
 
     /** The server's "Serve shared folders to computers": its own change (server_set), turning serving the other way. */
@@ -229,6 +236,9 @@ public final class ServedFolderScreens {
         .selectedByRoute(folder -> GrantMatrixOperations.SharedRecord.of(SharedFolderModel.MODEL_ID,
             String.valueOf((Object) folder.get(SharedFolderModel.ID))).key())
         .inputValues((folder, request) -> Map.of(SharingOperations.ACCESS, HohenheimCapabilities.FILES_READ))
+        // The board's words for zenit-auth's entries, resolved with the dialog's answer, and none of their generic help.
+        .entryLabel(SharingOperations.TO, (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("sh_person"))
+        .entryLabel(SharingOperations.ACCESS, (folder, request) -> HohenheimMicrocopy.SHARED_FOLDER.of("sh_may"))
         .inputView(HohenheimTemplateIds.SHARE_FOLDER_INPUT)
         .staysOpen()
         .alsoPosts(UNSHARE_PLACED)

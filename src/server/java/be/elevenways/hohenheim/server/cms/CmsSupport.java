@@ -4,6 +4,7 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.render.table.SynthesizedRowActions;
 import be.elevenways.zenit.cms.server.panel.PanelActionOffers;
+import be.elevenways.zenit.cms.server.page.PageActions;
 import be.elevenways.zenit.cms.server.render.action.RowOffer;
 import be.elevenways.zenit.common.brand.Brands;
 import be.elevenways.zenit.common.routing.ReturnPath;
@@ -420,7 +421,8 @@ public final class CmsSupport {
     }
 
     /**
-     * One action of a record's tab as this viewer is offered it there, returning to the tab's page.
+     * One action of a record's tab as this viewer is offered it there, returning to the tab's page: a ROW action as the
+     * tab's row offers draw it, a PAGE action as the button opening its dialog ({@link PageActions#tabButton}).
      *
      * @param resourceSlug the slug of the resource the record is a row of
      * @return null when the viewer is not offered it
@@ -442,6 +444,12 @@ public final class CmsSupport {
                                                         @NonNull String tabSlug, @Nullable String item,
                                                         @NonNull String pageUrl) {
         PanelResource<Row> resource = rowEntry(request.panel(), resourceSlug);
+        if (action.placement().pageForm()) {
+            if (item != null) {
+                throw new IllegalArgumentException("PAGE action " + action.id() + " is never drawn per item");
+            }
+            return PageActions.tabButton(request, resource, record, tabSlug, action, ReturnPath.of(pageUrl));
+        }
         for (RowOffer offer : PanelActionOffers.tabOffers(List.of(action), resource, record, tabSlug, item, request,
                 ReturnPath.of(pageUrl))) {
             if (offer.invoke() != null) {

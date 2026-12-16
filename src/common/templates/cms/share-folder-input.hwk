@@ -10,7 +10,7 @@
     {% each form.entries as person %}
     {% if person.name == "to" %}
     <pl-field attr:invalid={% person.violations.size() > 0 %}>
-        <pl-label>{{ t("sh_person", scope: "shared_folder") }}</pl-label>
+        <pl-label>{{ person.label }}</pl-label>
         <pl-input name={% person.path %} value="{% person.value ?? "" %}" placeholder={% t("sh_person_placeholder", scope: "shared_folder") %} data-hh-share-folder-person></pl-input>
         <zf-field-errors path={% person.path %} violations={% person.violations %}></zf-field-errors>
     </pl-field>
@@ -18,7 +18,7 @@
     {% /each %}
     {% each form.entries as may %}
     {% if may.name == "access" %}
-    <pl-label>{{ t("sh_may", scope: "shared_folder") }}</pl-label>
+    {#- Its label is the placement's own word (SHARE_PLACED's entryLabel), drawn by the entry's template. -#}
     {% render may.templateId var:entry=may %}
     {% /if %}
     {% /each %}
