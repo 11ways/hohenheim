@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.DeleteImpact;
 import be.elevenways.hohenheim.server.cms.HostAttention;
@@ -1041,10 +1042,31 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 "is still used by 2 apps");
 
             times.step("13");
-            // 13. Its restart makes the container anew without the folder, and the marked row goes with it.
+            // 13. Its restart releases the app anew without the folder (a folder taken away is a change a deploy
+            //     releases, ReleaseInputs), beside the release serving. A release refused first leaves the one serving
+            //     running with the folder bound, so its marked row stays and the restart is still asked for (red
+            //     before 2026-12-17: the refused candidate's create let the row go). The next restart's release serves
+            //     without the folder, and once its drain stopped the release that held it, the row goes.
+            apps.daemon().answerWithForNextWorkload(500);
+            assertThatThrownBy(() -> new InstanceService().restart(media)).as("step 13: its release is refused")
+                .isInstanceOf(RuntimeException.class);
+            assertThat(List.of(Objects.requireNonNull(ApplicationReleases.ownedServing(media)).get(InstanceModel.ID),
+                    apps.daemon().isRunning(container), apps.daemon().bindsOf(container).containsKey(hostPath)))
+                .as("step 13: THE ASSERTION, the release serving runs on with the folder bound")
+                .containsExactly(serving, true, true);
+            assertThat((Object) Objects.requireNonNull(Models.get(SharedFolderUseModel.class)
+                    .findPair(folderId, media)).get(SharedFolderUseModel.TAKEN_AWAY_AT))
+                .as("step 13: so its row stays, marked").isNotNull();
+            assertThat(adminGet("/admin/instances/" + media + "/page/overview").body())
+                .as("step 13: its restart is still asked for").contains("A shared folder waits for a restart");
             new InstanceService().restart(media);
-            assertThat(apps.daemon().bindsOf(container)).as("step 13: the new container binds it no more")
-                .doesNotContainKey(hostPath);
+            assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(30))).as("step 13: the drain ended").isTrue();
+            int released = Objects.requireNonNull(ApplicationReleases.ownedServing(media)).get(InstanceModel.ID);
+            assertThat(List.of(released != serving,
+                    apps.daemon().bindsOf(FakeDockerDaemon.handleOf(released)).containsKey(hostPath),
+                    apps.daemon().isRunning(container)))
+                .as("step 13: a new release serves without the folder, and the one that held it stopped")
+                .containsExactly(true, false, false);
             assertThat(Models.get(SharedFolderUseModel.class).findPair(folderId, media)).as("step 13: the row went")
                 .isNull();
             assertThat(adminGet("/admin/instances/" + media + "/page/overview").body())
@@ -1493,11 +1515,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             } finally {
                 HostShell.SHELLS.restoreInstalled(shellsReach);
             }
-            //      Taken away again, as before step 14: its restart makes it anew without it.
+            //      Taken away again, as before step 14: its restart releases it anew without it, and once the drain
+            //      stopped the release that held it, its row goes.
             assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderUseModel.MODEL_ID,
                 Objects.requireNonNull(Models.get(SharedFolderUseModel.class).findPair(folderId, media))
                     .get(SharedFolderUseModel.ID), operator))).error()).as("step 13j: taken away").isFalse();
             new InstanceService().restart(media);
+            assertThat(ReleaseEngine.awaitDrainsIdle(Duration.ofSeconds(30))).as("step 13j: the drain ended").isTrue();
             assertThat(Models.get(SharedFolderUseModel.class).findPair(folderId, media)).as("step 13j: gone").isNull();
 
             times.step("14");

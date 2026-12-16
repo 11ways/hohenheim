@@ -33,6 +33,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
@@ -1028,6 +1029,16 @@ public final class ReleaseEngine {
             step(op, "WARNING: superseded release stop failed: " + HohenheimViolations.reasonOf(stopFailed));
             Blast.log("RELEASE: application", applicationId, "superseded release stop failed -",
                 ReleaseStepLog.reasonOf(op, stopFailed));
+        }
+        // A shared folder taken away from the app is let go of once no release made with it runs (SharedFolders): the
+        // release now serving was made without it, and the one this drain stopped held it until now.
+        Row serving = ApplicationReleases.ownedServing(applicationId);
+        if (serving != null) {
+            try {
+                SharedFolders.settleTakenAway(serving.get(InstanceModel.ID));
+            } catch (RuntimeException e) {
+                step(op, "WARNING: shared folders taken away not let go of: " + HohenheimViolations.reasonOf(e));
+            }
         }
         releaseSettledPorts(retiredId);
         reclaimOlderRetired(applicationId, retiredId, op);

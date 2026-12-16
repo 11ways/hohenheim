@@ -694,10 +694,29 @@ public final class SharedFolders {
         return false;
     }
 
-    /** Deletes the uses taken away from an app once a workload of it is made without them. */
+    /**
+     * Deletes the uses taken away from an app once a workload of it is made without them and no other workload of it
+     * still runs, any of which may have been made with them.
+     *
+     * AIDEV-NOTE: since a folder taken away became a change a deploy releases (2026-12-16), an app's restart makes a
+     * new release BESIDE the one serving, which keeps the folder bound through its drain, or for good when the new one
+     * is refused. The use was let go of at the new release's create, so the app held a folder no row said it held and
+     * the folder could be deleted under it. The release's drain lets it go once it stopped the old one
+     * (ReleaseEngine.drain).
+     *
+     * @param instanceId the workload just made, or the one serving once the others stopped
+     */
     public static void settleTakenAway(int instanceId) {
+        int owner = ownerOf(instanceId);
+        if (owner != instanceId) {
+            for (Row release : ApplicationReleases.ownedInstances(owner)) {
+                if (!Objects.equals(release.get(InstanceModel.ID), instanceId) && holdsWorkload(release)) {
+                    return;
+                }
+            }
+        }
         SharedFolderUseModel model = Models.get(SharedFolderUseModel.class);
-        for (Row use : model.findOfApp(ownerOf(instanceId))) {
+        for (Row use : model.findOfApp(owner)) {
             if (use.get(SharedFolderUseModel.TAKEN_AWAY_AT) != null) {
                 model.delete(use);
             }
