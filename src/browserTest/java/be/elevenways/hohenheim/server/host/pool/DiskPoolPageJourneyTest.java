@@ -1,6 +1,5 @@
 package be.elevenways.hohenheim.server.host.pool;
 
-import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -17,10 +16,7 @@ import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
-import be.elevenways.zenit.auth.model.GrantModel;
-import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
-import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -168,6 +164,12 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 .get(DiskPoolModel.STATE)).as("step 4: still closed").isEqualTo("not_mounted");
             page.locator("[data-hh-pool-open-without-body] input[name='label']").fill("argon");
             page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]").click();
+            // The operation's own answer, never "the outcome is unknown" (it ran, then claimed a run it has not).
+            String toast = "pl-toast[data-flash-toast][open]";
+            page.waitForSelector(toast, new Page.WaitForSelectorOptions().setTimeout(15_000));
+            assertThat(page.locator(toast).textContent()).as("step 4: the opening said")
+                .contains("tardis is open without").contains("then it joins again by itself")
+                .doesNotContain("outcome is unknown");
             assertCount("[data-hh-pool-open-without]", 0, "step 4: the post answered, the pool opened");
             navigateToApp(poolPage);
             waitForHydration();
@@ -215,31 +217,30 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-closed-at-start.png"))
                 .setFullPage(true));
 
-            // 7. Someone without rights over the server (an account let into the admin panel, managing nothing here)
-            //    gets the same refusal through the tool and through the page's own form, and the pool stays closed.
+            // 7. Someone without rights over the server is refused by the tool exactly as for a code naming nothing,
+            //    decided before the subject loads, and by the page's own form; the pool stays closed. A server is the
+            //    operator's: admin access rules every server alike, so the one without rights is one without it.
             UUID stranger = ApiSupport.user("pool-page-" + McpCalls.letters() + "@hohenheim.local", "Pool stranger");
-            GrantService.createDirectGrant(GrantSubjectType.USER, stranger, HohenheimSources.ADMIN_ACCESS.value(),
-                true);
             try {
                 McpHttpSession tool = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
                     HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/"
                     + HohenheimMcpModule.SERVER_NAME), stranger, "Pool stranger");
-                McpHttpSession.Answer refused = tool.call("server_pool_set", Map.of("code", McpCalls.code(
-                    HostModel.MODEL_ID, serverId, TenantConduits.operator()), "action", "open_without", "name",
-                    "tardis", "drive", "D3", "label", "argon"));
+                String code = McpCalls.code(HostModel.MODEL_ID, serverId, TenantConduits.operator());
+                McpHttpSession.Answer refused = tool.call("server_pool_set", Map.of("code", code, "action",
+                    "open_without", "name", "tardis", "drive", "D3", "label", "argon"));
+                McpHttpSession.Answer nowhere = tool.call("server_pool_set", Map.of("code", code + "9999", "action",
+                    "open_without", "name", "tardis", "drive", "D3", "label", "argon"));
                 TestSession session = sessionFor(stranger);
                 HttpResponse<String> posted = httpPostForm(invoke, "label=argon", session.token(), session.csrf());
                 assertThat(refused.error()).as("step 7: the tool refuses him: " + refused.text()).isTrue();
-                assertThat(refused.text()).as("step 7: as nothing he may reach")
-                    .contains("Nothing here is named");
-                assertThat(posted.statusCode()).as("step 7: the page's form refuses him as nothing he may reach: "
-                    + posted.body()).isEqualTo(404);
+                assertThat(refused.text()).as("step 7: in the gate's words").isEqualTo(
+                    "Permission denied: hohenheim.admin.access");
+                assertThat(nowhere.text()).as("step 7: as a code naming nothing").isEqualTo(refused.text());
+                assertThat(posted.statusCode()).as("step 7: the page's form refuses him: " + posted.body())
+                    .isEqualTo(403);
                 assertThat(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
                     .get(DiskPoolModel.STATE)).as("step 7: still closed").isEqualTo("not_mounted");
             } finally {
-                for (Row grant : GrantService.listDirectGrants(GrantSubjectType.USER, stranger)) {
-                    GrantService.deleteDirectGrant(GrantSubjectType.USER, stranger, grant.get(GrantModel.ID));
-                }
                 Models.get(UserModel.class).delete(stranger);
             }
 

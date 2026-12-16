@@ -317,19 +317,15 @@ public final class DiskPoolActions {
             return grown;
         });
         OperationHandlers.attach(PREVIEW_RESERVE).handle(call -> reserve(call, true));
-        OperationHandlers.attach(SET_RESERVE).handle(call -> {
-            Microcopy set = reserve(call, false);
-            call.reportOutcome(set);
-            return set;
-        });
+        // AIDEV-NOTE: reserve and open_without run no background run: their handler answers its words and reports no
+        // outcome (OperationCall.reportOutcome throws there, after the effect, which the receipt keeps as an outcome
+        // unknown: the pool opened while every caller was told "Do not repeat this operation").
+        OperationHandlers.attach(SET_RESERVE).handle(call -> reserve(call, false));
         OperationHandlers.attach(PREVIEW_OPEN_WITHOUT).handle(call -> openWithout(call, true));
         // A pool's page places it over the pool's own server, read through this source (DiskPoolPage.OPEN_WITHOUT).
         OperationHandlers.attach(OPEN_WITHOUT).source(RecordSource.of(HostModel.REF)
-            .id(HohenheimIds.id("pool_servers")).project(HostModel.ID).build()).handle(call -> {
-            Microcopy opened = openWithout(call, false);
-            call.reportOutcome(opened);
-            return opened;
-        });
+            .id(HohenheimIds.id("pool_servers")).project(HostModel.ID).build())
+            .handle(call -> openWithout(call, false));
     }
 
     private DiskPoolActions() {
