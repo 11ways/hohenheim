@@ -41,8 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A pool of drives as they are, seen on its own page (board FO184 screens 3, 4 and 5) as whoever manages its server
  * opens it, over DiskPoolJourneyTest's fake machine: open, closed by a drive lost in use, "Open without it" refusing
  * the wrong word and taking the drive's label, the drive back, a drive away at the server's start, someone without
- * rights refused alike by the tool and the page, a pool of a kind this build does not know, and one whose server row
- * is gone.
+ * rights refused alike by the tool and the page, and a pool of a kind this build does not know. A pool outlives no
+ * server: disk_pools.server_id is a foreign key, so no step reads a pool whose server row is gone.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -262,21 +262,6 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 .count()).as("step 8: nothing else").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-unknown-kind.png"))
                 .setFullPage(true));
-
-            // 9. A pool whose server row is gone answers as its rows hold it, never an error: closed, its drives,
-            //    nothing offered.
-            Row orphan = Objects.requireNonNull(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID)));
-            orphan.set(DiskPoolModel.SERVER_ID, serverId + 1_000_000);
-            Models.get(DiskPoolModel.class).save(orphan);
-            try {
-                HttpResponse<String> gone = adminGet(poolPage);
-                assertThat(gone.statusCode()).as("step 9: answered").isEqualTo(200);
-                assertThat(gone.body()).as("step 9: as its rows hold it").contains("data-hh-pool-alert")
-                    .contains("data-hh-pool-drive=\"D3\"").doesNotContain("data-hh-pool-open-without");
-            } finally {
-                orphan.set(DiskPoolModel.SERVER_ID, serverId);
-                Models.get(DiskPoolModel.class).save(orphan);
-            }
         } finally {
             HostShell.SHELLS.restoreInstalled(shellsBefore);
             // Its apps first: a server holding apps is not deleted.
