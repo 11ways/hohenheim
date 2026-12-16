@@ -40,9 +40,11 @@ import be.elevenways.zenit.cms.common.resource.ResourceList;
 import be.elevenways.zenit.cms.common.resource.ResourceMutations;
 import be.elevenways.zenit.cms.common.resource.ResourceParent;
 import be.elevenways.zenit.cms.common.resource.ResourceReads;
+import be.elevenways.zenit.cms.common.resource.ResourceFieldBinding;
 import be.elevenways.zenit.cms.common.resource.ResourceTabs;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.common.schema.TableSpec;
+import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.edit.FieldOption;
 import be.elevenways.zenit.common.edit.FormSpec;
 import be.elevenways.zenit.common.edit.OptionSource;
@@ -282,9 +284,14 @@ public final class SharedFolderParts {
         String address = addresses.get(serverId);
         return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network")),
             access.text(HohenheimMicrocopy.SHARED_FOLDER.of(address == null ? "sf_read_smb_named" : "sf_read_smb")
-                .withArg("name", name.toLowerCase(Locale.ROOT))
+                .withArg("name", smbHost(name))
                 .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
                 .withArg("address", address == null ? "" : address)));
+    }
+
+    /** @return the name a computer reaches a server by in an SMB address: its name in lower case */
+    static @NonNull String smbHost(@NonNull String serverName) {
+        return serverName.toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -300,15 +307,29 @@ public final class SharedFolderParts {
         List<RecordReadLines.Line> lines = new ArrayList<>();
         lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.SHARED_FOLDER
             .of("sf_read_sign_in_how"))));
+        for (Microcopy line : ownPasswords(own, reaching)) {
+            lines.add(new RecordReadLines.Line(label, access.text(line)));
+        }
+        return lines;
+    }
+
+    /**
+     * @param reaching the SMB names of the file passwords that may open the folder
+     * @return each of the reader's own file passwords that opens the folder, by its SMB name, and those made before
+     *         SMB, which cannot be used for it: what the read's and the folder page's Sign in say of them
+     */
+    static @NonNull List<Microcopy> ownPasswords(@NonNull List<ApiKeyForms.Applying> own,
+                                                 @NonNull Set<String> reaching) {
+        List<Microcopy> lines = new ArrayList<>();
         for (ApiKeyForms.Applying key : own) {
             String name = FilePasswords.accountName(key.prefix());
             if (key.holds() && !reaching.contains(name)) {
                 continue;
             }
-            lines.add(new RecordReadLines.Line(label, access.text(HohenheimMicrocopy.SHARED_FOLDER
+            lines.add(HohenheimMicrocopy.SHARED_FOLDER
                 .of(key.holds() ? "sf_read_sign_in_key" : "sf_read_sign_in_key_old")
                 .withArg("label", String.valueOf(key.label()))
-                .withArg("name", name))));
+                .withArg("name", name));
         }
         return lines;
     }
@@ -425,7 +446,7 @@ public final class SharedFolderParts {
         }
         String make = HohenheimAccess.isAdmin(access)
             ? CmsRoutes.createUnder(panelSlug, HohenheimSlugs.SHARED_FOLDERS, serverId).toUrl() : "";
-        return new ServerSharedFoldersView(rows, make);
+        return new ServerSharedFoldersView(rows, make, ServedFolderScreens.serving(server, panelSlug, access));
     }
 
     /** @return the operator's shared folders, each page the folder's one page (SharedFolderPage) and its history */
@@ -538,6 +559,40 @@ public final class SharedFolderParts {
                 .forRow((folder, request) -> deleteBody(folder)))
             .tabs(ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new SharedFolderPage())).withHistory()
                 .withContributions())
+            .build();
+    }
+
+    /**
+     * The shared folders shared with the person reading (/manage, FO183 screen 2): each its one page, where he reads how
+     * he opens it from his computers and makes his file passwords, never its server's facts; in his sidebar while he
+     * may open one.
+     */
+    public static @NonNull PanelResource<Row> manage() {
+        TableSpec<Row> table = TableSpec.<Row>builder()
+            .column(ColumnSpec.fromField(SharedFolderModel.NAME).build())
+            .build();
+        PanelResource.Builder<Row> twin = PanelResource.builder(ManageTwin.id("shared_folder"),
+                HohenheimSlugs.SHARED_FOLDERS, FOLDER)
+            .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_plural"))
+            .recordLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sf_singular"))
+            .description(HohenheimMicrocopy.SHARED_FOLDER.of("sf_nav_hint"))
+            .icon(Icon.of("folder-tree"))
+            .navOrder(47);
+        return ManageTwin.listed(twin, TenantScopes.SHARED_FOLDERS,
+                ResourceTabs.<Row>of(List.<RecordTab<Row>>of(new SharedFolderPage())),
+                access -> HohenheimAccess.reachesAny(access, SharedFolderModel.MODEL_ID,
+                    HohenheimCapabilities.FILES_READ))
+            .reads(ResourceReads.rows())
+            .form(ResourceForm.<Row>of(FormSpec.builder().add(Plain.of(SharedFolderModel.NAME)).build())
+                .bindings(List.of(ResourceFieldBinding.of(SharedFolderModel.NAME.getName(),
+                    FieldAccess.alwaysReadonly())))
+                .lead((folder, access) -> folder.get(SharedFolderModel.ID) == null ? null
+                    : new RecordLead(HohenheimMicrocopy.SHARED_FOLDER.of("sf_on_server")
+                        .withArg("server", serverNameOf(folder)), null))
+                .landingTab(HohenheimSlugs.Tab.SUMMARY)
+                .build())
+            .list(ResourceList.rows(table).chrome(ListChrome.MINIMAL).search(SharedFolderModel.NAME)
+                .emptyDescription(HohenheimMicrocopy.SHARED_FOLDER.of("sf_empty")).build())
             .build();
     }
 

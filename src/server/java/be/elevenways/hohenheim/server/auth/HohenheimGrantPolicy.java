@@ -367,12 +367,14 @@ final class HohenheimGrantPolicy {
                 .describe(HohenheimMicrocopy.CAPABILITY.of("shell_instance_description"))
                 .elevated()
                 .asDelegable());
-        // An operator's SFTP credential reaches every app's files through FILES_ALL, narrowed to the two file verbs.
+        // An operator's SFTP credential reaches every app's files through FILES_ALL, narrowed to the two file verbs, or
+        // through FILES_READ_ALL, narrowed to reading, for a credential minted to read.
         RecordCapabilityRules.declare(InstanceModel.MODEL_ID,
             RecordCapabilityRules.create().visibility(VIEW)
                 .gate(ManagePanel.ACCESS)
                 .admin(HohenheimPanel.ACCESS)
-                .typeLevelFor(HohenheimAccess.FILES_ALL, FILES_READ, FILES_WRITE));
+                .typeLevelFor(HohenheimAccess.FILES_ALL, FILES_READ, FILES_WRITE)
+                .typeLevelFor(HohenheimAccess.FILES_READ_ALL, FILES_READ));
 
         // Preview deployments: no vocabulary and not grantable. A preview is a projection of its application, so
         // its authority is the application's (TenantScopes.PREVIEWS lists exactly these): manage on the preview is
@@ -581,7 +583,8 @@ final class HohenheimGrantPolicy {
             RecordCapabilityRules.create().visibility(FILES_READ)
                 .gate(ManagePanel.ACCESS)
                 .admin(HohenheimPanel.ACCESS)
-                .typeLevelFor(HohenheimAccess.FILES_ALL, FILES_READ, FILES_WRITE));
+                .typeLevelFor(HohenheimAccess.FILES_ALL, FILES_READ, FILES_WRITE)
+                .typeLevelFor(HohenheimAccess.FILES_READ_ALL, FILES_READ));
         TrafficTvLinkLevel.declare();
     }
 

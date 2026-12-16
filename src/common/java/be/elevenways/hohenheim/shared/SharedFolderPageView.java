@@ -9,8 +9,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.List;
 
 /**
- * A shared folder's one page (board FO153 screens 3 and 5): where it lives, what it holds and the room left, the apps
- * using it with where it is inside each and whether each may write, and whose its files are.
+ * A shared folder's one page (board FO153 screens 3 and 5, FO183 screen 2): where it lives, what it holds and the room
+ * left, the apps using it with where it is inside each and whether each may write, whose its files are, and how the
+ * reader opens it from his computers.
  *
  * @param livesOn    the storage area it lives on, or the other machine's folder, in words
  * @param holds      what it holds as last measured, "Not measured" where its area cannot say
@@ -22,6 +23,10 @@ import java.util.List;
  * @param seen       when Hohenheim last looked at a folder on another machine and what that look knew, null for one
  *                   on this server
  * @param refused    why the last mount or ticket of a folder on another machine was refused, null for none
+ * @param manages    whether the reader manages its server: only he reads where it lives, its apps and its group
+ * @param fromComputers how the reader opens a folder of its server's own storage from his computers, null for one on
+ *                      another machine
+ * @param madePassword the file password just made, shown this once; null on every other render
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -29,7 +34,8 @@ import java.util.List;
 public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcopy holds, @NonNull Microcopy roomLeft,
                                    @NonNull List<Use> uses, @NonNull Microcopy group, @Nullable Microcopy away,
                                    @Nullable Microcopy awayDetail, @Nullable Microcopy computers,
-                                   @Nullable Microcopy seen, @Nullable Microcopy refused) {
+                                   @Nullable Microcopy seen, @Nullable Microcopy refused, boolean manages,
+                                   @Nullable FromComputers fromComputers, @Nullable MadePassword madePassword) {
 
     /**
      * One app using it.
@@ -45,5 +51,58 @@ public record SharedFolderPageView(@NonNull Microcopy livesOn, @NonNull Microcop
     public record Use(@NonNull String key, @NonNull String app, @NonNull String href, @NonNull String inside,
                       @NonNull Microcopy access, @Nullable Microcopy waits, @Nullable InvokeActionState takeAway,
                       @Nullable InvokeActionState restart) {
+    }
+
+    /**
+     * "From your computers" (FO183 screen 2): a line per place it answers, then how the reader signs in and who may
+     * open it.
+     *
+     * @param ways         where it answers, in the order a person meets them
+     * @param notServed    that its server does not serve it to computers yet, null while it does
+     * @param serverLink   the words of the link to its server's page, where that is switched on
+     * @param serverHref   its server's page, where that is switched on; empty for a reader who does not open it
+     * @param signIn       how the reader signs in
+     * @param makePassword the reader's Make a file password, null when he is offered none
+     * @param passwords    each of the reader's own file passwords that opens it, by its SMB name, and those that cannot
+     *                     be used for SMB
+     * @param mayOpen      who may open it
+     * @param share        its Share, null for a reader offered none
+     */
+    @HawkeyeClass
+    public record FromComputers(@NonNull List<Way> ways, @Nullable Microcopy notServed, @NonNull String serverHref,
+                                @NonNull Microcopy serverLink, @NonNull Microcopy signIn,
+                                @Nullable InvokeActionState makePassword, @NonNull List<Microcopy> passwords,
+                                @NonNull Microcopy mayOpen, @Nullable InvokeActionState share) {
+    }
+
+    /**
+     * One place it answers.
+     *
+     * @param place   where, in words ("On the local network")
+     * @param address the address typed there
+     * @param joined  the word between the address and {@code also}, null for a line with no second address
+     * @param also    the same address as another program spells it, null for none
+     * @param after   what follows the second address, null for none
+     */
+    @HawkeyeClass
+    public record Way(@NonNull String key, @NonNull Microcopy place, @NonNull String address,
+                      @Nullable Microcopy joined, @Nullable String also, @Nullable Microcopy after) {
+    }
+
+    /**
+     * A file password at the one moment it is shown (FO183 screen 3).
+     *
+     * @param title    "File password for laptop"
+     * @param may      what it may do: "Read" or "Read and write"
+     * @param type     what the computer asks and what to type
+     * @param name     the name it signs in with over SMB
+     * @param password the password itself
+     * @param warning  that it is shown this once
+     * @param after    that the name is shown again and the password never
+     */
+    @HawkeyeClass
+    public record MadePassword(@NonNull Microcopy title, @NonNull Microcopy may, @NonNull Microcopy type,
+                               @NonNull String name, @NonNull String password, @NonNull Microcopy warning,
+                               @NonNull Microcopy after) {
     }
 }

@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.model.InstanceTemplateModel;
 import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.ProtectedPathModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.SiteRedirectModel;
@@ -38,6 +39,7 @@ import be.elevenways.zenit.cms.server.page.CmsRecordSources;
 import be.elevenways.zenit.common.data.RecordCreateProvider;
 import be.elevenways.zenit.common.data.RecordSource;
 import be.elevenways.zenit.common.data.RecordSourceRegistry;
+import be.elevenways.zenit.common.edit.FieldAccess;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Permission;
@@ -56,6 +58,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Delegated operator panel at /manage: only the sites (and their domains) the
@@ -67,6 +70,10 @@ public final class ManagePanel extends Panel {
     public static final Permission ACCESS = HohenheimSources.MANAGE_ACCESS;
 
     private static volatile boolean sourceRegistered = false;
+    /** A shared folder's fields only whoever manages its server reads: where it lives, its group, its owning app. */
+    private static final Set<String> FOLDER_SERVER_FACTS = Set.of(SharedFolderModel.AREA_ID.getName(),
+        SharedFolderModel.GROUP_ID.getName(), SharedFolderModel.OWNER_APP_ID.getName());
+
 
     /** The panel's title, "Your services": the shell names it and the landing is headed by it. */
     static final Microcopy TITLE = HohenheimMicrocopy.MANAGE.of("title");
@@ -111,6 +118,8 @@ public final class ManagePanel extends Panel {
             || HohenheimAccess.reachesAny(ctx, AccessListModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || HohenheimAccess.reachesAny(ctx, BackupTargetModel.MODEL_ID, HohenheimCapabilities.MANAGE)
             || !Projects.visibleTo(ctx).isEmpty()
+            // A person a shared folder is shared with: its page, where he reads how he opens it (FO183 screen 2).
+            || HohenheimAccess.reachesAny(ctx, SharedFolderModel.MODEL_ID, HohenheimCapabilities.FILES_READ)
             // A person invited into a project and holding nothing yet: his Invitations, where he joins.
             || !ProjectPeople.invitationsHeldBy(ctx).isEmpty();
     }
@@ -190,6 +199,8 @@ public final class ManagePanel extends Panel {
         // listed with the ones everyone may use by StorageListParts.manage, which their records stand under.
         HohenheimPanel.addIf(peers, BackupTargetParts.manage(), Role.INSTANCES);
         HohenheimPanel.addIf(peers, StorageListParts.manage(), Role.INSTANCES);
+        // The shared folders shared with the person: each one's page, how he opens it from his computers.
+        HohenheimPanel.addIf(peers, SharedFolderParts.manage(), SharedFolderParts.ROLE);
         HohenheimPanel.addIf(peers, AccessListParts.manage(), Role.PROXY);
         HohenheimPanel.addIf(peers, AccessRuleParts.manage(), Role.PROXY);
         HohenheimPanel.addIf(peers, ProtectedPathParts.manage(), Role.PROXY);
@@ -327,6 +338,23 @@ public final class ManagePanel extends Panel {
         RecordSourceRegistry.INSTANCE.override(RecordSource.of(ProtectedPathModel.REF)
             .search(ProtectedPathModel.PATH)
             .scopedBy(TenantScopes.PROTECTED_PATHS)
+            .build());
+
+        // Shared folders, exposed by the admin entry and its /manage twin (SharedFolderParts): one explicit source for
+        // the same two-panel shadowing reason as the domains. It is also what an assistant lists and reads (list
+        // kind=shared_folder_app lists the apps using each): whoever manages their server reads every one with its
+        // server's facts; a person a folder is shared with (FO183 screen 4) reads that one, its name, server and size
+        // limit, so he learns its code, the second half of his SFTP sign-in, and its read tells him how he opens it
+        // (the kind's code read too: RoleGatedKindReads).
+        // AIDEV-NOTE: an explicit source replaces the derived one WHOLE: what a read names (the owner app among them)
+        // is exactly what this projects; it replaced HohenheimMcpModule's own list of the kind.
+        RecordSourceRegistry.INSTANCE.override(RecordSource.of(SharedFolderModel.REF)
+            .project(SharedFolderModel.NAME, SharedFolderModel.SERVER_ID, SharedFolderModel.AREA_ID,
+                SharedFolderModel.QUOTA_BYTES, SharedFolderModel.GROUP_ID, SharedFolderModel.OWNER_APP_ID)
+            .fieldAccess(field -> FOLDER_SERVER_FACTS.contains(field)
+                ? FieldAccess.requirePermission(HohenheimPanel.ACCESS) : null)
+            .search(SharedFolderModel.NAME)
+            .scopedBy(TenantScopes.SHARED_FOLDERS)
             .build());
 
         // Site redirects: child rows scoped by their parent SITE, like protected paths.

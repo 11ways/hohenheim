@@ -37,6 +37,14 @@ public interface FolderServing {
      */
     @NonNull ServedState read();
 
+    /**
+     * Installs those of the programs that the server lacks through its helper's programs-install arm, as Install what
+     * is missing does; one already there is answered without an install.
+     *
+     * @param commands the programs serving runs, by their commands
+     */
+    ServerProgramInstall.@NonNull Done install(@NonNull List<String> commands);
+
     /** Who answers for one server's serving; a test installs a fake one. */
     @FunctionalInterface
     interface Hosts {
@@ -93,6 +101,11 @@ public interface FolderServing {
                 throw refused(result.text());
             }
             return ServedState.read(result.text());
+        }
+
+        @Override
+        public ServerProgramInstall.@NonNull Done install(@NonNull List<String> commands) {
+            return ServerProgramInstall.run(this.shell, commands);
         }
 
         /** @return the helper's refusal in its last words, as the operator reads it */

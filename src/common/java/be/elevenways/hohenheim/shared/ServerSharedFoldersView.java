@@ -3,19 +3,21 @@ package be.elevenways.hohenheim.shared;
 import be.elevenways.hawkeye.common.annotation.HawkeyeClass;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
 
 /**
  * A server's shared folders on its own page (board FO153 screen 1): each with where it lives and how many apps use it,
- * and the Make a shared folder link.
+ * the Make a shared folder link, and whether the server serves them to computers (board FO183 screens 1 and 8).
  *
- * @param make the make form under this server, empty for a reader offered none
+ * @param make    the make form under this server, empty for a reader offered none
+ * @param serving the switch that serves them to computers, null for a reader offered none
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
-public record ServerSharedFoldersView(@NonNull List<Folder> folders, @NonNull String make) {
+public record ServerSharedFoldersView(@NonNull List<Folder> folders, @NonNull String make, @Nullable Serving serving) {
 
     /**
      * One shared folder.
@@ -26,5 +28,26 @@ public record ServerSharedFoldersView(@NonNull List<Folder> folders, @NonNull St
     @HawkeyeClass
     public record Folder(@NonNull String key, @NonNull String name, @NonNull String href, @NonNull Microcopy livesOn,
                          long apps) {
+    }
+
+    /**
+     * The server's "Serve shared folders to computers": its switch, where they answer, and what is under way or wrong.
+     *
+     * @param on           whether the server is switched to serve them
+     * @param press        where the switch posts to turn it the other way, empty while it cannot be pressed
+     * @param where        where computers open them, and that the internet never does
+     * @param installs     what switching it on installs, said while it is off; null while it is on
+     * @param installing   that Samba is being installed now, null while it is not
+     * @param refused      why it cannot be switched on, null when it can
+     * @param settingsHref where the firewall rules the refusal names are switched on, empty without a refusal
+     * @param notAsSet     the warning that it does not serve them as set, with since when; null while it does
+     * @param notAsSetMeans what that means for its folders, null with no warning
+     * @param notAsSetWhy  why, as the attention item says it; null with no warning
+     */
+    @HawkeyeClass
+    public record Serving(boolean on, @NonNull String press, @NonNull Microcopy where,
+                          @Nullable Microcopy installs, @Nullable Microcopy installing, @Nullable Microcopy refused,
+                          @NonNull String settingsHref, @Nullable Microcopy notAsSet,
+                          @Nullable Microcopy notAsSetMeans, @Nullable Microcopy notAsSetWhy) {
     }
 }

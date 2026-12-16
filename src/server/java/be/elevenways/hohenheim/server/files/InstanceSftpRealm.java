@@ -66,7 +66,7 @@ public final class InstanceSftpRealm implements SftpRealm {
     public static final List<String> FILE_SCOPES = List.of(ManagePanel.ACCESS.value(),
         HohenheimAccess.FILES_ALL.value(), HohenheimAccess.SITES_MANAGE_ALL.value(), scopeOf(InstanceFiles.READ),
         scopeOf(InstanceFiles.WRITE), SITE_SCOPE, folderScopeOf(InstanceFiles.READ),
-        folderScopeOf(InstanceFiles.WRITE));
+        folderScopeOf(InstanceFiles.WRITE), HohenheimAccess.FILES_READ_ALL.value());
 
     /** The permissions an SFTP credential carries beside its capabilities, as far as its holder holds them. */
     private static final List<Permission> PERMISSIONS = List.of(ManagePanel.ACCESS, HohenheimAccess.FILES_ALL);
@@ -175,7 +175,13 @@ public final class InstanceSftpRealm implements SftpRealm {
      * it is refused: a person given a folder alone holds nothing of an app).
      */
     public static @NonNull List<String> passwordScopes(@NonNull AccessContext holder, boolean write) {
-        List<String> scopes = heldPermissions(holder);
+        // A password minted to read carries every file read alone, never FILES_ALL, which writes too.
+        List<String> scopes = new ArrayList<>();
+        for (Permission permission : List.of(ManagePanel.ACCESS, everyFile(write))) {
+            if (holder.hasPermission(permission)) {
+                scopes.add(permission.value());
+            }
+        }
         List<String> capabilities = write ? List.of(InstanceFiles.READ, InstanceFiles.WRITE)
             : List.of(InstanceFiles.READ);
         for (Identifier model : List.of(InstanceModel.MODEL_ID, SharedFolderModel.MODEL_ID)) {
@@ -200,13 +206,18 @@ public final class InstanceSftpRealm implements SftpRealm {
         if (key.isInteractive() || key.credentialReference() == null) {
             return false;
         }
-        for (Permission permission : PERMISSIONS) {
+        for (Permission permission : List.of(ManagePanel.ACCESS, everyFile(write))) {
             if (reader.hasPermission(permission) && !key.coversPermission(permission)) {
                 return false;
             }
         }
         return key.coversCapability(model, InstanceFiles.READ)
             && (!write || key.coversCapability(model, InstanceFiles.WRITE));
+    }
+
+    /** @return the permission over every file a password carries: read and write, or read alone */
+    private static @NonNull Permission everyFile(boolean write) {
+        return write ? HohenheimAccess.FILES_ALL : HohenheimAccess.FILES_READ_ALL;
     }
 
     /**

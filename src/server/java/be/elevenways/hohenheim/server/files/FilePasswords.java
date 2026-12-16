@@ -154,7 +154,17 @@ public final class FilePasswords {
      * assistant key became one). A key a principal standing alone owns holds no folder.
      */
     static boolean reachesFolders(ApiKeyForms.@NonNull Key key) {
-        return key.accountId() != null && (key.scopes().contains(FOLDER_READ) || key.scopes().contains(FOLDER_WRITE));
+        return key.accountId() != null && opensFolders(key.scopes());
+    }
+
+    /** @return whether a key's scopes name a shared folder's files, as a file password's do */
+    public static boolean opensFolders(@NonNull Collection<String> scopes) {
+        return scopes.contains(FOLDER_READ) || scopes.contains(FOLDER_WRITE);
+    }
+
+    /** @return whether a key's scopes write a shared folder's files, as a file password made to write does */
+    public static boolean writesFolders(@NonNull Collection<String> scopes) {
+        return scopes.contains(FOLDER_WRITE);
     }
 
     /** @return one account per usable file password that reaches a shared folder of the server, by name */

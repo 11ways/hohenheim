@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=38
+HELPER_VERSION=39
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -4672,6 +4672,8 @@ serve_write() {
     done
     if [ ${#SERVE_SHARES[@]} -gt 0 ]; then
         systemctl disable --now --quiet nmbd >/dev/null 2>&1 || true
+        # Masked by programs-install until this first write: from here smbd runs with what was just written.
+        systemctl unmask --quiet smbd >/dev/null 2>&1 || refuse "smbd could not be let start"
         systemctl enable --quiet smbd >/dev/null 2>&1 || true
         if [ "$running" = yes ] && [ "$old_bind" = "$new_bind" ] && [ "$old_port" = "$SERVE_PORT" ]; then
             smbcontrol smbd reload-config >/dev/null 2>&1 || refuse "smbd did not take its new settings"
@@ -6329,6 +6331,14 @@ case "$verb" in
                     continue
                 fi
                 target="$MERGERFS_FILE"
+            fi
+            # Samba starts smbd as it is installed, with Debian's own smb.conf (every home, every address) and again
+            # at each boot: its units are masked first, so nothing listens until files-serve's first write unmasks
+            # smbd with Hohenheim's settings in force.
+            if [ "$PACKAGE_STEP" = serve ] && [ "$PACKAGE" = samba ] \
+                    && ! systemctl mask --quiet smbd nmbd samba-ad-dc >/dev/null 2>&1; then
+                echo "failed $program its service could not be kept from starting before Hohenheim's settings"
+                continue
             fi
             if [ "$updated" = "no" ]; then
                 timeout 300 apt-get update -q </dev/null >/dev/null 2>&1 || true

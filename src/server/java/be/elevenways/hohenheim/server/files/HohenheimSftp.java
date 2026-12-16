@@ -235,6 +235,39 @@ public final class HohenheimSftp {
         return ways;
     }
 
+    /**
+     * Where a reader opens shared folders from anywhere, as a folder's page shows it (FO183 screen 2, "From anywhere"):
+     * the address with its port, and the reader's own sign-in per folder.
+     *
+     * @return per folder key, its address and the reader's sign-in; empty while SFTP does not run here, while no address
+     *         is set for it ({@link #folderWaysIn} says those in words), or for a reader with no address of their own
+     */
+    public static @NonNull Map<String, FolderAddress> folderAddresses(@NonNull Collection<String> folders,
+                                                                     @NonNull AccessContext reader) {
+        Map<String, FolderAddress> addresses = new LinkedHashMap<>();
+        SftpServer server = server();
+        String host = hostShown();
+        PrincipalRef account = reader.principal().reference();
+        Row user = account == null ? null : AccountRows.currentEnabledByPrincipalId(account.id());
+        String email = user == null ? null : user.get(UserModel.EMAIL);
+        if (server == null || host == null || email == null || folders.isEmpty()) {
+            return addresses;
+        }
+        String address = "sftp://" + host + ":" + server.port();
+        InstanceSftpRealm.mountNames(SharedFolderModel.MODEL_ID, folders).forEach((folder, mount) ->
+            addresses.put(folder, new FolderAddress(address, InstanceSftpRealm.username(email, mount))));
+        return addresses;
+    }
+
+    /**
+     * A shared folder's way in from anywhere.
+     *
+     * @param address the SFTP address with its port
+     * @param user    the reader's own sign-in for that folder
+     */
+    public record FolderAddress(@NonNull String address, @NonNull String user) {
+    }
+
     /** @return the address the way in names, null when only the page's own host can say it */
     private static @Nullable String hostShown() {
         String host = publicHost();

@@ -1,0 +1,409 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.HohenheimTemplateIds;
+import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.files.FilePasswords;
+import be.elevenways.hohenheim.server.files.HohenheimSftp;
+import be.elevenways.hohenheim.server.files.InstanceSftpRealm;
+import be.elevenways.hohenheim.server.files.ServedFolders;
+import be.elevenways.hohenheim.server.instance.FolderOpeners;
+import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.hohenheim.shared.ServerSharedFoldersView;
+import be.elevenways.hohenheim.shared.SharedFolderPageView;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.zenit.auth.ApiKeyShownOnce;
+import be.elevenways.zenit.auth.model.ApiKeyModel;
+import be.elevenways.zenit.auth.server.ApiKeyForms;
+import be.elevenways.zenit.auth.server.ApiKeyService;
+import be.elevenways.zenit.auth.server.CredentialDisclosures;
+import be.elevenways.zenit.auth.server.GrantMatrixOperations;
+import be.elevenways.zenit.auth.server.SharingOperations;
+import be.elevenways.zenit.cms.common.action.ActionPlacement;
+import be.elevenways.zenit.cms.common.action.CmsActionResult;
+import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
+import be.elevenways.zenit.cms.common.action.PanelAction;
+import be.elevenways.zenit.cms.common.page.CmsEndpoints;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
+import be.elevenways.zenit.common.edit.FieldOption;
+import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.OptionSource;
+import be.elevenways.zenit.common.edit.Plain;
+import be.elevenways.zenit.common.edit.Select;
+import be.elevenways.zenit.common.operation.Operation;
+import be.elevenways.zenit.common.operation.OperationGate;
+import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
+import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.Secret;
+import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.http.ReturnTarget;
+import be.elevenways.zenit.server.operation.OperationHandlers;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * The screens of a server serving its shared folders to computers (board FO183 v4): the server's "Serve shared
+ * folders to computers" switch with what it installs and what is wrong, a folder's "From your computers", Make a file
+ * password with the one moment its password is shown, and Share with who may open the folder.
+ *
+ * AIDEV-NOTE: each screen runs what the assistant runs: the switch is the server's own change (server_set) turning
+ * serving the other way; a file password is file_password_make, minted by zenit-auth's interactive mint
+ * (ApiKeyService.create) with the scopes an SFTP password of what the maker holds carries
+ * (InstanceSftpRealm.passwordScopes) and parked for his account as zenit-auth parks a key a tool made
+ * (CredentialDisclosures), so the folder's page or his API keys page shows it once, never an answer; Share is
+ * zenit-auth's share_set (SharingOperations.SHARE) over the folder, its Take away a row posting share_set's remove
+ * (SharingOperations.UNSHARE) through the same dialog (PanelAction.alsoPosts).
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class ServedFolderScreens {
+
+    /** The "It may" choice of a file password that only reads. */
+    static final String READ = "read";
+
+    /** The "It may" choice of a file password that reads and writes. */
+    static final String WRITE = "write";
+
+    /** The name of the computer a file password is for: its label among the account's keys. */
+    static final StringField COMPUTER = StringField.builder("computer")
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_computer")).help(HohenheimMicrocopy.SHARED_FOLDER.of(
+            "fp_computer_help")).placeholder("laptop").required().build();
+
+    /** What a file password may do: read, or read and write. */
+    static final StringField MAY = StringField.builder("may")
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_may")).required().build();
+
+    /** What Make a file password asks. */
+    public record MakeInput(@Nullable String computer, @Nullable String may) {
+    }
+
+    /**
+     * Makes a file password for one computer of the maker's own (FO183 screen 3): an API key of his account carrying
+     * what an SFTP password of what he holds carries, read or read and write, its token parked for his account and
+     * never answered.
+     */
+    public static final Operation<Row, MakeInput, ApiKeyShownOnce> MAKE_PASSWORD = Operation
+        .declare(HohenheimIds.id("make_file_password"))
+        .happened(OperationSentences.of("make_file_password"))
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make"))
+        .description(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_hint"))
+        .icon(Icon.of("key"))
+        .one(SharedFolderParts.FOLDER)
+        .gate(OperationGate.open())
+        .input(OperationInput.of(FormSpec.builder()
+                .add(Plain.of(COMPUTER))
+                .add(Select.of(MAY).options(OptionSource.dynamic(context -> mays("fp_may_read_means",
+                        "fp_may_write_means")))
+                    .presentation(Select.Presentation.CARDS).clearable(false).build())
+                .build(),
+            MakeInput.class, values -> new MakeInput(values.get(COMPUTER), values.get(MAY))))
+        .result(ApiKeyShownOnce.class)
+        .command(CmsCommands.EXTERNAL)
+        .register();
+
+    static {
+        OperationHandlers.attach(MAKE_PASSWORD)
+            .authorize((folder, input, access) -> {
+                var folderId = folder.get(SharedFolderModel.ID);
+                if (access.accountId() == null
+                        || !HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_READ)) {
+                    return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a file password is made by someone who "
+                        + "may open folder " + folderId);
+                }
+                // Never a weaker password than asked: one made to write is made by someone who writes the folder.
+                return input != null && WRITE.equals(input.may())
+                    && !HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_WRITE)
+                    ? new DomainRefusal(ZenitRefusalReason.INVALID, "a reader of folder " + folderId
+                        + " asked a password that writes", MAY.getName(),
+                        HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_write_refused"))
+                    : null;
+            })
+            .handle(call -> {
+                MakeInput input = Objects.requireNonNull(call.input(), "the dialog's input");
+                AccessContext maker = Objects.requireNonNull(call.access(), "a file password has its maker");
+                UUID account = Objects.requireNonNull(maker.accountId(), "a file password is a person's");
+                String shownTo = Objects.requireNonNull(CredentialDisclosures.shownTo(maker),
+                    "a file password is shown to its maker's account");
+                ApiKeyService.CreatedKey made = ApiKeyService.create(maker, account,
+                    Objects.requireNonNullElse(input.computer(), "").strip(),
+                    InstanceSftpRealm.passwordScopes(maker, WRITE.equals(input.may())), null);
+                UUID key = Objects.requireNonNull(made.row().get(ApiKeyModel.ID), "a made key has its id");
+                Instant until = Objects.requireNonNull(CredentialDisclosures.parkApiKey(maker, key,
+                    Secret.of(made.plaintext())), "an account stands behind the maker");
+                return new ApiKeyShownOnce(key, Objects.requireNonNull(made.row().get(ApiKeyModel.PREFIX)), shownTo,
+                    until);
+            });
+        SharingOperations.holdersShownBy(SharedFolderModel.MODEL_ID, ServedFolderScreens.class,
+            new SharingOperations.HoldersShown() {
+                @Override
+                public @NonNull Microcopy heading(@NonNull Object recordId) {
+                    return HohenheimMicrocopy.SHARED_FOLDER.of("sh_who_named").withArg("folder",
+                        String.valueOf((Object) folderOf(recordId).get(SharedFolderModel.NAME)));
+                }
+
+                @Override
+                public @NonNull List<SharingOperations.StandingHolder> standing(@NonNull Object recordId) {
+                    return List.of(new SharingOperations.StandingHolder(HohenheimMicrocopy.SHARED_FOLDER
+                        .of("sh_manager").withArg("server", SharedFolderParts.serverNameOf(folderOf(recordId))),
+                        HohenheimCapabilities.FILES_WRITE));
+                }
+            });
+    }
+
+    /** Make a file password on a folder's page: its form opens on what the reader may do there. */
+    static final PanelAction<Row> MAKE_PASSWORD_PLACED = PanelAction.<Row, ApiKeyShownOnce>places(MAKE_PASSWORD,
+            ActionPlacement.ROW, (request, made) -> CmsActionResult.refresh())
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make"))
+        .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make"))
+            .body(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_body"))
+            .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_confirm")).build())
+        .inputValues((folder, request) -> Map.of(MAY.getName(), HohenheimAccess.hasFolderCapability(
+            request.access(), folder.get(SharedFolderModel.ID), HohenheimCapabilities.FILES_WRITE) ? WRITE : READ))
+        .build();
+
+    /** The server's "Serve shared folders to computers": its own change (server_set), turning serving the other way. */
+    static final PanelAction<Row> SERVE_SWITCH = PanelAction.<Row, String>places(HostingRecordWrites.HOSTS.change(),
+            ActionPlacement.ROW, (request, code) -> CmsActionResult.refresh())
+        .preset(server -> new OperationInput.Values(Map.of(HostModel.SERVES_FOLDERS.getName(), !serves(server))))
+        .drawnNowhere()
+        .build();
+
+    /**
+     * Take away in the Share dialog (FO183 screen 4): zenit-auth's unshare (share_set with remove) over the folder, its
+     * one entry the folder's holders, posted by a row of the dialog and never drawn on its own.
+     */
+    static final PanelAction<Row> UNSHARE_PLACED = PanelAction.<Row, Boolean>places(SharingOperations.UNSHARE,
+            ActionPlacement.PAGE, (request, changed) -> CmsActionResult.refreshWithToast(
+                SharingOperations.changed(changed)))
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("sf_take_away"))
+        .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SHARED_FOLDER.of("sf_take_away"))
+            .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sf_take_away")).build())
+        // The tab's folder names the shared record; the operation's own read loads it, never trusting the row.
+        .selectedByRoute(folder -> GrantMatrixOperations.SharedRecord.of(SharedFolderModel.MODEL_ID,
+            String.valueOf((Object) folder.get(SharedFolderModel.ID))).key())
+        .build();
+
+    /**
+     * Share on a folder's page (FO183 screen 4), in the dialog that stays open: zenit-auth's share_set over the folder,
+     * each Share, and each row's Take away ({@link #UNSHARE_PLACED}), applied at once and the dialog opened again on
+     * who may open the folder now, until Close.
+     */
+    static final PanelAction<Row> SHARE_PLACED = PanelAction.<Row, Boolean>places(SharingOperations.SHARE,
+            ActionPlacement.PAGE, (request, changed) -> CmsActionResult.refreshWithToast(
+                SharingOperations.changed(changed)))
+        .label(HohenheimMicrocopy.SHARED_FOLDER.of("sh_share"))
+        .confirmation(ConfirmationSpec.builder().title(HohenheimMicrocopy.SHARED_FOLDER.of("sh_share"))
+            .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sh_close")).build())
+        .dynamicConfirmation(folder -> ConfirmationSpec.builder()
+            .title(HohenheimMicrocopy.SHARED_FOLDER.of("sh_title")
+                .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME))))
+            .body(HohenheimMicrocopy.SHARED_FOLDER.of("sf_on_server")
+                .withArg("server", SharedFolderParts.serverNameOf(folder)))
+            .confirmLabel(HohenheimMicrocopy.SHARED_FOLDER.of("sh_close")).build())
+        // The tab's folder names the shared record; the operation's own read loads it, never trusting the row.
+        .selectedByRoute(folder -> GrantMatrixOperations.SharedRecord.of(SharedFolderModel.MODEL_ID,
+            String.valueOf((Object) folder.get(SharedFolderModel.ID))).key())
+        .inputValues((folder, request) -> Map.of(SharingOperations.ACCESS, HohenheimCapabilities.FILES_READ))
+        .inputView(HohenheimTemplateIds.SHARE_FOLDER_INPUT)
+        .staysOpen()
+        .alsoPosts(UNSHARE_PLACED)
+        .build();
+
+    private ServedFolderScreens() {
+    }
+
+    /** @return whether the server is switched to serve its shared folders to computers */
+    private static boolean serves(@NonNull Row server) {
+        return Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS));
+    }
+
+    /**
+     * @param readMeans  the key of what Read means where it is chosen
+     * @param writeMeans the key of what Read and write means there
+     * @return the two choices of what may be done with a folder's files, Read or Read and write
+     */
+    private static @NonNull List<FieldOption<String>> mays(@NonNull String readMeans, @NonNull String writeMeans) {
+        return List.of(
+            FieldOption.of(READ, HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_read"))
+                .withDescription(HohenheimMicrocopy.SHARED_FOLDER.of(readMeans)),
+            FieldOption.of(WRITE, HohenheimMicrocopy.SHARED_FOLDER.of("fp_may_write"))
+                .withDescription(HohenheimMicrocopy.SHARED_FOLDER.of(writeMeans)));
+    }
+
+    /** @return the shared folder of a record id as a grant names it */
+    private static @NonNull Row folderOf(@NonNull Object recordId) {
+        return Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(
+            Integer.valueOf(String.valueOf(recordId))), "a shared folder of a grant");
+    }
+
+    /**
+     * The server's switch with its state (FO183 screens 1 and 8): off with what switching it on installs, refused while
+     * its firewall rules are off, installing Samba, on, or not serving as set since when.
+     *
+     * @return null for a reader who does not manage the server
+     */
+    static ServerSharedFoldersView.@Nullable Serving serving(@NonNull Row server, @NonNull String panelSlug,
+                                                             @NonNull AccessContext access) {
+        if (!HohenheimAccess.isAdmin(access)) {
+            return null;
+        }
+        int serverId = server.get(HostModel.ID);
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        boolean on = serves(server);
+        Microcopy refused = !on && !WorkloadNetworkPolicy.forMachineOf(server).isEnabled()
+            ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_refused").withArg("server", name) : null;
+        String press = refused != null ? "" : CmsRoutes.invoke(panelSlug, HohenheimSlugs.HOSTS,
+                HostingRecordWrites.HOSTS.change().id())
+            .with(CmsEndpoints.SUBJECT_PARAM, String.valueOf(serverId))
+            .with(ReturnTarget.PARAM_DEF, CmsRoutes.subpage(panelSlug, HohenheimSlugs.HOSTS, serverId,
+                RecordOverview.SLUG).toUrl())
+            .toUrl();
+        boolean installing = on && ServedFolders.installing(serverId);
+        ServedFolders.Unsettled unsettled = installing ? null : ServedFolders.unsettled().get(serverId);
+        return new ServerSharedFoldersView.Serving(on, press,
+            HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_where").withArg("server", name),
+            on ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installs").withArg("server", name),
+            installing ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing").withArg("server", name) : null,
+            refused, refused == null ? "" : AttentionCollector.securitySettingsTarget().toUrl(),
+            unsettled == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_not_as_set")
+                .withArg("server", name).withArg("since", unsettled.since()),
+            unsettled == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_not_as_set_means"),
+            unsettled == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_not_as_set_why")
+                .withArg("why", unsettled.why()));
+    }
+
+    /**
+     * A folder of its server's own storage as the reader opens it from his computers (FO183 screen 2): on the local
+     * network while its server serves its folders (else that it does not yet, and where that is switched on), from
+     * anywhere over SFTP with his own sign-in, how he signs in, and who may open it.
+     *
+     * @param makePassword the reader's Make a file password on this page, null when he is offered none
+     * @param share        the folder's Share, null for a reader offered none
+     */
+    static SharedFolderPageView.@NonNull FromComputers fromComputers(@NonNull PanelRequest request,
+                                                                    @NonNull Row folder,
+                                                                    @Nullable InvokeActionState makePassword,
+                                                                    @Nullable InvokeActionState share) {
+        AccessContext access = request.access();
+        int folderId = folder.get(SharedFolderModel.ID);
+        String key = String.valueOf(folderId);
+        String folderName = String.valueOf((Object) folder.get(SharedFolderModel.NAME));
+        Row server = SharedFolders.serverOf(folder);
+        String serverName = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
+        List<SharedFolderPageView.Way> ways = new ArrayList<>();
+        Microcopy notServed = null;
+        if (server != null && serves(server)) {
+            String host = SharedFolderParts.smbHost(serverName);
+            ways.add(new SharedFolderPageView.Way("local", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_local"),
+                "smb://" + host + "/" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_or"),
+                "\\\\" + host + "\\" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_in_windows")));
+        } else {
+            notServed = HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_not_served").withArg("server", serverName);
+        }
+        HohenheimSftp.FolderAddress anywhere = HohenheimSftp.folderAddresses(List.of(key), access).get(key);
+        if (anywhere != null) {
+            ways.add(new SharedFolderPageView.Way("anywhere", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_anywhere"),
+                anywhere.address(), HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_as"), anywhere.user(), null));
+        } else {
+            // SFTP off, failed, or with no address set: the folder's read says which, in its own words.
+            Microcopy said = HohenheimSftp.folderWaysIn(List.of(key), access,
+                HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_WRITE)).get(key);
+            if (said != null) {
+                ways.add(new SharedFolderPageView.Way("anywhere",
+                    HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_anywhere"), "", null, null, said));
+            }
+        }
+        boolean manages = HohenheimAccess.isAdmin(access);
+        String serverHref = server == null || !manages ? ""
+            : CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, server.get(HostModel.ID),
+                RecordOverview.SLUG).toUrl();
+        List<ApiKeyForms.Applying> own = FilePasswords.ofReader(access);
+        Set<String> reaching = own.stream().noneMatch(ApiKeyForms.Applying::holds) ? Set.of()
+            : FilePasswords.namesByFolder(List.of(folderId)).getOrDefault(folderId, Set.of());
+        return new SharedFolderPageView.FromComputers(ways, notServed, serverHref,
+            HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_server_page").withArg("server", serverName),
+            HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_sign_in"), makePassword,
+            SharedFolderParts.ownPasswords(own, reaching), mayOpen(folderId, serverName), share);
+    }
+
+    /** @return who may open the folder: whoever manages its server alone, or with the people it is shared with */
+    private static @NonNull Microcopy mayOpen(int folderId, @NonNull String serverName) {
+        List<FolderOpeners.Opener> openers = FolderOpeners.of(List.of(folderId)).getOrDefault(folderId, List.of());
+        if (openers.isEmpty()) {
+            return HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_may_manager").withArg("server", serverName);
+        }
+        Microcopy people = null;
+        for (FolderOpeners.Opener opener : openers) {
+            Microcopy one = HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_may_person").withArg("who", opener.who())
+                .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of(opener.writes() ? "sf_read_write"
+                    : "sf_read_only"));
+            people = people == null ? one : HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_may_and")
+                .withArg("first", people).withArg("then", one);
+        }
+        return HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_may_people").withArg("server", serverName)
+            .withArg("people", Objects.requireNonNull(people));
+    }
+
+    /**
+     * The file password the reader made, claimed once: the one moment it is shown (FO183 screen 3), whether he made it
+     * on this page or an assistant made it for him.
+     *
+     * @return null on every render but the first after it was made
+     */
+    static SharedFolderPageView.@Nullable MadePassword madePassword(@NonNull PanelRequest request) {
+        UUID account = request.access().accountId();
+        if (account == null) {
+            return null;
+        }
+        Instant since = Now.instant().minus(CredentialDisclosures.WINDOW);
+        for (Row key : ApiKeyService.keysOf(account)) {
+            Instant made = key.get(ApiKeyModel.CREATED_AT);
+            if (made == null || made.isBefore(since)) {
+                break;
+            }
+            if (!FilePasswords.opensFolders(key.get(ApiKeyModel.SCOPES))) {
+                continue;
+            }
+            Secret token = CredentialDisclosures.claimApiKeyNamed(request.access(),
+                Objects.requireNonNull(key.get(ApiKeyModel.ID)));
+            if (token == null) {
+                continue;
+            }
+            String computer = String.valueOf((Object) key.get(ApiKeyModel.LABEL));
+            boolean writes = FilePasswords.writesFolders(key.get(ApiKeyModel.SCOPES));
+            return new SharedFolderPageView.MadePassword(
+                HohenheimMicrocopy.SHARED_FOLDER.of("fp_made_title").withArg("computer", computer),
+                HohenheimMicrocopy.SHARED_FOLDER.of(writes ? "sf_read_write" : "sf_read_only"),
+                HohenheimMicrocopy.SHARED_FOLDER.of("fp_made_type").withArg("computer", computer),
+                FilePasswords.accountName(String.valueOf((Object) key.get(ApiKeyModel.PREFIX))), token.reveal(),
+                HohenheimMicrocopy.SHARED_FOLDER.of("fp_made_warning").withArg("computer", computer),
+                HohenheimMicrocopy.SHARED_FOLDER.of("fp_made_after"));
+        }
+        return null;
+    }
+}

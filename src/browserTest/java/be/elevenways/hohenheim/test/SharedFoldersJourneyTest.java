@@ -37,6 +37,8 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
+import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolUnmountHook;
@@ -109,6 +111,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,6 +120,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -991,6 +996,23 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     assertThat(SftpTestClient.names(managing.sftp(), "/")).as("step 13f: whoever manages the server")
                         .contains("song.flac", "mine.txt");
                 }
+
+                times.step("13g");
+                // 13g. Ruling 3: his file password made to read reads every folder and writes none: it lists and
+                //      downloads, its upload is refused, and it carries the read of every file, never FILES_ALL.
+                List<String> readScopes = InstanceSftpRealm.passwordScopes(holder(keeper), false);
+                assertThat(readScopes).as("step 13g: read alone").contains(HohenheimAccess.FILES_READ_ALL.value())
+                    .doesNotContain(HohenheimAccess.FILES_ALL.value());
+                String keepersReading = ApiKeyService.create(holder(keeper), keeper, "SFTP read", readScopes, null)
+                    .plaintext();
+                try (SftpTestClient.Connection keeperReads = client.signIn(port, InstanceSftpRealm.username(
+                        PREFIX + "keeper-" + tag + "@example.org", folderCode), keepersReading)) {
+                    assertThat(SftpTestClient.readText(keeperReads.sftp(), "/song.flac")).as("step 13g: he reads")
+                        .isEqualTo("la la la");
+                    assertThat(SftpTestClient.refusal(catchThrowable(() -> SftpTestClient.writeBytes(
+                        keeperReads.sftp(), "/his.txt", "his".getBytes(StandardCharsets.UTF_8)))).getStatus())
+                        .as("step 13g: his upload is refused").isEqualTo(SftpConstants.SSH_FX_PERMISSION_DENIED);
+                }
             }
             Files.delete(folderOnDisk.resolve("song.flac"));
             Files.delete(folderOnDisk.resolve("mine.txt"));
@@ -1616,13 +1638,15 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(serves(serverId)).as("step 2: still off").isFalse();
             assertThat(serving.calls).as("step 2: nothing touched").isEmpty();
 
-            // 3. With the firewall on it switches on, but its local network is not known yet: nothing is computed,
-            //    nothing touched, and one attention item says since when and why.
+            // 3. With the firewall on it switches on and asks the helper for Samba (present, nothing installed), but
+            //    its local network is not known yet: nothing is computed, nothing written, and one attention item says
+            //    since when and why.
             firewall[0] = true;
             McpHttpSession.Answer on = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
             assertThat(on.error()).as("step 3: " + on.text()).isFalse();
             assertThat(serves(serverId)).as("step 3: on").isTrue();
-            assertThat(serving.calls).as("step 3: nothing touched").isEmpty();
+            settle("step 3");
+            assertThat(serving.calls).as("step 3: Samba asked for, nothing written").containsExactly("install");
             assertThat(unsettledWords(serverName)).as("step 3: one item, why")
                 .containsExactly(serverName + " does not serve its shared folders as set | What");
             // The reason ends its own sentence, said last in both texts: never a doubled or a missing period.
@@ -1656,7 +1680,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 "port 445\naddress 192.0.2.10\naccount kalice " + alice + " " + musicGroup + "\naccount kbob " + bob
                     + " -\n" + filmsShare + "share " + music + " " + musicPlace + " " + musicGroup + " kbob kalice\n");
             assertThat(serving.calls).as("step 4: read, written, read back")
-                .containsExactly("read", "write", "read");
+                .containsExactly("install", "read", "write", "read");
             assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 4: the door, the local network alone")
                 .isEqualTo(door);
             assertThat(unsettledWords(serverName)).as("step 4: no item").isEmpty();
@@ -1899,6 +1923,289 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         return state.replaceAll("\\b[0-9a-f]{32}\\b", "<nt hash>");
     }
 
+    /**
+     * The screens of serving shared folders (board FO183 v4 screens 1, 2, 3, 4 and 8), walked in the browser over the
+     * helper's fake: whoever manages the server reads the switch refused while the firewall rules are off, switches it
+     * on and reads that Samba installs, then serves; he shares Music with Roel to read in Share, whose dialog stays
+     * open on who may open it; Roel reads on his own page of it how he opens it from his computers and nothing of its
+     * server's, makes a file password for "laptop" and reads its SMB name and password once, after a reload its name
+     * alone, and the server serves that password as his account; the operator reads Roel under "May open it" and takes
+     * him away in Share, and Roel's folder is gone from his panel. Each screen is saved under build/shared-folders/.
+     */
+    @Test
+    void whoeverManagesTheServerSwitchesServingOnAndRoelMakesHisFilePassword() throws Exception {
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer server = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        String tag = McpCalls.letters();
+        Deque<Runnable> cleanUp = new ArrayDeque<>();
+        HostFixtures.LocalHostState local = HostFixtures.captureLocal();
+        FakeHostVolumes.install();
+        FakeServing serving = new FakeServing();
+        serving.hold = new CountDownLatch(1);
+        FolderServing.HOSTS.install(row -> serving);
+        cleanUp.push(FolderServing.HOSTS::uninstall);
+        DestinationKernel kernel = new DestinationKernel().listingChains();
+        boolean[] firewall = {false};
+        WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(kernel, () -> firewall[0]));
+        cleanUp.push(() -> WorkloadNetworkPolicy.overrideForTest(null));
+        try {
+            AccessContext operator = TenantConduits.operator();
+            McpHttpSession admin = McpCalls.presetSession(server, endpoint,
+                TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
+            int serverId = HostModel.localHostId();
+            String serverName = HostModel.nameOf(serverId);
+            String serverCode = McpCalls.code(HostModel.MODEL_ID, serverId, operator);
+            cleanUp.push(() -> {
+                Models.get(HostModel.class).find().where(HostModel.ID.eq(serverId))
+                    .assign(HostModel.SERVES_FOLDERS, false).updateAll();
+                Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+                host.set(HostModel.LAN_PARENT, null);
+                Models.get(HostModel.class).save(host);
+                for (Row latch : Models.get(HostAlertLatchModel.class).find()
+                        .where(HostAlertLatchModel.SERVER_ID.eq(serverId))
+                        .and(HostAlertLatchModel.SUBJECT.eq(ServedFolders.LATCH)).all()) {
+                    HardDeletes.row(Models.get(HostAlertLatchModel.class), latch);
+                }
+            });
+            String music = "music-" + tag;
+            McpHttpSession.Answer made = admin.call("shared_folder_set", Map.of("server", serverCode, "name", music));
+            assertThat(made.error()).as(music + ": " + made.text()).isFalse();
+            int musicId = Objects.requireNonNull(Models.get(SharedFolderModel.class).findNamed(serverId, music))
+                .get(SharedFolderModel.ID);
+            cleanUp.push(() -> forgetRow(musicId));
+            Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
+            host.set(HostModel.LAN_PARENT, "br-" + tag.substring(0, 4));
+            Models.get(HostModel.class).save(host);
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(serverId))
+                .assign(LocalNetworkModel.RANGE, "192.0.2.0/24").assign(LocalNetworkModel.ADDRESS, "192.0.2.10")
+                .assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
+            String serverPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId,
+                RecordOverview.SLUG).toUrl();
+            String serve = "[data-hh-serve-folders]";
+
+            // 1. Screen 8: with the server's firewall rules off the switch is refused, saying why and where they are
+            //    switched on; nothing is asked of the helper.
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator(serve + " pl-switch").getAttribute("disabled")).as("step 1: dead switch")
+                .isNotNull();
+            assertThat(page.locator(serve).textContent()).as("step 1: the refusal in the board's words")
+                .contains("Serve shared folders to computers").contains("Not while " + serverName
+                    + "'s firewall rules are switched off. They are what keeps these folders to your own networks, so"
+                    + " without them Hohenheim serves none.").contains("Switch them on in Settings first.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-refused.png")).setFullPage(true));
+
+            // 2. Screen 1: with them on it is off, saying where the folders answer and what switching it on installs.
+            firewall[0] = true;
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator(serve).textContent()).as("step 2: off")
+                .contains("Your computers open them as network folders on " + serverName + "'s local network. Never"
+                    + " from the internet.")
+                .contains("Switching it on installs Samba on " + serverName + ", the program that serves them.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-off.png")).setFullPage(true));
+
+            // 3. Switched on: while Samba installs the page says so, and nothing is written yet.
+            page.locator(serve + " pl-switch").click();
+            page.waitForCondition(() -> serves(serverId));
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-serve-folders-installing]").textContent().trim())
+                .as("step 3: installing").isEqualTo("Installing Samba on " + serverName
+                    + ". Its folders answer when that is done.");
+            assertThat(serving.written).as("step 3: nothing written while it installs").isEmpty();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-installing.png"))
+                .setFullPage(true));
+
+            // 4. Installed: Music is served, and the switch says where alone.
+            serving.hold.countDown();
+            settle("step 4");
+            assertThat(serving.written).as("step 4: Music served, nobody's yet").singleElement().asString()
+                .contains("share " + music + " ");
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator(serve).textContent()).as("step 4: on")
+                .contains("Never from the internet.").doesNotContain("installs Samba").doesNotContain("Installing");
+            assertThat(page.locator("[data-hh-serve-folders-not-as-set]").count()).as("step 4: as set").isZero();
+
+            // 4b. Screen 8: a write that fails leaves it not as set: the board's warning above the card, and under it
+            //     why, as the attention item says it; served again, the warning is gone.
+            serving.refuse = new IllegalStateException("smbd did not start with its new settings");
+            ServedFolders.settleAll();
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-serve-folders-not-as-set]").textContent()).as("step 4b: the warning")
+                .contains(serverName + " does not serve its shared folders as set, since")
+                .contains("What changed since may not be in force: someone a folder was taken away from may still open"
+                    + " it, and a folder shared or opened since may not answer yet. No file is touched. Hohenheim tries"
+                    + " again every minute.");
+            assertThat(page.locator("[data-hh-serve-folders-why]").textContent().trim()).as("step 4b: and why")
+                .startsWith("Why: Writing it or reading it back failed").contains("smbd did not start");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s8-not-as-set.png"))
+                .setFullPage(true));
+            serving.refuse = null;
+            ServedFolders.settleAll();
+            navigateToApp(serverPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-serve-folders-not-as-set]").count()).as("step 4b: as set again")
+                .isZero();
+
+            // 5. Screen 4: whoever manages the server opens Share on Music's page and shares it with Roel to read; the
+            //    dialog stays open on who may open Music now: whoever manages the server, never taken away, then Roel.
+            String roelEmail = PREFIX + "roel-screens-" + tag + "@example.org";
+            UUID roel = ApiSupport.user(roelEmail, "Roel " + tag);
+            String operatorsPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, musicId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl();
+            String dialog = ".pl-alertdialog-modal[data-open]";
+            String openers = dialog + " [data-hh-share-folder-opener]";
+            navigateToApp(operatorsPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-may-open-words]").textContent().trim())
+                .as("step 5: alone").isEqualTo("Only whoever manages " + serverName + ".");
+            page.locator("[data-hh-shared-folder-may-open] pl-button").click();
+            page.waitForSelector(dialog + " [data-hh-share-folder-person]");
+            assertThat(page.locator(dialog).textContent()).as("step 5: the dialog in the board's words")
+                .contains("Share " + music).contains("Shared folder on " + serverName).contains("Person")
+                .contains("Opens and copies files, never changes one.").contains("Adds, changes and deletes files.")
+                .contains("Who may open " + music).contains("Whoever manages " + serverName)
+                .contains("Each person signs in with a file password of their own.").contains("Close");
+            assertThat(page.locator(dialog + " [data-hh-share-folder-take-away]").count())
+                .as("step 5: whoever manages it is never taken away").isZero();
+            page.locator(dialog + " [data-hh-share-folder-person] input").fill(roelEmail);
+            page.locator(dialog + " [data-hh-share-folder-share]").click();
+            page.waitForCondition(() -> page.locator(openers).count() == 2);
+            assertThat(page.locator(openers).allTextContents()).as("step 5: Roel may read, and may be taken away")
+                .satisfiesExactly(
+                    manager -> assertThat(manager).contains("Whoever manages " + serverName).contains("Read and write")
+                        .doesNotContain("Take away"),
+                    person -> assertThat(person).contains("Roel " + tag).contains("Read").contains("Take away")
+                        .doesNotContain("write"));
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s4-shared.png")).setFullPage(true));
+            page.locator(dialog + " [data-cms-confirm-done]").click();
+            page.waitForCondition(() -> page.locator(dialog).count() == 0);
+
+            // 6. Screen 2 as Roel reads it: the address on the local network, how he signs in and who may open it,
+            //    nothing of its server's (where it lives, its apps, its group).
+            String roelSession = sessionFor(roel).token();
+            String roelsPage = CmsRoutes.subpage(HohenheimSlugs.MANAGE, HohenheimSlugs.SHARED_FOLDERS, musicId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl();
+            navigateToAppAs(roelsPage, roelSession);
+            waitForHydration();
+            String part = page.locator("[data-hh-shared-folder-computers-part]").textContent();
+            String smbHost = serverName.toLowerCase(java.util.Locale.ROOT);
+            assertThat(part).as("step 6: from his computers")
+                .contains("From your computers").contains("On the local network")
+                .contains("smb://" + smbHost + "/" + music).contains("\\\\" + smbHost + "\\" + music)
+                .contains("in Windows")
+                .contains("With a file password, one for each computer.").contains("Make a file password")
+                .contains("Whoever manages " + serverName + ", and Roel " + tag + " (Read).");
+            assertThat(page.locator("[data-hh-shared-folder-facts], [data-hh-shared-folder-uses],"
+                + " [data-hh-shared-folder-files]").count()).as("step 6: nothing of its server's").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s2-roel.png")).setFullPage(true));
+
+            // 7. Screen 3: he makes a file password for "laptop", Read (what he holds), and reads its SMB name and
+            //    password once; the server serves it as his account, reading Music.
+            page.locator("[data-hh-shared-folder-sign-in] pl-button").click();
+            page.waitForSelector(dialog + " pl-input[name='computer']");
+            assertThat(page.locator(dialog).textContent()).as("step 7: the form")
+                .contains("Make a file password").contains("Name of the computer").contains("It may")
+                .contains("It can never change or delete a file.")
+                .contains("It adds, changes and deletes files, where you may.")
+                .contains("It opens every shared folder you may open.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-form.png")).setFullPage(true));
+            page.locator(dialog + " pl-input[name='computer'] input").fill("laptop");
+            page.locator(dialog + " pl-button[data-cms-confirm-ok]").click();
+            page.waitForSelector("[data-hh-file-password-made]");
+            Row key = Models.get(ApiKeyModel.class).find().where(ApiKeyModel.USER_ID.eq(roel))
+                .and(ApiKeyModel.LABEL.eq("laptop")).first();
+            assertThat(key).as("step 7: his key").isNotNull();
+            String name = FilePasswords.accountName(String.valueOf((Object) Objects.requireNonNull(key)
+                .get(ApiKeyModel.PREFIX)));
+            String shown = page.locator("[data-hh-file-password-made]").textContent();
+            assertThat(shown).as("step 7: shown once").contains("File password for laptop").contains("Read")
+                .contains("The first time laptop opens a folder it asks for a name and a password. Type these two.");
+            assertThat(page.locator("[data-hh-file-password-name]").getAttribute("value")).as("step 7: the name")
+                .isEqualTo(name);
+            assertThat(page.locator("[data-hh-file-password-value]").getAttribute("value"))
+                .as("step 7: the password").startsWith("znit_");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-shown.png")).setFullPage(true));
+            ServedFolders.settleAll();
+            assertThat(serving.written.getLast()).as("step 7: served as his account, reading Music")
+                .contains("account " + name + " ");
+            assertThat(Arrays.stream(serving.written.getLast().split("\n"))
+                    .filter(line -> line.startsWith("share " + music + " ")).toList())
+                .as("step 7: Music opened by his account").singleElement().asString().contains(" " + name);
+
+            // 7b. Whoever manages the server makes a file password through the assistant's tool, the same operation as
+            //     the dialog: the answer names its SMB name and never the password, which his folder page shows once;
+            //     made to read, it reads Music and writes nothing (ruling 3).
+            McpHttpSession.Answer desk = admin.call("file_password_make", Map.of("folder",
+                McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator), "computer", "desk", "may", "read"));
+            assertThat(desk.error()).as("step 7b: " + desk.text()).isFalse();
+            Row deskKey = Models.get(ApiKeyModel.class).find()
+                .where(ApiKeyModel.USER_ID.eq(TenantConduits.operatorUser().get(UserModel.ID)))
+                .and(ApiKeyModel.LABEL.eq("desk")).first();
+            assertThat(deskKey).as("step 7b: his key").isNotNull();
+            cleanUp.push(() -> HardDeletes.row(Models.get(ApiKeyModel.class), Objects.requireNonNull(deskKey)));
+            String deskName = FilePasswords.accountName(String.valueOf((Object) Objects.requireNonNull(deskKey)
+                .get(ApiKeyModel.PREFIX)));
+            assertThat(desk.text()).as("step 7b: the answer").contains("over SMB as " + deskName)
+                .doesNotContain("znit_");
+            ServedFolders.settleAll();
+            List<String> musicShare = Arrays.asList(Arrays.stream(serving.written.getLast().split("\n"))
+                .filter(line -> line.startsWith("share " + music + " ")).findFirst().orElseThrow().split(" "));
+            assertThat(List.of(musicShare.get(4).contains(deskName), musicShare.get(5).contains(deskName)))
+                .as("step 7b: among Music's readers, never its writers").containsExactly(true, false);
+            navigateToApp(operatorsPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-file-password-name]").getAttribute("value")).as("step 7b: shown once")
+                .isEqualTo(deskName);
+            assertThat(page.locator("[data-hh-file-password-value]").getAttribute("value"))
+                .as("step 7b: its password").startsWith("znit_");
+
+            // 8. After a reload the password is never shown again; its name is, under Sign in.
+            navigateToAppAs(roelsPage, roelSession);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-file-password-made]").count()).as("step 8: gone").isZero();
+            assertThat(page.locator("[data-hh-shared-folder-password]").allTextContents()).as("step 8: its name")
+                .containsExactly("laptop: over SMB as " + name);
+            assertThat(page.content()).as("step 8: the password never").doesNotContain("znit_");
+
+            // 9. Whoever manages the server reads Roel under "May open it" on the folder's page, and takes it away in
+            //    Share: the dialog stays open on whoever manages the server alone, and so does the page once it closes.
+            navigateToApp(operatorsPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-may-open-words]").textContent()).as("step 9: Roel may")
+                .contains("Whoever manages " + serverName + ", and Roel " + tag + " (Read).");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s2-operator.png")).setFullPage(true));
+            page.locator("[data-hh-shared-folder-may-open] pl-button").click();
+            page.waitForSelector(dialog + " [data-hh-share-folder-take-away]");
+            page.locator(dialog + " [data-hh-share-folder-take-away]").click();
+            page.waitForCondition(() -> page.locator(openers).count() == 1);
+            assertThat(page.locator(openers).textContent()).as("step 9: whoever manages it alone")
+                .contains("Whoever manages " + serverName);
+            page.locator(dialog + " [data-cms-confirm-done]").click();
+            page.waitForCondition(() -> page.locator(dialog).count() == 0);
+            navigateToApp(operatorsPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-shared-folder-may-open-words]").textContent().trim()).as("step 9: alone")
+                .isEqualTo("Only whoever manages " + serverName + ".");
+
+            // 10. Roel no longer reads the folder: not in his list, not at its address.
+            assertThat(httpGet(roelsPage, roelSession).body()).as("step 10: its page")
+                .doesNotContain("data-hh-shared-folder-computers-part");
+            assertThat(httpGet("/" + HohenheimSlugs.MANAGE + "/" + HohenheimSlugs.SHARED_FOLDERS, roelSession).body())
+                .as("step 10: his list").doesNotContain(music);
+        } finally {
+            serving.hold.countDown();
+            serving.refuse = null;
+            settle("cleanup");
+            while (!cleanUp.isEmpty()) cleanUp.pop().run();
+            FakeHostVolumes.uninstall();
+            local.restore();
+        }
+    }
+
     /** @return whether the server is switched to serve its shared folders, as stored */
     private static boolean serves(int serverId) {
         return Boolean.TRUE.equals(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId))
@@ -1927,12 +2234,22 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         final List<String> calls = new ArrayList<>();
         final List<String> written = new ArrayList<>();
         final List<List<String>> closed = new ArrayList<>();
+        /** While set and not released, an install waits for it: what the page shows while Samba installs. */
+        volatile CountDownLatch hold;
+        /**
+         * While set, every write and every read fails with it: a server that does not serve its folders as set, even
+         * where nothing changed since the last write.
+         */
+        volatile RuntimeException refuse;
         private final Map<String, Integer> numbers = new LinkedHashMap<>();
         private ServedState inForce = ServedState.NOTHING;
 
         @Override
         public synchronized List<String> write(ServedState state) {
             this.calls.add("write");
+            if (this.refuse != null) {
+                throw this.refuse;
+            }
             this.written.add(state.text());
             List<String> shrunk = this.inForce.shrunkIn(state);
             this.closed.add(shrunk);
@@ -1949,9 +2266,34 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         @Override
         public synchronized ServedState read() {
             this.calls.add("read");
+            if (this.refuse != null) {
+                throw this.refuse;
+            }
             return this.inForce;
         }
+
+        @Override
+        public ServerProgramInstall.Done install(List<String> commands) {
+            synchronized (this) {
+                this.calls.add("install");
+            }
+            try {
+                if (this.hold != null && !this.hold.await(30, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("the install was never released");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+            List<ServerProgramInstall.Outcome> outcomes = new ArrayList<>();
+            for (String command : commands) {
+                outcomes.add(new ServerProgramInstall.Outcome(Objects.requireNonNull(ServerPrograms.byCommand(
+                    command)), ServerProgramInstall.Said.PRESENT, ""));
+            }
+            return new ServerProgramInstall.Done(outcomes, null, false);
+        }
     }
+
     /** Waits for the mounts and unmounts a save or removal handed to the background. */
     private static void settle(String step) {
         assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(10))).as(step + ": the background settled")

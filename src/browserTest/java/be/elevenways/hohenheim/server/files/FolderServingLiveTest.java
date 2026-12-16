@@ -55,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * machine's shell) and the door through the production applier, its nft run in the machine.
  *
  * AIDEV-NOTE: the machines, their network and the test server's forward rules for that network are named
- * {@code s3b-<random>} (with the server's two drives) and removed at the end, also when a step fails. The door's
+ * {@code s3c-<random>} (with the server's two drives) and removed at the end, also when a step fails. The door's
  * range is the lower half of the network (10.231.0.0/25): the computer at .10 is inside it, the container at .200
  * outside, on the same bridge, so the door alone decides (the test server's own forwarding has no say). Steps 1 to 6
  * build the states by hand; from step 7 Hohenheim computes them from its records (a grant, a minted file password, a
@@ -86,7 +86,7 @@ class FolderServingLiveTest {
     void aServerServesItsFoldersOverSmbBehindItsDoorOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        prefix = "s3b-" + UUID.randomUUID().toString().substring(0, 6);
+        prefix = "s3c-" + UUID.randomUUID().toString().substring(0, 6);
         server = prefix + "-srv";
         String network = prefix + "n";
         try {
@@ -147,6 +147,17 @@ class FolderServingLiveTest {
                 "smbd", "smbcontrol", "pdbedit", "testparm", "mergerfs", "rsync", "setfattr", "getfattr",
                 "fusermount3"), 600)).as("step 0: Samba and the join installed").contains("installed smbd")
                 .contains("installed mergerfs");
+            // 0b. Installed, Samba serves nothing until Hohenheim's first write: smbd is stopped and kept from starting,
+            //     nothing listens on 445 or 139 (Debian's own smb.conf shares every home on every address), and the
+            //     same after the machine restarts.
+            String idle = "systemctl is-active smbd; systemctl is-enabled smbd; ss -ltnH | awk '{ print $4 }'"
+                + " | grep -cE ':(445|139)$' || true";
+            assertThat(in(server, idle, 30).trim()).as("step 0b: installed, nothing listens")
+                .isEqualTo("inactive\nmasked\n0");
+            daystrom.hostCommand(120, "incus", "restart", server);
+            daystrom.hostCommand(330, "timeout", "300", "incus", "wait", server, "agent", "--interval", "2");
+            assertThat(in(server, idle, 30).trim()).as("step 0b: restarted, still nothing listens")
+                .isEqualTo("inactive\nmasked\n0");
             String helper = PrivilegedHelper.PATH;
             in(server, "for f in Films Music; do mkdir -p " + ROOT + "/shared/$f && g=$(" + helper
                 + " volume-group " + ROOT + "/shared/$f claim) && " + helper + " volume-share " + ROOT

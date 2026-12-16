@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -17,6 +18,7 @@ import be.elevenways.hohenheim.shared.SharedFolderPageView;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
@@ -37,12 +39,16 @@ import java.util.Map;
 import java.util.function.Function;
 
 /**
- * A shared folder's one page (board FO153 screen 3): where it lives, what it holds and the room left, the apps using
- * it with each one's Take away, and the group its writers share.
+ * A shared folder's one page (board FO153 screen 3, FO183 screen 2): where it lives, what it holds and the room left,
+ * the apps using it with each one's Take away, the group its writers share, and how the reader opens it from his
+ * computers with his Make a file password, which shows the password made once.
  *
  * AIDEV-NOTE: a Take away is the use resource's own confirmed delete (CmsSupport.deleteOffers), the same delete the
  * tool's removal runs; a running app keeps the mount until its next restart, so its row stays, says so and offers that
  * app's own Restart, as does a row given or changed after the app started (SharedFolders.waits).
+ *
+ * AIDEV-NOTE: a person the folder is shared with opens this page too (/manage): he reads how he opens it and who may,
+ * never where it lives on its server, its apps or its group, which are its server's facts.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -56,7 +62,13 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
 
     @Override
     public boolean visibleFor(@NonNull Row folder, @NonNull AccessContext access) {
-        return HohenheimAccess.isAdmin(access);
+        return HohenheimAccess.hasFolderCapability(access, folder.get(SharedFolderModel.ID),
+            HohenheimCapabilities.FILES_READ);
+    }
+
+    @Override
+    public @NonNull List<PanelAction<Row>> actions() {
+        return List.of(ServedFolderScreens.MAKE_PASSWORD_PLACED, ServedFolderScreens.SHARE_PLACED);
     }
 
     @Override
@@ -64,7 +76,8 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
         Integer folderId = folder.get(SharedFolderModel.ID);
         String pageUrl = CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.SHARED_FOLDERS, folderId, this.slug())
             .toUrl();
-        List<Row> uses = Models.get(SharedFolderUseModel.class).findOf(folderId);
+        boolean manages = HohenheimAccess.isAdmin(request.access());
+        List<Row> uses = manages ? Models.get(SharedFolderUseModel.class).findOf(folderId) : List.of();
         List<Integer> appIds = new ArrayList<>();
         uses.forEach(use -> appIds.add(use.get(SharedFolderUseModel.INSTANCE_ID)));
         Map<Integer, String> names = new HashMap<>();
@@ -140,7 +153,7 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
                     .withArg("machine", machine),
                 HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_computers").withArg("machine", machine), seen,
                 refusal == null ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_remote_refused")
-                    .withArg("reason", refusal));
+                    .withArg("reason", refusal), manages, null, ServedFolderScreens.madePassword(request));
         } else {
             Long used = SharedFolders.usedBytes(folder);
             Long quota = folder.get(SharedFolderModel.QUOTA_BYTES);
@@ -158,7 +171,13 @@ public final class SharedFolderPage implements RecordTab.Rendered<Row> {
             view = new SharedFolderPageView(livesOn, holds, roomLeft, rows,
                 HohenheimMicrocopy.SHARED_FOLDER.of(refused == null ? "sf_group_line" : "sf_group_line_refused")
                     .withArg("group", String.valueOf((Object) folder.get(SharedFolderModel.GROUP_ID)))
-                    .withArg("reason", refused == null ? "" : refused), null, null, null, null, null);
+                    .withArg("reason", refused == null ? "" : refused), null, null, null, null, null, manages,
+                ServedFolderScreens.fromComputers(request, folder,
+                    CmsSupport.tabAction(request, ServedFolderScreens.MAKE_PASSWORD_PLACED,
+                        HohenheimSlugs.SHARED_FOLDERS, folder, this.slug(), pageUrl),
+                    CmsSupport.tabAction(request, ServedFolderScreens.SHARE_PLACED, HohenheimSlugs.SHARED_FOLDERS,
+                        folder, this.slug(), pageUrl)),
+                ServedFolderScreens.madePassword(request));
         }
 
         Map<String, Object> vars = new HashMap<>();

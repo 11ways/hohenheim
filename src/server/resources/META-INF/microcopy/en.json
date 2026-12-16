@@ -4767,6 +4767,10 @@
     "text": "Read and change the files of every app and every shared folder",
     "scope": "permission"
   },
+  "hohenheim_instances_files_read_all": {
+    "text": "Read the files of every app and every shared folder",
+    "scope": "permission"
+  },
   "hohenheim_media_manage": {
     "text": "Manage install media",
     "scope": "permission"

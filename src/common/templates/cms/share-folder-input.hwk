@@ -1,0 +1,28 @@
+{#- Share on a shared folder's page (board FO183 screen 4), the input view of its dialog that stays open
+    (ServedFolderScreens.SHARE_PLACED, zenit-auth's share_set): the person, Read or Read and write, and Share; then who
+    may open the folder with a Take away each (hh-share-folder-holders, the unshare the dialog's rows post); then what
+    a Take away does. -#}
+{% declare form: FormState %}
+<div class="hh-share-folder" data-hh-share-folder>
+    {% if form.formLevelViolations %}
+    <pl-alert variant="destructive" data-hh-share-folder-refused>{% each form.formLevelViolations as violation %}<pl-alert-description>{{ violation.message }}</pl-alert-description>{% /each %}</pl-alert>
+    {% /if %}
+    {% each form.entries as person %}
+    {% if person.name == "to" %}
+    <pl-field attr:invalid={% person.violations.size() > 0 %}>
+        <pl-label>{{ t("sh_person", scope: "shared_folder") }}</pl-label>
+        <pl-input name={% person.path %} value="{% person.value ?? "" %}" placeholder={% t("sh_person_placeholder", scope: "shared_folder") %} data-hh-share-folder-person></pl-input>
+        <zf-field-errors path={% person.path %} violations={% person.violations %}></zf-field-errors>
+    </pl-field>
+    {% /if %}
+    {% /each %}
+    {% each form.entries as may %}
+    {% if may.name == "access" %}
+    <pl-label>{{ t("sh_may", scope: "shared_folder") }}</pl-label>
+    {% render may.templateId var:entry=may %}
+    {% /if %}
+    {% /each %}
+    <div><pl-button type="submit" variant={% ButtonVariant.PRIMARY %} data-hh-share-folder-share>{{ t("sh_share", scope: "shared_folder") }}</pl-button></div>
+    <hh-share-folder-holders></hh-share-folder-holders>
+    <p class="text-muted">{{ t("sh_after", scope: "shared_folder") }}</p>
+</div>

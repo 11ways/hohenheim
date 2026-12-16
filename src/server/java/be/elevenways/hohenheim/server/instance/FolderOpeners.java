@@ -3,14 +3,11 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.protoblast.common.time.Now;
-import be.elevenways.zenit.auth.access.GrantTeams;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
-import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
-import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.server.RecordGrants;
+import be.elevenways.zenit.auth.server.SharingOperations;
 import be.elevenways.zenit.common.orm.datasource.Row;
-import be.elevenways.zenit.common.orm.model.Models;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.time.Instant;
@@ -20,7 +17,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -70,7 +66,7 @@ public final class FolderOpeners {
                     Boolean::logicalOr);
             subjects.computeIfAbsent(type, kind -> new ArrayList<>()).add(subject);
         }
-        Map<String, String> names = names(subjects);
+        Map<String, String> names = SharingOperations.subjectNames(subjects);
         for (Integer folderId : folderIds) {
             List<Opener> list = new ArrayList<>();
             held.getOrDefault(folderId, Map.of()).forEach((subject, writes) ->
@@ -78,40 +74,5 @@ public final class FolderOpeners {
             openers.put(folderId, list);
         }
         return openers;
-    }
-
-    /**
-     * @return per {@code "<type>:<id>"}, the name its kind gives the subject: a person's, a role's, a team's; an
-     *         exhaustive switch, so a new kind of subject breaks the build until it is named
-     */
-    private static @NonNull Map<String, String> names(@NonNull Map<GrantSubjectType, List<UUID>> subjects) {
-        Map<String, String> names = new HashMap<>();
-        subjects.forEach((type, ids) -> {
-            Map<Object, String> named = switch (type) {
-                case USER -> {
-                    Map<Object, String> people = new HashMap<>();
-                    for (Row user : Models.get(UserModel.class).find().where(UserModel.ID.in(ids)).all()) {
-                        people.put(user.get(UserModel.ID), UserModel.personName(user));
-                    }
-                    yield people;
-                }
-                case GROUP -> {
-                    Map<Object, String> roles = new HashMap<>();
-                    for (Row group : Models.get(PermissionGroupModel.class).find()
-                            .where(PermissionGroupModel.ID.in(ids)).all()) {
-                        roles.put(group.get(PermissionGroupModel.ID),
-                            String.valueOf((Object) group.get(PermissionGroupModel.TITLE)));
-                    }
-                    yield roles;
-                }
-                case TEAM -> {
-                    Map<Object, String> teams = new HashMap<>();
-                    GrantTeams.SEAM.require().teams(Set.copyOf(ids)).forEach((id, team) -> teams.put(id, team.name()));
-                    yield teams;
-                }
-            };
-            named.forEach((id, name) -> names.put(type.name() + ":" + id, name));
-        });
-        return names;
     }
 }

@@ -9,9 +9,13 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ServerProgram;
+import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolUnmountHook;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
@@ -20,6 +24,7 @@ import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
@@ -88,6 +93,9 @@ public final class ServedFolders {
 
     /** Per server whose serving is not as set, since when and why. */
     private static final Map<Integer, Unsettled> UNSETTLED = new ConcurrentHashMap<>();
+
+    /** The servers whose switch was just turned on, while Samba is installed there before they are settled. */
+    private static final Set<Integer> INSTALLING = ConcurrentHashMap.newKeySet();
 
     private static volatile boolean installed;
 
@@ -171,7 +179,11 @@ public final class ServedFolders {
         HostModel.SCHEMA.addAfterSaveHook(context -> {
             Row server = context.getRow();
             if (context.getAttribute(TOGGLED) != null && server != null && server.get(HostModel.ID) != null) {
-                afterCommit(server.get(HostModel.ID));
+                if (Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
+                    installThenSettle(server.get(HostModel.ID));
+                } else {
+                    afterCommit(server.get(HostModel.ID));
+                }
             }
         });
         SharedFolderModel.SCHEMA.addAfterSaveHook(context -> {
@@ -235,6 +247,56 @@ public final class ServedFolders {
         } else {
             work.run();
         }
+    }
+
+    /**
+     * Once the write that switched the server on committed, installs Samba and its tools where the server lacks them
+     * and then settles it, in the background: the switch is the operator's act that asks for them
+     * (ServerProgramInstall), and the server's page says it installs while this runs ({@link #installing}).
+     *
+     * AIDEV-NOTE: an install that did not complete is the not-as-set reason in its own words, per program; nothing is
+     * written to Samba then. The minute's look installs nothing: only the switch does, as only an operator's act may.
+     */
+    private static void installThenSettle(int serverId) {
+        Runnable start = () -> {
+            INSTALLING.add(serverId);
+            HandlerSupport.inBackgroundLogged("SERVED FOLDERS: install", () -> {
+                try {
+                    Row server = Models.get(HostModel.class).findById(serverId);
+                    if (server == null || !Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
+                        return;
+                    }
+                    List<String> commands = ProgramUses.SERVED_FOLDERS.programs().stream()
+                        .map(ServerProgram::command).toList();
+                    try {
+                        ServerProgramInstall.before(server, FolderServing.forHost(server).install(commands),
+                            ServerHeartbeats::askNow);
+                    } catch (Violations notInstalled) {
+                        judge(server, notInstalled.all().getFirst().message());
+                        return;
+                    }
+                    catch (RuntimeException failed) {
+                        judge(server, HohenheimMicrocopy.VIOLATIONS.of("served_folders_failed")
+                            .withArg("reason", HohenheimViolations.wordsOf(failed)));
+                        return;
+                    }
+                    settle(server);
+                } finally {
+                    INSTALLING.remove(serverId);
+                }
+            });
+        };
+        Datasource datasource = Models.get(HostModel.class).getResolvedDatasource();
+        if (datasource.hasActiveTransaction()) {
+            datasource.afterCommit(start);
+        } else {
+            start.run();
+        }
+    }
+
+    /** @return whether Samba is being installed on the server, its switch just turned on */
+    public static boolean installing(int serverId) {
+        return INSTALLING.contains(serverId);
     }
 
     /** Writes a source's changed accounts to the server at once. */

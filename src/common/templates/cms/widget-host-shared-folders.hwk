@@ -1,9 +1,14 @@
 {# A server's shared folders on its overview (board FO153 screen 1): each with where it lives and how many apps use
-   it, Make a shared folder beside the heading. #}
+   it, Make a shared folder beside the heading; then, for whoever manages the server, its "Serve shared folders to
+   computers" switch (board FO183 screen 1) with what it installs, its refusal while the firewall rules are off and
+   that it installs now, and above the card the warning that it does not serve them as set (screen 8). #}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerSharedFoldersView = null %}
 
 {% if data %}
+{% if data.serving != null && data.serving.notAsSet != null %}
+<pl-alert variant="warning" data-hh-serve-folders-not-as-set><pl-alert-title>{{ data.serving.notAsSet }}</pl-alert-title>{% if data.serving.notAsSetMeans != null %}<pl-alert-description>{{ data.serving.notAsSetMeans }}</pl-alert-description>{% /if %}{% if data.serving.notAsSetWhy != null %}<pl-alert-description data-hh-serve-folders-why>{{ data.serving.notAsSetWhy }}</pl-alert-description>{% /if %}</pl-alert>
+{% /if %}
 <pl-card class="widget hh-overview-card" data-hh-server-shared-folders>
     <pl-card-header toolbar={% data.make != "" %}>
         <pl-card-title>{{ t("sf_plural", scope: "shared_folder") }}</pl-card-title>
@@ -33,6 +38,29 @@
         </pl-table>
         {% else %}
         <p class="text-muted" data-hh-server-shared-folders-empty>{{ t("sf_empty", scope: "shared_folder") }}</p>
+        {% /if %}
+        {% if data.serving != null %}
+        {% let serving = data.serving %}
+        {% if serving.press != "" %}
+        <form id="hh-serve-folders-form" method="post" action={% serving.press %}>
+            {% csrf() %}
+        </form>
+        {% /if %}
+        <pl-field layout="inline" data-hh-serve-folders attr:data-on={% serving.on ? true : null %}>
+            {% if serving.press != "" %}
+            <pl-switch size="sm" checked={% serving.on %} event:change={% Browser.submitForm("hh-serve-folders-form") %}></pl-switch>
+            {% else %}
+            <pl-switch size="sm" checked={% serving.on %} disabled={% true %}></pl-switch>
+            {% /if %}
+            <pl-label>{{ t("sf_serve", scope: "shared_folder") }}</pl-label>
+            {% if serving.refused != null %}
+            <pl-field-description data-hh-serve-folders-refused>{{ serving.refused }} {{ t("sf_serve_refused_go", scope: "shared_folder") }} <a href={% serving.settingsHref %}>{{ t("sf_serve_refused_settings", scope: "shared_folder") }}</a>{{ t("sf_serve_refused_go_after", scope: "shared_folder") }}</pl-field-description>
+            {% else %}
+            <pl-field-description data-hh-serve-folders-where>{{ serving.where }}</pl-field-description>
+            {% if serving.installs != null %}<pl-field-description data-hh-serve-folders-installs>{{ serving.installs }}</pl-field-description>{% /if %}
+            {% if serving.installing != null %}<pl-field-description data-hh-serve-folders-installing><pl-spinner size="sm"></pl-spinner> {{ serving.installing }}</pl-field-description>{% /if %}
+            {% /if %}
+        </pl-field>
         {% /if %}
     </pl-card-content>
 </pl-card>

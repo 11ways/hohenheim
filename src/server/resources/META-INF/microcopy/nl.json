@@ -4767,6 +4767,10 @@
     "text": "De bestanden van elke app en elke gedeelde map lezen en wijzigen",
     "scope": "permission"
   },
+  "hohenheim_instances_files_read_all": {
+    "text": "De bestanden van elke app en elke gedeelde map lezen",
+    "scope": "permission"
+  },
   "hohenheim_media_manage": {
     "text": "Installatiemedia beheren",
     "scope": "permission"

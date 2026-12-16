@@ -109,6 +109,16 @@ public final class HohenheimAccess {
         HohenheimMicrocopy.PERMISSION.of("hohenheim_instances_files_all"), Permission.Delegation.NOT_DELEGABLE);
 
     /**
+     * The files of every app and every shared folder, read only: what an operator's SFTP or file password minted to
+     * read carries in place of {@link #FILES_ALL}, so a Read password reads only, over SFTP and over SMB. A type-level
+     * permission on instances and on shared folders NARROWED to {@link HohenheimCapabilities#FILES_READ}.
+     *
+     * AIDEV-NOTE: NOT delegable, as {@link #FILES_ALL}: an operator holds it through the admin role's wildcard.
+     */
+    public static final Permission FILES_READ_ALL = Permission.declare("hohenheim.instances.files_read_all",
+        HohenheimMicrocopy.PERMISSION.of("hohenheim_instances_files_read_all"), Permission.Delegation.NOT_DELEGABLE);
+
+    /**
      * Having a personal dev namespace (*.handle.dev.base) and registering dev servers under it; also THE scope a
      * person's API key carries to open the dev tunnel with it (docs/dev-tunnel.md).
      *

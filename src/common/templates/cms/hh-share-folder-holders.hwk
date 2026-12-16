@@ -1,0 +1,28 @@
+{% tag HhShareFolderHolders {
+    /* Who may open a shared folder, in its Share dialog (board FO183 screen 4): the options of the `to` entry of the
+       unshare its rows post (ServedFolderScreens.UNSHARE_PLACED), as the dialog's answer carries them
+       (cms.action_input.also), headed by their group; whoever manages the server first with no Take away, each other
+       one with a Take away, a named submit of that entry posting through the dialog's lane. */
+    public state cms.action_input.also as alsoForms: List<ActionInputAlso> = null
+
+    template {
+        {% if alsoForms != null %}
+        {% each alsoForms as unshare %}
+        {% each unshare.entries as entry %}
+        {% match entry %}
+        {% when SelectState openers %}
+        {% each ZenitForms.optionRuns(openers.options) as run %}
+        <pl-property-list data-hh-share-folder-who>
+            {% if run.heading != null %}<pl-label>{{ run.heading }}</pl-label>{% /if %}
+            {% each run.options as option %}
+            <pl-property label={% option.label %} data-hh-share-folder-opener>{% if option.description != null %}{{ option.description }}{% /if %}{% if !option.disabled %} <pl-button type="submit" name={% openers.path %} value="{% option.value %}" variant={% ButtonVariant.GHOST %} size="sm" data-hh-share-folder-take-away>{{ t("sf_take_away", scope: "shared_folder") }}</pl-button>{% /if %}</pl-property>
+            {% /each %}
+        </pl-property-list>
+        {% /each %}
+        <zf-field-errors path={% openers.path %} violations={% openers.violations %}></zf-field-errors>
+        {% /match %}
+        {% /each %}
+        {% /each %}
+        {% /if %}
+    }
+} %}

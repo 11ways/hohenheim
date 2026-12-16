@@ -303,6 +303,8 @@ public final class HostParts {
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
         actions.add(ServerLeftovers.placed());
+        // The switch of its shared folders' serving, pressed on its overview (FO183 screen 1).
+        actions.add(ServedFolderScreens.SERVE_SWITCH);
         List<ResourceFieldBinding> bindings = new ArrayList<>();
         for (String identity : LOCAL_IMMUTABLE) bindings.add(ResourceFieldBinding.of(identity,
             FieldAccess.customRecordAware((access, record) -> local(record)
