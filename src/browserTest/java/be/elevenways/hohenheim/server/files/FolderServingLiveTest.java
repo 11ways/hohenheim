@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -301,8 +303,8 @@ class FolderServingLiveTest {
      */
     private static void fromRecords(@NonNull Row host) {
         // 7. A pool of the two drives as they are, made by Hohenheim: one shared folder, tardis, in the group 8602. The
-        //    server's local network is the lower half of the network; switched on, it serves tardis and nobody signs
-        //    in yet.
+        //    server's local network is the lower half of the network; switched on, it asks its helper for Samba
+        //    (there already) in the background, then serves tardis and nobody signs in yet.
         DiskPools pools = new DiskPools();
         DiskPools.Made made = pools.make(host, new DiskPools.Request("tardis", List.of("incus_p1", "incus_p2"),
             List.of(), JoinedPoolType.ID.getPath()), SHELL, DiskPools.Progress.NONE);
@@ -321,6 +323,8 @@ class FolderServingLiveTest {
         Row serving = Objects.requireNonNull(Models.get(HostModel.class).findById(host.get(HostModel.ID)));
         serving.set(HostModel.SERVES_FOLDERS, true);
         Models.get(HostModel.class).save(serving);
+        assertThat(HandlerSupport.awaitBackgroundIdle(Duration.ofSeconds(120)))
+            .as("step 7: Samba asked for and the server settled").isTrue();
         FolderServing helper = FolderServing.forHost(serving);
         ServedState inForce = helper.read();
         assertThat(inForce.shares().stream().map(share -> share.name() + " " + share.path() + " " + share.group()
