@@ -2120,13 +2120,15 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s3-form.png")).setFullPage(true));
             page.locator(dialog + " pl-input[name='computer'] input").fill("laptop");
             page.locator(dialog + " pl-button[data-cms-confirm-ok]").click();
-            page.waitForSelector("[data-hh-file-password-made]");
+            // The password dialog draws its content in the page's modal layer: its own element stays without a box.
+            String passwordShown = ".pl-dialog-modal[data-open]";
+            page.waitForSelector(passwordShown + " [data-hh-file-password-name]");
             Row key = Models.get(ApiKeyModel.class).find().where(ApiKeyModel.USER_ID.eq(roel))
                 .and(ApiKeyModel.LABEL.eq("laptop")).first();
             assertThat(key).as("step 7: his key").isNotNull();
             String name = FilePasswords.accountName(String.valueOf((Object) Objects.requireNonNull(key)
                 .get(ApiKeyModel.PREFIX)));
-            String shown = page.locator("[data-hh-file-password-made]").textContent();
+            String shown = page.locator(passwordShown).textContent();
             assertThat(shown).as("step 7: shown once").contains("File password for laptop").contains("Read")
                 .contains("The first time laptop opens a folder it asks for a name and a password. Type these two.");
             assertThat(page.locator("[data-hh-file-password-name]").getAttribute("value")).as("step 7: the name")

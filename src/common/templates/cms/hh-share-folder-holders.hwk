@@ -2,12 +2,14 @@
     /* Who may open a shared folder, in its Share dialog (board FO183 screen 4): the options of the `to` entry of the
        unshare its rows post (ServedFolderScreens.UNSHARE_PLACED), as the dialog's answer carries them
        (cms.action_input.also), headed by their group; whoever manages the server first with no Take away, each other
-       one with a Take away, a named submit of that entry posting through the dialog's lane. */
+       one with a Take away, a named submit of that entry posting through the dialog's lane.
+       AIDEV-NOTE: read reactively ({:}): after a share the dialog's reopened form equals the one shown, so the view is
+       not drawn again and only this list follows the answer's new holders. */
     public state cms.action_input.also as alsoForms: List<ActionInputAlso> = null
 
     template {
-        {% if alsoForms != null %}
-        {% each alsoForms as unshare %}
+        {% if alsoForms{:} != null %}
+        {% each alsoForms{:} as unshare %}
         {% each unshare.entries as entry %}
         {% match entry %}
         {% when SelectState openers %}
