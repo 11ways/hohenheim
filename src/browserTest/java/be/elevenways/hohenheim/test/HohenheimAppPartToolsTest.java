@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.test;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.instance.InstanceOperations;
+import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -302,12 +303,28 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             assertThat(admin.call("describe", Map.of("code", scheduleCode)).text())
                 .as("step 3: describe names the calls").contains("schedule_set code=" + scheduleCode)
                 .contains("schedule_run code=" + scheduleCode).contains("delete code=" + scheduleCode);
+            // A chain can hold a command of hours, so schedule_run answers its background run's code at once, as
+            // app_exec background does, and run_read follows it to words naming the schedule run it made.
             McpHttpSession.Answer ran = admin.call("schedule_run", Map.of("code", scheduleCode));
             assertThat(ran.error()).as("step 3: " + ran.text()).isFalse();
-            String runCode = codeIn(ran.text(), "SCR");
+            String followCode = codeIn(ran.text(), "RUN");
+            assertThat(ran.text()).as("step 3: answered at once, naming how to follow it").contains("run_read");
+            long followId = Long.parseLong(Objects.requireNonNull(RecordCodes.keyOfCode(OperationRunModel.MODEL_ID,
+                followCode)));
+            assertThat((String) Models.get(OperationRunModel.class).find().noCache()
+                .where(OperationRunModel.ID.eq(followId)).first().get(OperationRunModel.OPERATION))
+                .as("step 3: the run is run-now's").isEqualTo(InstanceScheduleOperations.RUN_SCHEDULE.id().toString());
+            RunWaits.ended(followId, TenantConduits.operator(), "step 3");
+            McpHttpSession.Answer followed = admin.call("run_read", Map.of("code", followCode));
+            assertThat(followed.error()).as("step 3: " + followed.text()).isFalse();
+            String runCode = codeIn(followed.text(), "SCR");
             int runId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(RecordScheduleRunModel.MODEL_ID,
                 runCode)));
             Row runRow = Models.get(RecordScheduleRunModel.class).findById(runId);
+            assertThat(followed.text()).as("step 3: its words name the schedule run and how it ended")
+                .contains("Run " + runCode + " finished: ");
+            assertThat((Object) runRow.get(RecordScheduleRunModel.SCHEDULE_ID)).as("step 3: of this schedule")
+                .isEqualTo(scheduleId);
             String diagnostic = "synthetic-schedule-credential";
             runRow.set(RecordScheduleRunModel.ERROR, diagnostic);
             Models.get(RecordScheduleRunModel.class).save(runRow);

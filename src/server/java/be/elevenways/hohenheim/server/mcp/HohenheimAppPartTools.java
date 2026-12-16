@@ -7,15 +7,12 @@ import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.server.cms.AppPartWrites;
 import be.elevenways.hohenheim.server.cms.DatabaseParts;
-import be.elevenways.hohenheim.server.cms.InstanceScheduleParts;
 import be.elevenways.hohenheim.server.cms.ScheduleWrites;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
 import be.elevenways.zenit.ai.server.mcp.host.McpToolContext;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
-import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
-import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -74,10 +71,11 @@ final class HohenheimAppPartTools {
                 RecordScheduleModel.CRON.getInputName()), HohenheimTools.words("schedule_thing"))
             .route(ScheduleWrites.SCHEDULES.change(), HohenheimMcpAnswers::changed)
             .build();
+        // A chain with a long exec step outlasts a call: its run's code answers at once, followed with run_read.
         McpHostTool scheduleRun = McpCodeTool.builder("schedule_run", HohenheimTools.words("mcp_tool_schedule_run"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_schedule_run"))
-            .route(InstanceScheduleOperations.RUN_SCHEDULE, HohenheimAppPartTools::ran)
+            .route(InstanceScheduleOperations.RUN_SCHEDULE, null)
             .build();
         return List.of(volumeSet, volumeMove, configFileSet, scheduleSet, scheduleRun);
     }
@@ -94,14 +92,5 @@ final class HohenheimAppPartTools {
                     .withArg("volumes", String.join(", ", moved.volumes())).withArg("entries", moved.entries())
                     .withArg("bytes", moved.bytes())))
                 .line(context.access().text(HohenheimMicrocopy.INSTANCE.of("volumes_moved_no_way_back")));
-    }
-
-    /** The run a schedule_run made, by its code and how it ended, or that the chain already runs. */
-    private static @NonNull McpResponse ran(@NonNull McpToolContext context, @Nullable Integer run) {
-        String status = InstanceScheduleParts.runStatus(run);
-        if (run == null) return McpResponse.create().line("not run: the chain is already running");
-        String key = String.valueOf(run);
-        String code = RecordCodes.codes(RecordScheduleRunModel.MODEL_ID, List.of(key), context.access()).get(key);
-        return McpResponse.create().line("schedule run " + (code == null ? "made" : code) + ": " + status);
     }
 }

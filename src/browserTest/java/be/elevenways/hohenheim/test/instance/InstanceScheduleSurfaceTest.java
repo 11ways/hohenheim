@@ -13,6 +13,8 @@ import be.elevenways.hohenheim.server.cms.InstanceScheduleStepsPage;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
 import be.elevenways.hohenheim.server.cms.InstanceScheduleParts;
 import be.elevenways.hohenheim.server.cms.InstanceScheduleStepParts;
+import be.elevenways.hohenheim.server.instance.InstanceExec;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.common.edit.Discriminated;
 import be.elevenways.zenit.common.edit.Select;
 import be.elevenways.zenit.common.edit.EditContext;
@@ -23,13 +25,16 @@ import be.elevenways.zenit.common.orm.field.RegistryMemberField;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.cms.common.schema.ColumnSpec;
 import be.elevenways.zenit.cms.server.panel.PartsLists;
@@ -50,18 +55,25 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
+import be.elevenways.zenit.common.task.record.RecordScheduleRuns;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepRunModel;
 import be.elevenways.zenit.common.task.record.StepStatus;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import be.elevenways.zenit.cms.common.resource.PanelResource;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +81,7 @@ import java.util.Objects;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The schedule surface's authority edges: firing a schedule off-cron and the
@@ -349,9 +362,27 @@ class InstanceScheduleSurfaceTest extends HohenheimHttpTestBase {
             step.set(RecordScheduleStepModel.ACTION, UNKNOWN_ACTION);
             Models.get(RecordScheduleStepModel.class).save(step);
 
-            // 1. A run fired now: its one failed operation attempt is recorded as a step-run row only.
-            Row run = schedules.runNow(readScheduleId);
+            // 1. Run now, as its button and schedule_run do: a background run whose code answers at once (a chain may
+            //    hold a command of hours), ending in words naming the schedule run it made and how that ended, its
+            //    step undone since the chain did not complete. That run's one failed attempt is a step-run row only.
+            AccessContext owner = contextOf(ownerId, "Schedule Owner");
+            LocaleChain en = LocaleChain.ofTags("en");
+            MessageResolver resolver = Zenit.getMessageResolver();
+            long followed = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(
+                    InstanceScheduleOperations.RUN_SCHEDULE, McpToolSurface.MCP_TOOL)
+                .caller(owner).subjectKeys(List.of(String.valueOf(readScheduleId))).invocation(Uuids.v7())));
+            OperationRun ended = RunWaits.ended(followed, owner, "step 1");
+            Row run = Models.get(RecordScheduleRunModel.class).find().noCache()
+                .where(RecordScheduleRunModel.SCHEDULE_ID.eq(readScheduleId)).first();
             assertThat(run).as("step 1: the schedule ran").isNotNull();
+            String runKey = String.valueOf((Object) run.get(RecordScheduleRunModel.ID));
+            String said = "Run " + RecordCodes.codes(RecordScheduleRunModel.MODEL_ID, List.of(runKey), owner).get(runKey)
+                + " finished: " + RecordScheduleRunModel.STATUS.getValues()
+                .get(String.valueOf((Object) run.get(RecordScheduleRunModel.STATUS))).getLabel().resolve(en, resolver);
+            assertThat(Objects.requireNonNull(ended.outcome()).resolve(en, resolver)).as("step 1: the run's words")
+                .isEqualTo(said);
+            assertThat(Objects.requireNonNull(ended.stepDetail(0)).resolve(en, resolver))
+                .as("step 1: its step left undone in the same words").isEqualTo(said);
             Row stepRun = Models.get(RecordScheduleStepRunModel.class).find()
                 .where(RecordScheduleStepRunModel.RUN_ID.eq((Integer) run.get(RecordScheduleRunModel.ID))).first();
             assertThat(stepRun).as("step 1: the step's outcome is a step-run row").isNotNull();
@@ -406,6 +437,30 @@ class InstanceScheduleSurfaceTest extends HohenheimHttpTestBase {
             assertThat(offset).as("step 4: worded copy").isInstanceOf(Microcopy.class);
             assertThat(((Microcopy) offset).resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver()))
                 .as("step 4: in seconds").isEqualTo("0 seconds");
+
+            // 5. A step that failed in the product's words (an exec step's program exiting 3) shows those words, in
+            //    the reader's language with the exit code inside them, never the framework's diagnostic; the
+            //    delegated panel still withholds why.
+            InstanceExec.Followed exited = new InstanceExec.Followed("sh -c 'echo no index here; exit 3'", 3,
+                "no index here", InstanceExec.Ending.FAILED, Duration.ofHours(24));
+            DomainRefusal unfinished = assertThrows(InstanceExec.Unfinished.class, exited::finished).refusal();
+            stepRun.set(RecordScheduleStepRunModel.ERROR, unfinished.reason().id() + ": " + unfinished.getMessage());
+            stepRun.set(RecordScheduleStepRunModel.REASON, StoredRefusalWords.store(unfinished));
+            Models.get(RecordScheduleStepRunModel.class).save(stepRun);
+            assertThat((String) PartsReads.cellValue(null, runResource, null, run, stepsColumn))
+                .as("step 5: the runs list says the step's own words")
+                .startsWith(expected + " (sh -c 'echo no index here; exit 3' failed with exit code 3. Its last output:"
+                    + " no index here)")
+                .doesNotContain("command_unfinished");
+            assertThat(RecordScheduleRuns.steps(run).getFirst().reason().resolve(LocaleChain.ofTags("nl"), resolver))
+                .as("step 5: and in Dutch").isEqualTo("sh -c 'echo no index here; exit 3' is mislukt met exitcode 3."
+                    + " De laatste uitvoer: no index here");
+            Map<String, Object> stepVars = (Map<String, Object>) new InstanceScheduleStepsPage()
+                .render(request, scheduleModel.findById(readScheduleId)).get();
+            ScheduleRunView withheld = ((List<ScheduleRunView>) stepVars.get("runs")).stream()
+                .filter(listed -> listed.id() == runId).findFirst().orElseThrow();
+            assertThat(withheld.summary()).as("step 5: the delegated panel withholds it")
+                .startsWith(expected + " (It failed. An administrator can read the reason.)");
         } finally {
             schedules.deleteSchedule(readScheduleId);
         }

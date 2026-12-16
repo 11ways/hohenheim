@@ -1,6 +1,8 @@
 package be.elevenways.hohenheim.server.cms;
 
+import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.instance.InstanceScheduleOperations;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
@@ -8,13 +10,17 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
+import be.elevenways.zenit.common.task.record.RecordScheduleRuns;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
+import be.elevenways.zenit.common.task.record.RunStatus;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -55,12 +61,42 @@ public final class InstanceScheduleOperationHandlers {
         return writable ? null : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "shaping a schedule demands CONFIG");
     }
 
-    private static @Nullable Integer runNow(@NonNull OperationCall<Row, Void> call) {
+    /**
+     * Runs the chain in the background run, its steps due now on this run's thread, and ends the run's one step in
+     * words naming the schedule run and how it ended: done when the chain completed, undone otherwise (aborted, with
+     * failures, or not run because the chain already runs), so the run never reads as a plain success then.
+     */
+    private static @Nullable Void runNow(@NonNull OperationCall<Row, Void> call) {
         Row schedule = call.subject();
         InstanceScheduleParts.requireManage(access(call),
             InstanceScheduleParts.parseInstanceId(schedule.get(RecordScheduleModel.RECORD_ID)));
         Row run = InstanceScheduleParts.recordSchedules().runNow(schedule.get(RecordScheduleModel.ID));
-        return run != null ? run.get(RecordScheduleRunModel.ID) : null;
+        if (run == null) {
+            Microcopy busy = HohenheimMicrocopy.INSTANCE_SCHEDULE.of("run_busy");
+            call.reportStepUndone(busy);
+            call.reportOutcome(busy);
+            return null;
+        }
+        Microcopy ended = ranWords(run, access(call));
+        if (RunStatus.fromKeyOrNull(run.get(RecordScheduleRunModel.STATUS)) == RunStatus.COMPLETED) {
+            call.reportStepDone(ended);
+        } else {
+            call.reportStepUndone(ended);
+        }
+        call.reportOutcome(ended);
+        return null;
+    }
+
+    /** @return how the schedule run ended, by its code and its status's label, with why when a step said so */
+    private static @NonNull Microcopy ranWords(@NonNull Row run, @NonNull AccessContext access) {
+        String key = String.valueOf((Object) run.get(RecordScheduleRunModel.ID));
+        String code = RecordCodes.codes(RecordScheduleRunModel.MODEL_ID, List.of(key), access).get(key);
+        Microcopy status = CmsSupport.enumValueLabel(RecordScheduleRunModel.STATUS,
+            String.valueOf((Object) run.get(RecordScheduleRunModel.STATUS)));
+        Microcopy reason = RecordScheduleRuns.reason(run);
+        return (reason == null ? HohenheimMicrocopy.INSTANCE_SCHEDULE.of("run_finished")
+            : HohenheimMicrocopy.INSTANCE_SCHEDULE.of("run_finished_because").withArg("reason", reason))
+            .withArg("run", code == null ? "#" + key : code).withArg("status", status);
     }
 
     /** Removes the chain and its run history with the schedule. */

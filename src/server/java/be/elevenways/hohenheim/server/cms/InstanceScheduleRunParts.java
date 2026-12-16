@@ -104,9 +104,11 @@ public final class InstanceScheduleRunParts {
             summary.append(step.position())
                 .append(':').append(step.action())
                 .append('=').append(step.status() == null ? null : step.status().storageKey());
-            if (step.error() != null) {
-                // Only the operator's standalone list has no rendering tab.
-                summary.append(" (").append(failures == null ? step.error() : failures.shown(step.error())).append(')');
+            if (step.error() != null || step.reason() != null) {
+                // The step's own words (a command's exit code inside them) over the framework's diagnostic; only the
+                // operator's standalone list has no rendering tab.
+                summary.append(" (").append(failures != null ? failures.shown(step.reason(), step.error())
+                    : step.reason() != null ? step.reason().resolve(reader, resolver) : step.error()).append(')');
             }
             Microcopy execution = HohenheimMicrocopy.INSTANCE_SCHEDULE.of("step_execution")
                 .withArg("id", step.stepId()).withArg("attempts", step.attempts())

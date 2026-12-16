@@ -8230,7 +8230,7 @@
     "scope": "instance_schedule"
   },
   "run_finished": {
-    "text": "Run finished: {$status}",
+    "text": "Run {$run} finished: {$status}",
     "scope": "instance_schedule"
   },
   "steps": {
@@ -21642,7 +21642,7 @@
   "schedule_thing": {"text": "a schedule", "scope": "hohenheim"},
   "mcp_tool_schedule_set": {"text": "Creates or changes a schedule on an app: a cron expression, read in a time zone, that runs a chain of steps in order, each after a delay. steps given is the whole chain, replacing the old one. Steps run with the authority of whoever last changed the schedule. A step the app cannot run, such as a back up of an app built from a repository, is refused at save. A changed cron, zone or switch re-arms it from now. Answers the schedule's code (SC4).", "scope": "hohenheim"},
   "mcp_code_schedule_set": {"text": "The schedule's code; leave out to create one.", "scope": "hohenheim"},
-  "mcp_tool_schedule_run": {"text": "Runs an app schedule's chain now, only while the schedule is on; needs the right to configure the app. Answers the run's code (SCR9) and how it ended; read SCR9 shows it again.", "scope": "hohenheim"},
+  "mcp_tool_schedule_run": {"text": "Runs an app schedule's chain now, only while the schedule is on; needs the right to configure the app. A chain can take hours, so it answers at once with its run's code (RUN12): follow it with run_read, whose words name the schedule run (SCR9) and how it ended.", "scope": "hohenheim"},
   "mcp_code_schedule_run": {"text": "The schedule to run now (SC4).", "scope": "hohenheim"},
   "volume_owner": {"text": "The app (AP12) the volume belongs to; it cannot change later.", "scope": "help"},
   "config_file_remove": {"text": "Removes the file and its stored content; it is no longer written at the next start.", "scope": "help"},
@@ -26869,5 +26869,8 @@
   "drive_heat_near_assumed": {"text": "{$drive} at {$celsius :integer} degrees, close to the {$limit :integer} assumed as no limit of its own was read", "scope": "storage_health"},
   "server_drives_near_limit": {"text": ".match {$count :integer}\none {{A drive of {$name} is close to its temperature limit}}\n* {{{$count :integer} drives of {$name} are close to their temperature limit}}", "scope": "attention_title"},
   "drive_heat_risk_over": {"text": "A drive this hot wears out sooner and can fail.", "scope": "attention_detail"},
-  "drive_heat_risk_near": {"text": "A few degrees more take a drive over its limit, where it wears out sooner and can fail; the heat of a check reading every file, or a warm day, is enough for that.", "scope": "attention_detail"}
+  "drive_heat_risk_near": {"text": "A few degrees more take a drive over its limit, where it wears out sooner and can fail; the heat of a check reading every file, or a warm day, is enough for that.", "scope": "attention_detail"},
+  "run_finished_because": {"text": "Run {$run} finished: {$status}. {$reason}", "scope": "instance_schedule"},
+  "run_busy": {"text": "Not run: the chain is already running or the schedule is off.", "scope": "instance_schedule"},
+  "run_chain_step": {"text": "Run the chain", "scope": "instance_schedule"}
 }

@@ -117,6 +117,17 @@ public final class WithheldFailure {
         return this.delegated ? this.withheld : this.words.apply(HohenheimViolations.storedMessage(reason));
     }
 
+    /**
+     * @return a failure as this panel may show it: the product's words it ended in, in this reader's language, else
+     *         its stored reason as {@link #shown(String)} gives it; a delegated reader gets the tenant-safe sentence
+     */
+    @NonNull String shown(@Nullable Microcopy words, @Nullable String reason) {
+        if (words == null) {
+            return this.shown(reason);
+        }
+        return this.delegated ? this.withheld : this.words.apply(words);
+    }
+
     /** @return an operator-only text (a step log) as this panel may show it, null when withheld */
     @Nullable String operatorOnly(@Nullable String text) {
         return this.delegated ? null : text;

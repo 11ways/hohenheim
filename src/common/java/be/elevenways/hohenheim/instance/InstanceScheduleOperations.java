@@ -8,6 +8,7 @@ import be.elevenways.zenit.common.operation.Operation;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.operation.OperationGate;
+import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
@@ -40,8 +41,12 @@ public final class InstanceScheduleOperations {
     private static final String IN_CHAIN = "a step has no code of its own: an assistant gives a schedule's whole"
         + " chain of steps with schedule_set";
 
-    /** Fires the chain now; offered on an enabled schedule. Its result is the run's key, null while one runs. */
-    public static final Operation<Row, Void, Integer> RUN_SCHEDULE =
+    /**
+     * Fires the chain now; offered on an enabled schedule. A background run whose code answers at once: a chain with a
+     * long exec step outlasts any call, so its run is followed (run_read, the run's page) and ends in words naming the
+     * schedule run it made and how that ended.
+     */
+    public static final Operation<Row, Void, Void> RUN_SCHEDULE =
         Operation.declare(HohenheimIds.id("run_schedule"))
             .happened(OperationSentences.of("run_schedule"))
             .label(HohenheimMicrocopy.INSTANCE_SCHEDULE.of("run_now"))
@@ -49,8 +54,9 @@ public final class InstanceScheduleOperations {
             .icon(Icon.of("play"))
             .one(SCHEDULE)
             .gate(OperationGate.open())
-            .result(Integer.class)
             .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .background(OperationSteps.of(
+                OperationSteps.step("run", HohenheimMicrocopy.INSTANCE_SCHEDULE.of("run_chain_step"))))
             .register();
 
     /** Removes the schedule with its chain and run history. */
