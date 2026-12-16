@@ -44,8 +44,9 @@ public final class OfflineBoot {
         HohenheimAccess.declareGrantableModels();
         return switch (needs) {
             case NOTHING, SETTINGS -> () -> { };
-            // The offline lane prepares an ACCESS command as HOST and installs its access itself.
-            case HOST, ACCESS -> {
+            // The offline lane prepares an ACCESS or WIRING command as HOST and installs its access (and wires the
+            // host's modules) itself.
+            case HOST, ACCESS, WIRING -> {
                 HohenheimDatabase.openDatasource();
                 yield HohenheimDatabase::closeDatasource;
             }
