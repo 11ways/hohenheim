@@ -859,7 +859,7 @@ class DiskPoolJourneyTest {
                     // The read's one walk sums what each top folder holds on every drive.
                     .contains("videos (2.1 GB, written by group 8002)")
                     .contains("downloads (400 MB, written by anyone)")
-                    .contains("audio (300 MB, written by group 8003)").contains("roel (250 MB, written by anyone)")
+                    .contains("audio (300 MB, written by group 8003)").contains("roel (450 MB, written by anyone)")
                     .doesNotContain("not known without reading every file")
                     .contains("Making it first installs mergerfs, fusermount3 on pool-journey. They become one shared"
                         + " folder, tardis: its group of writers is 8002; apps that write also run in 8003. The files"
@@ -2052,7 +2052,7 @@ class DiskPoolJourneyTest {
         private static final Map<String, String> SIZES = Map.of(
             "D1", "@@topsize D1 600000000 videos\n@@topsize D1 400000000 downloads\n",
             "D2", "@@topsize D2 700000000 videos\n@@topsize D2 300000000 audio\n",
-            "D3", "@@topsize D3 800000000 videos\n@@topsize D3 250000000 roel\n");
+            "D3", "@@topsize D3 800000000 videos\n@@topsize D3 450000000 roel\n");
 
         final List<String> calls = new ArrayList<>();
         final Set<String> away = new LinkedHashSet<>();

@@ -13,6 +13,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -302,6 +303,8 @@ public final class JoinedPoolPreview {
         List<Folder> folders = new ArrayList<>();
         tops.values().forEach(top -> folders.add(new Folder(top.name(), bytes.getOrDefault(top.name(), 0L),
             top.writtenBy(), top.writtenByAlone())));
+        // Largest first, as board FO184 screen 2 lists them; by name where two hold as much.
+        folders.sort(Comparator.comparingLong(Folder::bytes).reversed().thenComparing(Folder::name));
         List<Integer> inner = new ArrayList<>(window);
         Integer group = inner.isEmpty() ? null : inner.removeFirst();
         long conflicts = reading == null ? 0 : reading.conflictsAmong(takenSerials);
@@ -384,7 +387,7 @@ public final class JoinedPoolPreview {
         return this.owning;
     }
 
-    /** @return the top folders of the drives taken, each once, in the order first met */
+    /** @return the top folders of the drives taken, each once, the largest first */
     public @NonNull List<Folder> folders() {
         return this.folders;
     }

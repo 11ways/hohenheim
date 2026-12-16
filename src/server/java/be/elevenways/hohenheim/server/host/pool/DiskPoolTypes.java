@@ -10,6 +10,7 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -45,6 +46,17 @@ public final class DiskPoolTypes {
     /** @return the type of a pool's row, null for a token this build does not know */
     public static @Nullable DiskPoolType of(@NonNull Row pool) {
         return ofToken(pool.get(DiskPoolModel.TYPE));
+    }
+
+    /**
+     * @return every type this build knows, the one surviving the most failed drives first (board FO184 screen 1:
+     *         Protected, then Drives as they are), by token where two survive as many
+     */
+    public static @NonNull List<DiskPoolType> byProtection() {
+        List<DiskPoolType> types = new ArrayList<>();
+        REGISTRY.forEach(types::add);
+        types.sort(Comparator.comparingInt(DiskPoolType::mayFail).reversed().thenComparing(DiskPoolType::token));
+        return types;
     }
 
     /** @return every type this build knows, each with what it takes and survives, as a refusal names them */

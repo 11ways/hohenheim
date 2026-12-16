@@ -17,7 +17,7 @@
             <pl-choice-card value={% kind.token %} label={% kind.name %} description={% kind.protects %}
                             disabled={% kind.notMadeHere != null %} disabledReason={% kind.notMadeHere ?? "" %}
                             attr:data-hh-pool-kind={% kind.token %}>
-                <span class="text-muted">{{ kind.takes }}</span>
+                <span class="text-sm text-muted">{{ kind.takes }}</span>
             </pl-choice-card>
             {% /each %}
         </pl-choice-group>

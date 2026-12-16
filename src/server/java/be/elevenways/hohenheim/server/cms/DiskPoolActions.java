@@ -45,9 +45,13 @@ import java.util.Objects;
 public final class DiskPoolActions {
 
     /** The pool's name: a lowercase letter, then up to 15 lowercase letters or digits. */
-    static final StringField NAME = StringField.builder("name")
-        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_name"))
-        .help(HohenheimMicrocopy.HELP.of("disk_pool_name")).required().build();
+    static final StringField NAME = name().build();
+
+    /**
+     * The name of the pool a making asks, under board FO184's example name as its placeholder: a name and no words,
+     * so it reads alike in every language.
+     */
+    static final StringField MADE_NAME = name().placeholder("tardis").build();
 
     /** Its drives, by serial, separated by spaces or commas. */
     static final StringField DRIVES = StringField.builder("drives")
@@ -98,6 +102,12 @@ public final class DiskPoolActions {
     static final StringField READING = StringField.builder("reading")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_reading"))
         .help(HohenheimMicrocopy.HELP.of("disk_pool_reading")).build();
+
+    /** @return the pool's name as every input asks it, before what one input adds */
+    private static StringField.@NonNull Builder name() {
+        return StringField.builder("name").label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("disk_pool_name"))
+            .help(HohenheimMicrocopy.HELP.of("disk_pool_name")).required();
+    }
 
     /**
      * @param name    the pool's name
@@ -183,8 +193,8 @@ public final class DiskPoolActions {
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
 
     private static final OperationInput<MakeAsked> MAKE_INPUT = OperationInput.of(
-        FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).add(TYPE).add(READING).build(), MakeAsked.class,
-        values -> new MakeAsked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM), values.get(TYPE),
+        FormSpec.builder().add(MADE_NAME).add(DRIVES).add(CONFIRM).add(TYPE).add(READING).build(), MakeAsked.class,
+        values -> new MakeAsked(values.get(MADE_NAME), values.get(DRIVES), values.get(CONFIRM), values.get(TYPE),
             values.get(READING)));
 
     private static final OperationInput<ReplaceAsked> REPLACE_INPUT = OperationInput.of(

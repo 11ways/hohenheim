@@ -84,8 +84,9 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
         try (FakeApps apps = FakeApps.install((SqlDatasource) Models.get(InstanceModel.class)
                 .getResolvedDatasource())) {
             // 1. Board 1: "Make a pool" over the server's drives opens the choice of kind, each kind with what it
-            //    protects against and what it does with its drives, its type's own facts; Protected has no screens
-            //    yet, so it is listed and not chosen.
+            //    protects against and what it does with its drives, its type's own facts, Protected first (the
+            //    registry's order by what survives); Protected has no screens yet, so it is listed and not chosen. A
+            //    step of making a pool draws no tab strip.
             machine.conflicts = 1;
             DiskPools pools = new DiskPools(DiskPoolJourneyTest.SMALL);
             String serverPage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId,
@@ -108,18 +109,24 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 .contains("Its own screens are not built yet: the assistant makes it.");
             assertThat(page.locator("[data-hh-pool-kind='raid6']").getAttribute("disabled"))
                 .as("step 1: protected is not chosen here").isNotNull();
+            assertThat(page.locator("[data-hh-pool-kind]").first().getAttribute("data-hh-pool-kind"))
+                .as("step 1: Protected first, as the board").isEqualTo("raid6");
+            assertCount("[data-cms-record-tabs], .cms-record-toolbar", 0,
+                "step 1: a step page draws no tab strip and none of the server's actions");
+            assertThat(page.locator("[data-cms-trail]").textContent()).as("step 1: the trail names the step")
+                .contains("Make a pool");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-type.png")).setFullPage(true));
 
-            // 1b. Board 2 before a reading: what reading takes, nothing else; Read the drives asks first, then runs,
-            //     and its finished run opens the page with the drives as read.
+            // 1b. Board 2 before a reading: what reading takes, nothing else, no tab strip; Read the drives asks first,
+            //     then runs, and its finished run's onward link opens this page with the drives as read.
             page.locator("[data-hh-pool-kind-continue]").click();
             page.waitForURL("**" + makePage);
             waitForHydration();
             assertThat(page.locator("[data-hh-pool-reading-line]").textContent()).as("step 1b: not read yet")
                 .isEqualTo("The drives are not read yet. Reading every file on them takes many minutes on large"
                     + " drives; nothing is touched.");
-            assertCount("[data-hh-pool-candidates], [data-hh-pool-plan], [data-hh-pool-make]", 0,
-                "step 1b: nothing before a reading");
+            assertCount("[data-hh-pool-candidates], [data-hh-pool-plan], [data-hh-pool-make], [data-cms-record-tabs]",
+                0, "step 1b: nothing before a reading, no tab strip");
             page.locator("[data-hh-pool-reading] pl-button").click();
             assertContainsText(".pl-alertdialog-modal[data-open]", "Every file on the drives is read once",
                 "step 1b: says so");
@@ -127,13 +134,22 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             long read = ended(serverId, 0, "step 1b");
             assertThat(machine.calls).as("step 1b: every drive a pool may take read once, nothing else touched")
                 .containsOnlyOnce("pool-join probe read D1 D2 D3 D4 D5 D6").noneMatch(call -> call.contains(" adopt "));
+            page.waitForSelector("[data-cms-operation-run-page] [data-cms-operation-run='succeeded']");
+            assertThat(page.locator("[data-cms-operation-run-onward]").getAttribute("href"))
+                .as("step 1b: THE ASSERTION, the read placed on the make page opens it again").isEqualTo(makePage);
+            // AIDEV-NOTE: following the onward link (a soft navigation) drew every tick of this page empty in the
+            // PS1c run (2026-12-16; cause not established: plumage's selection scope seeds a row's tick only from a
+            // checked attribute present when the row registers); a full load draws them, so the page is opened as a
+            // document until that defect is repaired at plumage.
             navigateToApp(makePage);
             waitForHydration();
 
-            // 1c. The drives as read: three taken, the others refused in their row's words; the pool of the three,
-            //     the folders found with what each holds and who writes it, the path on two drives, the loose file.
-            assertThat(page.locator("[data-hh-pool-reading-line]").textContent()).as("step 1c: read")
-                .startsWith("The drives as they were read on ");
+            // 1c. The drives as read, when (ISO date, 24 h) and that only a restart forgets it: three taken, the others
+            //     refused in their row's words; the pool of the three, the folders found largest first with what each
+            //     holds and who writes it, the path on two drives, the loose file.
+            assertThat(page.locator("[data-hh-pool-reading-line]").textContent()).as("step 1c: read, and kept")
+                .matches("Read at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}\\. Only a restart of Hohenheim forgets this"
+                    + " reading; the page then asks for a new one\\.");
             assertThat(page.locator("[data-hh-pool-candidate]").allTextContents()).as("step 1c: every drive")
                 .hasSize(6);
             assertThat(page.locator("[data-hh-pool-candidate] pl-table-select-row[checked]").count())
@@ -148,9 +164,9 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("6.4 GBas one pool: 3.3 GB of files, 3.1 GB free");
             assertThat(page.locator("[data-hh-pool-plan-protects]").textContent()).as("step 1c: the honest sentence")
                 .isEqualTo("Protects against nothing: a lost drive loses the files on it.");
-            assertThat(page.locator("[data-hh-pool-folder]").allTextContents()).as("step 1c: the folders found")
-                .containsExactly("videos2.1 GBGroup 8002", "downloads400 MBAnyone", "audio300 MBGroup 8003",
-                    "roel250 MBAnyone");
+            assertThat(page.locator("[data-hh-pool-folder]").allTextContents()).as("step 1c: largest first")
+                .containsExactly("videos2.1 GBGroup 8002", "roel450 MBAnyone", "downloads400 MBAnyone",
+                    "audio300 MBGroup 8003");
             assertThat(page.locator("[data-hh-pool-becomes]").textContent()).as("step 1c: what they become")
                 .contains("Its group of writers is 8002; apps that write also run in 8003.");
             assertThat(page.locator("[data-hh-pool-plan-on-two-drives]").textContent()).as("step 1c: on two drives")
@@ -180,15 +196,24 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             page.waitForURL("**drive=D3**");
             waitForHydration();
 
-            // 1e. The board's confirmation: the name typed, Make. A drive whose filesystem changed since the reading
-            //     refuses the making in words and touches nothing; as read, the pool is made, its drives looked at
-            //     again, never walked again.
+            // 1e. The board's confirmation: the name typed under its description, Make naming it as it is typed, then
+            //     a quiet Cancel. A drive whose filesystem changed since the reading refuses the making in words and
+            //     touches nothing; as read, the pool is made, its drives looked at again, never walked again.
             assertThat(page.locator("[data-hh-pool-make]").textContent()).as("step 1e: the name asked")
-                .contains("Name of the pool");
-            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-preview-name.png"))
-                .setFullPage(true));
+                .contains("Name of the pool").contains("What every screen and alert calls it.");
+            assertThat(page.locator("[data-hh-pool-make] input[name='name']").getAttribute("placeholder"))
+                .as("step 1e: the board's example name").isEqualTo("tardis");
+            assertThat(page.locator("[data-hh-pool-make] [data-cms-page-action-submit]").textContent().trim())
+                .as("step 1e: blank, the plain words").isEqualTo("Make the pool");
+            assertThat(page.locator("[data-hh-pool-make] [data-cms-action-end-lead] > *").evaluateAll(
+                    "nodes => nodes.map(node => node.hasAttribute('data-cms-page-action-submit') ? 'make'"
+                        + " : node.getAttribute('variant'))"))
+                .as("step 1e: Make leads the footer, a quiet Cancel after it").isEqualTo(List.of("make", "ghost"));
             machine.relabelled = true;
             page.locator("[data-hh-pool-make] input[name='name']").fill("tardis");
+            waitForText("[data-hh-pool-make] [data-cms-page-action-submit]", "Make tardis");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-preview-name.png"))
+                .setFullPage(true));
             page.locator("[data-hh-pool-make] [data-cms-page-action-submit]").click();
             long changed = ended(serverId, read, "step 1e");
             assertThat(OperationRuns.of(changed, TenantConduits.operator()).status()).as("step 1e: refused")

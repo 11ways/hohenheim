@@ -22,6 +22,8 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.cms.common.render.action.InvokeActionState;
 import be.elevenways.zenit.cms.common.render.action.PageFormState;
+import be.elevenways.zenit.cms.common.render.panel.BreadcrumbState;
+import be.elevenways.zenit.cms.common.render.panel.RecordHeadState;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.server.page.PageActions;
@@ -49,9 +51,9 @@ import java.util.Set;
  * protects against and what it does with its drives, each its type's own fact. A kind with pages of its own
  * ({@link DiskPoolType#hasPage}) is chosen here and continues on its own page; the others are listed, not chosen.
  *
- * AIDEV-NOTE: kept out of the server's tab strip, reached by "Make a pool" over its drives (HostOverviewState). The
- * choice is a plain form asking this page again with the kind, which then opens that kind's own page: a pool of drives
- * as they are is {@link Drives}, board FO184 screen 2.
+ * AIDEV-NOTE: kept out of the server's tab strip, reached by "Make a pool" over its drives (HostOverviewState), and a
+ * step page drawing no strip itself (stepHead). The choice is a plain form asking this page again with the kind, which
+ * then opens that kind's own page: a pool of drives as they are is {@link Drives}, board FO184 screen 2.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -98,7 +100,7 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
         }
         List<MakePoolView.Kind> kinds = new ArrayList<>();
         String first = null;
-        for (DiskPoolType type : DiskPoolTypes.REGISTRY) {
+        for (DiskPoolType type : DiskPoolTypes.byProtection()) {
             kinds.add(new MakePoolView.Kind(type.token(), said(request, type.words()), said(request, type.protects()),
                 type.takes(), type.hasPage() ? null : said(request, words("pool_make_not_here"))));
             if (first == null && type.hasPage()) {
@@ -110,10 +112,21 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
         Map<String, Object> vars = new HashMap<>();
         vars.put("title", CmsSupport.pageTitle(request.conduit(), HohenheimMicrocopy.DISK_POOL,
             server.get(HostModel.NAME)));
-        vars.put("head", this.recordHead(request.conduit()));
+        vars.put("head", stepHead(this.recordHead(request.conduit()), cancel, null));
         vars.put("view", new MakePoolView(new MakePoolView.Kinds(kinds, Objects.requireNonNullElse(first, ""),
             CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, serverId, SLUG).toUrl(), cancel), null));
         return new RenderTemplateResult(HohenheimTemplateIds.MAKE_POOL, vars);
+    }
+
+    /**
+     * @return the record's heading as a step of making a pool draws it (board FO184 screens 1 and 2): no actions and
+     *         no tab strip, the trail back to the server, then "Make a pool"; null outside a framework dispatch
+     * @param serverUrl the server's own page
+     * @param makeUrl   this choice's page, linked from the kind's own page; null on the choice itself
+     */
+    static @Nullable RecordHeadState stepHead(@Nullable RecordHeadState head, @NonNull String serverUrl,
+                                              @Nullable String makeUrl) {
+        return head == null ? null : head.asStep(serverUrl, BreadcrumbState.of(words("pool_make_tab"), makeUrl));
     }
 
     private static @NonNull Microcopy words(@NonNull String key) {
@@ -153,17 +166,21 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
         /**
          * Reads every drive a pool may take.
          *
-         * AIDEV-NOTE: no finishedRunOpens: zenit-cms's run page reads it off the resource's own actions alone
-         * (OperationRunPages.declared), never a tab's, so the finished run's onward link opens the server's page.
+         * AIDEV-NOTE: its finished run opens this page with the drives as read: zenit-cms's run page reads a tab's own
+         * placements beside the resource's (ResourceActionFamilies.placedActions), since PS1c.
          */
         static final PanelAction<Row> READ = PanelAction.<Row, Microcopy>placesRun(DiskPoolActions.READ,
                 ActionPlacement.ROW)
             .label(words("pool_make_read"))
             .confirmation(ConfirmationSpec.verb(words("pool_make_read"), words("pool_make_read_body"),
                 ActionStyle.DEFAULT))
+            .finishedRunOpens(Row.class, server -> slugOf(JoinedPoolType.ID.getPath()))
             .build();
 
-        /** Makes the pool of the drives ticked, by the name typed: the operation's own form, the reading named. */
+        /**
+         * Makes the pool of the drives ticked, by the name typed: the operation's own form, the reading named; its
+         * submit names the pool as it is typed ("Make tardis") and leads the footer, Cancel quiet after it.
+         */
         static final PanelAction<Row> MAKE = PanelAction.<Row, Microcopy>placesRun(DiskPoolActions.MAKE,
                 ActionPlacement.PAGE)
             .confirmation(ConfirmationSpec.builder().title(words("pool_make_submit"))
@@ -175,7 +192,9 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
                 return fixed;
             })
             .transport("drives", "reading")
-            .entryLabel("name", (server, request) -> words("pool_make_name"))
+            .entryLabel("name", (server, request) -> words("pool_make_name"), words("pool_make_name_help"))
+            .finishNames("name", words("pool_make_named"))
+            .closedQuietly()
             .selectedByRoute(server -> String.valueOf((Object) server.get(HostModel.ID)))
             .build();
 
@@ -225,7 +244,8 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
             Map<String, Object> vars = new HashMap<>();
             vars.put("title", CmsSupport.pageTitle(request.conduit(), HohenheimMicrocopy.DISK_POOL,
                 server.get(HostModel.NAME)));
-            vars.put("head", this.recordHead(request.conduit()));
+            vars.put("head", stepHead(this.recordHead(request.conduit()), cancel,
+                CmsRoutes.subpage(request.panelSlug(), HohenheimSlugs.HOSTS, serverId, SLUG).toUrl()));
             vars.put("view", new MakePoolView(null, drives));
             return new RenderTemplateResult(HohenheimTemplateIds.MAKE_POOL, vars);
         }
