@@ -7,7 +7,10 @@ import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.i18n.wording.Noun;
 import be.elevenways.protoblast.common.i18n.wording.NounFact;
 import be.elevenways.protoblast.common.registry.Identifier;
+import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.behaviour.HistoryBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordCodeBehaviour;
+import be.elevenways.zenit.common.orm.code.RecordModels;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -15,6 +18,7 @@ import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.attributes.FieldAttributes;
 import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
@@ -46,13 +50,19 @@ public class DiskPoolModel extends Model {
     public static final ModelRef<DiskPoolModel> REF = ModelRef.of(DiskPoolModel.class, MODEL_ID);
 
     public static final Schema SCHEMA = new Schema();
+
+    /** THE short code a disk pool is named by in an assistant's tools: "PL1". */
+    public static final RecordCodeBehaviour.Allocated CODE = SCHEMA.addBehaviour(
+        RecordCodeBehaviour.allocated(MODEL_ID, "PL"));
     /** A linked master keeps a stored record of these rows (docs/cluster.md says which kinds and why). */
     public static final SharedWithPeersBehaviour KEPT_BY_MASTER =
         SCHEMA.addBehaviour(SharedWithPeersBehaviour.of(MODEL_ID));
 
     public static final IntegerField ID = SCHEMA.addField(IntegerField.builder().name("id").build());
 
-    public static final IntegerField SERVER_ID = SCHEMA.addField(IntegerField.builder().name("server_id").build());
+    /** The server it is on, which an assistant names by its code ({@code list kind=disk_pool of=S1}). */
+    public static final IntegerField SERVER_ID = SCHEMA.addField(IntegerField.builder().name("server_id")
+        .attribute(FieldAttributes.NAMES_RECORD_OF, RecordModels.supplied(() -> List.of(HostModel.MODEL_ID))).build());
 
     /** What its maker typed, unique per server and never translated: the {@code hoh-<name>-p<part>} of its arrays. */
     public static final StringField NAME = SCHEMA.addField(StringField.builder().name("name")
@@ -133,6 +143,10 @@ public class DiskPoolModel extends Model {
 
     /** What the machine reports is bookkeeping; the operations that change a pool are recorded on its server. */
     public static final HistoryBehaviour HISTORY = SCHEMA.addBehaviour(HistoryBehaviour.untracked());
+
+    static {
+        AssistantNoun.declare(MODEL_ID, DiskPoolModel.class, "disk_pool");
+    }
 
     /** @return one server's pools, oldest first */
     public @NonNull List<Row> findByServerId(int serverId) {

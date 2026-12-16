@@ -107,7 +107,7 @@ public final class HohenheimMcpModule implements ZenitModule {
         ShareLinkModel.MODEL_ID, WatchedThingModel.MODEL_ID, SiteOutageModel.MODEL_ID, NetworkModel.MODEL_ID,
         NetworkMemberModel.MODEL_ID, SharedFolderModel.MODEL_ID, SharedFolderUseModel.MODEL_ID,
         SandboxModel.MODEL_ID, LocalNetworkModel.MODEL_ID, NetworkNameModel.MODEL_ID,
-        DynamicDnsNameModel.MODEL_ID);
+        DynamicDnsNameModel.MODEL_ID, DiskPoolModel.MODEL_ID);
 
     @Override
     public @NonNull Set<String> initializesAfter() {
@@ -353,6 +353,11 @@ public final class HohenheimMcpModule implements ZenitModule {
             DynamicDnsNameModel.HOSTNAME, DynamicDnsNameModel.RECORD_TYPE, DynamicDnsNameModel.UPDATE_URL,
             DynamicDnsNameModel.LAST_ANSWER, DynamicDnsNameModel.ADDRESS, DynamicDnsNameModel.CONFIRMED_AT,
             DynamicDnsNameModel.UNCONFIRMED_SINCE, DynamicDnsNameModel.SERVER_ID).search(DynamicDnsNameModel.HOSTNAME));
+        // A server's disk pools (list kind=disk_pool of=S1), each by its name, type and state; server_read says each
+        // one's drives and health, server_pool_set changes it.
+        made.put(DiskPoolModel.MODEL_ID, RecordSource.of(DiskPoolModel.REF).project(DiskPoolModel.NAME,
+            DiskPoolModel.TYPE, DiskPoolModel.STATE, DiskPoolModel.MOUNT_POINT, DiskPoolModel.SERVER_ID)
+            .search(DiskPoolModel.NAME));
         made.forEach((model, builder) -> builder.permission(HohenheimSources.ADMIN_ACCESS));
         // The shared folders (list kind=shared_folder_app lists the apps using each): whoever manages their server
         // reads every one with its server's facts; a person a folder is shared with (FO183 screen 4) reads that one,

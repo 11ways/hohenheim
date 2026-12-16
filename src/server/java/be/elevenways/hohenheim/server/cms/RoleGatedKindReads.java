@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.BuildHookModel;
 import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.DnsPeerModel;
 import be.elevenways.hohenheim.model.DnsZoneModel;
 import be.elevenways.hohenheim.model.GameDomainModel;
@@ -85,6 +86,8 @@ public final class RoleGatedKindReads {
         operatorsRead(NetworkNameModel.REF);
         // A name a server keeps pointing at its own address: operators read it, as its page and tool are theirs.
         operatorsRead(DynamicDnsNameModel.REF);
+        // A server's disk pool: operators read it, as its page and tool are theirs.
+        operatorsRead(DiskPoolModel.REF);
         // A zone is read where its records are: a tenant reaches the zones holding his names (TenantScopes.DNS_ZONES).
         scopeReads(DnsZoneModel.REF, TenantScopes.DNS_ZONES);
         scopeReads(BuildHookModel.REF, TenantScopes.BUILD_HOOKS);
