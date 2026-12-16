@@ -166,7 +166,8 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
                 .withArg("count", apps.size()).withArg("name", name))));
             for (DiskPoolState.Drive drive : away) {
                 if (drive.lostInUse()) {
-                    lines.add(DrawnSentence.of(words("pool_page_lost_in_use").withArg("name", name)));
+                    lines.add(DrawnSentence.of(words("pool_sentence").withArg("words",
+                        words("pool_join_lost_in_use").withArg("name", name))));
                 }
             }
             for (DiskPoolState.Drive drive : away) {
@@ -209,7 +210,8 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
         }
         // The honest sentence stands on the quiet page; the board's page of a drive just back draws it not.
         return new DiskPoolPageView(null, back.isEmpty() ? null : new DiskPoolPageView.PoolAlert(true, null, back),
-            openness == null ? null : words("pool_join_healthy").withArg("count", state.drives().size()),
+            openness == DiskPoolState.Openness.OPEN
+                ? words("pool_join_healthy").withArg("count", state.drives().size()) : null,
             back.isEmpty() ? words("pool_page_protects_nothing") : null, null, facts,
             state.conflicts() > 0 ? words("pool_page_on_two_drives_line").withArg("count", state.conflicts()) : null,
             state.loose() > 0 ? words("pool_page_in_no_folder_line").withArg("count", state.loose()) : null, drives,

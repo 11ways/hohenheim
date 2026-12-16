@@ -3,7 +3,6 @@ package be.elevenways.hohenheim.server.host.pool;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
-import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
@@ -93,11 +92,6 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
                 member.get(DiskPoolMemberModel.CHECKED_AT), presence, away,
                 member.get(DiskPoolMemberModel.LEFT_OUT_AT), member.get(DiskPoolMemberModel.BACK_AT),
                 member.get(DiskPoolMemberModel.LOST_AT) != null);
-        }
-
-        /** @return whether it is one of the join's drives, there or away; a drive left out is not */
-        public boolean joined() {
-            return this.presence != Presence.LEFT_OUT;
         }
     }
 

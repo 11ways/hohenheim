@@ -26559,7 +26559,6 @@
   "pool_page_bytes": {"text": "{$bytes :bytes base=decimal}", "scope": "disk_pool"},
   "pool_page_checked": {"text": "{$at :date}", "scope": "disk_pool"},
   "pool_page_closed_wait": {"text": ".match {$count :integer}\n0 {{Nog geen app gebruikt {$name}: zonder een schijf zou een app haar bestanden voor verwijderd houden.}}\none {{De 1 app die {$name} gebruikt wacht: zonder een schijf zou ze haar bestanden voor verwijderd houden.}}\n* {{De {$count :integer} apps die {$name} gebruiken wachten: zonder een schijf zouden ze haar bestanden voor verwijderd houden.}}", "scope": "disk_pool"},
-  "pool_page_lost_in_use": {"text": "Ze verdween terwijl {$name} in gebruik was: wat er in haar laatste 30 seconden naar geschreven werd, kan verloren zijn.", "scope": "disk_pool"},
   "pool_page_put_back_bay_label": {"text": "Zet de schijf terug in {$bay}: serienummer {$serial}, label {$label}. {$then}", "scope": "disk_pool"},
   "pool_page_put_back_bay": {"text": "Zet de schijf terug in {$bay}: serienummer {$serial}. {$then}", "scope": "disk_pool"},
   "pool_page_put_back_label": {"text": "Zet de schijf terug: serienummer {$serial}, label {$label}. {$then}", "scope": "disk_pool"},

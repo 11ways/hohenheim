@@ -26559,7 +26559,6 @@
   "pool_page_bytes": {"text": "{$bytes :bytes base=decimal}", "scope": "disk_pool"},
   "pool_page_checked": {"text": "{$at :date}", "scope": "disk_pool"},
   "pool_page_closed_wait": {"text": ".match {$count :integer}\n0 {{No app uses {$name} yet: with a drive missing an app would take its files for deleted.}}\none {{The 1 app that uses {$name} waits: with a drive missing it would take its files for deleted.}}\n* {{The {$count :integer} apps that use {$name} wait: with a drive missing they would take its files for deleted.}}", "scope": "disk_pool"},
-  "pool_page_lost_in_use": {"text": "It went away while {$name} was in use: what was written to it in its last 30 seconds may be lost.", "scope": "disk_pool"},
   "pool_page_put_back_bay_label": {"text": "Put the drive back in {$bay}: serial {$serial}, label {$label}. {$then}", "scope": "disk_pool"},
   "pool_page_put_back_bay": {"text": "Put the drive back in {$bay}: serial {$serial}. {$then}", "scope": "disk_pool"},
   "pool_page_put_back_label": {"text": "Put the drive back: serial {$serial}, label {$label}. {$then}", "scope": "disk_pool"},
