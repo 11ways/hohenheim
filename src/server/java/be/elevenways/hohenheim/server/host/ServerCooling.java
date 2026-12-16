@@ -50,7 +50,9 @@ import java.util.function.Function;
  * degrees under it, on a straight line between. Every fan Hohenheim drives turns at full while the processor is within
  * {@link DriveTemperature#NEAR} of its limit, and whenever a temperature it follows is not known: a processor without a
  * known limit, a machine whose drives were not read within {@link #DRIVE_FOLLOW_AGE}. A drive asleep or reporting no
- * temperature is not followed (it makes no heat); a machine none of whose drives reports one has no drive to follow.
+ * temperature is not followed (it makes no heat); a machine none of whose drives reports one has no drive to follow. A
+ * drive out of use (DrivesOutOfUse) is never followed and its last temperature is no temperature not known: it is said
+ * as out of use beside the temperatures.
  *
  * AIDEV-NOTE: SAFE WHEN IN DOUBT is the helper's part: each successful {@code fan-control set} is Hohenheim's last word,
  * and a unit of the machine sets every connector Hohenheim drives to full at its start and whenever that word is older
@@ -408,6 +410,7 @@ public final class ServerCooling {
             }
         }
         HostStorage.Reading storage = freshestStorage(records);
+        Set<String> outOfUse = driveNames(records).outOfUse().keySet();
         List<Followed> drives = null;
         if (storage != null && storage.measuredAt() != null
                 && storage.measuredAt().isAfter(Now.instant().minus(DRIVE_FOLLOW_AGE))) {
@@ -415,7 +418,7 @@ public final class ServerCooling {
             for (StorageDevice device : storage.devices()) {
                 DriveTemperature heat = device.temperature();
                 if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
-                        || heat == null) {
+                        || heat == null || outOfUse.contains(device.name())) {
                     continue;
                 }
                 if (heat.limit() != null) {
@@ -669,6 +672,24 @@ public final class ServerCooling {
     }
 
     /**
+     * A drive of the machine out of use: said beside the temperatures, never followed.
+     *
+     * @param drive its identity (its serial)
+     * @param since when it was taken out of use
+     */
+    public record OutOfUse(@NonNull Microcopy name, @NonNull String drive, @NonNull Instant since) {
+    }
+
+    /**
+     * Each drive of a machine as a person knows it, and those out of use.
+     *
+     * @param names    each drive's name, by identity
+     * @param outOfUse since when each drive out of use is so, by identity
+     */
+    public record DriveNames(@NonNull Map<String, Microcopy> names, @NonNull Map<String, Instant> outOfUse) {
+    }
+
+    /**
      * A machine's temperatures and fans as its page and its read say them (board FO187).
      *
      * @param machine  the machine's name
@@ -680,10 +701,12 @@ public final class ServerCooling {
      * @param at       when the machine was last read, null for never
      * @param drivingRefused why server_set refuses giving a fan to the drives or the processor now, in its own words;
      *                 null where it would not
+     * @param outOfUse the drives out of use, which no fan follows
      */
     public record Cooling(@NonNull String machine, @NonNull List<Temperature> temperatures, boolean drivable,
                           @NonNull List<FanRow> fans, @NonNull List<Integer> empty, @Nullable Temperature follows,
-                          @Nullable Refusal refusal, @Nullable Instant at, @Nullable Microcopy drivingRefused) {
+                          @Nullable Refusal refusal, @Nullable Instant at, @Nullable Microcopy drivingRefused,
+                          @NonNull List<OutOfUse> outOfUse) {
 
         /** @return the quiet line beside the part's heading: what is close to its limit, and whether the fans turn */
         public @NonNull Microcopy summary() {
@@ -770,7 +793,7 @@ public final class ServerCooling {
      * (HostModel.localHostId) read once by the caller for many servers; no query.
      */
     public static @NonNull Cooling of(@NonNull Row server, @NonNull Collection<Row> all,
-                                      @NonNull Map<String, Microcopy> names, int controllerId) {
+                                      @NonNull DriveNames names, int controllerId) {
         List<Row> records = ServerMachines.recordsOf(server, all);
         String name = ServerMachines.nameOf(records, controllerId);
         Row through = ServerMachines.shellRecord(records);
@@ -788,13 +811,16 @@ public final class ServerCooling {
             for (StorageDevice device : storage.devices()) {
                 DriveTemperature heat = device.temperature();
                 if (device.source().equals(StorageHealthSources.SMART.id()) && device.name() != null && heat != null
-                        && listed.add(device.name())) {
-                    temperatures.add(new Temperature(names.getOrDefault(device.name(),
+                        && !names.outOfUse().containsKey(device.name()) && listed.add(device.name())) {
+                    temperatures.add(new Temperature(names.names().getOrDefault(device.name(),
                         Microcopy.literal(device.name())), null, device.name(), heat.celsius(), heat.limit(),
                         heat.near(DriveTemperature.NEAR)));
                 }
             }
         }
+        List<OutOfUse> outOfUse = new ArrayList<>();
+        names.outOfUse().forEach((drive, since) -> outOfUse.add(new OutOfUse(names.names().getOrDefault(drive,
+            Microcopy.literal(drive)), drive, since)));
         boolean drivable = state != null && state.chip() != null;
         Map<Integer, FanCools> chosen = through == null ? Map.of() : chosenOf(through);
         List<FanRow> fans = new ArrayList<>();
@@ -813,13 +839,13 @@ public final class ServerCooling {
         Temperature follows = null;
         if (state != null && state.follows() != null && state.follows().drive() != null) {
             String drive = state.follows().drive();
-            follows = new Temperature(names.getOrDefault(drive, Microcopy.literal(drive)), null, drive,
+            follows = new Temperature(names.names().getOrDefault(drive, Microcopy.literal(drive)), null, drive,
                 state.follows().celsius(), state.follows().limit(), near(state.follows().celsius(),
                 state.follows().limit()));
         }
         return new Cooling(name, List.copyOf(temperatures), drivable, List.copyOf(fans), List.copyOf(empty), follows,
             state == null ? null : state.refusal(), state == null ? null : state.at(),
-            drivable ? refusedDriving(Objects.requireNonNull(through)) : null);
+            drivable ? refusedDriving(Objects.requireNonNull(through)) : null, List.copyOf(outOfUse));
     }
 
     /** @return why server_set refuses giving a fan of the machine to the drives or the processor, null where not */
@@ -833,13 +859,14 @@ public final class ServerCooling {
 
     /**
      * @return each drive of the machine named as a person knows it, by identity: the system drive as such, a drive
-     *         holding one filesystem by its label, any other by its bay; one query
+     *         holding one filesystem by its label, any other by its bay; and the drives out of use; one query
      */
-    static @NonNull Map<String, Microcopy> driveNames(@NonNull List<Row> records) {
+    static @NonNull DriveNames driveNames(@NonNull List<Row> records) {
         List<Integer> ids = records.stream().map(record -> (Integer) record.get(HostModel.ID)).toList();
         Map<String, Microcopy> names = new HashMap<>();
+        Map<String, Instant> outOfUse = new TreeMap<>();
         if (ids.isEmpty()) {
-            return names;
+            return new DriveNames(names, outOfUse);
         }
         for (Row drive : Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.in(ids)).all()) {
             String identity = drive.get(HostDriveModel.IDENTITY);
@@ -855,8 +882,12 @@ public final class ServerCooling {
                 name = HostDrives.bay(drive);
             }
             names.putIfAbsent(identity, name);
+            Instant since = drive.get(HostDriveModel.OUT_OF_USE_SINCE);
+            if (since != null) {
+                outOfUse.putIfAbsent(identity, since);
+            }
         }
-        return names;
+        return new DriveNames(names, outOfUse);
     }
 
     /**
@@ -899,7 +930,7 @@ public final class ServerCooling {
         }
         List<Row> all = Models.get(HostModel.class).find().all();
         // Every drive's name in one query, however many servers are read.
-        Map<String, Microcopy> names = driveNames(List.copyOf(all));
+        DriveNames names = driveNames(List.copyOf(all));
         int controllerId = HostModel.localHostId();
         for (Row server : all) {
             if (!ids.contains((Integer) server.get(HostModel.ID))) {
@@ -915,6 +946,10 @@ public final class ServerCooling {
                     : temperature.near() ? "cooling_read_heat_near" : "cooling_read_heat_limit")
                     .withArg("name", temperature.name()).withArg("celsius", temperature.celsius())
                     .withArg("limit", temperature.limit() == null ? 0 : temperature.limit()));
+            }
+            for (OutOfUse drive : cooling.outOfUse()) {
+                heat.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("cooling_read_heat_out_of_use")
+                    .withArg("name", drive.name()).withArg("since", drive.since()));
             }
             List<RecordReadLines.Line> said = new ArrayList<>();
             said.add(new RecordReadLines.Line(READ_TEMPERATURES, access.text(HohenheimMicrocopy.SERVER_OVERVIEW

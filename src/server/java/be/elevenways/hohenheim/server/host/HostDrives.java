@@ -147,10 +147,14 @@ public final class HostDrives {
      */
     public record Shown(@NonNull Row row, @Nullable StorageDevice health) {
 
-        /** @return whether it is marked: missing, or in a state other than healthy or not known */
+        /**
+         * @return whether it is marked: missing, or in a state other than healthy or not known; never one out of use,
+         *         which an operator left alone on purpose
+         */
         public boolean marked() {
-            return this.row.get(HostDriveModel.MISSING_SINCE) != null || this.health != null
-                && this.health.state() != StorageHealth.HEALTHY && this.health.state() != StorageHealth.NOT_KNOWN;
+            return this.row.get(HostDriveModel.OUT_OF_USE_SINCE) == null
+                && (this.row.get(HostDriveModel.MISSING_SINCE) != null || this.health != null
+                && this.health.state() != StorageHealth.HEALTHY && this.health.state() != StorageHealth.NOT_KNOWN);
         }
     }
 
@@ -488,14 +492,18 @@ public final class HostDrives {
         return words.isEmpty() ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_holds_empty") : Microcopy.list(words);
     }
 
-    /** @return the drive's health in words: its state and reason, or why it is not known */
+    /** @return the drive's health in words: its state and reason, or why it is not known; a drive out of use as such */
     public static @NonNull Microcopy health(@NonNull Shown drive) {
+        Microcopy last = drive.health() != null ? drive.health().words()
+            : HohenheimMicrocopy.STORAGE_HEALTH.of("drive_health_unread");
+        if (drive.row().get(HostDriveModel.OUT_OF_USE_SINCE) != null) {
+            return DrivesOutOfUse.words(drive.row(), last);
+        }
         Instant missing = drive.row().get(HostDriveModel.MISSING_SINCE);
         if (missing != null) {
             return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_missing").withArg("since", missing);
         }
-        return drive.health() != null ? drive.health().words()
-            : HohenheimMicrocopy.STORAGE_HEALTH.of("drive_health_unread");
+        return last;
     }
 
     /** @return when Hohenheim last started each self-test and what the drive's log says of it, and one that runs */

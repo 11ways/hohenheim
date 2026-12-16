@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDisk;
@@ -18,6 +19,7 @@ import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.value.Percent;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -315,6 +317,13 @@ public final class UsageTrouble {
         if (server == null) {
             return null;
         }
+        // The drives out of use: asked whether they sleep, which wakes none, and stopped where they spin. One server's
+        // look that fails never stops its minute.
+        try {
+            DrivesOutOfUse.look(server, at);
+        } catch (RuntimeException unlooked) {
+            Blast.log("DRIVES OUT OF USE: could not look at the drives of", server.get(HostModel.NAME), "-", unlooked);
+        }
         ServerCooling.settle(server, reading, at);
         Judgement judgement = judge(server, usage);
         HostReadings.record(server, reading.memory(), at);
@@ -469,7 +478,9 @@ public final class UsageTrouble {
         List<Map<String, Object>> hot = new ArrayList<>();
         Strain loudest = Strain.CLEAR;
         for (StorageDevice device : storage.devices()) {
-            if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null) {
+            if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
+                    || device.reason() == StorageDevice.NotKnown.OUT_OF_USE) {
+                // A drive out of use is left alone: its heat as last read is no trouble of the server's.
                 continue;
             }
             DriveTemperature temperature = device.temperature();

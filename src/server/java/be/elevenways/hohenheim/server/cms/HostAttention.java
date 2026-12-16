@@ -390,7 +390,8 @@ public final class HostAttention {
             DiskPools.Spoken spoken = null;
             for (StorageDevice device : reading.shown()) {
                 AttentionSeverity severity = device.state().severity();
-                if (severity == null) {
+                // A drive out of use keeps its last state in words, but nobody is asked to attend to it.
+                if (severity == null || device.reason() == StorageDevice.NotKnown.OUT_OF_USE) {
                     continue;
                 }
                 // A part of a recorded disk pool, or a drive's filesystem of one: the pool raises its one item below.

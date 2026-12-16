@@ -86,11 +86,12 @@ final class CoolingWorld {
             .where(HostDriveModel.SERVER_ID.eq(serverId)).all().forEach(Models.get(HostDriveModel.class)::delete));
     }
 
-    /** Adds a drive the inventory read, by serial, with what it holds and its enclosure slot. */
-    private static void drive(int serverId, String identity, String holds, String slot) {
+    /** Adds a drive the inventory read, by serial (its identity), with what it holds and its enclosure slot. */
+    static void drive(int serverId, String identity, String holds, String slot) {
         Row drive = Models.get(HostDriveModel.class).createEmptyRow();
         drive.set(HostDriveModel.SERVER_ID, serverId);
         drive.set(HostDriveModel.IDENTITY, identity);
+        drive.set(HostDriveModel.SERIAL, identity);
         drive.set(HostDriveModel.HOLDS, holds);
         drive.set(HostDriveModel.BAY_SLOT, slot);
         Models.get(HostDriveModel.class).save(drive);

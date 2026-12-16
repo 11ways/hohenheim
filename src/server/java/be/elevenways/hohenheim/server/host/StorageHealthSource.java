@@ -60,6 +60,14 @@ public interface StorageHealthSource {
     @NonNull String lines(@NonNull HostShell shell);
 
     /**
+     * @param outOfUse the serials of the drives an operator took out of use, which the lines must never ask
+     * @return {@link #lines(HostShell)}, for a source that asks no drive by itself
+     */
+    default @NonNull String lines(@NonNull HostShell shell, @NonNull List<String> outOfUse) {
+        return this.lines(shell);
+    }
+
+    /**
      * @param status the exit status of its lines
      * @return what its lines printed, judged
      */

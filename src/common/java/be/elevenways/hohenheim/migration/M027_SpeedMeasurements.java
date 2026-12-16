@@ -53,6 +53,9 @@ import java.util.List;
  * A shared folder keeping its own access (lane hh-gw, 2026-12-16, wave NA1): shared_folders.keeps_access, the switch,
  * true for every existing row through the column's default, and access_kept, how it keeps it; two added columns only,
  * so down() drops them first.
+ * A drive taken out of use (lane hh-drive, 2026-12-16, wave DS1): server_drives.out_of_use_since, stopped_at,
+ * woken_count and woken_at, the operator's state of a drive and what Hohenheim last found of its motor; four nullable
+ * columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -206,10 +209,24 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("keeps_access", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(true));
             table.addColumn("access_kept", ColumnType.TEXT, column -> column.nullable(true));
         });
+        // A drive taken out of use (lane hh-drive, 2026-12-16, wave DS1).
+        builder.alterTable("server_drives", table -> {
+            table.addColumn("out_of_use_since", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("stopped_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("woken_count", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("woken_at", ColumnType.DATETIME, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A drive taken out of use (lane hh-drive, 2026-12-16, wave DS1).
+        builder.alterTable("server_drives", table -> {
+            table.dropColumn("woken_at");
+            table.dropColumn("woken_count");
+            table.dropColumn("stopped_at");
+            table.dropColumn("out_of_use_since");
+        });
         // A shared folder keeping its own access (lane hh-gw, 2026-12-16, wave NA1).
         builder.alterTable("shared_folders", table -> {
             table.dropColumn("access_kept");

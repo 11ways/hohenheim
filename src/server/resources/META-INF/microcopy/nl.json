@@ -27019,5 +27019,20 @@
   "pool_one_drive_at": {"text": "de schijf op {$bay}", "scope": "disk_pool"},
   "drive_heat_no_fan_here": {"text": ".match {$count :integer}\none {{Geen ventilator volgt de schijven: het moederbord beslist over de ventilator, en het weet niet hoe warm de schijven zijn.}}\n* {{Geen ventilator volgt de schijven: het moederbord beslist over alle {$count :integer}, en het weet niet hoe warm de schijven zijn.}}", "scope": "attention_detail"},
   "cooling_save": {"text": "Opslaan", "scope": "server_overview"},
-  "cooling_cancel": {"text": "Annuleren", "scope": "server_overview"}
+  "cooling_cancel": {"text": "Annuleren", "scope": "server_overview"},
+  "reason_out_of_use": {"text": "ze is buiten gebruik, en Hohenheim maakt haar niet wakker om haar te lezen", "scope": "storage_health"},
+  "drive_out_of_use": {"text": "Buiten gebruik sinds {$since :datetime}, {$motor}. Laatst gelezen: {$last}", "scope": "storage_health"},
+  "drive_motor_stopped": {"text": "stilgezet", "scope": "storage_health"},
+  "drive_motor_woken": {"text": "stilgezet; draaiend gevonden en opnieuw stilgezet: {$count :integer} keer in totaal, het laatst om {$at :datetime}", "scope": "storage_health"},
+  "drive_motor_unknown": {"text": "niet bekend of ze stilstaat: Hohenheim vond haar nog niet stil", "scope": "storage_health"},
+  "drive_motor_gone": {"text": "niet meer aanwezig sinds {$at :datetime}, zoals verwacht", "scope": "storage_health"},
+  "drives_unreadable": {"text": "'{$part}' noemt geen schijf en wat ermee moet: geef <serienummer>=out_of_use of <serienummer>=in_use, zoals Z8414GCY=out_of_use", "scope": "violations"},
+  "drives_unknown": {"text": "{$server} heeft geen schijf {$drive}", "scope": "violations"},
+  "drives_no_serial": {"text": "De schijf {$drive} meldt geen serienummer, dus Hohenheim kan haar niet zeker terugvinden: ze kan niet buiten gebruik worden gesteld", "scope": "violations"},
+  "drives_missing": {"text": "De schijf {$drive} is er niet meer sinds {$since :datetime}: er is niets om stil te zetten", "scope": "violations"},
+  "drives_system": {"text": "{$server} draait van de schijf {$drive}: ze kan niet buiten gebruik worden gesteld", "scope": "violations"},
+  "drives_in_pool": {"text": "De schijf {$drive} hoort bij {$name}, een pool of set van schijven: haal ze daar eerst uit", "scope": "violations"},
+  "drives_mounted": {"text": "De schijf {$drive} bevat een bestandssysteem dat aangekoppeld is op {$mount}: koppel het eerst af", "scope": "violations"},
+  "server_drives": {"text": "Stel een schijf van deze server buiten gebruik of weer in gebruik, <serienummer>=<staat>, gescheiden door komma's: out_of_use (Hohenheim zet haar motor stil en maakt haar nooit meer wakker: geen lezing, geen zelftest, geen ventilator volgt haar, en haar vertrek geeft geen melding) of in_use (weer gelezen en getest); zoals Z8414GCY=out_of_use. Alleen een schijf in geen enkele pool, zonder aangekoppeld bestandssysteem en niet een waarvan de server draait, kan buiten gebruik worden gesteld.", "scope": "help"},
+  "cooling_read_heat_out_of_use": {"text": "{$name} buiten gebruik sinds {$since :datetime}, niet gevolgd", "scope": "server_overview"}
 }

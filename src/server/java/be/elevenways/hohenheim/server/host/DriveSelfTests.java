@@ -23,8 +23,10 @@ import java.util.Set;
  *
  * AIDEV-NOTE: a self-test is never started while another runs on the server (the reading says so), on a drive whose
  * RAID set or pool part the reading has degraded or faulted (a long test slows a drive the rebuild needs), on a drive
- * missing, or on one the reading does not judge by its counters (an NVMe drive, a virtual disk without SMART). The
- * moment a test is started is the drive's row's; its result is the drive's log, so a restart loses nothing.
+ * missing, on one the reading does not judge by its counters (an NVMe drive, a virtual disk without SMART), on one out
+ * of use (DrivesOutOfUse), or on one the last reading did not judge now (asleep: starting a test wakes it, and a drive
+ * kept in its earlier judgement says nothing of whether it sleeps). The moment a test is started is the drive's row's;
+ * its result is the drive's log, so a restart loses nothing.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -111,8 +113,9 @@ public final class DriveSelfTests {
             for (Row row : rows) {
                 StorageDevice device = drives.get(row.get(HostDriveModel.IDENTITY));
                 String serial = row.get(HostDriveModel.SERIAL);
-                if (device == null || device.smart() == null || serial == null
-                        || row.get(HostDriveModel.MISSING_SINCE) != null || inDegraded(row, degraded)
+                if (device == null || device.smart() == null || !device.judgedNow() || serial == null
+                        || row.get(HostDriveModel.MISSING_SINCE) != null
+                        || row.get(HostDriveModel.OUT_OF_USE_SINCE) != null || inDegraded(row, degraded)
                         || !kind.due(row.get(kind.startedAt), now)) {
                     continue;
                 }

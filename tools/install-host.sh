@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=49
+HELPER_VERSION=50
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2985,7 +2985,7 @@ usage() {
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet|bridge <table> | chain inet|bridge <table> <chain> | table bridge incus\n' >&2
     printf '       hohenheim-helper helper-version\n' >&2
-    printf '       hohenheim-helper smart-health\n' >&2
+    printf '       hohenheim-helper smart-health [<serial>...]\n' >&2
     printf '       hohenheim-helper helper-roots\n' >&2
     printf '       hohenheim-helper pool-drives\n' >&2
     printf '       hohenheim-helper pool-health <serial> short|long\n' >&2
@@ -3031,6 +3031,7 @@ usage() {
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
     printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]\n' >&2
     printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
+    printf '       hohenheim-helper drive-stop <serial>...\n' >&2
     exit 64
 }
 
@@ -5971,10 +5972,11 @@ case "$verb" in
         # Read only: the SMART verdict of every whole disk, which smartctl gives root alone; a drive asleep is not
         # woken, and smartctl's exit status follows each answer. An NVMe drive is asked for its health log and its
         # capabilities as JSON too, and every other drive for its attributes, self-test log and temperature limits, each
-        # after an @@parts line. The line below is PrivilegedHelper.SMART_HEALTH_LINES, the very text a root controller
-        # runs itself (PrivilegedHelperDriftTest binds the two).
-        [ $# -eq 0 ] || usage
-        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE | while read -r n t; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; s=0; a='-i -A -l selftest -l scttemp -l devstat,5 -j'; case "$n" in nvme*) a='-A -c -j' ;; esac; echo '@@parts'; smartctl -n standby -H $a "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
+        # after an @@parts line. A drive whose serial is given (one taken out of use) is never asked: its section says
+        # @@left alone. The line below is PrivilegedHelper.SMART_HEALTH_LINES, the very text a root controller runs
+        # itself (PrivilegedHelperDriftTest binds the two).
+        for k in "$@"; do case "$k" in ''|*[!A-Za-z0-9._-]*) usage ;; esac; done
+        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE,SERIAL | while read -r n t i; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; o=; for k in "$@"; do if [ "$k" = "$i" ]; then o=1; fi; done; if [ -n "$o" ]; then echo '@@left'; continue; fi; s=0; a='-i -A -l selftest -l scttemp -l devstat,5 -j'; case "$n" in nvme*) a='-A -c -j' ;; esac; echo '@@parts'; smartctl -n standby -H $a "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
         ;;
     pool-drives)
         # Read only: every whole disk with what is on it, the drive inventory of the storage sweep. The line below is
@@ -8441,6 +8443,33 @@ case "$verb" in
                 usage
                 ;;
         esac
+        ;;
+    drive-stop)
+        # Stops the motor of each drive named by its serial (one an operator took out of use), never waking one that
+        # sleeps: smartctl first asks whether it sleeps (-n standby), which wakes none, and tells only a drive found
+        # spinning to stop (-s standby,now). One line per serial: asleep, stopped (it was spinning), absent (not
+        # exactly one whole disk has that serial) or failed with smartctl's exit status.
+        [ $# -ge 1 ] || usage
+        for serial in "$@"; do
+            case "$serial" in ''|*[!A-Za-z0-9._-]*) refuse "not a plain serial" ;; esac
+        done
+        command -v smartctl >/dev/null 2>&1 || refuse "smartctl is not installed"
+        for serial in "$@"; do
+            d=$(lsblk -dnr -o NAME,SERIAL,TYPE | awk -v s="$serial" '$2 == s && $3 == "disk" { n++; d = $1 } END { if (n == 1) print d }')
+            if [ -z "$d" ] || [ "$(lsblk -dnr -o SERIAL "/dev/$d")" != "$serial" ]; then
+                printf 'absent %s\n' "$serial"
+                continue
+            fi
+            s=0
+            said=$(smartctl -n standby -s standby,now "/dev/$d" 2>&1) || s=$?
+            if printf '%s\n' "$said" | grep -Eq 'Device is in (STANDBY|SLEEP)'; then
+                printf 'asleep %s\n' "$serial"
+            elif [ "$s" = 0 ]; then
+                printf 'stopped %s\n' "$serial"
+            else
+                printf 'failed %s %s\n' "$serial" "$s"
+            fi
+        done
         ;;
     *)
         usage

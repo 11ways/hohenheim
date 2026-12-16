@@ -109,7 +109,8 @@ public final class HostStorage {
     }
 
     /**
-     * Reads the named host's storage health and its programs now, outside any transaction.
+     * Reads the named host's storage health and its programs now, outside any transaction, never asking a drive an
+     * operator took out of use (DrivesOutOfUse).
      *
      * @return the read, null when the host is unknown, has no shell on its own machine ({@link HostReadings#measurable})
      *         or the read did not run to its end
@@ -117,7 +118,7 @@ public final class HostStorage {
     public static @Nullable Read read(@NonNull String serverName) {
         Row server = Models.get(HostModel.class).findByName(serverName);
         return server == null || !HostReadings.measurable(server) ? null
-            : read(HostShell.forHost(server), ServerPrograms.checkedOn(server));
+            : read(HostShell.forHost(server), ServerPrograms.checkedOn(server), DrivesOutOfUse.serialsOf(server));
     }
 
     /** @return every source's answer read through {@code shell}, null when the read did not run to its end */
@@ -132,6 +133,15 @@ public final class HostStorage {
      *         its end
      */
     public static @Nullable Read read(@NonNull HostShell shell, @NonNull List<ServerProgram> programs) {
+        return read(shell, programs, List.of());
+    }
+
+    /**
+     * @param outOfUse the serials of the drives out of use, which no source's lines may ask
+     * @return {@link #read(HostShell, List)}, leaving those drives alone
+     */
+    public static @Nullable Read read(@NonNull HostShell shell, @NonNull List<ServerProgram> programs,
+                                      @NonNull List<String> outOfUse) {
         List<StorageHealthSource> sources = new ArrayList<>();
         for (StorageHealthSource source : StorageHealthSources.REGISTRY) {
             sources.add(source);
@@ -142,7 +152,7 @@ public final class HostStorage {
         List<String> lines = new ArrayList<>();
         for (StorageHealthSource source : sources) {
             ids.add(source.id().toString());
-            lines.add(source.lines(shell));
+            lines.add(source.lines(shell, outOfUse));
         }
         ids.add(HostDrives.PART);
         lines.add(HostDrives.lines(shell));
@@ -355,8 +365,9 @@ public final class HostStorage {
                 StorageDevice gone = named.get(subject);
                 Microcopy label = gone != null ? gone.label() : Microcopy.literal(subject);
                 // A drive of a disk pool, a part of one or a drive's filesystem, that goes: its pool's own alert names
-                // it, once.
-                boolean pooled = gone != null && (spoken.covers(gone) || spoken.driveOf(gone));
+                // it, once. A drive out of use that goes was expected to: nothing is said.
+                boolean pooled = gone != null && (spoken.covers(gone) || spoken.driveOf(gone)
+                    || gone.reason() == NotKnown.OUT_OF_USE);
                 latches.forget(subject, Alerts.about(HostModel.MODEL_ID, id + "/" + subject), pooled ? null
                     : () -> new HostAlerts.Alarm(source.vanished(),
                         HohenheimMicrocopy.ALERT.of("storage_vanished_subject").withArg("device", label)

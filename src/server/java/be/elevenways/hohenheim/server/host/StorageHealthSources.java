@@ -468,6 +468,9 @@ public final class StorageHealthSources {
         /** What the helper's lines print before the answer of a drive asked for its NVMe health log as JSON. */
         static final String PARTS = "@@parts";
 
+        /** What the helper's lines print instead of asking a drive an operator took out of use. */
+        static final String LEFT = "@@left";
+
         /** The object of smartctl's JSON holding an NVMe drive's SMART/Health Information log. */
         private static final String LOG = "nvme_smart_health_information_log";
 
@@ -504,15 +507,28 @@ public final class StorageHealthSources {
 
         @Override
         public @NonNull String lines(@NonNull HostShell shell) {
+            return this.lines(shell, List.of());
+        }
+
+        /**
+         * AIDEV-NOTE: a drive out of use is named to the lines by its serial, as their positional parameters, so they
+         * print {@link #LEFT} for it and smartctl never opens it; only a helper since
+         * {@link PrivilegedHelper.Verb#DRIVE_STOP} takes them, so a server without such a drive asks as before.
+         */
+        @Override
+        public @NonNull String lines(@NonNull HostShell shell, @NonNull List<String> outOfUse) {
             // Each whole disk with what it is (its serial and WWN, readable without root from udev's records), so a
             // drive is named by what it is and its kernel name is only where it is now.
             String listing = "lsblk -dnP -o NAME,TYPE,SERIAL,WWN 2>/dev/null | while read -r l; do case \"$l\" in"
                 + " *'TYPE=\"disk\"'*) echo \"disk $l\" ;; esac; done; ";
             if (shell.elevated()) {
-                return listing + PrivilegedHelper.SMART_HEALTH_LINES;
+                return listing + (outOfUse.isEmpty() ? "" : "set -- " + HostShell.quoteEach(outOfUse) + "; ")
+                    + PrivilegedHelper.SMART_HEALTH_LINES;
             }
             return listing + PrivilegedHelper.snippet(PrivilegedHelper.Verb.SMART_HEALTH,
-                "{ printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }");
+                outOfUse.isEmpty() ? 0 : PrivilegedHelper.Verb.DRIVE_STOP.since(),
+                "{ printf '%s\\n' " + HostShell.quote(PrivilegedHelper.MISSING) + " >&2; false; }",
+                outOfUse.toArray(String[]::new));
         }
 
         @Override
@@ -576,6 +592,7 @@ public final class StorageHealthSources {
             String said = null;
             boolean parts = false;
             StringBuilder json = new StringBuilder();
+            boolean left = false;
             for (String line : linesOf(answer)) {
                 int colon = line.indexOf(':');
                 if (line.startsWith(EXIT)) {
@@ -583,6 +600,8 @@ public final class StorageHealthSources {
                     exit = status.matches("\\d{1,3}") ? Integer.valueOf(status) : null;
                 } else if (line.equals(PARTS)) {
                     parts = true;
+                } else if (line.equals(LEFT)) {
+                    left = true;
                 } else {
                     json.append(line).append('\n');
                     if (colon > 0 && (line.startsWith("SMART overall-health self-assessment test result")
@@ -592,6 +611,9 @@ public final class StorageHealthSources {
                 }
             }
             int bits = exit == null ? 0 : exit;
+            if (left) {
+                return StorageDevice.notKnown(ID, disk, NotKnown.OUT_OF_USE, null);
+            }
             if (ASLEEP.matcher(answer).find()) {
                 return StorageDevice.notKnown(ID, disk, NotKnown.ASLEEP, null);
             }

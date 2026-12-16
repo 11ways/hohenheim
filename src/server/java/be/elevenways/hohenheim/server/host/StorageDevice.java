@@ -185,7 +185,10 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         NO_LOG,
 
         /** The host's last reading is older than the facts' freshness bound. */
-        STALE;
+        STALE,
+
+        /** A drive an operator took out of use: never asked, so never woken (DrivesOutOfUse). */
+        OUT_OF_USE;
 
         /** @return the stored token */
         public @NonNull String token() {
@@ -195,7 +198,7 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         /** @return whether a state judged before still stands while it is not read for this reason */
         public boolean keepsJudgement() {
             return switch (this) {
-                case ASLEEP -> true;
+                case ASLEEP, OUT_OF_USE -> true;
                 case TOOL_MISSING, HELPER, NO_VERDICT, UNREPORTED, TIMEOUT, UNREADABLE, DENIED, NO_OPEN, NO_LOG,
                      NOT_RUN, STALE -> false;
             };

@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.instance;
 import be.elevenways.hohenheim.server.cms.ScreenShowsKinds;
 import be.elevenways.hohenheim.server.cms.ServerScreenPages;
 import be.elevenways.hohenheim.server.files.ServedState;
+import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ScreenShows;
 import be.elevenways.hohenheim.server.host.ServerCooling;
@@ -105,7 +106,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("49 f41aea8a9ba2ddbae68e532232723554b4e3d82bae99048ae5a17c20df754284");
+            .isEqualTo("50 167e9c65898cd90cb920d5ba22af893b26cf808256970041a226bd89fed46455");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -119,6 +120,12 @@ class PrivilegedHelperDriftTest {
         assertThat(body).as("step 8: the pool-health arm names its serial and kind, then runs POOL_HEALTH_LINES")
             .contains("\n    pool-health)\n").contains("\n        serial=\"$1\"\n        kind=\"$2\"\n        "
                 + PrivilegedHelper.POOL_HEALTH_LINES + "\n");
+        assertThat(body).as("step 8: drive-stop prints the words DrivesOutOfUse reads, and asks before it stops")
+            .contains("\n    drive-stop)\n")
+            .contains("printf '" + DrivesOutOfUse.ASLEEP + " %s\\n' \"$serial\"")
+            .contains("printf '" + DrivesOutOfUse.STOPPED + " %s\\n' \"$serial\"")
+            .contains("printf '" + DrivesOutOfUse.ABSENT + " %s\\n' \"$serial\"")
+            .contains("smartctl -n standby -s standby,now \"/dev/$d\"");
 
         // 9. A disk pool's names and place are one rule on both sides: the helper refuses a pool name the controller
         //    would not give, mounts pools where the controller registers them, and no pool verb has a root-shell text

@@ -118,6 +118,22 @@ public class HostDriveModel extends Model {
     public static final StringField POOL_ROLE = SCHEMA.addField(StringField.builder().name("pool_role")
         .nullable(true).build());
 
+
+    /**
+     * When an operator took it out of use, null while it is in use: Hohenheim stops its motor and never wakes it again
+     * (DrivesOutOfUse), and its leaving raises no alert.
+     */
+    public static final DateTimeField OUT_OF_USE_SINCE = SCHEMA.addField(
+        DateTimeField.builder().name("out_of_use_since").build());
+
+    /** Since when Hohenheim last found it stopped or stopped it, while out of use; null for not known stopped. */
+    public static final DateTimeField STOPPED_AT = SCHEMA.addField(DateTimeField.builder().name("stopped_at").build());
+
+    /** How often it was found spinning and stopped again while out of use; null for never. */
+    public static final IntegerField WOKEN_COUNT = SCHEMA.addField(IntegerField.builder().name("woken_count").build());
+
+    /** When it was last found spinning while out of use, null for never. */
+    public static final DateTimeField WOKEN_AT = SCHEMA.addField(DateTimeField.builder().name("woken_at").build());
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
 

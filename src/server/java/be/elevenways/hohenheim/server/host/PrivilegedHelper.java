@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 49;
+    public static final int VERSION = 50;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -198,7 +198,9 @@ public final class PrivilegedHelper {
      * drive is asked as JSON after a marker line in the same one read: an NVMe drive for its health log and its
      * capabilities ({@code -A -c -j}, the latter its warning temperature from smartctl 7.5), every other for its
      * identity, attributes, self-test log, SCT temperature status and history and its temperature statistics
-     * ({@code -i -A -l selftest -l scttemp -l devstat,5 -j}), which say its own temperature limit.
+     * ({@code -i -A -l selftest -l scttemp -l devstat,5 -j}), which say its own temperature limit. A drive whose serial
+     * is one of the positional parameters (a drive out of use, since {@link Verb#DRIVE_STOP}) is never asked: its
+     * section says {@code @@left} alone.
      *
      * AIDEV-NOTE: ONE text in two places, the controller's root lane and the helper's arm in install-host.sh;
      * {@code PrivilegedHelperDriftTest} binds the arm to this constant. POSIX and {@code set -eu} safe, as the helper
@@ -208,8 +210,10 @@ public final class PrivilegedHelper {
      * nothing; a helper 42 or older asks for no limit, so its drives are judged against the assumed one.
      */
     public static final String SMART_HEALTH_LINES = "if command -v smartctl >/dev/null 2>&1; then"
-        + " lsblk -dn -o NAME,TYPE | while read -r n t; do [ \"$t\" = disk ] || continue;"
-        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0;"
+        + " lsblk -dn -o NAME,TYPE,SERIAL | while read -r n t i; do [ \"$t\" = disk ] || continue;"
+        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; o=;"
+        + " for k in \"$@\"; do if [ \"$k\" = \"$i\" ]; then o=1; fi; done; if [ -n \"$o\" ]; then echo '"
+        + StorageHealthSources.SmartDrives.LEFT + "'; continue; fi; s=0;"
         + " a='-i -A -l selftest -l scttemp -l devstat,5 -j';"
         + " case \"$n\" in nvme*) a='-A -c -j' ;; esac; echo '" + StorageHealthSources.SmartDrives.PARTS + "';"
         + " smartctl -n standby -H $a \"/dev/$n\" 2>&1 || s=$?; echo \"" + StorageHealthSources.SmartDrives.EXIT
@@ -409,6 +413,7 @@ public final class PrivilegedHelper {
          * Version 8 also asks an NVMe drive for its health log; a helper 7 is still asked, and its NVMe answers are
          * judged by smartctl's word as before, until the server's page has its helper brought level. Version 9 asks
          * every other drive for its attributes and self-test log as JSON too; a helper 8's answers are judged as before.
+         * Since {@link #DRIVE_STOP} it takes the serials of the drives out of use, which it never asks.
          */
         SMART_HEALTH("smart-health", 7, false, true, false, true, TEMPERATURE_LIMIT_SINCE),
 
@@ -668,7 +673,15 @@ public final class PrivilegedHelper {
          * quotas, mounted at the pool's place by its own unit (since 48). Asked only of a server making or holding
          * such a pool, so an older helper refuses it in words and no other pool lacks it.
          */
-        POOL_ONE("pool-one", 48, false, true, false);
+        POOL_ONE("pool-one", 48, false, true, false),
+
+        /**
+         * {@code <serial>...}: each drive an operator took out of use asked whether it sleeps, which wakes none, and
+         * stopped where it spins; one line each, {@code asleep}, {@code stopped}, {@code absent} or {@code failed}
+         * with its serial (DrivesOutOfUse). Asked only for a drive taken out of use, so an older helper refuses that
+         * in words (since 50).
+         */
+        DRIVE_STOP("drive-stop", 50, false, true);
 
         private final String token;
         private final int since;
