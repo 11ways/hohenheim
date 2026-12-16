@@ -69,11 +69,15 @@ import java.util.function.Supplier;
  * (HostReadings.freshUsageOf): a server that stopped answering shows no old trouble as now.
  *
  * AIDEV-NOTE: a drive's heat is the storage reading's (HostStorage, SMART, read hourly by the reconcile sweep and at
- * each Check again), judged at each minute against the drive's own limit (DriveTemperature): one finding per server
- * naming every drive at or over its limit, which stays for a drive until it is more than HEAT_MARGIN under its limit
- * and for one not read now (asleep, unread) with its heat as last read, and which a stale or missing storage reading
- * keeps as it is. A drive whose temperature was never read raises nothing. A scheduled check of a pool's drive does
- * not start on a drive this finding names (JoinedPoolChecks).
+ * each Check again), judged at each minute against the drive's own limit (DriveTemperature) into one finding per
+ * server, as loud as its hottest drive. A drive enters the warning at DRIVE_NEAR (5) degrees under its limit and the
+ * error at its limit; an error stays until the drive is under the warning line (limit minus 5) and then stays a
+ * warning, and a warning stays until it is more than HEAT_MARGIN (5) under the warning line (under limit minus 10):
+ * a drive with a limit of 70 warns from 65, errs from 70, falls back to a warning at 64 and is clear at 59. The
+ * latches alert when the finding enters and when it rises to an error, never when it falls back, and once when it
+ * clears. A drive not read now (asleep, unread) keeps its heat and level as last read, and a stale or missing storage
+ * reading keeps the finding as it is. A drive whose temperature was never read raises nothing. A scheduled check of a
+ * pool's drive does not start on a drive this finding names, at either level (JoinedPoolChecks).
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -103,6 +107,9 @@ public final class UsageTrouble {
 
     /** Degrees under the limit it was said at a sensor must fall to have cooled down. */
     static final double HEAT_MARGIN = 5;
+
+    /** Degrees under its own limit from which a drive is close to it: a warning before the error at the limit. */
+    static final int DRIVE_NEAR = 5;
 
     /** What a disk's growth is measured over. */
     static final Duration GROWTH_SPAN = Duration.ofDays(7);
@@ -449,34 +456,48 @@ public final class UsageTrouble {
             said.put(String.valueOf(drive.get("name")), drive);
         }
         List<Map<String, Object>> hot = new ArrayList<>();
+        Strain loudest = Strain.CLEAR;
         for (StorageDevice device : storage.devices()) {
             if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null) {
                 continue;
             }
             DriveTemperature temperature = device.temperature();
             Map<?, ?> before = said.get(device.name());
+            Strain level;
             if (temperature == null) {
                 // Not read now (asleep, unread): its heat stays as last read, never cooled by absence.
-                DriveTemperature last = before == null ? null : DriveTemperature.fromStored(before);
-                if (last != null) {
-                    hot.add(heatEntry(device.name(), last, true));
-                }
-            } else if (temperature.atLimit() || before != null && !temperature.cooled(HEAT_MARGIN)) {
-                hot.add(heatEntry(device.name(), temperature, false));
+                temperature = before == null ? null : DriveTemperature.fromStored(before);
+                level = temperature == null ? Strain.CLEAR : levelOf(before);
+            } else {
+                Strain previous = before == null ? Strain.CLEAR : levelOf(before);
+                level = temperature.atLimit() || previous == Strain.ERROR && !temperature.cooled(DRIVE_NEAR)
+                    ? Strain.ERROR
+                    : temperature.near(DRIVE_NEAR) || previous != Strain.CLEAR
+                        && !temperature.cooled(DRIVE_NEAR + HEAT_MARGIN) ? Strain.WARNING : Strain.CLEAR;
+            }
+            if (temperature != null && level != Strain.CLEAR) {
+                hot.add(heatEntry(device.name(), temperature, device.temperature() == null, level));
+                loudest = level == Strain.ERROR ? Strain.ERROR : loudest == Strain.CLEAR ? level : loudest;
             }
         }
         if (!hot.isEmpty()) {
-            found.add(new Finding(Rule.DRIVE_HEAT, "", Strain.WARNING.token(), was != null ? was.since()
+            found.add(new Finding(Rule.DRIVE_HEAT, "", loudest.token(), was != null ? was.since()
                 : Objects.requireNonNullElse(storage.measuredAt(), at), Map.of("drives", hot)));
         }
     }
 
-    /** @return one hot drive as its finding stores it: its name, its heat, and whether it was not read now */
+    /** @return the level a stored drive was said at; one stored before drives had levels fails closed as an error */
+    private static @NonNull Strain levelOf(@NonNull Map<?, ?> drive) {
+        return drive.get("level") instanceof String token ? Strain.ofToken(token) : Strain.ERROR;
+    }
+
+    /** @return one hot drive as its finding stores it: its name, heat and level, and whether it was not read now */
     private static @NonNull Map<String, Object> heatEntry(@NonNull String name, @NonNull DriveTemperature heat,
-                                                          boolean unread) {
+                                                          boolean unread, @NonNull Strain level) {
         Map<String, Object> entry = new LinkedHashMap<>(heat.toMap());
         entry.put("name", name);
         entry.put("unread", unread);
+        entry.put("level", level.token());
         return entry;
     }
 
@@ -494,8 +515,8 @@ public final class UsageTrouble {
     }
 
     /**
-     * @return the drives of the server too hot now, by name (a drive's serial), with their heat as last read: those
-     *         its drive-heat finding names while its reading is one of now; none for a server whose drives are cool
+     * @return the drives of the server at or close to their limit now, by name (a drive's serial), with their heat as
+     *         last read: those its drive-heat finding names while its reading is one of now; none for cool drives
      */
     public static @NonNull Map<String, DriveTemperature> hotDrives(@NonNull Row server) {
         Map<String, DriveTemperature> hot = new LinkedHashMap<>();
@@ -656,8 +677,12 @@ public final class UsageTrouble {
             case PROCESSOR -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_processor_busy").withArg("name", name)
                 .withArg("percent", Percent.of(PROCESSOR_PERCENT)).withArg("for", lasting(finding, now));
             case TEMPERATURE -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_too_hot").withArg("name", name);
-            case DRIVE_HEAT -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_too_hot").withArg("name", name)
-                .withArg("count", drivesOf(finding).size());
+            case DRIVE_HEAT -> Strain.ofToken(finding.state()) == Strain.ERROR
+                ? HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_too_hot").withArg("name", name)
+                    .withArg("count", drivesOf(finding).stream().filter(drive -> levelOf(drive) == Strain.ERROR)
+                        .count())
+                : HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_near_limit").withArg("name", name)
+                    .withArg("count", drivesOf(finding).size());
         };
     }
 
@@ -723,12 +748,15 @@ public final class UsageTrouble {
                     if (heat == null) {
                         continue;
                     }
-                    Microcopy line = heat.hotWords(Microcopy.literal(String.valueOf(drive.get("name"))));
+                    Microcopy line = heat.hotWords(Microcopy.literal(String.valueOf(drive.get("name"))),
+                        levelOf(drive) == Strain.ERROR);
                     drives.add(Boolean.TRUE.equals(drive.get("unread"))
                         ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_heat_unread").withArg("line", line) : line);
                 }
                 yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_drives_too_hot_detail")
-                    .withArg("drives", Microcopy.list(drives));
+                    .withArg("drives", Microcopy.list(drives))
+                    .withArg("risk", HohenheimMicrocopy.ATTENTION_DETAIL.of(Strain.ofToken(finding.state())
+                        == Strain.ERROR ? "drive_heat_risk_over" : "drive_heat_risk_near"));
             }
         };
     }

@@ -58,10 +58,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * A server read once a minute through the four rules of trouble (board FO158, section D) and its drives' heat: its
  * processor busy for half an hour, its memory short for a quarter, its processor too hot at its sensor's own limits,
- * its system disk nearly full and its drives at their own limits, each entering with one mail naming what it holds,
- * staying without a second while it is over its leaving line, and leaving with one more; a gap in the readings, or a
- * reading without its disks, moves no latch. The dashboard's attention lines and its Servers tile say the same while
- * it lasts.
+ * its system disk nearly full and its drives close to and at their own limits, each entering with one mail naming
+ * what it holds (a drive's heat one more when it rises to its limit), staying without a second while it is over its
+ * leaving line, and leaving with one more; a gap in the readings, or a reading without its disks, moves no latch. The
+ * dashboard's attention lines and its Servers tile say the same while it lasts.
  *
  * AIDEV-NOTE: the minutes are stamped two days ahead, an hour boundary at minute 60: the stores' periods only move
  * forward, so readings in the future are never folded into a period the stores' own ticks opened meanwhile.
@@ -273,38 +273,74 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             Models.get(HostModel.class).save(failed);
             assertThat(tile()[2] - tileBefore[2]).as("step 9: the tile counts it").isEqualTo(1);
 
-            // 10. Its drives' heat, from the hourly storage reading: ZA19CECT at its own limit of 70, ZA19D4TR past
-            //     the 60 assumed for a drive stating none, ZA19NEVR asleep and never read: one mail naming the two,
-            //     one line, and the page's drive row says the heat. Read again hotter, then ZA19CECT at 67 (under its
-            //     limit, not 5 under it) and ZA19D4TR asleep (its heat kept as last read): no mail, still one line.
-            //     ZA19CECT at 64 and ZA19D4TR at 54: one mail, cooled, no line.
-            drives(server, hot("ZA19CECT", 70, true), hot("ZA19D4TR", 65, false), asleep("ZA19NEVR"));
+            // 10. Its drives' heat, from the hourly storage reading, ZA19CECT stating a limit of 70 and ZA19D4TR none
+            //     (60 assumed), ZA19NEVR asleep and never read throughout. a. ZA19CECT at 65, its limit minus 5: one
+            //     mail, a warning, and the page's drive row says the heat. b. Both closer: quiet, still one warning
+            //     naming both. c. ZA19CECT at its limit: one more mail, an error. d. Hotter, ZA19D4TR asleep (its heat
+            //     kept as last read): quiet. e. ZA19CECT at 65, at the warning line: still an error, quiet. f. At 64
+            //     under it: back to a warning without a mail. g. ZA19CECT at 60, 5 under the warning line, ZA19D4TR at
+            //     49, more than 5 under its own: one drive left, quiet. h. ZA19CECT at 59: one mail, cooled, no line.
+            String near = ". A few degrees more take a drive over its limit, where it wears out sooner and can fail; the"
+                + " heat of a check reading every file, or a warm day, is enough for that.";
+            String over = ". A drive this hot wears out sooner and can fail.";
+            String advice = " Give the drives air: check that the case fans turn and blow across the drives, and that"
+                + " nothing blocks the airflow.";
+            String nearTitle = "A drive of " + name + " is close to its temperature limit";
+            String bothNear = "warning 2 drives of " + name + " are close to their temperature limit | ";
+            String assumedNear = " degrees, close to the 60 assumed as no limit of its own was read";
+            drives(server, hot("ZA19CECT", 65, true), hot("ZA19D4TR", 50, false), asleep("ZA19NEVR"));
             minutes.read(70, 100, ROOMY_KB, CALM_SENSOR, 40);
-            String advice = ". A drive this hot wears out sooner and can fail. Give the drives air: check that the"
-                + " case fans turn and blow across the drives, and that nothing blocks the airflow.";
-            assertThat(mails()).as("step 10: one mail naming both").containsExactly(ADDRESS + " | 2 drives of " + name
-                + " are too hot | ZA19CECT at 70 degrees (its own limit 70) and ZA19D4TR at 65 degrees (no limit of"
-                + " its own read, 60 assumed)" + advice);
-            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10: one line for the server")
-                .containsExactly("warning 2 drives of " + name + " are too hot | ZA19CECT at 70 degrees (its own"
-                    + " limit 70) and ZA19D4TR at 65 degrees (no limit of its own read, 60 assumed)" + advice + open);
-            assertThat(adminGet(page).body()).as("step 10: the drive's row says its heat")
-                .contains("Healthy. 70 degrees, its own limit 70")
-                .contains("Healthy. 65 degrees; no limit of its own read, 60 assumed");
-            drives(server, hot("ZA19CECT", 72, true), hot("ZA19D4TR", 66, false), asleep("ZA19NEVR"));
+            assertThat(mails()).as("step 10a: one mail, a warning").containsExactly(ADDRESS + " | " + nearTitle
+                + " | ZA19CECT at 65 degrees, close to its own limit of 70" + near + advice);
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10a: one line for the server")
+                .containsExactly("warning " + nearTitle + " | ZA19CECT at 65 degrees, close to its own limit of 70"
+                    + near + advice + open);
+            assertThat(adminGet(page).body()).as("step 10a: the drive's row says its heat")
+                .contains("Healthy. 65 degrees, its own limit 70")
+                .contains("Healthy. 50 degrees; no limit of its own read, 60 assumed");
+            drives(server, hot("ZA19CECT", 69, true), hot("ZA19D4TR", 55, false), asleep("ZA19NEVR"));
             minutes.read(71, 100, ROOMY_KB, CALM_SENSOR, 40);
-            drives(server, hot("ZA19CECT", 67, true), asleep("ZA19D4TR"), asleep("ZA19NEVR"));
+            assertThat(mails()).as("step 10b: closer is quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10b: one warning naming both")
+                .containsExactly(bothNear + "ZA19CECT at 69 degrees, close to its own limit of 70 and ZA19D4TR at 55"
+                    + assumedNear + near + advice + open);
+            drives(server, hot("ZA19CECT", 70, true), hot("ZA19D4TR", 56, false), asleep("ZA19NEVR"));
             minutes.read(72, 100, ROOMY_KB, CALM_SENSOR, 40);
-            assertThat(mails()).as("step 10: hotter, then within 5 degrees of its limit: quiet").isEmpty();
-            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10: still one line, the asleep drive"
-                + " as last read").containsExactly("warning 2 drives of " + name + " are too hot | ZA19CECT at 67"
-                    + " degrees (its own limit 70) and ZA19D4TR at 66 degrees (no limit of its own read, 60 assumed),"
-                    + " as last read" + advice + open);
-            drives(server, hot("ZA19CECT", 64, true), hot("ZA19D4TR", 54, false), asleep("ZA19NEVR"));
+            String overBoth = " | ZA19CECT at 70 degrees, too hot for its own limit of 70 and ZA19D4TR at 56"
+                + assumedNear + over + advice;
+            assertThat(mails()).as("step 10c: one more mail, an error").containsExactly(ADDRESS + " | A drive of "
+                + name + " is too hot" + overBoth);
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10c: the line is an error")
+                .containsExactly("error A drive of " + name + " is too hot" + overBoth + open);
+            drives(server, hot("ZA19CECT", 72, true), asleep("ZA19D4TR"), asleep("ZA19NEVR"));
             minutes.read(73, 100, ROOMY_KB, CALM_SENSOR, 40);
-            assertThat(subjects()).as("step 10: one mail, cooled")
+            assertThat(mails()).as("step 10d: hotter is quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10d: the asleep drive as last read")
+                .containsExactly("error A drive of " + name + " is too hot | ZA19CECT at 72 degrees, too hot for its"
+                    + " own limit of 70 and ZA19D4TR at 56" + assumedNear + ", as last read" + over + advice + open);
+            drives(server, hot("ZA19CECT", 65, true), hot("ZA19D4TR", 52, false), asleep("ZA19NEVR"));
+            minutes.read(74, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 10e: at the warning line, quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10e: still an error")
+                .containsExactly("error A drive of " + name + " is too hot | ZA19CECT at 65 degrees, too hot for its"
+                    + " own limit of 70 and ZA19D4TR at 52" + assumedNear + over + advice + open);
+            drives(server, hot("ZA19CECT", 64, true), hot("ZA19D4TR", 50, false), asleep("ZA19NEVR"));
+            minutes.read(75, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 10f: back to a warning, quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10f: a warning again")
+                .containsExactly(bothNear + "ZA19CECT at 64 degrees, close to its own limit of 70 and ZA19D4TR at 50"
+                    + assumedNear + near + advice + open);
+            drives(server, hot("ZA19CECT", 60, true), hot("ZA19D4TR", 49, false), asleep("ZA19NEVR"));
+            minutes.read(76, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 10g: one drive cooled, quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10g: the other one left")
+                .containsExactly("warning " + nearTitle + " | ZA19CECT at 60 degrees, close to its own limit of 70"
+                    + near + advice + open);
+            drives(server, hot("ZA19CECT", 59, true), hot("ZA19D4TR", 49, false), asleep("ZA19NEVR"));
+            minutes.read(77, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(subjects()).as("step 10h: one mail, cooled")
                 .containsExactly("The drives of " + name + " have cooled down again");
-            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10: no line").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10h: no line").isEmpty();
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }

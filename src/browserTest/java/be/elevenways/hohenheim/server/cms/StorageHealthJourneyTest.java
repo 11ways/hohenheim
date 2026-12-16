@@ -63,9 +63,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * its {@code -H -A -j} JSON as smartmontools' nvmeprint.cpp writes it); the rows marked "as read on" are real output
  * of a real machine, and the temperature rows marked "recorded from" carry the fields and values of smartctl answers
  * of real drives (a Samsung SSD 860 EVO, smartctl 7.0 {@code -x -j}, in scrutiny's test data; a WD181KRYZ and a
- * FireCuda 530, smartctl 7.3 {@code --all --json}, in netdata's), cut to what the read takes. StorageHealthLiveTest
- * proves the read itself against a real machine; no drive a test server has reports a temperature (Daystrom's is a
- * virtual disk without smartctl), so no temperature is proven live.
+ * FireCuda 530, smartctl 7.3 {@code --all --json}, in netdata's), cut to what the read takes. The rows marked "read
+ * on a home server" are composed: their temperatures and limits are real ({@code smartctl -l scttemp} of an IronWolf
+ * ST8000VN0022 and an Exos ST20000NM007D, 2026-12-16), the JSON around them is where smartmontools' ataprint.cpp
+ * writes those values. StorageHealthLiveTest proves the read itself against a real machine; no drive a test server
+ * has reports a temperature (Daystrom's is a virtual disk without smartctl), so no temperature is proven live.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -192,6 +194,34 @@ class StorageHealthJourneyTest {
             "critical_comp_time": 0},
           "temperature": {"current": 39}
         }""";
+
+    /**
+     * An IronWolf ST8000VN0022 as read on a home server: its SCT temperature history says "Min/Max recommended
+     * Temperature: 10/25" (op_limit) and "Min/Max Temperature Limit: 0/70" (limit), lifetime max 70, 69 now.
+     */
+    private static final String IRONWOLF = """
+        {
+          "json_format_version": [1, 0],
+          "smartctl": {"version": [7, 4], "exit_status": 0},
+          "device": {"name": "/dev/sdb", "info_name": "/dev/sdb [SAT]", "type": "sat", "protocol": "ATA"},
+          "model_name": "ST8000VN0022",
+          "smart_status": {"passed": true},
+          "ata_smart_attributes": {"revision": 10, "table": []},
+          "temperature": {"current": 69, "lifetime_max": 70, "op_limit_min": 10, "op_limit_max": 25, "limit_min": 0,
+            "limit_max": 70},
+          "ata_sct_status": {"format_version": 3, "temperature": {"current": 69, "lifetime_max": 70}},
+          "ata_sct_temperature_history": {"version": 2,
+            "temperature": {"op_limit_min": 10, "op_limit_max": 25, "limit_min": 0, "limit_max": 70}}
+        }""";
+
+    /**
+     * An Exos ST20000NM007D as read on a home server: "Min/Max recommended Temperature: 10/40", "Min/Max Temperature
+     * Limit: 5/60", lifetime max 65, 59 now.
+     */
+    private static final String EXOS = IRONWOLF.replace("ST8000VN0022", "ST20000NM007D")
+        .replace("\"current\": 69", "\"current\": 59").replace("\"lifetime_max\": 70", "\"lifetime_max\": 65")
+        .replace("\"op_limit_max\": 25", "\"op_limit_max\": 40").replace("\"limit_min\": 0", "\"limit_min\": 5")
+        .replace("\"limit_max\": 70", "\"limit_max\": 60");
 
     @BeforeAll
     static void boot() throws Exception {
@@ -572,21 +602,32 @@ class StorageHealthJourneyTest {
                 StorageHealthSources.SMART, listing("sdb=WD-CCC") + ata("sdb", 0, 0, null, null)
                     .replace("\"passed\": true}", "\"passed\": false}").replace("@@exit 0", "@@exit 8"), 0,
                 List.of("WD-CCC failing")),
-            Arguments.of("smart: a drive's temperature and its own limit, recorded from a Samsung SSD 860 EVO: SCT"
-                    + " status, SCT history and its statistics all state 70", StorageHealthSources.SMART,
+            Arguments.of("smart: a drive's temperature and its own limit, recorded from a Samsung SSD 860 EVO: its SCT"
+                    + " temperature history's limit states 70", StorageHealthSources.SMART,
                 listing("sda=S3YZNB0K") + parts("sda", 0, SAMSUNG_860), 0, List.of("S3YZNB0K healthy temp=36/70")),
             Arguments.of("smart: a drive stating no limit, recorded from a WD181KRYZ (no SCT asked), is judged against"
                     + " the 60 degrees assumed; its attribute 194's raw word is never the temperature",
                 StorageHealthSources.SMART, listing("sda=WD-181") + parts("sda", 0, WD_181), 0,
                 List.of("WD-181 healthy temp=49/60 assumed")),
-            Arguments.of("smart: a limit of 0 written last over the global one (a history after a status of 60) leaves"
-                    + " the lowest limit the drive stated", StorageHealthSources.SMART, listing("sda=ST-8")
+            Arguments.of("smart: a history stating no limit (0) and an SCT status's max_op_limit (an average"
+                    + " temperature on some drives) are no limit; device statistics' Specified Maximum Operating"
+                    + " Temperature is the limit", StorageHealthSources.SMART, listing("sda=ST-8")
                     + parts("sda", 4, """
                         {"smart_status": {"passed": true}, "ata_smart_attributes": {"table": []},
                           "temperature": {"current": 58, "op_limit_max": 0},
-                          "ata_sct_status": {"temperature": {"current": 58, "op_limit_max": 60}},
-                          "ata_sct_temperature_history": {"temperature": {"op_limit_max": 0, "limit_max": 0}}}"""),
+                          "ata_sct_status": {"temperature": {"current": 58, "op_limit_max": 45}},
+                          "ata_sct_temperature_history": {"temperature": {"op_limit_max": 0, "limit_max": 0}},
+                          "ata_device_statistics": {"pages": [{"number": 5, "name": "Temperature Statistics",
+                            "table": [{"offset": 8, "name": "Current Temperature", "size": 1, "value": 58},
+                              {"offset": 88, "name": "Specified Maximum Operating Temperature", "size": 1,
+                                "value": 60}]}]}}"""),
                 0, List.of("ST-8 healthy temp=58/60")),
+            Arguments.of("smart: an IronWolf ST8000VN0022 read on a home server: its limit is the 70 it states, never"
+                    + " the 25 it recommends", StorageHealthSources.SMART, listing("sdb=ZA-IRON")
+                    + parts("sdb", 0, IRONWOLF), 0, List.of("ZA-IRON healthy temp=69/70")),
+            Arguments.of("smart: an Exos ST20000NM007D read on a home server: its limit is the 60 it states, never"
+                    + " the 40 it recommends", StorageHealthSources.SMART, listing("sdb=ZR-EXOS")
+                    + parts("sdb", 0, EXOS), 0, List.of("ZR-EXOS healthy temp=59/60")),
             Arguments.of("smart: an NVMe's temperature, recorded from a FireCuda 530 (smartctl 7.3 states no limit):"
                     + " judged by its own warning, which is clear", StorageHealthSources.SMART,
                 "disk nvme0n1\n" + parts("nvme0n1", 0, FIRECUDA), 0, List.of("nvme0n1 healthy errors=0 temp=39/-")),

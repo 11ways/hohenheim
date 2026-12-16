@@ -26809,12 +26809,12 @@
   "drive_temperature": {"text": "{$words}. {$celsius :integer} graden, de eigen grens is {$limit :integer}", "scope": "storage_health"},
   "drive_temperature_assumed": {"text": "{$words}. {$celsius :integer} graden; geen eigen grens gelezen, {$limit :integer} aangenomen", "scope": "storage_health"},
   "drive_temperature_alone": {"text": "{$words}. {$celsius :integer} graden", "scope": "storage_health"},
-  "drive_heat_limit": {"text": "{$drive} op {$celsius :integer} graden (de eigen grens is {$limit :integer})", "scope": "storage_health"},
-  "drive_heat_assumed": {"text": "{$drive} op {$celsius :integer} graden (geen eigen grens gelezen, {$limit :integer} aangenomen)", "scope": "storage_health"},
+  "drive_heat_limit": {"text": "{$drive} op {$celsius :integer} graden, te warm voor de eigen grens van {$limit :integer}", "scope": "storage_health"},
+  "drive_heat_assumed": {"text": "{$drive} op {$celsius :integer} graden, te warm voor de {$limit :integer} die is aangenomen omdat er geen eigen grens is gelezen", "scope": "storage_health"},
   "drive_heat_warned": {"text": "{$drive} op {$celsius :integer} graden (boven de eigen waarschuwingsgrens)", "scope": "storage_health"},
   "drive_heat_unread": {"text": "{$line}, zoals laatst gelezen", "scope": "storage_health"},
   "server_drives_too_hot": {"text": ".match {$count :integer}\none {{Een schijf van {$name} is te warm}}\n* {{{$count :integer} schijven van {$name} zijn te warm}}", "scope": "attention_title"},
-  "server_drives_too_hot_detail": {"text": "{$drives}. Een schijf die zo warm is, slijt sneller en kan uitvallen. Geeft u de schijven lucht: kijkt u of de ventilatoren van de kast draaien en over de schijven blazen, en of niets de luchtstroom tegenhoudt.", "scope": "attention_detail"},
+  "server_drives_too_hot_detail": {"text": "{$drives}. {$risk} Geeft u de schijven lucht: kijkt u of de ventilatoren van de kast draaien en over de schijven blazen, en of niets de luchtstroom tegenhoudt.", "scope": "attention_detail"},
   "server_drives_cooled_subject": {"text": "De schijven van {$name} zijn weer afgekoeld", "scope": "alert"},
   "pool_join_check_waits_hot": {"text": "{$last}; de controle is aan de beurt en wacht tot de schijf is afgekoeld (nu {$celsius :integer} graden)", "scope": "disk_pool"},
   "pool_kind_protects_nothing": {"text": "Beschermt tegen niets: een verloren schijf verliest de bestanden erop.", "scope": "disk_pool"},
@@ -26864,5 +26864,10 @@
   "drives_make_pool": {"text": "Een pool maken", "scope": "server_overview"},
   "read_disk_pool_drives": [{"text": "De schijven lezen die een pool mag nemen", "scope": "hohenheim"}, {"text": "{$actor} las de schijven van {$subject} voor een pool", "scope": "hohenheim", "target": "happened"}],
   "read_disk_pool_drives_description": {"text": "Leest elk bestand eenmaal op elke schijf van deze server die een pool van schijven zoals ze zijn mag nemen, voor de mappen, wat elke map bevat en de bestanden op twee schijven; de lezing wordt bewaard voor de pagina om te maken. Er wordt niets aangeraakt.", "scope": "hohenheim"},
-  "disk_pool_reading": [{"text": "Lezing", "scope": "hohenheim_field"}, {"text": "De lezing van de schijven die de pagina om te maken toonde, waartegen het maken bevestigd wordt; zonder lezing worden de schijven nu volledig gelezen.", "scope": "help"}]
+  "disk_pool_reading": [{"text": "Lezing", "scope": "hohenheim_field"}, {"text": "De lezing van de schijven die de pagina om te maken toonde, waartegen het maken bevestigd wordt; zonder lezing worden de schijven nu volledig gelezen.", "scope": "help"}],
+  "drive_heat_near": {"text": "{$drive} op {$celsius :integer} graden, dicht bij de eigen grens van {$limit :integer}", "scope": "storage_health"},
+  "drive_heat_near_assumed": {"text": "{$drive} op {$celsius :integer} graden, dicht bij de {$limit :integer} die is aangenomen omdat er geen eigen grens is gelezen", "scope": "storage_health"},
+  "server_drives_near_limit": {"text": ".match {$count :integer}\none {{Een schijf van {$name} is dicht bij de temperatuurgrens}}\n* {{{$count :integer} schijven van {$name} zijn dicht bij hun temperatuurgrens}}", "scope": "attention_title"},
+  "drive_heat_risk_over": {"text": "Een schijf die zo warm is, slijt sneller en kan uitvallen.", "scope": "attention_detail"},
+  "drive_heat_risk_near": {"text": "Een paar graden meer brengen een schijf over haar grens, waar ze sneller slijt en kan uitvallen; de warmte van een controle die elk bestand leest, of een warme dag, volstaat daarvoor.", "scope": "attention_detail"}
 }

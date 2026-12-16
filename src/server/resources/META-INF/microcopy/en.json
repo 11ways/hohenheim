@@ -26809,12 +26809,12 @@
   "drive_temperature": {"text": "{$words}. {$celsius :integer} degrees, its own limit {$limit :integer}", "scope": "storage_health"},
   "drive_temperature_assumed": {"text": "{$words}. {$celsius :integer} degrees; no limit of its own read, {$limit :integer} assumed", "scope": "storage_health"},
   "drive_temperature_alone": {"text": "{$words}. {$celsius :integer} degrees", "scope": "storage_health"},
-  "drive_heat_limit": {"text": "{$drive} at {$celsius :integer} degrees (its own limit {$limit :integer})", "scope": "storage_health"},
-  "drive_heat_assumed": {"text": "{$drive} at {$celsius :integer} degrees (no limit of its own read, {$limit :integer} assumed)", "scope": "storage_health"},
+  "drive_heat_limit": {"text": "{$drive} at {$celsius :integer} degrees, too hot for its own limit of {$limit :integer}", "scope": "storage_health"},
+  "drive_heat_assumed": {"text": "{$drive} at {$celsius :integer} degrees, too hot for the {$limit :integer} assumed as no limit of its own was read", "scope": "storage_health"},
   "drive_heat_warned": {"text": "{$drive} at {$celsius :integer} degrees (above its own warning threshold)", "scope": "storage_health"},
   "drive_heat_unread": {"text": "{$line}, as last read", "scope": "storage_health"},
   "server_drives_too_hot": {"text": ".match {$count :integer}\none {{A drive of {$name} is too hot}}\n* {{{$count :integer} drives of {$name} are too hot}}", "scope": "attention_title"},
-  "server_drives_too_hot_detail": {"text": "{$drives}. A drive this hot wears out sooner and can fail. Give the drives air: check that the case fans turn and blow across the drives, and that nothing blocks the airflow.", "scope": "attention_detail"},
+  "server_drives_too_hot_detail": {"text": "{$drives}. {$risk} Give the drives air: check that the case fans turn and blow across the drives, and that nothing blocks the airflow.", "scope": "attention_detail"},
   "server_drives_cooled_subject": {"text": "The drives of {$name} have cooled down again", "scope": "alert"},
   "pool_join_check_waits_hot": {"text": "{$last}; its check is due and waits until the drive has cooled down ({$celsius :integer} degrees now)", "scope": "disk_pool"},
   "pool_kind_protects_nothing": {"text": "Protects against nothing: a lost drive loses the files on it.", "scope": "disk_pool"},
@@ -26864,5 +26864,10 @@
   "drives_make_pool": {"text": "Make a pool", "scope": "server_overview"},
   "read_disk_pool_drives": [{"text": "Read the drives a pool may take", "scope": "hohenheim"}, {"text": "{$actor} read the drives of {$subject} for a pool", "scope": "hohenheim", "target": "happened"}],
   "read_disk_pool_drives_description": {"text": "Reads every file once on each drive of this server a pool of drives as they are may take, for its folders, what each holds and the files on two drives; the reading is kept for the make page. Nothing is touched.", "scope": "hohenheim"},
-  "disk_pool_reading": [{"text": "Reading", "scope": "hohenheim_field"}, {"text": "The reading of the drives the make page showed, which the making is confirmed against; none reads the drives whole now.", "scope": "help"}]
+  "disk_pool_reading": [{"text": "Reading", "scope": "hohenheim_field"}, {"text": "The reading of the drives the make page showed, which the making is confirmed against; none reads the drives whole now.", "scope": "help"}],
+  "drive_heat_near": {"text": "{$drive} at {$celsius :integer} degrees, close to its own limit of {$limit :integer}", "scope": "storage_health"},
+  "drive_heat_near_assumed": {"text": "{$drive} at {$celsius :integer} degrees, close to the {$limit :integer} assumed as no limit of its own was read", "scope": "storage_health"},
+  "server_drives_near_limit": {"text": ".match {$count :integer}\none {{A drive of {$name} is close to its temperature limit}}\n* {{{$count :integer} drives of {$name} are close to their temperature limit}}", "scope": "attention_title"},
+  "drive_heat_risk_over": {"text": "A drive this hot wears out sooner and can fail.", "scope": "attention_detail"},
+  "drive_heat_risk_near": {"text": "A few degrees more take a drive over its limit, where it wears out sooner and can fail; the heat of a check reading every file, or a warm day, is enough for that.", "scope": "attention_detail"}
 }

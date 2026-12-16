@@ -1038,10 +1038,10 @@ class DiskPoolJourneyTest {
      * alert and one error item naming the file, the next drive started in the same run. 4. Its operator stops that
      * one: its words, then the next drive due starts, never the stopped one. 5. The pool closed while a check runs:
      * that check unfinished, nothing starts or is started on request while closed; open again, nothing is due. 6. A
-     * month later every drive is due: the two at their temperature limit do not start and their lines say why, the
-     * cooler one starts in their place (its operator stops it); cooled, the first drive is due again: a check a
-     * restart of the machine cut is resumed, never started anew; its clean end makes the pool healthy and its alert
-     * recovered. 7. A drive's counters grown since: degraded and
+     * month later every drive is due: the one over its temperature limit and the one close to it do not start and
+     * their lines say why, the cooler one starts in their place (its operator stops it); cooled, the first drive is due
+     * again: a check a restart of the machine cut is resumed, never started anew; its clean end makes the pool healthy
+     * and its alert recovered. 7. A drive's counters grown since: degraded and
      * said, its filesystem raising nothing of its own. 8. The attention list and the read cost the same with another
      * pool of four drives.
      */
@@ -1154,22 +1154,23 @@ class DiskPoolJourneyTest {
                 pools.observe(server, machine);
                 assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 5: open, nothing due").isEmpty();
 
-                // 6. A month later every drive is due. D1 at 61 over its own limit of 60 and D2 at the 60 assumed for a
-                //    drive stating none: neither starts and each line says why; D3 at 45 starts in their place, and its
-                //    operator stops it. Cooled, D1 is due first; a restart of the machine cuts its check: resumed,
-                //    never anew; its clean end makes the pool healthy again.
+                // 6. A month later every drive is due. D1 at 61 over its own limit of 60 and D2 at 56, within 5 degrees
+                //    of the 60 assumed for a drive stating none: neither starts and each line says why; D3 at 45 starts
+                //    in their place, and its operator stops it. Cooled (D1 more than 5 under its warning line), D1 is
+                //    due first; a restart of the machine cuts its check: resumed, never anew; its clean end makes the
+                //    pool healthy again.
                 Instant later = Now.instant().plus(31, ChronoUnit.DAYS);
                 machine.clock = later;
                 Now.setOffset(Duration.ofDays(31));
-                heat(serverId, 61, 60, 45);
+                heat(serverId, 61, 56, 45);
                 assertThat(DiskPools.runDue(stored(serverId), machine, later)).as("step 6: the cooler drive starts")
                     .containsExactly("tardis check D3");
                 String waits = "; its check is due and waits until the drive has cooled down (";
                 assertThat(readLines(server)).as("step 6: why the hot ones wait").anySatisfy(line -> assertThat(line)
-                    .startsWith("pool tardis: ").contains(waits + "61 degrees now)").contains(waits + "60 degrees now)")
+                    .startsWith("pool tardis: ").contains(waits + "61 degrees now)").contains(waits + "56 degrees now)")
                     .contains("D3 (argon, there, ").contains(", being checked since "));
                 pools.stopCheck(server, "tardis", "D3", machine);
-                heat(serverId, 54, 50, 45);
+                heat(serverId, 49, 45, 45);
                 Now.setOffset(Duration.ZERO);
                 assertThat(DiskPools.runDue(stored(serverId), machine, later)).as("step 6: cooled, the longest"
                     + " unchecked").containsExactly("tardis check D1");

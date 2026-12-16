@@ -273,8 +273,8 @@ public final class JoinedPoolChecks {
                 }
             }
             if (!running && open(pool)) {
-                // A drive at its temperature limit waits until it cooled down (UsageTrouble's drive heat); a check
-                // already running on a drive that grew hot is left to run: stopping it would only delay it.
+                // A drive at or near its temperature limit waits until it cooled down (UsageTrouble's drive heat); a
+                // check already running on a drive that grew hot is left to run: stopping it would only delay it.
                 Row next = due(members, now, UsageTrouble.hotDrives(server).keySet());
                 if (next != null) {
                     try {
