@@ -2085,7 +2085,9 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             assertThat(lambik.brightMostInFlight.get()).as("step 6b: never two writes at once").isEqualTo(1);
             lambik.brightGate = null;
 
-            // 6c. Losing dimming support ends the drag with a reason. Only a fresh read can offer the slider again.
+            // 6c. Losing dimming support refuses the drag in words at the slider, which returns to what is stored (a
+            //     refusal reopens the form, zenit-cms since 2026-12-13; only an unknown outcome ends it until a fresh
+            //     read): nothing is written and the stored brightness stays. A fresh read offers it where it can dim.
             lambik.calls.clear();
             lambik.light = null;
             ServerScreens.observe(server(lambikId));
@@ -2096,7 +2098,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             page.mouse().up();
             BoundedAssertions.assertThat(page.locator("[data-hh-screen-usual]"))
                 .containsText("cannot be dimmed from Linux");
-            BoundedAssertions.assertThat(range).hasCount(0);
+            BoundedAssertions.assertThat(range).hasValue(String.valueOf(stored));
             assertThat(lambik.calls).noneMatch(call -> call.startsWith("screen-bright"));
             assertThat(ServerScreens.programmeOf(server(lambikId)).brightness()).isEqualTo(stored);
             lambik.light = "gmux_backlight";
