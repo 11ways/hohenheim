@@ -293,10 +293,18 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                     HohenheimCapabilities.MANAGE, true);
             }
             McpHttpSession customer = McpCalls.presetSession(server, endpoint, customerId, "Mcp Parts Customer");
+            // The run's error is daemon-worded text (WithheldFailure, off every panel): the operator's read says it
+            // once, as its failure, a tenant's read only that it failed; neither's list row prints it.
+            McpHttpSession.Answer operatorRead = admin.call("read", Map.of("codes", List.of(runCode)));
+            assertThat(operatorRead.error()).as("step 3: " + operatorRead.text()).isFalse();
+            assertThat(operatorRead.text()).as("step 3: THE ASSERTION, the operator reads the cause, said once")
+                .contains(runCode, scheduleCode, "failure: " + diagnostic).doesNotContain("Error: " + diagnostic);
+            McpHttpSession.Answer tenantRead = customer.call("read", Map.of("codes", List.of(runCode)));
+            assertThat(tenantRead.error()).as("step 3: " + tenantRead.text()).isFalse();
+            assertThat(tenantRead.text()).as("step 3: THE ASSERTION, a tenant reads that it failed, never why")
+                .contains(runCode, scheduleCode, "failure: It failed. An administrator can read the reason.")
+                .doesNotContain(diagnostic);
             for (McpHttpSession reader : List.of(admin, customer)) {
-                McpHttpSession.Answer runRead = reader.call("read", Map.of("codes", List.of(runCode)));
-                assertThat(runRead.error()).as("step 3: " + runRead.text()).isFalse();
-                assertThat(runRead.text()).contains(runCode, scheduleCode).doesNotContain(diagnostic);
                 assertThat(reader.call("list", Map.of("kind", "schedule_run", "of", scheduleCode)).text())
                     .as("step 3: the schedule's runs").contains(runCode).doesNotContain(diagnostic);
             }

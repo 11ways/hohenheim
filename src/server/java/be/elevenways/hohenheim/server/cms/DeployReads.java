@@ -18,6 +18,7 @@ import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -36,13 +37,15 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * An app's deploys and builds read off every panel: the record sources their codes read through, the deploy list, a
- * build's and a deploy's log, and what a {@code read} of one says beyond its source's columns.
+ * An app's deploys, builds and schedule runs read off every panel: the record sources their codes read through, the
+ * deploy list, a build's and a deploy's log, and what a {@code read} of one says beyond its source's columns.
  *
  * AIDEV-NOTE: every read here follows the one rule of daemon-worded text, {@link WithheldFailure}, in its off-panel
  * shape ({@link WithheldFailure#ofWork}): a tenant's key reads that a deploy failed, the operator why. The sources
  * project neither a failure reason, a step log, a spec snapshot, an image nor an instance id, so a {@code read}
- * cannot print one; the failure reaches a read only as a read line through that rule.
+ * cannot print one; the failure reaches a read only as a read line through that rule. A schedule run's error is
+ * STATED by its read line, so the operator's run form (InstanceScheduleRunParts), which a read also walks, never
+ * prints it raw to a tenant's key.
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -91,6 +94,8 @@ public final class DeployReads {
         RecordReadLines.register(BuildOperationModel.MODEL_ID, DeployReads.class, (keys, access) ->
             lines(Models.get(BuildOperationModel.class), BuildOperationModel.ID, BuildOperationModel.FOR_MODEL,
                 BuildOperationModel.FOR_ID, BuildOperationModel.FAILURE_REASON, keys, access));
+        RecordReadLines.register(RecordScheduleRunModel.MODEL_ID, DeployReads.class,
+            Set.of(RecordScheduleRunModel.ERROR.getName()), DeployReads::runLines);
     }
 
     private DeployReads() {
@@ -147,14 +152,7 @@ public final class DeployReads {
                                                                          @NonNull StringField failureReason,
                                                                          @NonNull Collection<String> keys,
                                                                          @NonNull AccessContext access) {
-        Set<Integer> ids = new LinkedHashSet<>();
-        for (String key : keys) {
-            try {
-                ids.add(Integer.valueOf(key));
-            } catch (NumberFormatException notAKey) {
-                // A key naming no row says nothing.
-            }
-        }
+        Set<Integer> ids = rowKeys(keys);
         if (ids.isEmpty()) {
             return Map.of();
         }
@@ -187,6 +185,38 @@ public final class DeployReads {
             }
         }
         return lines;
+    }
+
+    /** A page of schedule runs' read lines: the run's error as the work in flight may read it; one read of the rows. */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> runLines(@NonNull Collection<String> keys,
+                                                                            @NonNull AccessContext access) {
+        Set<Integer> ids = rowKeys(keys);
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        WithheldFailure failures = WithheldFailure.ofWork(access);
+        Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
+        for (Row run : Models.get(RecordScheduleRunModel.class).find().where(RecordScheduleRunModel.ID.in(ids)).all()) {
+            String failure = failures.shown(run.get(RecordScheduleRunModel.ERROR));
+            if (!failure.isEmpty()) {
+                lines.put(String.valueOf((Object) run.get(RecordScheduleRunModel.ID)),
+                    List.of(new RecordReadLines.Line("failure", failure)));
+            }
+        }
+        return lines;
+    }
+
+    /** @return the keys that can name a row, as numbers; a key naming no row says nothing */
+    private static @NonNull Set<Integer> rowKeys(@NonNull Collection<String> keys) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        for (String key : keys) {
+            try {
+                ids.add(Integer.valueOf(key));
+            } catch (NumberFormatException notAKey) {
+                // Left out.
+            }
+        }
+        return ids;
     }
 
     /** @return the assistant's word for the record a deploy or a build is for, null for an owner it names none of */
