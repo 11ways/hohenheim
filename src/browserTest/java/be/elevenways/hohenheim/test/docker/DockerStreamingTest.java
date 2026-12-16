@@ -446,12 +446,16 @@ class DockerStreamingTest {
         try {
             docker.startContainer(id);
 
-            // 1. Run to its end: both streams in order, the run's own variable set, the daemon's exit code.
+            // 1. Run to its end: each stream as printed, the run's own variable set, the daemon's exit code. Which of
+            //    two streams arrives first is not ordered (two pipes, multiplexed by the daemon), so each is read apart.
             StringBuilder printed = new StringBuilder();
+            StringBuilder errors = new StringBuilder();
             FramedExec ended = docker.execFramed(id, List.of("sh", "-c", "echo \"$FOLLOW\"; echo done >&2; exit 4"),
                 List.of("FOLLOW=followed"), null, null, 15_000,
-                (stderr, data) -> printed.append(new String(data, StandardCharsets.UTF_8)), (exec, closer) -> { });
-            assertThat(printed.toString()).as("step 1: what it printed").isEqualTo("followed\ndone\n");
+                (stderr, data) -> (stderr ? errors : printed).append(new String(data, StandardCharsets.UTF_8)),
+                (exec, closer) -> { });
+            assertThat(List.of(printed.toString(), errors.toString())).as("step 1: what it printed, on each stream")
+                .isEqualTo(List.of("followed\n", "done\n"));
             assertThat(List.of(ended.exitCode(), ended.timedOut())).as("step 1: its exit code").isEqualTo(
                 List.of(4, false));
 
