@@ -202,13 +202,15 @@ public interface VolumeOperations {
      * Walks a shared folder for Repair access, one call of at most {@code mostEntries} entries and {@code mostSeconds}
      * seconds: with {@code repair} every entry set as {@link #share} gives a new folder, without it only counted.
      *
+     * @param close  whether others lose write too, once the entry's group and the group's rights are right (from helper
+     *               {@link PrivilegedHelper#CLOSE_OTHERS_SINCE}); without it others' write is left and counted
      * @param top    the one top folder walked, by name; null for the whole folder
      * @param cursor where an earlier call stopped ({@link AccessWalk#next}); null to begin
      * @param since  only an entry changed from then on is judged (a folder keeping its own access, from helper
      *               {@link PrivilegedHelper#KEEP_ACCESS_SINCE}); null for every entry
      * @return what the call walked, its refusal included, never thrown
      */
-    @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
+    @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close, @Nullable String top,
                                    @Nullable String cursor, int mostEntries, int mostSeconds, @Nullable Instant since);
 
     /**
@@ -391,9 +393,9 @@ public interface VolumeOperations {
         @Override public void releaseGroup(@NonNull String hostPath) { throw refuse(); }
         @Override public @NonNull Map<String, Integer> sharedGroups() { throw refuse(); }
         @Override public @NonNull InstanceFileSupport folderFiles() { throw refuse(); }
-        @Override public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
-                                                        @Nullable String cursor, int mostEntries, int mostSeconds,
-                                                        @Nullable Instant since) {
+        @Override public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
+                                                        @Nullable String top, @Nullable String cursor, int mostEntries,
+                                                        int mostSeconds, @Nullable Instant since) {
             throw refuse();
         }
 

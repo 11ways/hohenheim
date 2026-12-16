@@ -26704,13 +26704,13 @@
     {"text": "Repair access", "scope": "hohenheim"},
     {"text": "{$actor} repaired the access of {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
-  "repair_folder_access_description": {"text": "Sets every file and folder of this shared folder, or of one top folder in it, in its group with the group's rights, as a new shared folder has them, so its apps can change what another wrote or moved there. On a pool of drives as they are each top folder keeps its own group; one whose group is none of the folder's is left alone. Owners never change, nor what anyone else may do. It runs in the background and goes on where an interrupted repair stopped. Operators only.", "scope": "hohenheim"},
-  "mcp_shared_folder_repair_access": {"text": "preview counts what Repair access of the folder (or of top, one folder directly inside it) would change and changes nothing; run starts it in the background, read its run; the folder's read says when it last ran and what it changed.", "scope": "hohenheim"},
+  "repair_folder_access_description": {"text": "Sets every file and folder of this shared folder, or of one top folder in it, in its group with the group's rights, as a new shared folder has them, so its apps can change what another wrote or moved there. On a pool of drives as they are each top folder keeps its own group; one whose group is none of the folder's is left alone. Owners never change. Unless asked not to, it also takes from everyone outside the folder's group the right to change its files and folders, once the group has its rights; they still read them. It runs in the background and goes on where an interrupted repair stopped. Operators only.", "scope": "hohenheim"},
+  "mcp_shared_folder_repair_access": {"text": "preview counts what Repair access of the folder (or of top, one folder directly inside it) would change and changes nothing; run starts it in the background, read its run; the folder's read says when it last ran and what it changed. close_to_others (default true) also takes from everyone outside the folder's group the right to change, never the right to read; false leaves it as it is.", "scope": "hohenheim"},
   "repair_top_folder": [
     {"text": "Top folder", "scope": "hohenheim_field"},
     {"text": "Only this folder directly inside the shared folder, by its name, such as audio; empty for the whole shared folder.", "scope": "help"}
   ],
-  "sf_repair_confirm": {"text": "Sets every file and folder of this shared folder, or of the one top folder named, in its group with the group's rights, as a new shared folder has them, so its apps can change what another wrote or moved there. Owners stay, and so does what anyone else may do. A large folder takes long; it runs in the background and goes on where it stopped.", "scope": "shared_folder"},
+  "sf_repair_confirm": {"text": "Sets every file and folder of this shared folder, or of the one top folder named, in its group with the group's rights, as a new shared folder has them, so its apps can change what another wrote or moved there. Owners stay. Unless you switch off Close to everyone else, nobody outside the group may change them afterwards, though they still read them. A large folder takes long; it runs in the background and goes on where it stopped.", "scope": "shared_folder"},
   "sf_repair_step": {"text": "Walk the folder and set its access", "scope": "shared_folder"},
   "sf_repair_label": {"text": "Access repaired", "scope": "shared_folder"},
   "sf_repair_place": {"text": "{$folder}", "scope": "shared_folder"},
@@ -26743,7 +26743,15 @@
   "sf_kept_off": {"text": "Putting right by itself what a writer sets otherwise is switched off.", "scope": "shared_folder"},
   "sf_kept_refused": {"text": "Each hour it puts right what a writer set otherwise or moved in; its last look could not: {$reason}", "scope": "shared_folder"},
   "sf_keeps_access": {"text": "Keeps its access right", "scope": "shared_folder"},
-  "sf_keeps_access_help": {"text": "Each hour, puts right what a writer set otherwise or moved in from another folder: its group and the group's rights. Owners, and what anyone else may do, stay as they are.", "scope": "shared_folder"},
+  "sf_keeps_access_help": {"text": "Each hour, puts right what a writer set otherwise or moved in from another folder: its group and the group's rights, and closed to everyone else when its last Repair access closed it so. Owners stay as they are.", "scope": "shared_folder"},
+  "repair_close_to_others": [
+    {"text": "Close to everyone else", "scope": "hohenheim_field"},
+    {"text": "Takes from everyone outside the folder's group the right to change its files and folders, once the group has its rights; they still read them. On unless switched off; the folder's hourly keeping then does the same for what turns up open later. Off leaves that right as it is.", "scope": "help"}
+  ],
+  "sf_repair_closing": {"text": "Files and folders anyone may change that it would close to everyone outside their group, who still read them: {$closed :integer}.", "scope": "shared_folder"},
+  "sf_repair_closed": {"text": "Files and folders anyone could change, now closed to everyone outside their group, who still read them: {$closed :integer}.", "scope": "shared_folder"},
+  "sf_repair_example_closed": {"text": "For example {$path}: group {$from} to {$to}, and changed only by its owner and its group, no longer by anyone.", "scope": "shared_folder"},
+  "sf_kept_closes": {"text": "As its last Repair access did, it also closes to everyone outside its group what turns up open to anyone.", "scope": "shared_folder"},
   "fp_make_by_person_uncoded": {"text": "A key never makes a file password: only someone signed in themselves gives one access to folders. Make it on {$folder}'s page with Make a file password: {$page}", "scope": "shared_folder"},
   "fp_make_here_only": {"text": "A file password is made by someone signed in to this Hohenheim itself: sign in here to make one.", "scope": "shared_folder"},
   "fp_for_whom": {"text": "For {$who}, on one computer", "scope": "shared_folder"},

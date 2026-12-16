@@ -108,7 +108,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("54 178b4992cba36ea15a6e98f5fa0eec955833eff6d18bfabce61ba37151497799");
+            .isEqualTo("55 14c87b8c72257270c7fdb39e91b70eb644005c128d27ec0553079fa0b4d3028f");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -641,5 +641,25 @@ class PrivilegedHelperDriftTest {
             .as("step 33: emptied by each set, after its word")
             .contains("Hohenheim's word could not be kept; the fans turn at full within $FAN_WORD_SECONDS seconds\"\n"
                 + "                    rm -f -- \"$FAN_PEAK\"\n");
+
+        // 34. (R1, 2026-12-16) Helper 55: volume-repair's preview-close and repair-close take others' write away from
+        //     a file or folder in the same chmod that gives the group its rights, after its group is set, so no member
+        //     of the group loses write; a file of several names keeping another of the folder's groups, a set-id file
+        //     and others' read and execute are left. Asked only by a repair closing so, so no server is asked for 55.
+        assertThat(PrivilegedHelper.CLOSE_OTHERS_SINCE).as("step 34: since 55").isEqualTo(55);
+        assertThat(PrivilegedHelper.needed()).as("step 34: no server is asked for 55").isLessThan(55);
+        assertThat(body).as("step 34: the arm takes the two ways of closing")
+            .contains("        case \"$2\" in preview|repair|preview-close|repair-close) ;; *) usage ;; esac\n")
+            .as("step 34: only write of others is taken, only from an entry left in the group it is walked in")
+            .contains("    my $close = $closing && ($mode & 0002) && $to == $gid;\n")
+            .contains("    my $want = $close ? $group & ~0002 : $group;\n")
+            .as("step 34: a set-id file stays as it is, counted")
+            .contains("    if ($mode & 06000) {\n        $n{world}++ if $mode & 0002;\n        $n{other}++;\n");
+        int folderGroup = body.indexOf("    if ($repair && $ch_g) { chown(-1, $gid, $fh)");
+        assertThat(folderGroup).as("step 34: a folder's group is set before its rights")
+            .isPositive().isLessThan(body.indexOf("    if ($repair && $ch_m) { chmod($want, $fh)"));
+        int fileGroup = body.indexOf("        if ($ch_g) { chown(-1, $gid, $fh)");
+        assertThat(fileGroup).as("step 34: and a file's").isPositive()
+            .isLessThan(body.indexOf("        if ($ch_m) { chmod($want, $fh)"));
     }
 }

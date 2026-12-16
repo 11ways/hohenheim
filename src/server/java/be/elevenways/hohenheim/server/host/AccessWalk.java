@@ -25,6 +25,7 @@ import java.util.Map;
  * @param modes     of those, the entries given the group's rights
  * @param acls      of those, the folders given the group's rights on what is made in them
  * @param world     the entries anyone may change, left so
+ * @param closed    the entries anyone could change that the walk closed to others, or that a preview would
  * @param links     the links, never followed nor changed
  * @param other     the entries neither a plain file nor a folder, or carrying a set-id bit, left as they are
  * @param elsewhere the folders on another filesystem, not entered
@@ -37,8 +38,8 @@ import java.util.Map;
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public record AccessWalk(long walked, long entries, long groups, long modes, long acls, long world, long links,
-                         long other, long elsewhere, int drives, @NonNull Map<String, Integer> tops,
+public record AccessWalk(long walked, long entries, long groups, long modes, long acls, long world, long closed,
+                         long links, long other, long elsewhere, int drives, @NonNull Map<String, Integer> tops,
                          @NonNull Map<String, Integer> foreign, @NonNull List<Sample> samples, boolean absent,
                          @Nullable String next, @Nullable String refusal) {
 
@@ -60,6 +61,11 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
      */
     public record Sample(@NonNull String path, int from, int to, @NonNull String fromMode, @NonNull String toMode,
                          boolean acl) {
+
+        /** @return whether anyone could change the entry before and only its owner and group after */
+        public boolean closed() {
+            return (Integer.parseInt(this.fromMode, 8) & 2) != 0 && (Integer.parseInt(this.toMode, 8) & 2) == 0;
+        }
     }
 
     /** @return whether the walk reached its end with no refusal */
@@ -90,8 +96,13 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
                 switch (word[0]) {
                     case "@@top" -> tops.put(text(word[1]), Integer.parseInt(word[2]));
                     case "@@foreign" -> foreign.put(text(word[1]), Integer.parseInt(word[2]));
-                    case "@@sample" -> samples.add(new Sample(word.length > 6 ? text(word[6]) : "",
-                        Integer.parseInt(word[1]), Integer.parseInt(word[2]), word[3], word[4], "acl".equals(word[5])));
+                    case "@@sample" -> {
+                        Sample sample = new Sample(word.length > 6 ? text(word[6]) : "", Integer.parseInt(word[1]),
+                            Integer.parseInt(word[2]), word[3], word[4], "acl".equals(word[5]));
+                        // Its rights are octal or the line is no sample: read as words, as any unread line is.
+                        sample.closed();
+                        samples.add(sample);
+                    }
                     case "@@absent" -> absent = true;
                     case "@@done" -> ended = true;
                     case "@@next" -> {
@@ -110,13 +121,14 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
         if (!result.ok() || !ended || !counts.containsKey("walked")) {
             refusal = said.isEmpty() ? "the helper answered nothing a repair reads" : String.join(" ", said);
             if (!counts.containsKey("walked")) {
-                return new AccessWalk(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Map.of(), Map.of(), List.of(), false, null,
+                return new AccessWalk(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Map.of(), Map.of(), List.of(), false, null,
                     refusal);
             }
         }
         return new AccessWalk(counts.getOrDefault("walked", 0L), counts.getOrDefault("entries", 0L),
             counts.getOrDefault("groups", 0L), counts.getOrDefault("modes", 0L), counts.getOrDefault("acls", 0L),
-            counts.getOrDefault("world", 0L), counts.getOrDefault("links", 0L), counts.getOrDefault("other", 0L),
+            counts.getOrDefault("world", 0L), counts.getOrDefault("closed", 0L), counts.getOrDefault("links", 0L),
+            counts.getOrDefault("other", 0L),
             counts.getOrDefault("elsewhere", 0L), counts.getOrDefault("drives", 0L).intValue(),
             Collections.unmodifiableMap(tops), Collections.unmodifiableMap(foreign), List.copyOf(samples), absent, next,
             refusal);

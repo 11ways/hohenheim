@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=54
+HELPER_VERSION=55
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3074,7 +3074,7 @@ usage() {
     printf '       hohenheim-helper volume-files <path> rename <from> <to> | delete <path> [recursive]\n' >&2
     printf '       hohenheim-helper volume-files <path> mode <path> <octal> | time <path> <epoch>\n' >&2
     printf '       hohenheim-helper files-serve write < served state | read\n' >&2
-    printf '       hohenheim-helper volume-repair <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]\n' >&2
+    printf '       hohenheim-helper volume-repair <path> preview|repair|preview-close|repair-close <top folder>|- <cursor>|- <most entries> <most seconds> [<changed since>]\n' >&2
     printf '       hohenheim-helper fan-control set <chip> <connector>:<pwm>... | release <chip> <connector>... | guard\n' >&2
     printf '       hohenheim-helper drive-stop <serial>...\n' >&2
     printf '       hohenheim-helper system-mirror <new serial> <healthy serial>\n' >&2
@@ -3389,18 +3389,24 @@ files_as() {
 }
 
 # Walks a shared folder for volume-repair (since 40): perl, one process and one pass, every entry reached through the
-# directory handle it lies in, never by a path, so no link raced in is ever followed. Arguments: preview|repair, 1 for
-# a join (each top folder keeps its own group when it is one of the folder's groups, any other is left alone and
-# named), the folder's group, the folder's groups (comma separated), the one top folder or "", where an earlier call
-# stopped (hex) or "", the most entries and seconds this call walks, the epoch second from which on an entry changed
-# is judged or "" for every entry (since 49), the folder as the join shows it, then each place walked as <key>=<path>
-# (a join's drive by its UUID, "-" for a plain folder). A directory gets its group, the setgid bit, group rwx and a
-# default ACL giving that group rwx and others at most what they have without write; a file its group and group rw;
-# owners and other's bits never change; links, set-id files, other kinds and what lies on another filesystem are
-# counted and left. A file of several names keeps any of the folder's groups it has (two top folders link one file:
-# neither takes it from the other). Prints @@<count> lines, @@top/@@foreign <hex name> <group>, up to ten @@sample
-# lines, @@absent for a top folder that is not there, then @@next <hex> (where to go on) or @@done; a failure prints
-# them too, then refuses in words.
+# directory handle it lies in, never by a path, so no link raced in is ever followed. Arguments: preview|repair, with
+# -close (since 55) taking others' write away, 1 for a join (each top folder keeps its own group when it is one of the
+# folder's groups, any other is left alone and named), the folder's group, the folder's groups (comma separated), the
+# one top folder or "", where an earlier call stopped (hex) or "", the most entries and seconds this call walks, the
+# epoch second from which on an entry changed is judged or "" for every entry (since 49), the folder as the join shows
+# it, then each place walked as <key>=<path> (a join's drive by its UUID, "-" for a plain folder). A directory gets its
+# group, the setgid bit, group rwx and a default ACL giving that group rwx and others at most what they have without
+# write; a file its group and group rw; owners and others' read and execute never change, nor a folder's sticky bit;
+# with -close others lose write in the same chmod that gives the group its rights, after the chown, so no member of
+# the group loses write; without it others' write is left and counted as world. Links, set-id files, other kinds and
+# what lies on another filesystem are counted and left. A file of several names keeps any of the folder's groups it
+# has (two top folders link one file: neither takes it from the other). Prints @@<count> lines, @@top/@@foreign <hex
+# name> <group>, up to ten @@sample lines, @@absent for a top folder that is not there, then @@next <hex> (where to go
+# on) or @@done; a failure prints them too, then refuses in words.
+# AIDEV-NOTE: -close closes only an entry whose group after the walk is the group it is walked in: a file of several
+# names keeping another of the folder's groups stays open (counted as world), as a member of this top folder's group
+# outside that group could write it only as "anyone". A top folder of a group none of the folder's is not walked at
+# all, so it keeps others' write too (sf_repair_foreign).
 # AIDEV-NOTE: the default ACLs are read and set in batches by getfacl and setfacl on /proc/<pid>/fd/<n> of the
 # walker's own open directories (measured on daystrom 2026-12-16: both follow that link to the very directory), so
 # no process is started per entry and no path is followed. A file is opened (O_NOFOLLOW, O_NONBLOCK) only when it
@@ -3417,10 +3423,11 @@ use warnings;
 use Fcntl qw(O_RDONLY O_DIRECTORY O_NOFOLLOW O_NONBLOCK O_NOCTTY S_ISDIR S_ISREG S_ISLNK);
 use Errno;
 my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $since, $view, @roots) = @ARGV;
-my $repair = $mode eq 'repair';
+my $repair = $mode eq 'repair' || $mode eq 'repair-close';
+my $closing = $mode eq 'preview-close' || $mode eq 'repair-close';
 my %in = map { $_ => 1 } split /,/, $groups;
 my $deadline = time + $seconds;
-my %n = map { $_ => 0 } qw(walked entries groups modes acls world links other elsewhere);
+my %n = map { $_ => 0 } qw(walked entries groups modes acls world closed links other elsewhere);
 my (@samples, @batch, %tops, %foreign, %top_gid, %linked);
 my ($last, $rootkey, $stopped, $failing, $batch_from) = ('', '', 0, 0, '');
 my @seen_top = length $top ? lstat("$view/$top") : ();
@@ -3500,13 +3507,16 @@ sub flush {
 sub fix_dir {
     my ($fh, $st, $gid, $path) = @_;
     my $mode = $st->[2] & 07777;
-    my $want = $mode | 02070;
+    my $group = $mode | 02070;
+    my $close = $closing && ($mode & 0002);
+    my $want = $close ? $group & ~0002 : $group;
     my ($ch_g, $ch_m) = ($st->[5] != $gid, $mode != $want);
-    $n{world}++ if $mode & 0002;
+    $n{world}++ if ($mode & 0002) && !$close;
     if ($repair && $ch_g) { chown(-1, $gid, $fh) or fail("the group of '$path' could not be set: $!"); }
     if ($repair && $ch_m) { chmod($want, $fh) or fail("the mode of '$path' could not be set: $!"); }
     $n{groups}++ if $ch_g;
-    $n{modes}++ if $ch_m;
+    $n{modes}++ if $group != $mode;
+    $n{closed}++ if $close;
     $batch_from = $last unless @batch;
     push @batch, [$fh, $gid, $path, $st->[5], $mode, $want, $ch_g || $ch_m];
     flush() if @batch >= 200;
@@ -3517,11 +3527,18 @@ sub fix_file {
     # A file of several names is judged at its first name this call walks, never counted again at another.
     return if $st->[3] > 1 && $linked{"$st->[0]:$st->[1]"}++;
     my $mode = $st->[2] & 07777;
-    $n{world}++ if $mode & 0002;
-    if ($mode & 06000) { $n{other}++; return; }
+    if ($mode & 06000) {
+        $n{world}++ if $mode & 0002;
+        $n{other}++;
+        return;
+    }
     my $ch_g = $st->[3] > 1 ? !$in{ $st->[5] } : $st->[5] != $gid;
-    my $want = $mode | 0060;
+    my $to = $ch_g ? $gid : $st->[5];
+    my $group = $mode | 0060;
+    my $close = $closing && ($mode & 0002) && $to == $gid;
+    my $want = $close ? $group & ~0002 : $group;
     my $ch_m = $mode != $want;
+    $n{world}++ if ($mode & 0002) && !$close;
     return unless $ch_g || $ch_m;
     if ($repair) {
         my $fh;
@@ -3537,9 +3554,10 @@ sub fix_file {
         if ($ch_m) { chmod($want, $fh) or fail("the mode of '$path' could not be set: $!"); }
     }
     $n{groups}++ if $ch_g;
-    $n{modes}++ if $ch_m;
+    $n{modes}++ if $group != $mode;
+    $n{closed}++ if $close;
     $n{entries}++;
-    sample($path, $st->[5], $ch_g ? $gid : $st->[5], $mode, $want, 0);
+    sample($path, $st->[5], $to, $mode, $want, 0);
 }
 
 # Whether the entry stat gave was last changed before the since asked for: walked, not judged.
@@ -8332,8 +8350,9 @@ case "$verb" in
         # given back, goes on from there. One repair of a folder at a time; a drive not mounted stops it before a step.
         # With <changed since> (an epoch second, since 49) only what changed from then on is judged: a folder keeping
         # itself right (AccessRepairs.keep) walks so, and leaves what was there before to an operator's repair.
+        # preview-close and repair-close (since 55) also take others' write away, once the group's rights are right.
         [ $# -eq 6 ] || [ $# -eq 7 ] || usage
-        case "$2" in preview|repair) ;; *) usage ;; esac
+        case "$2" in preview|repair|preview-close|repair-close) ;; *) usage ;; esac
         [[ "$5" =~ ^[1-9][0-9]{0,7}$ ]] && [[ "$6" =~ ^[1-9][0-9]{0,3}$ ]] || usage
         since="${7:-}"
         [ -z "$since" ] || [[ "$since" =~ ^[1-9][0-9]{0,11}$ ]] || usage

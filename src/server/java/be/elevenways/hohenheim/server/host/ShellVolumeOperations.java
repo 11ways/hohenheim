@@ -180,15 +180,19 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
      * walks a pool's drives under their own mounts and follows no link. Given the call's seconds and a minute more.
      */
     @Override
-    public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, @Nullable String top,
-                                          @Nullable String cursor, int mostEntries, int mostSeconds,
-                                          @Nullable Instant since) {
+    public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
+                                          @Nullable String top, @Nullable String cursor, int mostEntries,
+                                          int mostSeconds, @Nullable Instant since) {
         String tail = since == null ? null : String.valueOf(since.getEpochSecond());
-        String[] args = Stream.of(hostPath, repair ? "repair" : "preview", top == null ? "-" : top,
-            cursor == null ? "-" : cursor, String.valueOf(mostEntries), String.valueOf(mostSeconds), tail)
-            .filter(Objects::nonNull).toArray(String[]::new);
+        String mode = (repair ? "repair" : "preview") + (close ? "-close" : "");
+        String[] args = Stream.of(hostPath, mode, top == null ? "-" : top, cursor == null ? "-" : cursor,
+            String.valueOf(mostEntries), String.valueOf(mostSeconds), tail).filter(Objects::nonNull)
+            .toArray(String[]::new);
         int helper = since == null ? PrivilegedHelper.Verb.VOLUME_REPAIR.since()
             : Math.max(this.helperMinimum, PrivilegedHelper.KEEP_ACCESS_SINCE);
+        if (close) {
+            helper = Math.max(helper, PrivilegedHelper.CLOSE_OTHERS_SINCE);
+        }
         return AccessWalk.parse(this.shell.run(PrivilegedHelper.throughHelper(this.shell, helper,
             PrivilegedHelper.Verb.VOLUME_REPAIR, args), mostSeconds + 60L));
     }

@@ -26704,13 +26704,13 @@
     {"text": "Toegang herstellen", "scope": "hohenheim"},
     {"text": "{$actor} herstelde de toegang tot {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
-  "repair_folder_access_description": {"text": "Zet elk bestand en elke map van deze gedeelde map, of van een bovenste map erin, in haar groep met de rechten van die groep, zoals een nieuwe gedeelde map ze heeft, zodat haar apps kunnen wijzigen wat een andere er schreef of naartoe verplaatste. Op een pool van schijven zoals ze zijn houdt elke bovenste map haar eigen groep; een map waarvan de groep geen van die van de map is, blijft zoals ze is. Eigenaars veranderen nooit, en ook niet wat anderen mogen. Het loopt op de achtergrond en gaat verder waar een onderbroken herstel stopte. Alleen beheerders.", "scope": "hohenheim"},
-  "mcp_shared_folder_repair_access": {"text": "preview telt wat Toegang herstellen van de map (of van top, een map rechtstreeks erin) zou wijzigen en wijzigt niets; run start het op de achtergrond, lees de run; het lezen van de map zegt wanneer het laatst liep en wat het wijzigde.", "scope": "hohenheim"},
+  "repair_folder_access_description": {"text": "Zet elk bestand en elke map van deze gedeelde map, of van een bovenste map erin, in haar groep met de rechten van die groep, zoals een nieuwe gedeelde map ze heeft, zodat haar apps kunnen wijzigen wat een andere er schreef of naartoe verplaatste. Op een pool van schijven zoals ze zijn houdt elke bovenste map haar eigen groep; een map waarvan de groep geen van die van de map is, blijft zoals ze is. Eigenaars veranderen nooit. Tenzij anders gevraagd neemt het ook iedereen buiten de groep van de map het recht af om haar bestanden en mappen te wijzigen, nadat de groep haar rechten kreeg; lezen blijft. Het loopt op de achtergrond en gaat verder waar een onderbroken herstel stopte. Alleen beheerders.", "scope": "hohenheim"},
+  "mcp_shared_folder_repair_access": {"text": "preview telt wat Toegang herstellen van de map (of van top, een map rechtstreeks erin) zou wijzigen en wijzigt niets; run start het op de achtergrond, lees de run; het lezen van de map zegt wanneer het laatst liep en wat het wijzigde. close_to_others (standaard true) neemt ook iedereen buiten de groep van de map het recht af om te wijzigen, nooit om te lezen; false laat dat zoals het is.", "scope": "hohenheim"},
   "repair_top_folder": [
     {"text": "Bovenste map", "scope": "hohenheim_field"},
     {"text": "Alleen deze map rechtstreeks in de gedeelde map, bij haar naam, zoals audio; leeg voor de hele gedeelde map.", "scope": "help"}
   ],
-  "sf_repair_confirm": {"text": "Zet elk bestand en elke map van deze gedeelde map, of van de genoemde bovenste map, in haar groep met de rechten van die groep, zoals een nieuwe gedeelde map ze heeft, zodat haar apps kunnen wijzigen wat een andere er schreef of naartoe verplaatste. Eigenaars blijven, en ook wat anderen mogen. Een grote map duurt lang; het loopt op de achtergrond en gaat verder waar het stopte.", "scope": "shared_folder"},
+  "sf_repair_confirm": {"text": "Zet elk bestand en elke map van deze gedeelde map, of van de genoemde bovenste map, in haar groep met de rechten van die groep, zoals een nieuwe gedeelde map ze heeft, zodat haar apps kunnen wijzigen wat een andere er schreef of naartoe verplaatste. Eigenaars blijven. Tenzij u Sluiten voor alle anderen uitzet, mag niemand buiten de groep ze daarna nog wijzigen; lezen blijft. Een grote map duurt lang; het loopt op de achtergrond en gaat verder waar het stopte.", "scope": "shared_folder"},
   "sf_repair_step": {"text": "De map doorlopen en haar toegang zetten", "scope": "shared_folder"},
   "sf_repair_label": {"text": "Toegang hersteld", "scope": "shared_folder"},
   "sf_repair_place": {"text": "{$folder}", "scope": "shared_folder"},
@@ -26743,7 +26743,15 @@
   "sf_kept_off": {"text": "Zelf rechtzetten wat een schrijver anders instelt, staat uit.", "scope": "shared_folder"},
   "sf_kept_refused": {"text": "Elk uur zet ze recht wat een schrijver anders instelde of erheen verplaatste; haar laatste blik kon dat niet: {$reason}", "scope": "shared_folder"},
   "sf_keeps_access": {"text": "Houdt haar toegang juist", "scope": "shared_folder"},
-  "sf_keeps_access_help": {"text": "Zet elk uur recht wat een schrijver anders instelde of uit een andere map erheen verplaatste: haar groep en de rechten van die groep. Eigenaars, en wat anderen mogen, blijven zoals ze zijn.", "scope": "shared_folder"},
+  "sf_keeps_access_help": {"text": "Zet elk uur recht wat een schrijver anders instelde of uit een andere map erheen verplaatste: haar groep en de rechten van die groep, en gesloten voor alle anderen wanneer haar laatste Toegang herstellen dat deed. Eigenaars blijven zoals ze zijn.", "scope": "shared_folder"},
+  "repair_close_to_others": [
+    {"text": "Sluiten voor alle anderen", "scope": "hohenheim_field"},
+    {"text": "Neemt iedereen buiten de groep van de map het recht af om haar bestanden en mappen te wijzigen, nadat de groep haar rechten kreeg; lezen blijft. Aan, tenzij u het uitzet; het uurlijkse bijhouden van de map doet daarna hetzelfde met wat later open opduikt. Uit laat dat recht zoals het is.", "scope": "help"}
+  ],
+  "sf_repair_closing": {"text": "Bestanden en mappen die iedereen mag wijzigen en die het zou sluiten voor iedereen buiten hun groep, die ze wel blijven lezen: {$closed :integer}.", "scope": "shared_folder"},
+  "sf_repair_closed": {"text": "Bestanden en mappen die iedereen mocht wijzigen, nu gesloten voor iedereen buiten hun groep, die ze wel blijven lezen: {$closed :integer}.", "scope": "shared_folder"},
+  "sf_repair_example_closed": {"text": "Bijvoorbeeld {$path}: groep {$from} naar {$to}, en alleen nog te wijzigen door de eigenaar en de groep, niet meer door iedereen.", "scope": "shared_folder"},
+  "sf_kept_closes": {"text": "Zoals haar laatste Toegang herstellen deed, sluit ze ook voor iedereen buiten haar groep wat voor iedereen wijzigbaar opduikt.", "scope": "shared_folder"},
   "fp_make_by_person_uncoded": {"text": "Een sleutel maakt nooit een bestandswachtwoord: alleen wie zelf aangemeld is, geeft er toegang tot mappen mee. Maak het op de pagina van {$folder} met Een bestandswachtwoord maken: {$page}", "scope": "shared_folder"},
   "fp_make_here_only": {"text": "Een bestandswachtwoord maakt wie bij deze Hohenheim zelf aangemeld is: meld u hier aan om er een te maken.", "scope": "shared_folder"},
   "fp_for_whom": {"text": "Voor {$who}, op een computer", "scope": "shared_folder"},

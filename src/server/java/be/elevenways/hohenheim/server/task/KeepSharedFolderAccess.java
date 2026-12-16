@@ -14,7 +14,8 @@ import java.util.List;
 
 /**
  * Each shared folder puts right, hourly, what a writer set otherwise or moved in since its last walk
- * ({@link AccessRepairs#keepAll}): the folder's group and the group's rights, as Repair access gives them.
+ * ({@link AccessRepairs#keepAll}): the folder's group and the group's rights, as Repair access gives them, and others'
+ * write taken away when the folder's last repair took it.
  *
  * AIDEV-NOTE: a bare schedule list on purpose, as SettleSharedGroups: a shared folder lives on any server whatever
  * its roles. Two installations or two runs never walk one folder at once: the helper holds one lock per folder.

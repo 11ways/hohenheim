@@ -1141,33 +1141,42 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
                 .as("step 13h: never repaired, not said").doesNotContain("Access repaired");
             //      The preview walks in two calls, the second going on where the first stopped, and changes nothing:
-            //      its words are the two calls' sums, a top folder of another group named as left alone, an example.
+            //      its words are the two calls' sums, a top folder of another group named as left alone, an example,
+            //      and (R1) by default what anyone may change that it would close to everyone outside the group, its
+            //      example said in words, never as rights in digits.
             FakeHostVolumes.SEEN.clear();
-            FakeHostVolumes.WALKS.add(walked(0, 100, 5, 2, 4, 1, "@@next " + hex("-/audio")));
-            FakeHostVolumes.WALKS.add(walked(0, 20, 2, 1, 1, 1, "@@foreign " + hex("backups") + " 1000",
-                "@@sample 0 " + group + " 644 664 - " + hex("audio/a.flac"), "@@done"));
+            FakeHostVolumes.WALKS.add(walked(0, 100, 5, 2, 4, 1, "@@closed 1", "@@next " + hex("-/audio")));
+            FakeHostVolumes.WALKS.add(walked(0, 20, 2, 1, 1, 1, "@@closed 2", "@@foreign " + hex("backups") + " 1000",
+                "@@sample 0 " + group + " 644 664 - " + hex("audio/a.flac"),
+                "@@sample 0 " + group + " 666 664 - " + hex("audio/open.flac"), "@@done"));
             String previewed = admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access", "preview"))
                 .text();
             assertThat(previewed).as("step 13h: THE ASSERTION, the preview's sums and what it leaves")
                 .contains("Repair access of " + name + ", looked at: 120 files and folders; it would change 7 (their"
                     + " group: 3, the group's rights: 5, the group's rights on what is made in a folder: 2).")
                 .contains("backups keeps its own group 1000: no app of this folder reaches it.")
+                .contains("Files and folders anyone may change that it would close to everyone outside their group,"
+                    + " who still read them: 3.")
                 .contains("Owners stay as they are. Left as they are: files and folders anyone may change (2), links"
                     + " (2), other entries (0) and folders on another filesystem (0).")
                 .contains("For example audio/a.flac: group 0 to " + group + ", rights 644 to 664.")
+                .contains("For example audio/open.flac: group 0 to " + group + ", and changed only by its owner and"
+                    + " its group, no longer by anyone.")
+                .doesNotContain("666")
                 .contains("Nothing was changed.");
             assertThat(List.of(walks(), String.valueOf((Object) Models.get(SharedFolderModel.class)
                     .findById(folderId).get(SharedFolderModel.ACCESS_REPAIR))))
-                .as("step 13h: THE ASSERTION, two preview walks, the second from the first's end; nothing kept")
-                .containsExactly(List.of("walk " + hostPath + " preview null null",
-                    "walk " + hostPath + " preview null " + hex("-/audio")), "null");
+                .as("step 13h: THE ASSERTION, two preview walks closing by default, the second from the first's end;"
+                    + " nothing kept")
+                .containsExactly(List.of("walk " + hostPath + " preview-close null null",
+                    "walk " + hostPath + " preview-close null " + hex("-/audio")), "null");
             //      A repair of the top folder audio as a run: its second call fails (a drive away) after a part of its
             //      walk, so the run fails in words naming how far it got, and the read says it stopped there.
             FakeHostVolumes.WALKS.add(walked(0, 50, 4, 2, 3, 1, "@@next " + hex("-/audio/m")));
             FakeHostVolumes.WALKS.add(new HostShell.Result(77, walked(0, 10, 1, 1, 0, 0, "@@next " + hex("-/audio/n"))
                 .text() + "hohenheim-helper: refused: 'audio/n' could not be read: Input/output error; the walk"
                 + " stopped there\n"));
-            OperationRun failed = repairRun(admin, folderCode, folderId, "audio", "step 13h");
+            OperationRun failed = repairRun(admin, folderCode, folderId, "audio", true, "step 13h");
             assertThat(List.of(failed.status(), english(Objects.requireNonNull(failed.outcome()))))
                 .as("step 13h: THE ASSERTION, failed in words, how far it got").containsExactly(
                     OperationRunStatus.FAILED, "Repair access of audio in " + name + " stopped, walked: 60 files and"
@@ -1177,7 +1186,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             FakeHostVolumes.WALKS.add(walked(0, 30, 2, 1, 1, 0, "@@next " + hex("-/audio/z")));
             Row repairing = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId));
             List<Integer> calls = new ArrayList<>();
-            assertThatThrownBy(() -> AccessRepairs.repair(repairing, "audio", new AccessRepairs.Progress() {
+            assertThatThrownBy(() -> AccessRepairs.repair(repairing, "audio", true, new AccessRepairs.Progress() {
                 @Override
                 public void walked(AccessRepairs.Tally tally) {
                     calls.add(calls.size());
@@ -1192,35 +1201,41 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .isInstanceOfSatisfying(Violations.class, stopped -> assertThat(english(stopped.all().get(0)
                     .message())).isEqualTo("Repair access of audio in " + name + " stopped as asked, walked: 90 files"
                         + " and folders; changed: 7. Repair it again to go on from there."));
-            //      Repaired again, it goes on from there to its end; the read and the page say what it changed.
-            FakeHostVolumes.WALKS.add(walked(0, 40, 2, 1, 2, 0, "@@done"));
-            OperationRun repaired = repairRun(admin, folderCode, folderId, "audio", "step 13h");
+            //      Repaired again, it goes on from there to its end; the read and the page say what it changed and
+            //      how many it closed to everyone outside the group.
+            FakeHostVolumes.WALKS.add(walked(0, 40, 2, 1, 2, 0, "@@closed 1", "@@done"));
+            OperationRun repaired = repairRun(admin, folderCode, folderId, "audio", true, "step 13h");
             assertThat(List.of(repaired.status(), english(Objects.requireNonNull(repaired.outcome()))))
                 .as("step 13h: THE ASSERTION, the repair went on to its end").satisfiesExactly(
                     status -> assertThat(status).isEqualTo(OperationRunStatus.SUCCEEDED),
                     outcome -> assertThat(String.valueOf(outcome)).startsWith("It went on where the repair started at ")
                         .contains(" stopped. Access of audio in " + name + " repaired, walked: 130 files and folders;"
                             + " changed: 9 (their group: 5, the group's rights: 6, the group's rights on what is made"
-                            + " in a folder: 1)."));
+                            + " in a folder: 1). Files and folders anyone could change, now closed to everyone outside"
+                            + " their group, who still read them: 1."));
             assertThat(walks().subList(2, walks().size()))
                 .as("step 13h: THE ASSERTION, each call goes on where the one before stopped").containsExactly(
-                    "walk " + hostPath + " repair audio null", "walk " + hostPath + " repair audio " + hex("-/audio/m"),
-                    "walk " + hostPath + " repair audio " + hex("-/audio/n"),
-                    "walk " + hostPath + " repair audio " + hex("-/audio/z"));
+                    "walk " + hostPath + " repair-close audio null",
+                    "walk " + hostPath + " repair-close audio " + hex("-/audio/m"),
+                    "walk " + hostPath + " repair-close audio " + hex("-/audio/n"),
+                    "walk " + hostPath + " repair-close audio " + hex("-/audio/z"));
             assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text()).as("step 13h: the read says it")
                 .contains("audio in " + name + ": 9 of 130 files and folders changed");
-            //      A second repair finds nothing left to change, and starts from the beginning again.
+            //      A second repair, asked to leave what anyone may change, finds nothing left to change and starts
+            //      from the beginning again: it walks without closing and says nothing closed.
             FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
-            OperationRun again = repairRun(admin, folderCode, folderId, "audio", "step 13h");
+            OperationRun again = repairRun(admin, folderCode, folderId, "audio", false, "step 13h");
             assertThat(List.of(again.status(), walks().getLast()))
-                .as("step 13h: THE ASSERTION, a second repair from the beginning").containsExactly(
+                .as("step 13h: THE ASSERTION, a second repair from the beginning, leaving others' write")
+                .containsExactly(
                     OperationRunStatus.SUCCEEDED, "walk " + hostPath + " repair audio null");
             assertThat(english(Objects.requireNonNull(again.outcome()))).as("step 13h: it changed nothing")
-                .startsWith("Access of audio in " + name + " repaired, walked: 130 files and folders; changed: 0 ");
+                .startsWith("Access of audio in " + name + " repaired, walked: 130 files and folders; changed: 0 ")
+                .doesNotContain("closed to everyone");
             //      A top folder that is not there walks nothing, is refused in words and keeps the last repair as the
             //      folder's last.
             FakeHostVolumes.WALKS.add(walked(0, 0, 0, 0, 0, 0, "@@absent", "@@done"));
-            OperationRun absent = repairRun(admin, folderCode, folderId, "nope", "step 13h");
+            OperationRun absent = repairRun(admin, folderCode, folderId, "nope", true, "step 13h");
             assertThat(List.of(absent.status(), english(Objects.requireNonNull(absent.outcome())),
                     english(Objects.requireNonNull(AccessRepairs.lastWords(Objects.requireNonNull(
                         Models.get(SharedFolderModel.class).findById(folderId)))))))
@@ -1295,6 +1310,25 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .contains("Each hour it puts right what a writer set otherwise or moved in; its last look could not:"
                     + " hohenheim-helper: refused: another repair of '" + hostPath + "' runs now; nothing was"
                     + " changed");
+            //      (R1) Until now its last repair left what anyone may change, so its keeping did too. Repaired whole
+            //      closing to others (the default), its next keeping closes what turned up open since, and the read
+            //      says it does.
+            FakeHostVolumes.WALKS.add(walked(0, 130, 1, 0, 0, 0, "@@closed 1", "@@done"));
+            OperationRun closing = repairRun(admin, folderCode, folderId, "", true, "step 13i");
+            assertThat(List.of(closing.status(), walks().getLast())).as("step 13i: repaired whole, closing")
+                .containsExactly(OperationRunStatus.SUCCEEDED, "walk " + hostPath + " repair-close null null");
+            FakeHostVolumes.WALKS.add(walked(0, 130, 1, 0, 0, 0, "@@closed 1", "@@done"));
+            AccessRepairs.Kept closed = AccessRepairs.keep(Objects.requireNonNull(Models.get(SharedFolderModel.class)
+                .findById(folderId)));
+            assertThat(List.of(walks().getLast(), closed.right() + " " + closed.said()))
+                .as("step 13i: THE ASSERTION, the keeping closes as the last repair did, from the same moment")
+                .containsExactly("walk " + hostPath + " repair-close null null since "
+                    + refused.since().getEpochSecond(), "1 null");
+            assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                .as("step 13i: THE ASSERTION, the read says the keeping closes too")
+                .contains(inherits + " Each hour it puts right what a writer set otherwise or moved in; it last did"
+                    + " at ").contains(", 1 files and folders. As its last Repair access did, it also closes to"
+                    + " everyone outside its group what turns up open to anyone.");
             //      A person switches it off through the folder's own tool; the read and the page say so.
             McpHttpSession.Answer off = admin.call("shared_folder_set", Map.of("code", folderCode, "keeps_access",
                 false));
@@ -3115,10 +3149,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
 
     /** @return the run a repair through shared_folder_set started, once it ended */
     private static OperationRun repairRun(McpHttpSession admin, String folderCode, int folderId, String top,
-                                          String step) {
+                                          boolean close, String step) {
         long before = runsOf(folderId).stream().mapToLong(OperationRun::id).max().orElse(0L);
         McpHttpSession.Answer started = admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access",
-            "run", "top", top));
+            "run", "top", top, "close_to_others", close));
         assertThat(started.error()).as(step + ": " + started.text()).isFalse();
         return Poll.value(step + ": the repair's run ends", Duration.ofSeconds(30), Duration.ofMillis(100),
             () -> runsOf(folderId).stream().filter(run -> run.id() > before && run.status().isTerminal()).findFirst()

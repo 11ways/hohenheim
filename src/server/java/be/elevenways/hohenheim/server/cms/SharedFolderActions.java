@@ -20,6 +20,7 @@ import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
@@ -47,12 +48,24 @@ public final class SharedFolderActions {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("repair_top_folder"))
         .help(HohenheimMicrocopy.HELP.of("repair_top_folder")).build();
 
-    /** @param top the one top folder repaired, by name; null or blank for the whole folder */
-    public record Asked(@Nullable String top) {
+    /**
+     * Whether the repair takes others' write away too; on unless asked otherwise (R1: Jelle 2026-12-16, "the repair may
+     * take that away"), and the folder's hourly keeping follows its last repair.
+     */
+    static final BooleanField CLOSE = BooleanField.builder("close_to_others").defaultValue(true)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("repair_close_to_others"))
+        .help(HohenheimMicrocopy.HELP.of("repair_close_to_others")).build();
+
+    /**
+     * @param top   the one top folder repaired, by name; null or blank for the whole folder
+     * @param close whether others lose write too; null for the default, which closes
+     */
+    public record Asked(@Nullable String top, @Nullable Boolean close) {
     }
 
-    private static final OperationInput<Asked> INPUT = OperationInput.of(FormSpec.builder().add(TOP_FOLDER).build(),
-        Asked.class, values -> new Asked(values.get(TOP_FOLDER)));
+    private static final OperationInput<Asked> INPUT = OperationInput.of(FormSpec.builder().add(TOP_FOLDER).add(CLOSE)
+        .build(), Asked.class, values -> new Asked(values.get(TOP_FOLDER), values.get(CLOSE)))
+        .component(CLOSE.getName(), "close");
 
     /** Counts what a repair of the folder's access would change, with a few examples; nothing is changed. */
     public static final Operation<Row, Asked, Microcopy> PREVIEW_REPAIR = onFolder("preview_folder_access")
@@ -79,13 +92,13 @@ public final class SharedFolderActions {
         OperationHandlers.attach(PREVIEW_REPAIR)
             .applies(folder -> !RemoteFolders.isRemote(folder))
             .notApplicable(SharedFolderActions::remote)
-            .handle(call -> AccessRepairs.preview(call.subject(), topOf(call)));
+            .handle(call -> AccessRepairs.preview(call.subject(), topOf(call), closes(call)));
         OperationHandlers.attach(REPAIR)
             .applies(folder -> !RemoteFolders.isRemote(folder))
             .notApplicable(SharedFolderActions::remote)
             .handle(call -> {
                 Row folder = call.subject();
-                Microcopy done = AccessRepairs.repair(folder, topOf(call), new AccessRepairs.Progress() {
+                Microcopy done = AccessRepairs.repair(folder, topOf(call), closes(call), new AccessRepairs.Progress() {
                     @Override
                     public void walked(AccessRepairs.@NonNull Tally tally) {
                         call.progress().reportProgressMessage(call.subjectAccess().text(
@@ -118,6 +131,11 @@ public final class SharedFolderActions {
     private static @Nullable String topOf(@NonNull OperationCall<Row, Asked> call) {
         Asked asked = call.input();
         return asked == null ? null : asked.top();
+    }
+
+    private static boolean closes(@NonNull OperationCall<Row, Asked> call) {
+        Asked asked = call.input();
+        return asked == null || !Boolean.FALSE.equals(asked.close());
     }
 
     /** @return the refusal for a folder on another machine, whose files' access is that machine's */
