@@ -1305,7 +1305,7 @@ public final class JoinedPoolType implements DiskPoolType {
 
     /** @return how a drive is named: its label and bay, whichever it has, else its serial */
     public static @NonNull Microcopy driveWords(DiskPoolState.@NonNull Drive drive) {
-        String bay = drive.bay();
+        Microcopy bay = drive.bay();
         if (drive.label() != null) {
             return bay == null ? DiskPools.words("pool_join_drive_label").withArg("label", drive.label())
                 : DiskPools.words("pool_join_drive_label_bay").withArg("label", drive.label()).withArg("bay", bay);

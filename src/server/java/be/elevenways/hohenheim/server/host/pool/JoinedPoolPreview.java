@@ -4,6 +4,7 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -38,14 +39,14 @@ public final class JoinedPoolPreview {
     /**
      * One drive asked.
      *
-     * @param bay       the bay it was last seen in, its controller port where no slot is known; null for neither
+     * @param bay       where it was last seen in words (HostDrives.placeOf); null for nowhere known
      * @param diskBytes the size of the whole drive, null where it was not read
      * @param label     its filesystem's label, null for none or not read
      * @param usedBytes what its filesystem holds, null where it holds none that was read
      * @param refusals  why it cannot be taken, empty when it can
      * @param taken     whether the pool takes it
      */
-    public record Candidate(@NonNull String serial, @Nullable String bay, @Nullable Long diskBytes,
+    public record Candidate(@NonNull String serial, @Nullable Microcopy bay, @Nullable Long diskBytes,
                             @Nullable String label, @Nullable Long usedBytes, @NonNull List<Microcopy> refusals,
                             boolean taken) {
 
@@ -295,7 +296,7 @@ public final class JoinedPoolPreview {
         for (String serial : seen) {
             JoinedPoolType.Drive drive = reading == null ? null : reading.drive(serial);
             boolean btrfs = drive != null && "btrfs".equals(drive.type);
-            candidates.add(new Candidate(serial, DiskPoolState.bayOf(rows.get(serial)),
+            candidates.add(new Candidate(serial, HostDrives.placeOf(rows.get(serial)),
                 drive == null ? null : drive.size, drive == null ? null : drive.label,
                 btrfs ? drive.used : null, List.copyOf(refused.getOrDefault(serial, List.of())),
                 takenSerials.contains(serial)));

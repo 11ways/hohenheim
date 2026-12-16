@@ -11,7 +11,7 @@
 <section class="cms-resource-list-page" data-hh-server-screen>
     {% if head != null %}{% render "zenitcms:record-head" var:head=head %}{% /if %}
     {#- The carrier form every line's Change and Remove submit through by form=, so its dialog and gate come with it. -#}
-    <form id="hh-screen-actions-form" method="post">
+    <form id="hh-screen-actions-form" method="post" hidden>
         {% csrf() %}
     </form>
     <section class="mb-xl" data-hh-server-screen-card>

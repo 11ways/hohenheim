@@ -35,7 +35,7 @@
             {% if rules %}
             {#- The carrier form every row's inline button and menu item submits through by form=: the menu's items
                 portal out of the row, so the association is the only way their submit (and confirmation) works. -#}
-            <form id="hh-rule-actions-form" method="post">
+            <form id="hh-rule-actions-form" method="post" hidden>
                 {% csrf() %}
             </form>
             <ul class="hh-rule-tree">

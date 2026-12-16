@@ -3,8 +3,9 @@
    how many apps use it and what it holds as last measured (nothing where no measure says it); then, for whoever
    manages the server, its "Serve shared folders to computers" switch (board FO183 screen 1) with what it installs,
    its refusal while the firewall rules are off and that it installs now, and above the section the warning that it
-   does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP switch beside it, in the same
-   shape (no board draws it yet). #}
+   does not serve them as set (screen 8); on the server Hohenheim runs on, its SFTP switch under it, in the same
+   shape (FO183 v5 screen 1). Each switch's carrier form is hidden, so it takes no place (and no gap) in the
+   section's column: the switches stand one large step under the table and apart, as the board draws them. #}
 {% declare widget: WidgetInstance %}
 {% declare data: ServerSharedFoldersView = null %}
 
@@ -46,7 +47,7 @@
     {% if data.serving != null %}
     {% let serving = data.serving %}
     {% if serving.press != "" %}
-    <form id="hh-serve-folders-form" method="post" action={% serving.press %}>
+    <form id="hh-serve-folders-form" method="post" action={% serving.press %} hidden>
         {% csrf() %}
     </form>
     {% /if %}
@@ -68,7 +69,7 @@
     {% /if %}
     {% if data.sftp != null %}
     {% let sftp = data.sftp %}
-    <form id="hh-serve-sftp-form" method="post" action={% sftp.press %}>
+    <form id="hh-serve-sftp-form" method="post" action={% sftp.press %} hidden>
         {% csrf() %}
     </form>
     <pl-field layout="inline" data-hh-serve-sftp attr:data-on={% sftp.on ? true : null %}>

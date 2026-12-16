@@ -32,7 +32,7 @@
         <div class="flex flex-wrap items-center gap-md" data-hh-pool-reading>
             <span class="text-muted" data-hh-pool-reading-line>{{ view.drives.reading }}</span>
             {% if view.drives.read != null %}
-            <form id="hh-pool-read-form" method="post">{% csrf() %}</form>
+            <form id="hh-pool-read-form" method="post" hidden>{% csrf() %}</form>
             {% render "zenitcms:action/invoke-button" var:action=view.drives.read var:formId="hh-pool-read-form" var:size="sm" %}
             {% /if %}
         </div>
@@ -52,7 +52,7 @@
                     {% each view.drives.drives as drive key drive.serial %}
                     <pl-table-row attr:data-hh-pool-candidate={% drive.serial %}>
                         <pl-table-cell>{% if drive.toggle != null %}<pl-table-select-row value={% drive.serial %} checked={% drive.ticked %} ariaLabel={% t("pool_make_take", scope: "disk_pool", serial: drive.serial) %} event:click={% Browser.navigateTo(drive.toggle) %}></pl-table-select-row>{% else %}<pl-table-select-row value={% drive.serial %} disabled={% true %} ariaLabel={% t("pool_make_take", scope: "disk_pool", serial: drive.serial) %}></pl-table-select-row>{% /if %}</pl-table-cell>
-                        <pl-table-cell>{{ drive.bay }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %} data-hh-pool-candidate-bay>{{ drive.bay }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{% if drive.size != null %}{{ drive.size }}{% /if %}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}><span class="font-mono text-sm text-muted">{{ drive.serial }}</span></pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{% if drive.label != null %}{{ drive.label }}{% else %}<span class="text-muted">{{ t("pool_page_no_label", scope: "disk_pool") }}</span>{% /if %}</pl-table-cell>

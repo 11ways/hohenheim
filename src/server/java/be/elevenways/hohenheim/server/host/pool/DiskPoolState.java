@@ -2,12 +2,13 @@ package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
-import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -65,7 +66,7 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
     /**
      * One drive of the pool.
      *
-     * @param bay          the bay it was last seen in, its controller port where no slot is known; null for neither
+     * @param bay          where it was last seen in words (HostDrives.placeOf); null for nowhere known
      * @param loose        the files beside its top folders
      * @param outside      the folders at its root beside the pool's own when it was last read mounted: their files
      *                     show in no folder of the pool
@@ -81,7 +82,7 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
      * @param errorsSince  the errors its filesystem's counters counted since its last check (since ever, before one),
      *                     as the server's storage was last read
      */
-    public record Drive(int number, @NonNull String serial, @Nullable String label, @Nullable String bay,
+    public record Drive(int number, @NonNull String serial, @Nullable String label, @Nullable Microcopy bay,
                         long sizeBytes, long usedBytes, int loose, int outside, @Nullable Instant checkedAt,
                         @NonNull Presence presence, @Nullable Instant awaySince, @Nullable Instant leftOutAt,
                         @Nullable Instant backAt, boolean lostInUse, @Nullable String check,
@@ -97,8 +98,8 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
             Long read = member.get(DiskPoolMemberModel.ERRORS_READ);
             Long counted = member.get(DiskPoolMemberModel.ERRORS_COUNTED);
             return new Drive(Objects.requireNonNullElse(member.get(DiskPoolMemberModel.NUMBER), 0), serial,
-                member.get(DiskPoolMemberModel.LABEL),
-                bayOf(drives.get(serial)), Objects.requireNonNullElse(member.get(DiskPoolMemberModel.SIZE_BYTES), 0L),
+                member.get(DiskPoolMemberModel.LABEL), HostDrives.placeOf(drives.get(serial)),
+                Objects.requireNonNullElse(member.get(DiskPoolMemberModel.SIZE_BYTES), 0L),
                 Objects.requireNonNullElse(member.get(DiskPoolMemberModel.USED_BYTES), 0L),
                 Objects.requireNonNullElse(member.get(DiskPoolMemberModel.LOOSE), 0),
                 Objects.requireNonNullElse(member.get(DiskPoolMemberModel.OUTSIDE), 0),
@@ -242,14 +243,5 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
             }
         }
         return folders;
-    }
-
-    /** @return the bay a drive was last seen in, its controller port where no slot is known; null for neither */
-    static @Nullable String bayOf(@Nullable Row drive) {
-        if (drive == null) {
-            return null;
-        }
-        String slot = drive.get(HostDriveModel.BAY_SLOT);
-        return slot != null ? slot : drive.get(HostDriveModel.BAY_PATH);
     }
 }

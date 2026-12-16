@@ -57,7 +57,7 @@
         </pl-section-header>
     {% if devices %}
     {#- The carrier form every row's Take back submits through by form=, so its confirmation and gate come with it. -#}
-    <form id="hh-device-actions-form" method="post">
+    <form id="hh-device-actions-form" method="post" hidden>
         {% csrf() %}
     </form>
     {#- The generated list's scrollport (plumage's pl-scroll-area), so a phone scrolls the columns instead of

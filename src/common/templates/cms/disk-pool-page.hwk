@@ -72,32 +72,24 @@
     <p data-hh-pool-protects>{{ view.protects }}</p>
     {% /if %}
     {% if view.waiting != null %}
-    <div class="hh-pool-facts" data-hh-pool-waiting-facts>
-        <div class="hh-pool-fact">
-            <span class="hh-pool-fact-label">{{ t("pool_page_waiting", scope: "disk_pool") }}</span>
-            <span data-hh-pool-waiting>{{ view.waiting }}</span>
-        </div>
-    </div>
+    <pl-property-list variant="strip" data-hh-pool-waiting-facts>
+        <pl-property label={% t("pool_page_waiting", scope: "disk_pool") %}><span data-hh-pool-waiting>{{ view.waiting }}</span></pl-property>
+    </pl-property-list>
     {% /if %}
     {% if view.facts != null %}
-    <div class="hh-pool-facts" data-hh-pool-facts>
-        <div class="hh-pool-fact hh-pool-fact-room" data-hh-pool-used>
-            <span class="hh-pool-fact-label">{{ t("pool_page_used", scope: "disk_pool") }}</span>
+    <pl-property-list variant="strip" data-hh-pool-facts>
+        <pl-property class="hh-pool-room" label={% t("pool_page_used", scope: "disk_pool") %} data-hh-pool-used>
             <pl-usage-bar value={% view.facts.percent %} max={% 100 %} warningAt={% 95 %} dangerAt={% 99 %} size="sm" label={% title %}></pl-usage-bar>
-            <span>{{ view.facts.used }}</span>
-        </div>
-        <div class="hh-pool-fact" data-hh-pool-folders>
-            <span class="hh-pool-fact-label">{{ t("pool_page_shared_folders", scope: "disk_pool", count: view.facts.folders |> Array.length) }}</span>
-            <span>{% each view.facts.folders as folder %}<a href={% folder.href %} data-hh-pool-folder>{{ folder.name }}</a> {% /each %}</span>
-            <span data-hh-pool-used-by>{{ view.facts.usedBy }}</span>
-        </div>
+            <div>{{ view.facts.used }}</div>
+        </pl-property>
+        <pl-property label={% t("pool_page_shared_folders", scope: "disk_pool", count: view.facts.folders |> Array.length) %} data-hh-pool-folders>
+            <div>{% each view.facts.folders as folder %}<a href={% folder.href %} data-hh-pool-folder>{{ folder.name }}</a> {% /each %}</div>
+            <div data-hh-pool-used-by>{{ view.facts.usedBy }}</div>
+        </pl-property>
         {% if view.facts.lastChecks != null %}
-        <div class="hh-pool-fact" data-hh-pool-last-checks>
-            <span class="hh-pool-fact-label">{{ t("pool_page_last_checks", scope: "disk_pool") }}</span>
-            <span>{{ view.facts.lastChecks }}</span>
-        </div>
+        <pl-property label={% t("pool_page_last_checks", scope: "disk_pool") %} data-hh-pool-last-checks>{{ view.facts.lastChecks }}</pl-property>
         {% /if %}
-    </div>
+    </pl-property-list>
     {% /if %}
     {% if view.onTwoDrives != null || view.inNoFolder != null %}
     <pl-property-list variant="grid" data-hh-pool-more>
@@ -125,7 +117,7 @@
             <pl-table-body>
                 {% each view.drives as drive key drive.serial %}
                 <pl-table-row attr:data-hh-pool-drive={% drive.serial %}>
-                    <pl-table-cell>{{ drive.bay }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %} data-hh-pool-drive-bay>{{ drive.bay }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{{ drive.size }}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}><span class="font-mono text-sm text-muted">{{ drive.serial }}</span></pl-table-cell>
                     <pl-table-cell nowrap={% true %}>{% if drive.label != null %}{{ drive.label }}{% else %}<span class="text-muted">{{ t("pool_page_no_label", scope: "disk_pool") }}</span>{% /if %}</pl-table-cell>

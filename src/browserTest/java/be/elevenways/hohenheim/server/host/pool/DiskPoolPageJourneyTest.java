@@ -182,6 +182,12 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                     + " const d = head.querySelector('pl-card-description').getBoundingClientRect();"
                     + " return d.left > t.right && d.top < t.bottom; }"))
                 .as("step 1c: the count beside the heading, as the board").isTrue();
+            assertThat(List.of(page.locator("[data-hh-pool-candidate='D6'] [data-hh-pool-candidate-bay]").textContent()
+                        .strip(), page.locator("[data-hh-pool-candidate='D1'] [data-hh-pool-candidate-bay]")
+                        .textContent().strip()))
+                .as("step 1c: THE ASSERTION, the bay in the server's drives table's words: the drive behind the"
+                    + " controller by its port, never its path; one seen nowhere says so").containsExactly("SATA 1",
+                    "Not known");
             page.waitForSelector("[data-hh-pool-refused][data-spanning] >> nth=2");
             assertThat(page.locator("[data-hh-pool-refused]").evaluateAll("cells => cells.map(cell =>"
                     + " getComputedStyle(cell).borderBottomStyle + ' ' + getComputedStyle("
@@ -289,6 +295,19 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                     assertThat(rows.get(1)).contains("D2").contains("None");
                     assertThat(rows.get(2)).contains("D3").contains("argon").doesNotContain("Not there");
                 });
+            assertThat(page.locator("[data-hh-pool-drive-bay]").allTextContents().stream().map(String::strip)
+                .toList()).as("step 2: each drive's bay in the drives table's words").containsExactly("Not known",
+                    "Not known", "Not known");
+            assertThat(page.locator("[data-hh-pool-facts]").evaluate("facts => { const tops = [...facts"
+                    + ".querySelectorAll(':scope > pl-property > .label')].map(label =>"
+                    + " Math.round(label.getBoundingClientRect().top));"
+                    + " return tops.length + ' ' + new Set(tops).size; }"))
+                .as("step 2: THE ASSERTION, the facts side by side, their labels on one line").isEqualTo("2 1");
+            assertThat(page.locator("[data-hh-pool-drive-bay]").evaluateAll("cells => cells.every(cell => {"
+                    + " const tall = node => { const range = document.createRange(); range.selectNodeContents(node);"
+                    + " return range.getBoundingClientRect().height; };"
+                    + " return tall(cell) <= tall(cell.nextElementSibling) + 1; })"))
+                .as("step 2: each bay on one line, as tall as its size beside it").isEqualTo(true);
             assertThat(page.locator("[data-hh-pool-alert], [data-hh-pool-open-without], [data-hh-pool-damage]")
                 .count()).as("step 2: nothing loud, nothing offered").isZero();
             assertThat(page.locator("[data-hh-pool-last-checks]").count()).as("step 2: no check ran, none said")

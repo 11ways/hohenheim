@@ -1,10 +1,10 @@
 {#- A shared folder's one page (SharedFolderPage, board FO153 screens 3 and 5, FO183 screens 2 and 3): "Shared folder
-    on <server>" as its heading's lead, the warning that a folder on another machine is away, its facts (where it
-    lives, what it holds, the room left), the apps using it with where it is inside each, whether each may write and
-    each one's Take away, how the reader opens it from his computers with Make a file password, then whose its files
-    are, when their access was last repaired and, for a folder on another machine, where a computer opens it. A
-    person it is shared with reads only how he opens it; a file password just made is shown once in a dialog over the
-    page. -#}
+    on <server>" as its heading's lead, the warning that a folder on another machine is away, its facts side by side
+    (where it lives, what it holds, the room left), the apps using it with where it is inside each, whether each may
+    write and each one's Take away, how the reader opens it from his computers with Make a file password, then the
+    quiet facts of its files: the group of its writers and when their access was last repaired, or for a folder on
+    another machine whose files they are and where a computer opens it. A person it is shared with reads only how he
+    opens it; a file password just made is shown once in a dialog over the page. -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: SharedFolderPageView %}
@@ -20,7 +20,7 @@
     <pl-alert variant="warning" data-hh-shared-folder-refused><pl-alert-title>{{ view.refused }}</pl-alert-title></pl-alert>
     {% /if %}
     {% if view.manages %}
-    <pl-property-list variant="grid" data-hh-shared-folder-facts>
+    <pl-property-list variant="strip" data-hh-shared-folder-facts>
         <pl-property label={% t("sf_lives_on", scope: "shared_folder") %} data-hh-shared-folder-lives-on>{{ view.livesOn }}</pl-property>
         <pl-property label={% t("sf_holds", scope: "shared_folder") %} data-hh-shared-folder-holds>{{ view.holds }}</pl-property>
         <pl-property label={% t("sf_room_left", scope: "shared_folder") %} data-hh-shared-folder-room>{{ view.roomLeft }}</pl-property>
@@ -28,21 +28,21 @@
     </pl-property-list>
 
     <section id="used-by" data-hh-shared-folder-uses>
-        <pl-section-header>
+        <pl-section-header leadInline={% true %}>
             <h2>{{ t("sf_used_by", scope: "shared_folder") }}</h2>
             <pl-section-header-lead>{{ t("sf_used_by_lead", scope: "shared_folder") }}</pl-section-header-lead>
         </pl-section-header>
         {% if view.uses %}
         {#- The carrier form every row's Take away submits through by form=, so its confirmation and gate come with it. -#}
-        <form id="hh-shared-folder-uses-form" method="post">
+        <form id="hh-shared-folder-uses-form" method="post" hidden>
             {% csrf() %}
         </form>
         <pl-scroll-area class="cms-table-scroll">
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fit">{{ t("sf_app", scope: "shared_folder") }}</pl-table-head>
+                <pl-table-head columnWidth="lg">{{ t("sf_app", scope: "shared_folder") }}</pl-table-head>
                 <pl-table-head columnWidth="fill">{{ t("sf_inside", scope: "shared_folder") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("sf_may", scope: "shared_folder") }}</pl-table-head>
+                <pl-table-head columnWidth="lg">{{ t("sf_may", scope: "shared_folder") }}</pl-table-head>
                 <pl-table-head columnWidth="fit"></pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
@@ -51,7 +51,7 @@
                     <pl-table-cell nowrap={% true %}>{% if use.href != "" %}<a href={% use.href %}>{{ use.app }}</a>{% else %}{{ use.app }}{% /if %}</pl-table-cell>
                     <pl-table-cell nowrap={% true %}><span class="font-mono" data-hh-shared-folder-use-inside>{{ use.inside }}</span></pl-table-cell>
                     <pl-table-cell nowrap={% true %} data-hh-shared-folder-use-access>{{ use.access }}{% if use.waits != null %}<div class="text-muted" data-hh-shared-folder-use-waits>{{ use.waits }}</div>{% /if %}</pl-table-cell>
-                    <pl-table-cell nowrap={% true %}>{% if use.restart != null %}{% render "zenitcms:action/invoke-button" var:action=use.restart var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-shared-folder-uses-form" %}{% /if %}{% if use.takeAway != null %}{% render "zenitcms:action/invoke-button" var:action=use.takeAway var:size="sm" var:variant=ButtonVariant.GHOST var:formId="hh-shared-folder-uses-form" %}{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if use.restart != null %}{% render "zenitcms:action/invoke-button" var:action=use.restart var:size="sm" var:variant=ButtonVariant.GHOST var:glyph=false var:formId="hh-shared-folder-uses-form" %}{% /if %}{% if use.takeAway != null %}{% render "zenitcms:action/invoke-button" var:action=use.takeAway var:size="sm" var:variant=ButtonVariant.GHOST var:glyph=false var:formId="hh-shared-folder-uses-form" %}{% /if %}</pl-table-cell>
                 </pl-table-row>
                 {% /each %}
             </pl-table-body>
@@ -72,10 +72,10 @@
         <pl-section-header>
             <h2>{{ t("sf_from_title", scope: "shared_folder") }}</h2>
         </pl-section-header>
-        <form id="hh-shared-folder-computers-form" method="post">
+        <form id="hh-shared-folder-computers-form" method="post" hidden>
             {% csrf() %}
         </form>
-        <pl-property-list data-hh-shared-folder-ways>
+        <pl-property-list variant="grid" data-hh-shared-folder-ways>
             {% if computers.notServed != null %}
             <pl-property label={% t("sf_from_network_folder", scope: "shared_folder") %} data-hh-shared-folder-not-served>{{ computers.notServed }} {% if computers.serverHref != "" %}<a href={% computers.serverHref %}>{{ computers.serverLink }}</a>{% else %}{{ computers.serverLink }}{% /if %}.</pl-property>
             {% /if %}
@@ -112,15 +112,13 @@
     </pl-dialog>
     {% /if %}
 
-    {% if view.manages %}
-    <section id="its-files" data-hh-shared-folder-files>
-        <pl-section-header>
-            <h2>{{ t("sf_files", scope: "shared_folder") }}</h2>
-        </pl-section-header>
-        {% if view.group != null %}<p class="text-muted" data-hh-shared-folder-group>{{ view.group }}</p>{% /if %}
-        {% if view.computers != null %}<p class="text-muted" data-hh-shared-folder-computers>{{ view.computers }}</p>{% /if %}
-        {% if view.repaired != null %}<p class="text-muted" data-hh-shared-folder-repaired>{{ view.repaired }}</p>{% /if %}
-    </section>
+    {% if view.manages and (view.group != null or view.computers != null or view.repaired != null) %}
+    {#- The quiet facts of its files (FO183 screen 2), under no heading of their own. -#}
+    <pl-property-list variant="grid" data-hh-shared-folder-files>
+        {% if view.group != null %}<pl-property label={% view.computers != null ? t("sf_files", scope: "shared_folder") : t("sf_group", scope: "shared_folder") %} data-hh-shared-folder-group>{{ view.group }}</pl-property>{% /if %}
+        {% if view.computers != null %}<pl-property label={% t("sf_from_title", scope: "shared_folder") %} data-hh-shared-folder-computers>{{ view.computers }}</pl-property>{% /if %}
+        {% if view.repaired != null %}<pl-property label={% t("sf_repair_label", scope: "shared_folder") %} data-hh-shared-folder-repaired>{{ view.repaired }}</pl-property>{% /if %}
+    </pl-property-list>
     {% /if %}
 </section>
 {% /block %}

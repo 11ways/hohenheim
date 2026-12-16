@@ -1429,9 +1429,7 @@ public final class DiskPools {
         }
         List<Microcopy> why = new ArrayList<>();
         for (String serial : missing) {
-            Row drive = drives.get(serial);
-            String slot = drive == null ? null : drive.get(HostDriveModel.BAY_SLOT);
-            String bay = slot != null ? slot : drive == null ? null : drive.get(HostDriveModel.BAY_PATH);
+            Microcopy bay = HostDrives.placeOf(drives.get(serial));
             why.add(bay == null ? words("pool_drive_gone_unplaced").withArg("serial", serial)
                 : words("pool_drive_gone").withArg("serial", serial).withArg("bay", bay));
         }

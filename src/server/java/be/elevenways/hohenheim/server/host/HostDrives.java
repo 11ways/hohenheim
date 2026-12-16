@@ -411,13 +411,31 @@ public final class HostDrives {
 
     /** @return where the drive was last seen in words: its enclosure slot, its controller port, or its path */
     public static @NonNull Microcopy bay(@NonNull Row drive) {
+        return orUnknown(placeOf(drive));
+    }
+
+    /** @return the words of a drive's place, "Not known" where none was seen */
+    public static @NonNull Microcopy orUnknown(@Nullable Microcopy place) {
+        return place != null ? place : HohenheimMicrocopy.STORAGE_HEALTH.of("drive_bay_unknown");
+    }
+
+    /**
+     * THE naming of a drive's bay, the drives table's and every pool page's and sentence's: its enclosure slot, else
+     * its controller port in words ("SATA 1"), else its path as seen.
+     *
+     * @return where the drive was last seen in words; null for no drive, or one seen in no slot and at no path
+     */
+    public static @Nullable Microcopy placeOf(@Nullable Row drive) {
+        if (drive == null) {
+            return null;
+        }
         String slot = drive.get(HostDriveModel.BAY_SLOT);
         if (slot != null && !slot.isBlank()) {
             return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_bay_slot").withArg("slot", slot);
         }
         String path = drive.get(HostDriveModel.BAY_PATH);
         if (path == null || path.isBlank()) {
-            return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_bay_unknown");
+            return null;
         }
         Matcher port = PORT.matcher(path);
         if (!port.find()) {

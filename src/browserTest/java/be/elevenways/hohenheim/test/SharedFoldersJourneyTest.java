@@ -863,20 +863,49 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("2-make-form.png")).setFullPage(true));
 
             times.step("9");
-            // 9. Board screen 3: the folder's page, "Shared folder on <server>", its apps with where it is inside each,
-            //    whether each may write and each one's Take away, and the group its writers share.
+            // 9. Board screen 3 (FO183 v5 screen 2): the folder's page, "Shared folder on <server>", its facts side by
+            //    side, "Used by" with its lead on the heading's line, its apps with where it is inside each, whether
+            //    each may write and each one's Take away (worded, no glyph), how it is opened label beside value, and
+            //    the quiet facts of its files under no heading: the group of its writers.
             navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
                 HohenheimSlugs.Tab.SUMMARY).toUrl());
             waitForHydration();
             assertContainsText("[data-cms-record-lead]", "Shared folder on " + serverName, "step 9: the page's lead");
             assertThat(page.locator("[data-hh-shared-folder-uses]").textContent()).as("step 9: Used by")
-                .contains("/media/films").contains("Read and write").contains("/films").contains("Take away");
-            assertThat(page.locator("[data-hh-shared-folder-group]").textContent()).as("step 9: its group")
-                .contains("group " + group);
+                .contains("An app gets this folder on its own Folders tab.").contains("/media/films")
+                .contains("Read and write").contains("/films").contains("Take away");
+            assertThat(page.locator("[data-hh-shared-folder-facts]").evaluate("facts => { const tops = [...facts"
+                    + ".querySelectorAll(':scope > pl-property > .label')].map(label =>"
+                    + " Math.round(label.getBoundingClientRect().top));"
+                    + " return tops.length + ' ' + new Set(tops).size; }"))
+                .as("step 9: THE ASSERTION, its three facts side by side, their labels on one line").isEqualTo("3 1");
+            assertThat((Boolean) page.locator("[data-hh-shared-folder-uses] pl-section-header").evaluate("head => {"
+                    + " const h = head.querySelector('h2').getBoundingClientRect();"
+                    + " const lead = head.querySelector('pl-section-header-lead').getBoundingClientRect();"
+                    + " return lead.left > h.right && lead.top < h.bottom; }"))
+                .as("step 9: THE ASSERTION, Used by's lead on its heading's line").isTrue();
+            assertThat(page.locator("[data-hh-shared-folder-uses] pl-table-head")
+                .evaluateAll("heads => heads.map(head => head.getAttribute('column-width'))"))
+                .as("step 9: the board's columns").isEqualTo(List.of("lg", "fill", "lg", "fit"));
+            assertThat(page.locator("[data-hh-shared-folder-uses] pl-table-body pl-icon").count())
+                .as("step 9: Take away worded, no glyph").isZero();
+            assertThat((Boolean) page.locator("[data-hh-shared-folder-ways]").evaluate("ways => { const rows = [...ways"
+                    + ".querySelectorAll(':scope > pl-property:not([hidden])')]; return rows.length > 0"
+                    + " && rows.every(way => {"
+                    + " const label = way.querySelector(':scope > .label').getBoundingClientRect();"
+                    + " const value = way.querySelector(':scope > .value').getBoundingClientRect();"
+                    + " return label.right < value.left && label.top < value.bottom; }); }"))
+                .as("step 9: THE ASSERTION, each way its label beside its value, as the board's rows").isTrue();
+            assertThat(page.locator("[data-hh-shared-folder-group]").textContent().strip()).as("step 9: its group")
+                .isEqualTo("Group of its writers" + group + ". A program that writes here runs in this group."
+                    + " Hohenheim sets that for apps; inside a virtual machine or a whole Linux system you set it"
+                    + " yourself.");
+            assertThat(page.locator("main h2").allTextContents().stream().map(String::strip).toList())
+                .as("step 9: no heading over its files").doesNotContain("Its files");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-folder-page.png"))
                 .setFullPage(true));
-            // 9b. A row written past the folder's make (a hand-seeded dev row) holds no group: its page leaves the
-            //     group's line out, never "group null".
+            // 9b. A row written past the folder's make (a hand-seeded dev row) holds no group: never repaired either,
+            //     its page says nothing of its files, never "group null".
             Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
                 .assign(SharedFolderModel.GROUP_ID, null).updateAll();
             try {
@@ -885,7 +914,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 assertThat(List.of(page.locator("[data-hh-shared-folder-files]").count(),
                         page.locator("[data-hh-shared-folder-group]").count(),
                         page.locator("main").textContent().contains("group null")))
-                    .as("step 9b: its files' part drawn, without a group line").containsExactly(1, 0, false);
+                    .as("step 9b: nothing of its files said, without a group line").containsExactly(0, 0, false);
             } finally {
                 Models.get(SharedFolderModel.class).find().where(SharedFolderModel.ID.eq(folderId))
                     .assign(SharedFolderModel.GROUP_ID, group).updateAll();
@@ -1196,10 +1225,19 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     said -> assertThat(said).isEqualTo(name + " holds no top folder nope; nothing was walked."),
                     last -> assertThat(String.valueOf(last)).endsWith("audio in " + name + ": 0 of 130 files and"
                         + " folders changed"));
-            assertThat(adminGet("/admin/shared-folders/" + folderId + "/page/summary").body())
-                .as("step 13h: THE ASSERTION, its page offers Repair access and says when it last ran")
-                .contains("Repair access").contains("data-hh-shared-folder-repaired")
-                .contains("audio in " + name + ": 0 of 130 files and folders changed");
+            //      Its page offers Repair access and says when it last ran, under what it is about, its moment in the
+            //      house form of the pool page (the day in digits, the 24-hour time).
+            navigateToApp(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.SHARED_FOLDERS, folderId,
+                HohenheimSlugs.Tab.SUMMARY).toUrl());
+            waitForHydration();
+            assertThat(page.locator("[data-cms-record-head]").textContent()).as("step 13h: Repair access offered")
+                .contains("Repair access");
+            assertThat(page.locator("[data-hh-shared-folder-repaired]").textContent().strip())
+                .as("step 13h: THE ASSERTION, the last repair said with what it is about, in the house date form")
+                .matches("Access repaired\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, " + Pattern.quote("audio in " + name
+                    + ": 0 of 130 files and folders changed"));
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3c-repaired.png"))
+                .setFullPage(true));
 
             times.step("14");
             // 14. Taken down: once the reader, which does not run, has it taken away at once, the folder goes, and
@@ -2413,6 +2451,17 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(page.locator(sftp).getAttribute("data-on")).as("step 4c: on").isNotNull();
             assertThat(page.locator("[data-hh-serve-sftp-where]").textContent()).as("step 4c: where it answers")
                 .contains("on port " + sftpPort);
+            // Board screen 1 (FO183 v5): the Serve switch one large step under the table, the SFTP switch one large
+            //    step under it, never two (a carrier form standing in the column between them added a second).
+            assertThat(String.valueOf(page.locator("[data-hh-server-shared-folders]").evaluate("part => {"
+                    + " const probe = document.createElement('div'); probe.style.height = 'var(--pl-space-lg)';"
+                    + " document.body.appendChild(probe); const large = probe.getBoundingClientRect().height;"
+                    + " probe.remove(); const table = part.querySelector('pl-table').getBoundingClientRect();"
+                    + " const serve = part.querySelector('[data-hh-serve-folders]').getBoundingClientRect();"
+                    + " const sftp = part.querySelector('[data-hh-serve-sftp]').getBoundingClientRect();"
+                    + " return Math.round(serve.top - table.bottom - large) + ' '"
+                    + " + Math.round(sftp.top - serve.bottom - large); }")))
+                .as("step 4c: THE ASSERTION, the switches a large step under the table and apart").isEqualTo("0 0");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("s1-sftp-on.png")).setFullPage(true));
             navigateToApp(musicPage);
             waitForHydration();

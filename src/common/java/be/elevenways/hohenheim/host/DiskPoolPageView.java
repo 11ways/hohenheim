@@ -69,12 +69,13 @@ public record DiskPoolPageView(@Nullable Microcopy unknown, @Nullable PoolAlert 
     /**
      * One drive's row.
      *
+     * @param bay     where it was last seen, as the server's drives table words it ("Not known" where nowhere)
      * @param label   its filesystem's label, null for none
      * @param checked when its files were last checked, null for never
      * @param away    its mark while it is not there, null while it is
      */
     @HawkeyeClass
-    public record PoolDrive(@NonNull String serial, @NonNull String bay, @NonNull Microcopy size,
+    public record PoolDrive(@NonNull String serial, @NonNull Microcopy bay, @NonNull Microcopy size,
                             @Nullable String label, @NonNull Microcopy files, @Nullable Microcopy checked,
                             @Nullable Microcopy away) {
     }

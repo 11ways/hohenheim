@@ -28,7 +28,7 @@
         </pl-section-header>
         {% if view.apps or view.wayIn != null %}
         {#- The carrier form every row's Remove submits through by form=, so its confirmation and gate come with it. -#}
-        <form id="hh-network-apps-form" method="post">
+        <form id="hh-network-apps-form" method="post" hidden>
             {% csrf() %}
         </form>
         <pl-scroll-area class="cms-table-scroll">
@@ -79,7 +79,7 @@
         </pl-section-header>
         {% if view.names %}
         {#- The carrier form every added name's Remove submits through by form=. -#}
-        <form id="hh-network-names-form" method="post">
+        <form id="hh-network-names-form" method="post" hidden>
             {% csrf() %}
         </form>
         <pl-scroll-area class="cms-table-scroll">

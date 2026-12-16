@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.host.MakePoolView;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolPreview;
@@ -284,7 +285,7 @@ public final class MakePoolPage implements RecordTab.Rendered<Row> {
                 if (!toggled.remove(candidate.serial())) {
                     toggled.add(candidate.serial());
                 }
-                drives.add(new MakePoolView.Drive(candidate.serial(), Objects.requireNonNullElse(candidate.bay(), ""),
+                drives.add(new MakePoolView.Drive(candidate.serial(), HostDrives.orUnknown(candidate.bay()),
                     candidate.diskBytes() == null ? null : words("pool_page_bytes")
                         .withArg("bytes", candidate.diskBytes()),
                     candidate.label(), candidate.usedBytes() == null ? null : words("pool_page_bytes")

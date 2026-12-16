@@ -75,7 +75,7 @@ public record MakePoolView(@Nullable Kinds kinds, @Nullable Drives drives) {
     /**
      * One drive as read.
      *
-     * @param bay     its bay, empty where none is known
+     * @param bay     where it was last seen, as the server's drives table words it ("Not known" where nowhere)
      * @param size    the whole drive's size, null where it was not read
      * @param label   its filesystem's label, null for none
      * @param files   what its filesystem holds, null for none read
@@ -84,8 +84,8 @@ public record MakePoolView(@Nullable Kinds kinds, @Nullable Drives drives) {
      * @param refused why it cannot be ticked, null where it can
      */
     @HawkeyeClass
-    public record Drive(@NonNull String serial, @NonNull String bay, @Nullable Microcopy size, @Nullable String label,
-                        @Nullable Microcopy files, boolean ticked, @Nullable String toggle,
+    public record Drive(@NonNull String serial, @NonNull Microcopy bay, @Nullable Microcopy size,
+                        @Nullable String label, @Nullable Microcopy files, boolean ticked, @Nullable String toggle,
                         @Nullable Microcopy refused) {
     }
 

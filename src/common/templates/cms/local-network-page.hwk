@@ -28,7 +28,7 @@
         </pl-section-header>
         {#- The carrier form every app's Set it to and the names' Change submit through by form=, so each stands inline
             in its sentence as a link with its confirmation and gate. -#}
-        <form id="hh-local-network-actions-form" method="post">
+        <form id="hh-local-network-actions-form" method="post" hidden>
             {% csrf() %}
         </form>
         {% if view.apps %}
@@ -87,7 +87,7 @@
         </pl-section-header>
         {#- The carrier form every added name's Remove submits through by form=, so its confirmation and gate come
             with it. -#}
-        <form id="hh-local-network-names-form" method="post">
+        <form id="hh-local-network-names-form" method="post" hidden>
             {% csrf() %}
         </form>
         {% if view.names %}

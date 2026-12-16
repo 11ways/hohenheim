@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolState;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
@@ -177,7 +178,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
         String name = state.name();
         List<DiskPoolPageView.PoolDrive> drives = new ArrayList<>();
         for (DiskPoolState.Drive drive : state.drives()) {
-            drives.add(new DiskPoolPageView.PoolDrive(drive.serial(), Objects.requireNonNullElse(drive.bay(), ""),
+            drives.add(new DiskPoolPageView.PoolDrive(drive.serial(), HostDrives.orUnknown(drive.bay()),
                 words("pool_page_bytes").withArg("bytes", drive.sizeBytes()), drive.label(),
                 words("pool_page_bytes").withArg("bytes", drive.usedBytes()),
                 drive.checkedAt() == null ? null : words("pool_page_checked").withArg("at", drive.checkedAt()),
@@ -352,7 +353,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
     private static @NonNull DrawnSentence openDrive(DiskPoolState.@NonNull Drive drive) {
         String key = drive.label() == null ? "pool_page_open_drive_unlabelled"
             : drive.bay() == null ? "pool_page_open_drive" : "pool_page_open_drive_bay";
-        return DrawnSentence.of(words(key).withArg("bay", Objects.toString(drive.bay(), ""))
+        return DrawnSentence.of(words(key).withArg("bay", drive.bay())
             .withArg("size", drive.sizeBytes())).withArg("serial", CodeWords.of(Microcopy.literal(drive.serial())));
     }
 
