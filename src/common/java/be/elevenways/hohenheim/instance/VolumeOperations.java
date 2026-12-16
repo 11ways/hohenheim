@@ -39,6 +39,15 @@ public final class VolumeOperations {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("quota_mb")).help(HohenheimMicrocopy.HELP.of("volume_quota_mb"))
         .byteSize(ByteUnit.MEGABYTE).build();
     /**
+     * The storage area a NEW volume's folder is made on, named by its name or mount point (a server's read lists
+     * them); left out, it goes where its app's other folders lie, else where its kind's need is offered. A declared
+     * volume keeps its area: only its move (volume_move) changes it.
+     */
+    public static final StringField PLACED_ON = StringField.builder("area")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_area"))
+        .help(HohenheimMicrocopy.HELP.of("volume_area")).build();
+
+    /**
      * The volume's owner is its fixed parent (VolumeParts): named on every view, written from the create's parent,
      * never posted.
      */
@@ -46,23 +55,25 @@ public final class VolumeOperations {
         .add(RelationPick.of(InstanceVolumeModel.INSTANCE_ID, InstanceModel.MODEL_ID).build())
         .add(InstanceVolumeModel.NAME).add(InstanceVolumeModel.CONTAINER_PATH)
         .add(QUOTA_MB).add(InstanceVolumeModel.EXCLUSIVE).add(InstanceVolumeModel.IN_PLACE)
-        .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).build();
+        .add(InstanceVolumeModel.OWNER_UID).add(InstanceVolumeModel.OWNER_GID).add(PLACED_ON).build();
 
     /**
      * @param in_place  whether its files are overwritten in place; fixed once the volume is declared
      * @param owner_uid the user number its folder itself is given to, null to leave it as made
      * @param owner_gid the group number beside it, null for the user's own number
+     * @param area      the storage area a new volume's folder is made on, by name or mount point; null for its place
      */
     public record Declaration(@Nullable Integer instance_id, @Nullable String name,
                               @Nullable String container_path, @Nullable Integer size_limit_mb,
                               @Nullable Boolean exclusive, @Nullable Boolean in_place,
-                              @Nullable Integer owner_uid, @Nullable Integer owner_gid) {}
+                              @Nullable Integer owner_uid, @Nullable Integer owner_gid, @Nullable String area) {}
 
     private static final OperationInput<Declaration> INPUT = OperationInput.of(FORM, Declaration.class,
         values -> new Declaration(values.get(InstanceVolumeModel.INSTANCE_ID), values.get(InstanceVolumeModel.NAME),
             values.get(InstanceVolumeModel.CONTAINER_PATH), values.get(QUOTA_MB),
             values.get(InstanceVolumeModel.EXCLUSIVE), values.get(InstanceVolumeModel.IN_PLACE),
-            values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID)));
+            values.get(InstanceVolumeModel.OWNER_UID), values.get(InstanceVolumeModel.OWNER_GID),
+            values.get(PLACED_ON)));
     private static final SubjectType<Row> SUBJECT = SubjectType.record(InstanceVolumeModel.REF);
     public static final Operation<Void, Declaration, Integer> CREATE =
             Operation.declare(HohenheimIds.id("declare_volume"))

@@ -164,6 +164,15 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             assertThat(lone.error()).as("step 1b: " + lone.text()).isTrue();
             assertThat(lone.text()).as("step 1b: a group alone is refused in words")
                 .contains("a group alone names no owner");
+            // 1c. A folder's create names the storage area it is made on (DiskPoolJourneyTest makes one on a pool):
+            //     an area its server lacks is refused in words, nothing made.
+            McpHttpSession.Answer nowhere = admin.call("volume_set", Map.of("owner", appCode, "name", "placed",
+                "container_path", "/placed", "area", "nowhere"));
+            assertThat(nowhere.error()).as("step 1c: " + nowhere.text()).isTrue();
+            assertThat(nowhere.text()).as("step 1c: the area named in words")
+                .contains("nowhere names no storage area of");
+            assertThat(Models.get(InstanceVolumeModel.class).findByInstanceId(appId)).as("step 1c: nothing made")
+                .noneMatch(volume -> "placed".equals(volume.get(InstanceVolumeModel.NAME)));
             McpHttpSession.Answer ownUser = admin.call("app_application_set", Map.of("code", gitCode,
                 "runs_as_own_user", true));
             assertThat(ownUser.error()).as("step 1b: " + ownUser.text()).isFalse();

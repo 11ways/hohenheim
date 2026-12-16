@@ -857,6 +857,11 @@ public final class ServerCooling {
         return limit != null && celsius >= limit - DriveTemperature.NEAR;
     }
 
+    /** @return each drive of the server's machine named as a person knows it, by identity ({@link #driveNames(List)}) */
+    public static @NonNull Map<String, Microcopy> driveNames(@NonNull Row server) {
+        return driveNames(ServerMachines.recordsOf(server)).names();
+    }
+
     /**
      * @return each drive of the machine named as a person knows it, by identity: the system drive as such, a drive
      *         holding one filesystem by its label, any other by its bay; and the drives out of use; one query

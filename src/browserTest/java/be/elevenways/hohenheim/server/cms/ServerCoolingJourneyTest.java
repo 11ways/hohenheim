@@ -110,11 +110,13 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                 .doesNotContain("92");
             assertThat(helper.calls).as("step 1: ships off: nothing written").isEmpty();
 
-            // 2. botany at 66 of 70: the drive warning says no fan follows the drives instead of its advice.
+            // 2. botany at 66 of 70: the drive warning names it as the temperatures do, never by its serial, and says
+            //    no fan follows the drives instead of its advice.
             drives(gobelijn, Now.instant(), gobelijnHeat(66, 48, 49));
             minutes.read(gobelijn, 1, 62, "nct6799 2 994 125 5\nnct6799 5 648 90 5\nnct6799 7 631 88 5\n");
             assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 2: the warning's sentence")
-                .singleElement().asString().contains("ZA19CECT at 66 degrees, close to its own limit of 70")
+                .singleElement().asString().contains("botany at 66 degrees, close to its own limit of 70")
+                .doesNotContain("ZA19CECT")
                 .endsWith("No fan follows the drives: the mainboard decides all 3, and it does not know how hot the"
                     + " drives are. Let a fan cool the drives: on the server's page, open a fan's row and choose The"
                     + " drives.");
@@ -183,6 +185,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(lines(UsageTrouble.Rule.FANS_UNSET, gobelijn)).as("step 8: one warning").singleElement()
                 .asString().startsWith("warning Hohenheim cannot set the speed of the fans of " + name
                     + " | The fans on connectors 5 and 7 cool the drives, but since ")
+                .containsPattern("but since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} Hohenheim cannot set")
                 .endsWith("Hohenheim cannot set their speed. They turn at full meanwhile, which is safe: 1,240 and"
                     + " 1,221 rpm. The reason: the privileged helper said: connector 5 of nct6799 did not take the"
                     + " speed 153. Hohenheim keeps trying.");

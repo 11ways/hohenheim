@@ -216,10 +216,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             table.addColumn("woken_count", ColumnType.INTEGER, column -> column.nullable(true));
             table.addColumn("woken_at", ColumnType.DATETIME, column -> column.nullable(true));
         });
+        // The name of the network a routed local network keeps in the VPN (lane hh-screens, 2026-12-16, wave LE3).
+        builder.alterTable("vpn_connections", table -> table.addColumn("lan_name", ColumnType.STRING,
+            column -> column.nullable(true).maxLength(255)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The name of the network a routed local network keeps in the VPN (lane hh-screens, 2026-12-16, wave LE3).
+        builder.alterTable("vpn_connections", table -> table.dropColumn("lan_name"));
         // A drive taken out of use (lane hh-drive, 2026-12-16, wave DS1).
         builder.alterTable("server_drives", table -> {
             table.dropColumn("woken_at");

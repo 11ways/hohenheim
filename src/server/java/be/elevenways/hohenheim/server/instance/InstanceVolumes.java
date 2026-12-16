@@ -438,7 +438,7 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, false,
-            null);
+            null, null);
     }
 
     /**
@@ -457,8 +457,25 @@ public final class InstanceVolumes {
                                              @Nullable Long quotaBytes, boolean exclusive,
                                              @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
                                              @Nullable Owner owner) {
+        return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, owner,
+            null);
+    }
+
+    /**
+     * {@link #declareOnHost(int, String, String, Long, boolean, Boolean, Long, Owner)} naming the storage area a NEW
+     * volume's folder is made on, so a folder lands where it is asked in one act instead of being moved there after.
+     *
+     * @param area the area's name or mount point; null places a new folder ({@link #placementFor}). A declared volume
+     *             naming another area than its own is refused: only its move changes it.
+     * @throws Violations {@code storage_area_unknown}, {@code volume_area_unusable} for a size limit on an area that
+     *                    keeps none, {@code volume_area_by_move} for a declared volume asked onto another area
+     */
+    public static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
+                                             @Nullable Long quotaBytes, boolean exclusive,
+                                             @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
+                                             @Nullable Owner owner, @Nullable String area) {
         return declareOnHost(instanceId, name, containerPath, quotaBytes, exclusive, inPlace, reviewedVersion, true,
-            owner);
+            owner, area);
     }
 
     /**
@@ -468,7 +485,7 @@ public final class InstanceVolumes {
     private static @NonNull Row declareOnHost(int instanceId, @NonNull String name, @NonNull String containerPath,
                                               @Nullable Long quotaBytes, boolean exclusive,
                                               @Nullable Boolean inPlace, @Nullable Long reviewedVersion,
-                                              boolean ownerGiven, @Nullable Owner asked) {
+                                              boolean ownerGiven, @Nullable Owner asked, @Nullable String areaAsked) {
         requirePlainName(name);
         Row ownerRow = Models.get(InstanceModel.class).findById(instanceId);
         String serverName = HostModel.canonicalNameOf(ownerRow == null ? null : ownerRow.get(InstanceModel.HOST_ID));
@@ -488,10 +505,21 @@ public final class InstanceVolumes {
         Owner owner = ownerGiven ? asked : had;
         boolean marked = inPlaceOf(name, stored, inPlace);
         Row server = requireHost(serverName);
-        // A new folder is placed by what its owner's kind asks; a declared one stays on its area, which only the move
-        // (FolderAreaMoves) changes.
+        // A new folder goes on the area asked, else where its owner's kind asks; a declared one stays on its area,
+        // which only the move (FolderAreaMoves) changes.
+        StorageAreas.Area named = areaAsked == null || areaAsked.isBlank() ? null : StorageAreas.named(server, areaAsked);
         StorageAreas.Area area = stored != null ? StorageAreas.ofVolume(stored, server)
-            : placementFor(instanceId, server);
+            : named != null ? named : placementFor(instanceId, server);
+        if (named != null && stored != null && named.id() != area.id()) {
+            throw Violations.ofField("area", areaAsked,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_area_by_move").withArg("name", name)
+                    .withArg("area", area.words()));
+        }
+        if (named != null && stored == null && quotaBytes != null && !named.kind().supportsQuota()) {
+            throw Violations.ofField("area", areaAsked,
+                HohenheimMicrocopy.VIOLATIONS.of("volume_area_unusable").withArg("name", name)
+                    .withArg("area", named.words()).withArg("kind", named.kind().label()));
+        }
         String hostPath = pathOn(area, instanceId, name);
         if (marked) {
             requireInPlaceOn(server, area, name);

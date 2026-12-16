@@ -198,6 +198,11 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
             .mapToLong(Drive::usedBytes).sum();
     }
 
+    /** @return the room left on the drives whose files show now, or on every drive: their room less what is used */
+    public long freeBytes(boolean shownOnly) {
+        return Math.max(0, this.sizeBytes(shownOnly) - this.usedBytes(shownOnly));
+    }
+
     /**
      * @return the apps the pool's folders are given to, by name in their order, each once: they wait while it is
      *         closed; two queries however many folders

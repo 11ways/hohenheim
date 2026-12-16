@@ -268,7 +268,8 @@ public final class HohenheimSftp {
     /**
      * How a shared folder is opened from anywhere, as its read tells an assistant and its page will show it (FO183
      * screen 2, "From anywhere"): the address with the port and the reader's own sign-in in one line, and what the
-     * password is; else that SFTP is off or failed, as {@link #waysIn} says it for an app.
+     * reader signs in with, never a scope token (a person reads it); else that SFTP is off or failed, as
+     * {@link #waysIn} says it for an app.
      *
      * @param folders the folders' keys
      * @param write   whether the reader may change files, so the password's scopes include writing

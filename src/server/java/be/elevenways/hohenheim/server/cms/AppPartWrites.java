@@ -44,7 +44,7 @@ public final class AppPartWrites {
             SubjectType.record(InstanceVolumeModel.REF), InstanceVolumeModel.ID, HohenheimSlugs.INSTANCE_VOLUMES)
         .parent(OWNER, HohenheimMicrocopy.HELP.of("volume_owner"), InstanceVolumeModel.INSTANCE_ID,
             InstanceModel.MODEL_ID)
-        .createOnly(List.of(InstanceVolumeModel.NAME))
+        .createOnly(List.of(InstanceVolumeModel.NAME, VolumeOperations.PLACED_ON))
         .settings(List.of(InstanceVolumeModel.CONTAINER_PATH, VolumeOperations.QUOTA_MB,
             InstanceVolumeModel.EXCLUSIVE, InstanceVolumeModel.IN_PLACE, InstanceVolumeModel.OWNER_UID,
             InstanceVolumeModel.OWNER_GID))

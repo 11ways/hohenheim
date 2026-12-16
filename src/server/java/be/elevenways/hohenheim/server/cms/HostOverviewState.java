@@ -229,7 +229,7 @@ public final class HostOverviewState {
         Map<String, Microcopy> diskNames = UsageTrouble.diskNamesFor(server, findings);
         for (UsageTrouble.Finding finding : findings) {
             String title = UsageTrouble.titleOnItsPage(finding, server, diskNames, judgedAt).resolve(locales, resolver);
-            String detail = UsageTrouble.detailOnItsPage(finding, judgedAt).resolve(locales, resolver);
+            String detail = UsageTrouble.detailOnItsPage(finding, server, judgedAt).resolve(locales, resolver);
             String letAFanCool = UsageTrouble.noFanFollows(finding) && HohenheimAccess.isAdmin(accessContext)
                 ? CoolingParts.letAFanCool(server, panelSlug) : null;
             trouble.add(alert(finding.severity() == AttentionSeverity.ERROR ? AlertVariant.DESTRUCTIVE

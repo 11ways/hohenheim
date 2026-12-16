@@ -201,6 +201,15 @@ public class VpnConnectionModel extends Model {
         .build());
 
     /**
+     * The name of the network Hohenheim keeps in the VPN for the routed local network: the operator's, or the one the
+     * VPN holds once it was changed there by hand (adopted, never written back); null for one made of the server's.
+     */
+    public static final StringField LAN_NAME = SCHEMA.addField(StringField.builder().name("lan_name")
+        .label(HohenheimMicrocopy.VPN.of("vpn_lan_name"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_lan_name_help"))
+        .build());
+
+    /**
      * Whether the VPN's devices are sent to Hohenheim for the names of the sites served on a local network the VPN
      * reaches (board FO162 screen 4): off, nothing is written to the VPN for them.
      *

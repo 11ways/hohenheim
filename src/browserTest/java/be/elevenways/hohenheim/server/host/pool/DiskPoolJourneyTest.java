@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.host.pool;
 
 import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.instance.StartOrder;
+import be.elevenways.hohenheim.instance.VolumeOperations;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
 import be.elevenways.hohenheim.model.DiskPoolModel;
@@ -35,7 +36,9 @@ import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -862,7 +865,7 @@ class DiskPoolJourneyTest {
                     "joined");
                 String preview = said(pools.preview(server, tardis, machine));
                 assertThat(preview).as("step 2: the preview")
-                    .startsWith("tardis: 3 drives as one pool of 6.4 GB: 3.3 GB of files, 3.1 GB free. Nothing is"
+                    .startsWith("tardis: 3 drives as one pool of 6.4 GB: 3.3 GB used, 3.1 GB free. Nothing is"
                         + " touched"
                         + " yet.")
                     .contains("Each drive is mounted in turn; a large, nearly full one can take minutes.")
@@ -1538,11 +1541,13 @@ class DiskPoolJourneyTest {
                     HostDrives.record(server, new HostStorage.Read(Map.of(), HostDrives.parse(INVENTORY.formatted(""),
                         0)), Now.instant());
 
-                    // 1. What D9 holds, named; refused until its serial is named, then the plan and its reading.
+                    // 1. What D9 holds, named, each thing once however often wipefs finds it; refused until its
+                    //    serial is named, then the plan and its reading.
                     assertThat(said(pools.preview(server, one("D9", List.of(), null), machine)))
                         .as("step 1: named, refused without its serial")
-                        .startsWith("fast1 cannot be made: The drive D9 holds a partition table with 2 partitions")
-                        .contains("part of a ZFS pool called rusty on partition 1")
+                        .startsWith("fast1 cannot be made: The drive D9 holds a partition table with 3 partitions")
+                        .containsOnlyOnce("part of a ZFS pool called rusty on partition 1")
+                        .containsOnlyOnce("a filesystem of type vfat without a name on partition 2")
                         .contains("partition 9 (Solaris reserved 1, 8.4 MB) with no filesystem found")
                         .contains("name D9 under confirm to have it erased");
                     String plan = said(pools.preview(server, one("D9", List.of("D9"), null), machine));
@@ -1611,32 +1616,54 @@ class DiskPoolJourneyTest {
                         HohenheimActivityAction.DRIVE_ADMITTED).getLast().fact(HohenheimActivityAction.DRIVE_ADMITTED))
                         .as("step 3: the admission is in the server's history with its serial and what it held")
                         .containsEntry(HohenheimActivityAction.NAME_KEY, "D9")
-                        .containsEntry(HohenheimActivityAction.HELD_KEY, "gpt[2], zfs_member rusty[1]");
+                        .containsEntry(HohenheimActivityAction.HELD_KEY, "gpt[3], zfs_member rusty[1], vfat[2]");
                     Row pool = Objects.requireNonNull(Models.get(DiskPoolModel.class).findNamed(serverId, "fast1"));
                     assertThat(pool.get(DiskPoolModel.STATE) + " " + pool.get(DiskPoolModel.HEALTH))
                         .as("step 3: open").isEqualTo("ready healthy");
                     assertThat(readLines(server)).as("step 3: its read says no check reads its files")
                         .anySatisfy(line -> assertThat(line).startsWith("pool fast1: Mounted at /srv/pool/fast1.")
-                            .contains("Healthy: its drive is there").contains("Type One drive")
+                            .contains("Healthy: its drive is there")
+                            .containsPattern("Type One drive: [0-9.]+ [kMGT]?B used, [0-9.]+ [kMGT]?B free of ")
                             .contains("keeps no checksums of file content: no check reads its files"));
 
-                    // 4. An app's folder with a size limit lies on it; the app runs.
-                    // AIDEV-NOTE: volume_move refuses an app of releases (application_owns_no_container), the only
-                    // kind this world runs; the folder is placed on the area as a move's switch leaves it.
+                    // 4. An app of releases gets its folder transcodes made on fast1 in one act (the area named at its
+                    //    making, with a size limit) and its folder cache on the first area; its release mounts both.
+                    //    Moving cache is refused in words before anything stops: its release keeps the folders it was
+                    //    made with.
                     int app = FakeApps.application("one-app", "v1");
                     made.add(app);
                     Row appRow = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
                     appRow.set(InstanceModel.HOST_ID, serverId);
                     Models.get(InstanceModel.class).save(appRow);
-                    Row volume = Models.get(InstanceVolumeModel.class).createEmptyRow();
-                    volume.set(InstanceVolumeModel.INSTANCE_ID, app);
-                    volume.set(InstanceVolumeModel.NAME, "transcodes");
-                    volume.set(InstanceVolumeModel.CONTAINER_PATH, "/transcodes");
-                    volume.set(InstanceVolumeModel.QUOTA_BYTES, 1073741824L);
-                    volume.set(InstanceVolumeModel.AREA_ID, area.id());
-                    Models.get(InstanceVolumeModel.class).save(volume);
+                    Row volume = InstanceVolumes.declareOnHost(app, "transcodes", "/transcodes", 1073741824L, false,
+                        null, null, null, "fast1");
+                    assertThat(volume.get(InstanceVolumeModel.AREA_ID) + " " + volume.get(InstanceVolumeModel.HOST_PATH))
+                        .as("step 4: made on fast1, never on the first area").isEqualTo(area.id() + " "
+                            + InstanceVolumes.pathOn(area, app, "transcodes"));
+                    assertThat(FakeHostVolumes.SEEN).as("step 4: with its size limit")
+                        .contains("quota " + InstanceVolumes.pathOn(area, app, "transcodes") + " 1073741824");
+                    StorageAreas.Area first = StorageAreas.named(server, VolumeBackends.volumeRoot());
+                    Row cache = InstanceVolumes.declareOnHost(app, "cache", "/cache", null, false, null, null, null,
+                        first.root());
+                    assertThat((String) cache.get(InstanceVolumeModel.HOST_PATH)).as("step 4: cache on the first area")
+                        .isEqualTo(InstanceVolumes.pathOn(first, app, "cache"));
                     ApplicationReleases.converge(app, Map.of());
                     assertThat(powered(List.of(app))).as("step 4: it runs").containsExactly("running -");
+                    assertThat(apps.daemon().bindsOf(FakeDockerDaemon.handleOf(servingOf(app))))
+                        .as("step 4: its release mounts both where they were made")
+                        .containsEntry(InstanceVolumes.pathOn(area, app, "transcodes"), "/transcodes")
+                        .containsEntry(InstanceVolumes.pathOn(first, app, "cache"), "/cache");
+                    Throwable unmoved = catchThrowable(() -> OperationPipeline.invoke(OperationRequest.of(
+                            VolumeOperations.MOVE_AREA, CmsPlacementSurface.ADMIN_ACTION)
+                        .caller(TenantConduits.operator()).subjects(List.of(cache))
+                        .form(Map.of("area", "fast1"))).value());
+                    assertThat(unmoved).as("step 4: refused in words").isInstanceOfSatisfying(Violations.class,
+                        refused -> assertThat(said(refused)).contains("Folder cache of one-app cannot move to another"
+                            + " storage area: one-app is built from releases"));
+                    assertThat((String) Objects.requireNonNull(Models.get(InstanceVolumeModel.class).findById(
+                        cache.get(InstanceVolumeModel.ID))).get(InstanceVolumeModel.HOST_PATH))
+                        .as("step 4: nothing changed").isEqualTo(InstanceVolumes.pathOn(first, app, "cache"));
+                    assertThat(powered(List.of(app))).as("step 4: still running").containsExactly("running -");
 
                     // 5. The drive away: closed, the app stopped and its start refused, one alert; back: open again.
                     String known = machine.watched();
@@ -1652,7 +1679,8 @@ class DiskPoolJourneyTest {
                         .containsExactly("error workload_place_closed");
                     assertThatThrownBy(() -> new InstanceService().restart(app)).as("step 5: a start refused")
                         .isInstanceOfSatisfying(Violations.class, refused -> assertThat(said(refused))
-                            .contains("App one-app waits for its folder transcodes").contains("fast1 is closed"));
+                            .containsPattern("App one-app waits for its folder (transcodes|cache)")
+                            .contains("fast1 is closed"));
                     assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 5: one alert")
                         .singleElement().satisfies(trouble -> assertThat(said(trouble.words()))
                             .startsWith("Closed: the drive D9 is not there since ").contains("Put it back: serial D9"));
@@ -1666,12 +1694,13 @@ class DiskPoolJourneyTest {
                     assertThat(machine.calls).as("step 5: opened").contains("pool-one fast1 open " + OneMachine.UUID);
                     assertThat(powered(List.of(app))).as("step 5: it runs again").containsExactly("running -");
 
-                    // 6. Taken apart: refused while the folder lies there, then the drive given back empty.
+                    // 6. Taken apart: refused while the folders lie there, then the drive given back empty.
                     machine.calls.clear();
                     assertThatThrownBy(() -> pools.takeApart(server, "fast1", "fast1", machine))
                         .as("step 6: refused while the folder lies there").isInstanceOf(Violations.class);
                     assertThat(machine.calls).as("step 6: nothing released").noneMatch(call -> call.contains("release"));
                     HardDeletes.row(Models.get(InstanceVolumeModel.class), volume);
+                    HardDeletes.row(Models.get(InstanceVolumeModel.class), cache);
                     assertThat(said(pools.takeApart(server, "fast1", "fast1", machine))).as("step 6: taken apart")
                         .startsWith("fast1 on " + server.get(HostModel.NAME) + " is taken apart: its drives are empty");
                     assertThat(machine.calls).as("step 6: released empty")
@@ -2509,7 +2538,9 @@ class DiskPoolJourneyTest {
         final List<String> calls = new ArrayList<>();
         final Map<String, String> reads = new LinkedHashMap<>(Map.of(
             "D9", "@@disk D9 3221225472 1\n@@table gpt\n@@part 1 3212836864 - Solaris /usr & Apple ZFS\n"
-                + "@@part 9 8388608 - Solaris reserved 1\n@@sig 0 PMBR \n@@sig 0 gpt \n@@sig 1 zfs_member rusty\n",
+                + "@@part 2 1048576 - EFI System\n@@part 9 8388608 - Solaris reserved 1\n@@sig 0 PMBR \n@@sig 0 gpt \n"
+                + "@@sig 1 zfs_member rusty\n@@sig 1 zfs_member rusty\n@@sig 1 zfs_member rusty\n"
+                + "@@sig 1 zfs_member rusty\n@@sig 2 vfat \n@@sig 2 vfat \n@@sig 2 vfat \n",
             "D10", "@@disk D10 3221225472 0\n@@table \n@@sig 0 ext4 films\n@@mount /mnt/films\n",
             "D11", "@@disk D11 3221225472 0\n@@table \n@@blank no\n",
             "D7", "@@disk D7 2147483648 0\n@@table gpt\n@@part 1 2146435072 hoh-tank-p1 Linux RAID\n"

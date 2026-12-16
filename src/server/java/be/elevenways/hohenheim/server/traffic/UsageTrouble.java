@@ -783,16 +783,17 @@ public final class UsageTrouble {
     }
 
     /** @return what a finding means, with its figures and the app that holds or uses the most where there is one */
-    public static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Instant now) {
-        return detail(finding, now, false);
+    public static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Row server, @NonNull Instant now) {
+        return detail(finding, server, now, false);
     }
 
     /**
      * @return {@link #detail} as the server's own page says it: drives near their limit that no fan follows end on
      *         what the mainboard does, the way to a fan being the page's link ({@link #noFanFollows}), not a sentence
      */
-    public static @NonNull Microcopy detailOnItsPage(@NonNull Finding finding, @NonNull Instant now) {
-        return detail(finding, now, true);
+    public static @NonNull Microcopy detailOnItsPage(@NonNull Finding finding, @NonNull Row server,
+                                                     @NonNull Instant now) {
+        return detail(finding, server, now, true);
     }
 
     /** @return whether the finding is drives near or over their limit while no fan of their machine follows them */
@@ -800,7 +801,8 @@ public final class UsageTrouble {
         return finding.rule() == Rule.DRIVE_HEAT && finding.wholeOrNull("unfollowed") != null;
     }
 
-    private static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Instant now, boolean onItsPage) {
+    private static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Row server, @NonNull Instant now,
+                                             boolean onItsPage) {
         return switch (finding.rule()) {
             case DISK -> {
                 long used = finding.whole("used");
@@ -847,12 +849,16 @@ public final class UsageTrouble {
                 .withArg("limit", Math.round(finding.decimal("limit"))).withArg("for", lasting(finding, now));
             case DRIVE_HEAT -> {
                 List<Microcopy> drives = new ArrayList<>();
+                // A drive is named as the server's page names it (its filesystem's label, else its bay), never by the
+                // serial its finding keeps.
+                Map<String, Microcopy> names = ServerCooling.driveNames(server);
                 for (Map<?, ?> drive : drivesOf(finding)) {
                     DriveTemperature heat = DriveTemperature.fromStored(drive);
                     if (heat == null) {
                         continue;
                     }
-                    Microcopy line = heat.hotWords(Microcopy.literal(String.valueOf(drive.get("name"))),
+                    String identity = String.valueOf(drive.get("name"));
+                    Microcopy line = heat.hotWords(names.getOrDefault(identity, Microcopy.literal(identity)),
                         levelOf(drive) == Strain.ERROR);
                     drives.add(Boolean.TRUE.equals(drive.get("unread"))
                         ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_heat_unread").withArg("line", line) : line);
@@ -977,7 +983,8 @@ public final class UsageTrouble {
 
     private static HostAlerts.@NonNull Alarm alarm(@NonNull Finding finding, @NonNull Row server,
                                                    @NonNull Map<String, Microcopy> names, @NonNull Instant at) {
-        return new HostAlerts.Alarm(finding.rule().entered, title(finding, server, names, at), detail(finding, at));
+        return new HostAlerts.Alarm(finding.rule().entered, title(finding, server, names, at),
+            detail(finding, server, at));
     }
 
     private static @NonNull Microcopy cleared(@NonNull Rule rule, @NonNull Row server) {

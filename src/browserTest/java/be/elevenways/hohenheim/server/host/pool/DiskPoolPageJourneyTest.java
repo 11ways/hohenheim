@@ -165,7 +165,7 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-pool-plan-count]").textContent()).as("step 1c: the pool")
                 .isEqualTo("3 drives. Nothing is touched yet.");
             assertThat(page.locator("[data-hh-pool-plan-room]").textContent()).as("step 1c: its room")
-                .isEqualTo("6.4 GBas one pool: 3.3 GB of files, 3.1 GB free");
+                .isEqualTo("6.4 GBas one pool: 3.3 GB used, 3.1 GB free");
             assertThat(page.locator("[data-hh-pool-plan-protects]").textContent()).as("step 1c: the honest sentence")
                 .isEqualTo("Protects against nothing: a lost drive loses the files on it.");
             assertThat(page.locator("[data-hh-pool-folder]").allTextContents()).as("step 1c: largest first")

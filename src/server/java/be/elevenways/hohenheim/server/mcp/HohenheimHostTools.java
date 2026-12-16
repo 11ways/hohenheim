@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.cms.SpeedOperations;
 import be.elevenways.hohenheim.server.cms.SpeedParts;
 import be.elevenways.hohenheim.server.cms.StackOperations;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolVerbs;
+import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
@@ -132,7 +133,8 @@ final class HohenheimHostTools {
         // started now or stopped (check, stop_check: drive), or one taken apart (its name typed again under typed);
         // with preview true only judged and its plan answered, nothing touched; the server's read lists the pools with
         // their types, drives, checks and folders. The actions are DiskPoolVerbs'; a pool's type says which it offers.
-        McpHostTool poolSet = McpCodeTool.builder("server_pool_set", HohenheimTools.words("mcp_tool_host_pool_set"),
+        McpHostTool poolSet = McpCodeTool.builder("server_pool_set", HohenheimTools.words("mcp_tool_host_pool_set")
+                .withArg("types", DiskPoolTypes.known()),
                 HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_host"))
             .choice(ACTION, HohenheimTools.words("mcp_pool_action"), List.of(MAKE, REPLACE, DiskPoolVerbs.ADD.token(),

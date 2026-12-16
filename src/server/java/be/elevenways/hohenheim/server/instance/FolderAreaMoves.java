@@ -146,6 +146,15 @@ public final class FolderAreaMoves {
             // Its start after the move would be a deploy, which its named volumes refuse: said before anything stops.
             throw Violations.ofForm(unmoved);
         }
+        // AIDEV-NOTE: an application runs no container itself; the release that serves it was made with its folders'
+        // paths, and starting it again (what its converge does for an unchanged source) keeps them: measured in
+        // DiskPoolJourneyTest, the release still bound the old path after the row switched. Until a move makes a
+        // release on the moved folder, it is refused in words before anything stops; volume_set's area places a
+        // new folder where it belongs in one act.
+        if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_area_move_releases")
+                .withArg("name", name).withArg("app", String.valueOf((Object) owner.get(InstanceModel.NAME))));
+        }
         Resolved resolved = this.instances.resolve(ownerId);
         String serverName = HostModel.nameOf(resolved.serverId());
         Row server = Models.get(HostModel.class).findByName(serverName);

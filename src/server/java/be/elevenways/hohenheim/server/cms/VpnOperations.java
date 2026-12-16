@@ -121,6 +121,11 @@ public final class VpnOperations {
         .label(HohenheimMicrocopy.VPN.of("vpn_lan_groups"))
         .help(HohenheimMicrocopy.VPN.of("vpn_lan_groups_help")).build();
 
+    /** The name of the network Hohenheim keeps in the VPN for it; left out, it stays, empty, one made of the server's. */
+    public static final StringField LAN_NAME = StringField.builder("lan_name")
+        .label(HohenheimMicrocopy.VPN.of("vpn_lan_name"))
+        .help(HohenheimMicrocopy.VPN.of("vpn_lan_name_help")).build();
+
     /**
      * The connection as the pipeline coerced it.
      *
@@ -132,18 +137,21 @@ public final class VpnOperations {
      * @param lanServer        the server routing its local network into the VPN by name, or null to keep it
      * @param lanRanges        the ranges it routes, null to keep them (or, with a server given, its own network)
      * @param lanGroups        the VPN's groups that may reach them, null to keep them (or, with a server given, none)
+     * @param lanName          the name of its network in the VPN, null to keep it (empty: one made of the server's)
      * @param sendSiteNames    the switch sending the sites' names given, null to keep it
      * @param revision         the settings the panel drew beside those choices
      */
     public record ConnectionInput(@Nullable String address, @Nullable Secret token,
                                   @Nullable Boolean sendPrivateNames, @Nullable Boolean openNetworks,
                                   @Nullable Boolean lanRoute, @Nullable String lanServer, @Nullable String lanRanges,
-                                  @Nullable String lanGroups, @Nullable Boolean sendSiteNames, @Nullable String revision) {
+                                  @Nullable String lanGroups, @Nullable Boolean sendSiteNames, @Nullable String revision,
+                                  @Nullable String lanName) {
 
-        /** @return the routing server's choice, null when none of its four was given */
+        /** @return the routing server's choice, null when none of its five was given */
         public VpnLanRoute.@Nullable Choice lan() {
             return this.lanRoute == null && this.lanServer == null && this.lanRanges == null && this.lanGroups == null
-                ? null : new VpnLanRoute.Choice(this.lanRoute, this.lanServer, this.lanRanges, this.lanGroups);
+                && this.lanName == null ? null
+                : new VpnLanRoute.Choice(this.lanRoute, this.lanServer, this.lanRanges, this.lanGroups, this.lanName);
         }
     }
 
@@ -177,7 +185,7 @@ public final class VpnOperations {
                     .add(Plain.of(LAN_ROUTE))
                     .add(Select.of(LAN_SERVER).options(OptionSource.supplied(VpnLanRoute::serverOptions))
                         .clearable(false).build())
-                    .add(Plain.of(LAN_RANGES)).add(Plain.of(LAN_GROUPS)).build(),
+                    .add(Plain.of(LAN_RANGES)).add(Plain.of(LAN_GROUPS)).add(Plain.of(LAN_NAME)).build(),
                     ConnectionInput.class,
                     values -> new ConnectionInput(
                         values.get(ADDRESS.getName()) instanceof String text && !text.isBlank() ? text.strip() : null,
@@ -191,7 +199,8 @@ public final class VpnOperations {
                         values.get(LAN_RANGES.getName()) instanceof String ranges ? ranges : null,
                         values.get(LAN_GROUPS.getName()) instanceof String groups ? groups : null,
                         values.get(SEND_SITE_NAMES.getName()) instanceof Boolean sites ? sites : null,
-                        values.get(REVISION.getName()) instanceof String revision ? revision : null))
+                        values.get(REVISION.getName()) instanceof String revision ? revision : null,
+                        values.get(LAN_NAME.getName()) instanceof String name ? name : null))
                 .component(ADDRESS.getName(), "address")
                 .component(TOKEN.getName(), "token")
                 .component(SEND_PRIVATE_NAMES.getName(), "sendPrivateNames")
@@ -200,6 +209,7 @@ public final class VpnOperations {
                 .component(LAN_SERVER.getName(), "lanServer")
                 .component(LAN_RANGES.getName(), "lanRanges")
                 .component(LAN_GROUPS.getName(), "lanGroups")
+                .component(LAN_NAME.getName(), "lanName")
                 .component(SEND_SITE_NAMES.getName(), "sendSiteNames")
                 .component(REVISION.getName(), "revision"))
             .result(Microcopy.class)

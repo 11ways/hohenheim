@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.server.vpn;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.cluster.LinkedServers;
 import be.elevenways.hohenheim.server.util.Json;
@@ -121,7 +122,8 @@ public final class VpnConnections {
             Objects.toString(row.get(VpnConnectionModel.TOKEN_SET_AT), ""),
             row.get(VpnConnectionModel.SEND_PRIVATE_NAMES), row.get(VpnConnectionModel.OPEN_NETWORKS),
             row.get(VpnConnectionModel.SEND_SITE_NAMES), row.get(VpnConnectionModel.LAN_SERVER),
-            row.get(VpnConnectionModel.LAN_RANGES), row.get(VpnConnectionModel.LAN_GROUPS)));
+            row.get(VpnConnectionModel.LAN_RANGES), row.get(VpnConnectionModel.LAN_GROUPS),
+            row.get(VpnConnectionModel.LAN_NAME)));
         return DigestAlgorithm.SHA_256.hex(settings.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -259,6 +261,17 @@ public final class VpnConnections {
             }
             row.set(VpnConnectionModel.ADDRESS, normalized);
             boolean routeChanged = chosen != null && chosen.applyTo(row);
+            // An operator's name for the network reaches the VPN at once where the network stands: the round only
+            // ever adopts the VPN's name, so one left for it would be taken back.
+            Integer routing = row.get(VpnConnectionModel.LAN_SERVER);
+            Row router = routing == null ? null : Models.get(HostModel.class).findById(routing);
+            if (chosen != null && chosen.namesNetwork() && writesGroups && router != null) {
+                try {
+                    VpnLanRoute.rename(api, row, router);
+                } catch (NetbirdApi.Refused refused) {
+                    throw violation(refused);
+                }
+            }
             if (newToken) {
                 row.set(VpnConnectionModel.ACCESS_TOKEN, key);
                 row.set(VpnConnectionModel.TOKEN_SET_AT, now);

@@ -356,7 +356,7 @@ public final class HostAttention {
     static @NonNull AttentionItem troubleItem(@NonNull Row server, UsageTrouble.@NonNull Finding finding,
                                               @NonNull Map<String, Microcopy> names, @NonNull Instant now) {
         return item(finding.severity(), finding.rule().icon(), UsageTrouble.title(finding, server, names, now),
-            UsageTrouble.detail(finding, now),
+            UsageTrouble.detail(finding, server, now),
             CmsRoutes.open(ADMIN, HohenheimSlugs.HOSTS, (int) server.get(HostModel.ID)),
             openServer(server));
     }

@@ -98,6 +98,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static be.elevenways.hohenheim.test.FakeNetbird.object;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * The one VPN connection and the tools that replace mcp-netbird, against a NetBird in this process answering the
@@ -695,6 +696,28 @@ class VpnConnectionJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(2);
             assertThat(vpn.heldIn("/setup-keys")).as("step 5: one key of Hohenheim's out at a time")
                 .filteredOn(key -> String.valueOf(key.get("name")).startsWith("Hohenheim")).hasSize(1);
+
+            // 5b. The operator names the network: renamed in the VPN at once and kept. Renamed by hand in the VPN, the
+            //     next round takes that name over and writes nothing back to it.
+            before = vpn.requests().size();
+            assertThat(admin.call("vpn_connection_set", Map.of("address", FakeNetbird.ADDRESS, "lan_name",
+                "Loeckout")).error()).as("step 5b: named").isFalse();
+            settle();
+            assertThat(writes(vpn, before)).as("step 5b: renamed at once").contains("PUT /networks/" + network);
+            assertThat(vpn.held("/networks", network)).as("step 5b: in the VPN").containsEntry("name", "Loeckout");
+            assertThat((String) stored().get(VpnConnectionModel.LAN_NAME)).as("step 5b: kept").isEqualTo("Loeckout");
+            vpn.held("/networks", network).put("name", "Home");
+            before = vpn.requests().size();
+            Now.setOffset(Duration.ofMinutes(6));
+            assertThat(catchThrowable(() -> task.executor(new DefaultTaskContext(task))))
+                .as("step 5b: the round, still not up")
+                .isInstanceOfSatisfying(Violations.class, failure -> assertThat(failure.all().getFirst().message().key())
+                    .isEqualTo("vpn_lan_trouble_not_up"));
+            assertThat((String) stored().get(VpnConnectionModel.LAN_NAME)).as("step 5b: the VPN's name taken over")
+                .isEqualTo("Home");
+            assertThat(writes(vpn, before)).as("step 5b: never written back")
+                .noneMatch(write -> write.startsWith("PUT /networks"));
+            assertThat(vpn.held("/networks", network)).as("step 5b: as renamed by hand").containsEntry("name", "Home");
 
             // 6. Switched off after the failed enrollment: the objects and the key are deleted, the trouble line goes,
             //    and kumulus, touched, is taken down; a down whose removal fails is owed and said, its forwarding

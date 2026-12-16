@@ -1144,7 +1144,7 @@ public final class JoinedPoolType implements DiskPoolType {
             .withArg("health", health == null ? DiskPools.words("pool_health_unread")
                 : this.health(StorageHealth.ofToken(health), state))
             .withArg("type", this.words()).withArg("used", state.usedBytes(false))
-            .withArg("size", state.sizeBytes(false))
+            .withArg("free", state.freeBytes(false)).withArg("size", state.sizeBytes(false))
             .withArg("folders", folders.isEmpty() ? DiskPools.words("pool_join_no_folders")
                 : Microcopy.literal(String.join(", ", folders)))
             .withArg("more", more.isEmpty() ? Microcopy.literal("") : DiskPools.sentences(more))

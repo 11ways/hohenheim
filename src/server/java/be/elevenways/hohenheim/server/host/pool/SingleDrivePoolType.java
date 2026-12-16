@@ -243,7 +243,14 @@ public final class SingleDrivePoolType implements DiskPoolType {
                 case "@@table" -> table = rest(word, 1);
                 case "@@part" -> parts.add(new Part(Integer.parseInt(word[1]), Long.parseLong(word[2]),
                     "-".equals(word[3]) ? null : word[3], rest(word, 4)));
-                case "@@sig" -> signatures.add(new Signature(Integer.parseInt(word[1]), word[2], rest(word, 3)));
+                case "@@sig" -> {
+                    // wipefs prints a signature once per place it found it (ZFS keeps four labels, FAT a backup boot
+                    // sector): what a drive holds is each signature once.
+                    Signature signature = new Signature(Integer.parseInt(word[1]), word[2], rest(word, 3));
+                    if (!signatures.contains(signature)) {
+                        signatures.add(signature);
+                    }
+                }
                 case "@@mount" -> mounts.add(Objects.requireNonNull(rest(word, 1)));
                 case "@@held" -> held.add(Objects.requireNonNull(rest(word, 1)));
                 case "@@blank" -> blank = "yes".equals(word[1]);
@@ -679,7 +686,7 @@ public final class SingleDrivePoolType implements DiskPoolType {
             .withArg("health", health == null ? DiskPools.words("pool_health_unread")
                 : this.health(StorageHealth.ofToken(health), state))
             .withArg("type", this.words()).withArg("used", state.usedBytes(false))
-            .withArg("size", state.sizeBytes(false))
+            .withArg("free", state.freeBytes(false)).withArg("size", state.sizeBytes(false))
             .withArg("drive", drive == null ? DiskPools.words("pool_one_no_drive")
                 : JoinedPoolType.driveWords(drive))
             .withArg("serial", drive == null ? "-" : drive.serial())

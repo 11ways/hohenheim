@@ -1039,9 +1039,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .containsExactly("Whoever manages " + serverName + ": Read and write", "Roel " + tag + ": Read");
             String signIn = InstanceSftpRealm.username(roelEmail, folderCode);
             assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, folderId, roelReads, "From anywhere"))
-                .as("step 13b: the address with his own sign-in, and what the password is").singleElement()
-                .asString().contains(":" + port + " as " + signIn).contains("cap:hohenheim:shared_folder#files.read")
-                .doesNotContain("files.write");
+                .as("step 13b: the address with his own sign-in, and what he signs in with, never a scope token")
+                .singleElement().asString().contains(":" + port + " as " + signIn)
+                .contains("with a file password or an SSH key of your account").doesNotContain("cap:")
+                .doesNotContain("files.");
             assertThat(DeleteImpact.folderSharedWith(folderId)).as("step 13b: its delete names him")
                 .containsExactly("Roel " + tag);
 

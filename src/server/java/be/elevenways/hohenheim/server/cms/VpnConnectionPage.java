@@ -106,6 +106,8 @@ public final class VpnConnectionPage extends PanelPage {
             if (ranges != null) presets.put(VpnOperations.LAN_RANGES.getName(), ranges);
             String groups = row.get(VpnConnectionModel.LAN_GROUPS);
             if (groups != null) presets.put(VpnOperations.LAN_GROUPS.getName(), groups);
+            String lanName = row.get(VpnConnectionModel.LAN_NAME);
+            if (lanName != null) presets.put(VpnOperations.LAN_NAME.getName(), lanName);
         }
         if (PageActions.open(request, this, SAVE.id(), presets) instanceof PageActions.Form save) {
             vars.put("save", save.state());

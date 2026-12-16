@@ -121,9 +121,15 @@ public final class VpnLanRoute {
      * @param server the server's name; with the route on, the one that routes (a name given alone switches it on)
      * @param ranges the ranges, comma or space separated (or, empty, its own network)
      * @param groups the VPN's groups that may reach them, by name, comma separated (or, empty, none)
+     * @param name   the name of the network Hohenheim keeps for it in the VPN (or, empty, one made of the server's)
      */
     public record Choice(@Nullable Boolean route, @Nullable String server, @Nullable String ranges,
-                         @Nullable String groups) {
+                         @Nullable String groups, @Nullable String name) {
+
+        public Choice(@Nullable Boolean route, @Nullable String server, @Nullable String ranges,
+                      @Nullable String groups) {
+            this(route, server, ranges, groups, null);
+        }
 
         /** @return whether this choice switches the route off */
         public boolean off() {
@@ -138,11 +144,20 @@ public final class VpnLanRoute {
         private boolean serverGiven;
         private @Nullable Integer server;
 
+        /** @return whether it gives the network a name (or takes the operator's away) */
+        boolean namesNetwork() {
+            return this.texts.containsKey(VpnConnectionModel.LAN_NAME);
+        }
+
         /** @return whether the stored row changed */
         boolean applyTo(@NonNull Row row) {
             boolean changed = false;
             if (this.serverGiven && !Objects.equals(row.get(VpnConnectionModel.LAN_SERVER), this.server)) {
                 row.set(VpnConnectionModel.LAN_SERVER, this.server);
+                // Another server routes another network (or none does): the name of the one it leaves goes with it.
+                if (!this.namesNetwork()) {
+                    row.set(VpnConnectionModel.LAN_NAME, null);
+                }
                 changed = true;
             }
             for (Map.Entry<StringField, String> text : this.texts.entrySet()) {
@@ -334,6 +349,14 @@ public final class VpnLanRoute {
                 }
             }
             chosen.texts.put(VpnConnectionModel.LAN_GROUPS, joined(groups));
+        }
+        if (choice.name() != null) {
+            String given = choice.name().strip();
+            if (given.length() > NAME_LENGTH) {
+                throw Violations.ofField("lan_name", given, HohenheimMicrocopy.VPN.of("vpn_lan_name_long")
+                    .withArg("most", NAME_LENGTH));
+            }
+            chosen.texts.put(VpnConnectionModel.LAN_NAME, given.isEmpty() ? null : given);
         }
         return chosen;
     }
@@ -801,13 +824,43 @@ public final class VpnLanRoute {
         }
     }
 
+    /** The longest name of the network an operator gives; NetBird's own limit is wider. */
+    private static final int NAME_LENGTH = 100;
+
+    /** @return the name of the network Hohenheim keeps for the server's local network: the one stored, else made */
+    static @NonNull String networkName(@NonNull Row connection, @NonNull Row server) {
+        String named = connection.get(VpnConnectionModel.LAN_NAME);
+        return named != null ? named : "Hohenheim " + ServerPrograms.nameOf(server) + " local network";
+    }
+
+    /**
+     * Gives the network Hohenheim keeps in the VPN the name an operator gave at once, where it stands; one not made
+     * yet takes it when it is made.
+     *
+     * @throws NetbirdApi.Refused when the VPN did not take it
+     */
+    static void rename(@NonNull NetbirdApi api, @NonNull Row connection, @NonNull Row server) {
+        String network = connection.get(VpnConnectionModel.LAN_NETWORK);
+        if (!NetbirdApi.isId(network) || !(api.getGone("/networks/" + network) instanceof Map<?, ?> standing)) {
+            return;
+        }
+        String named = networkName(connection, server);
+        if (!named.equals(standing.get("name"))) {
+            api.put("/networks/" + network, body("name", named, "description",
+                Objects.requireNonNullElse(standing.get("description"), "")));
+        }
+    }
+
     /**
      * Makes what is missing of the chosen server's objects in the VPN, and deletes what no longer reads so; every
      * stored id a list read left out is first confirmed gone by its own id, before anything is written.
+     *
+     * AIDEV-NOTE: the network's name is the VPN's once it stands: one changed there by hand is adopted and named
+     * everything made after it, never written back; an operator's name reaches it through {@link #rename}.
      */
     private static void keepObjects(@NonNull NetbirdApi api, @NonNull Row connection, @NonNull Row server,
                                     @NonNull List<String> ranges) {
-        String named = "Hohenheim " + ServerPrograms.nameOf(server) + " local network";
+        String named = networkName(connection, server);
         VpnWayIns.Lists lists = VpnWayIns.Lists.read(api);
         String group = connection.get(VpnConnectionModel.LAN_GROUP);
         String network = connection.get(VpnConnectionModel.LAN_NETWORK);
@@ -822,6 +875,11 @@ public final class VpnLanRoute {
             if (policy != null) NetbirdApi.requireCompletePolicy(policy);
         }
         Map<?, ?> standing = network == null ? null : lists.networks().get(network);
+        if (standing != null && standing.get("name") instanceof String given && !given.isBlank()
+                && !given.equals(named)) {
+            VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_NAME, given);
+            named = given;
+        }
         Map<String, Map<?, ?>> held = Map.of();
         if (standing != null) {
             // A network confirmed gone took its resources and router with it; one that stands has both confirmed.
@@ -879,8 +937,8 @@ public final class VpnLanRoute {
             api.deleteGone("/setup-keys/" + last);
             VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, null);
         }
-        Map<?, ?> made = api.post("/setup-keys", body("name", "Hohenheim " + ServerPrograms.nameOf(server)
-                + " local network router", "type", "one-off", "expires_in", KEY_SECONDS,
+        Map<?, ?> made = api.post("/setup-keys", body("name", networkName(connection, server) + " router",
+            "type", "one-off", "expires_in", KEY_SECONDS,
             "auto_groups", List.of(connection.get(VpnConnectionModel.LAN_GROUP)), "usage_limit", 1,
             "ephemeral", false));
         VpnConnections.keepColumn(connection, VpnConnectionModel.LAN_SETUP_KEY, madeId(made));
