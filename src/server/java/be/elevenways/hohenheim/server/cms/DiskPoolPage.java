@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.host.pool.DiskPoolState;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
+import be.elevenways.plumage.component.CodeWords;
 import be.elevenways.protoblast.common.i18n.DrawnSentence;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.StressedWords;
@@ -242,13 +243,13 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
     }
 
     /**
-     * @return where to put a drive back: its bay where one is known, its serial and its label where it has one, each
-     *         stressed
+     * @return where to put a drive back: its bay where one is known, its serial (in the fixed face) and its label where
+     *         it has one, each stressed
      */
     private static @NonNull DrawnSentence putBack(DiskPoolState.@NonNull Drive drive) {
         String key = drive.bay() == null ? "pool_page_put_back" : "pool_page_put_back_bay";
         DrawnSentence line = DrawnSentence.of(words(drive.label() == null ? key : key + "_label"))
-            .withArg("serial", StressedWords.of(Microcopy.literal(drive.serial())));
+            .withArg("serial", CodeWords.stressed(Microcopy.literal(drive.serial())));
         if (drive.bay() != null) {
             line = line.withArg("bay", StressedWords.of(words("pool_page_in_bay").withArg("bay", drive.bay())));
         }
@@ -263,11 +264,11 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
     }
 
     /** @return the drive under the dialog's title: its bay unless the title names it, its size and its serial */
-    private static @NonNull Microcopy openDrive(DiskPoolState.@NonNull Drive drive) {
+    private static @NonNull DrawnSentence openDrive(DiskPoolState.@NonNull Drive drive) {
         String key = drive.label() == null ? "pool_page_open_drive_unlabelled"
             : drive.bay() == null ? "pool_page_open_drive" : "pool_page_open_drive_bay";
-        return words(key).withArg("bay", Objects.toString(drive.bay(), "")).withArg("size", drive.sizeBytes())
-            .withArg("serial", drive.serial());
+        return DrawnSentence.of(words(key).withArg("bay", Objects.toString(drive.bay(), ""))
+            .withArg("size", drive.sizeBytes())).withArg("serial", CodeWords.of(Microcopy.literal(drive.serial())));
     }
 
     /** @return the one drive away from a closed pool, null for none or several */

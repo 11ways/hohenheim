@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.pool;
 
+import be.elevenways.hohenheim.HohenheimSources;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.DiskPoolModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -16,7 +17,10 @@ import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.auth.model.GrantModel;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.GrantService;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -130,7 +134,9 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-pool-drive='D3'] [data-hh-pool-drive-away]").textContent().strip())
                 .as("step 3: the drive marked").isEqualTo("Not there");
             assertThat(page.locator("[data-hh-pool-alert] pl-emphasis").allTextContents())
-                .as("step 3: where to put it back, stressed").containsExactly("D3", "argon");
+                .as("step 3: where to put it back, stressed").containsExactly("argon");
+            assertThat(page.locator("[data-hh-pool-alert] pl-code-words code[data-stressed]").allTextContents())
+                .as("step 3: its serial, stressed in the fixed face").containsExactly("D3");
             assertThat(page.locator("[data-hh-pool-state], [data-hh-pool-protects], [data-hh-pool-facts]").count())
                 .as("step 3: no quiet facts while closed").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-closed.png")).setFullPage(true));
@@ -141,24 +147,28 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             page.locator("[data-hh-pool-open-without]").click();
             assertThat(page.locator("[data-hh-pool-open-without-title]").textContent().strip()).as("step 4: the dialog")
                 .isEqualTo("Open tardis without argon");
+            assertThat(page.locator("[data-hh-pool-open-without-drive] pl-code-words code:not([data-stressed])")
+                .textContent()).as("step 4: the drive's serial in the fixed face").isEqualTo("D3");
             assertThat(page.locator("[data-hh-pool-open-without-body]").textContent()).as("step 4: what it means")
                 .contains("The apps start and find its files gone: 1.1 GB when it was last read.")
                 .contains("When the drive is back it joins again by itself. Nothing on it is changed.")
-                .contains("Type argon to open without it");
+                .contains("Type argon to open without it")
+                .doesNotContain("The drive's label typed again");
             assertThat(page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]")
                 .getAttribute("variant")).as("step 4: the board's confirm button").isEqualTo("destructive-outline");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-open-without-dialog.png")));
             page.locator("[data-hh-pool-open-without-body] input[name='label']").fill("D3");
             page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]").click();
-            page.waitForLoadState();
+            // The post answers a new document: wait for its words, never read the page the click left.
+            assertContainsText("[data-hh-pool-open-without-body] [data-cms-form-errors]",
+                "Type argon to open tardis without it", "step 4: refused in its words");
+            assertIsVisible("[data-hh-pool-open-without-body] [data-cms-form-errors]", "step 4: the dialog open again");
             waitForHydration();
-            assertThat(page.locator("[data-hh-pool-open-without-body]").textContent())
-                .as("step 4: refused in its words").contains("Type argon to open tardis without it");
             assertThat(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
                 .get(DiskPoolModel.STATE)).as("step 4: still closed").isEqualTo("not_mounted");
             page.locator("[data-hh-pool-open-without-body] input[name='label']").fill("argon");
             page.locator("[data-hh-pool-open-without-body] [data-cms-page-action-submit]").click();
-            page.waitForLoadState();
+            assertCount("[data-hh-pool-open-without]", 0, "step 4: the post answered, the pool opened");
             navigateToApp(poolPage);
             waitForHydration();
             assertThat(page.locator("[data-hh-pool-alert-title]").textContent().strip()).as("step 4: the standing line")
@@ -205,9 +215,11 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-closed-at-start.png"))
                 .setFullPage(true));
 
-            // 7. Someone without rights over the server (an account managing nothing here) gets the same refusal
-            //    through the tool and through the page's own form, and the pool stays closed.
+            // 7. Someone without rights over the server (an account let into the admin panel, managing nothing here)
+            //    gets the same refusal through the tool and through the page's own form, and the pool stays closed.
             UUID stranger = ApiSupport.user("pool-page-" + McpCalls.letters() + "@hohenheim.local", "Pool stranger");
+            GrantService.createDirectGrant(GrantSubjectType.USER, stranger, HohenheimSources.ADMIN_ACCESS.value(),
+                true);
             try {
                 McpHttpSession tool = McpCalls.presetSession(Objects.requireNonNull(McpHostServers.routed(
                     HohenheimMcpModule.SERVER_NAME)), URI.create(baseUrl() + "/zn/mcp/"
@@ -225,6 +237,9 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                 assertThat(Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
                     .get(DiskPoolModel.STATE)).as("step 7: still closed").isEqualTo("not_mounted");
             } finally {
+                for (Row grant : GrantService.listDirectGrants(GrantSubjectType.USER, stranger)) {
+                    GrantService.deleteDirectGrant(GrantSubjectType.USER, stranger, grant.get(GrantModel.ID));
+                }
                 Models.get(UserModel.class).delete(stranger);
             }
 

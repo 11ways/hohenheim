@@ -86,7 +86,7 @@ public record DiskPoolPageView(@Nullable Microcopy unknown, @Nullable PoolAlert 
      * @param cancel where Cancel goes back to: the pool's page
      */
     @HawkeyeClass
-    public record PoolOpenWithout(@NonNull Microcopy title, @NonNull Microcopy drive, @NonNull Microcopy gone,
+    public record PoolOpenWithout(@NonNull Microcopy title, @NonNull DrawnSentence drive, @NonNull Microcopy gone,
                               @NonNull Microcopy back, @NonNull PageFormState form, @NonNull String cancel) {
     }
 }

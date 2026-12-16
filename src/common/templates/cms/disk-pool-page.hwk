@@ -79,13 +79,15 @@
         </pl-section-header>
         <pl-table variant="card">
             <pl-table-header><pl-table-row>
-                <pl-table-head columnWidth="fit">{{ t("pool_page_bay", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("pool_page_size", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("pool_page_serial", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fill">{{ t("pool_page_label", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("pool_page_files", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit">{{ t("pool_page_last_check", scope: "disk_pool") }}</pl-table-head>
-                <pl-table-head columnWidth="fit"></pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_bay", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_size", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_serial", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_label", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_files", scope: "disk_pool") }}</pl-table-head>
+                <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_last_check", scope: "disk_pool") }}</pl-table-head>
+                {#- The board's room for its mark (FO184's .mark, 140px): a fit column beside the fill one gives way to
+                    one character, so it holds a width of the scale. -#}
+                <pl-table-head columnWidth="lg" nowrap={% true %}></pl-table-head>
             </pl-table-row></pl-table-header>
             <pl-table-body>
                 {% each view.drives as drive key drive.serial %}
