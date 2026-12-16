@@ -16,7 +16,9 @@ import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.cms.DiskPoolActions;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostDrives;
+import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -27,6 +29,7 @@ import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -1032,8 +1035,10 @@ class DiskPoolJourneyTest {
      * alert and one error item naming the file, the next drive started in the same run. 4. Its operator stops that
      * one: its words, then the next drive due starts, never the stopped one. 5. The pool closed while a check runs:
      * that check unfinished, nothing starts or is started on request while closed; open again, nothing is due. 6. A
-     * month later the first drive is due again: a check a restart of the machine cut is resumed, never started anew;
-     * its clean end makes the pool healthy and its alert recovered. 7. A drive's counters grown since: degraded and
+     * month later every drive is due: the two at their temperature limit do not start and their lines say why, the
+     * cooler one starts in their place (its operator stops it); cooled, the first drive is due again: a check a
+     * restart of the machine cut is resumed, never started anew; its clean end makes the pool healthy and its alert
+     * recovered. 7. A drive's counters grown since: degraded and
      * said, its filesystem raising nothing of its own. 8. The attention list and the read cost the same with another
      * pool of four drives.
      */
@@ -1146,12 +1151,25 @@ class DiskPoolJourneyTest {
                 pools.observe(server, machine);
                 assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 5: open, nothing due").isEmpty();
 
-                // 6. A month later D1 is due first; a restart of the machine cuts its check: resumed, never anew; its
-                //    clean end makes the pool healthy again.
+                // 6. A month later every drive is due. D1 at 61 over its own limit of 60 and D2 at the 60 assumed for a
+                //    drive stating none: neither starts and each line says why; D3 at 45 starts in their place, and its
+                //    operator stops it. Cooled, D1 is due first; a restart of the machine cuts its check: resumed,
+                //    never anew; its clean end makes the pool healthy again.
                 Instant later = Now.instant().plus(31, ChronoUnit.DAYS);
                 machine.clock = later;
-                assertThat(DiskPools.runDue(server, machine, later)).as("step 6: the longest unchecked")
-                    .containsExactly("tardis check D1");
+                Now.setOffset(Duration.ofDays(31));
+                heat(serverId, 61, 60, 45);
+                assertThat(DiskPools.runDue(stored(serverId), machine, later)).as("step 6: the cooler drive starts")
+                    .containsExactly("tardis check D3");
+                String waits = "; its check is due and waits until the drive has cooled down (";
+                assertThat(readLines(server)).as("step 6: why the hot ones wait").anySatisfy(line -> assertThat(line)
+                    .startsWith("pool tardis: ").contains(waits + "61 degrees now)").contains(waits + "60 degrees now)")
+                    .contains("D3 (argon, there, ").contains(", being checked since "));
+                pools.stopCheck(server, "tardis", "D3", machine);
+                heat(serverId, 54, 50, 45);
+                Now.setOffset(Duration.ZERO);
+                assertThat(DiskPools.runDue(stored(serverId), machine, later)).as("step 6: cooled, the longest"
+                    + " unchecked").containsExactly("tardis check D1");
                 machine.scrubs.get(JoinMachine.U1).active = false;
                 machine.scrubs.get(JoinMachine.U1).state = "interrupted";
                 machine.calls.clear();
@@ -1206,10 +1224,36 @@ class DiskPoolJourneyTest {
                 onePool.requireFlat(troubledStatements(server), "step 8: the attention list with two pools");
                 oneRead.requireFlat(readStatements(key), "step 8: the read with two pools");
             } finally {
+                Now.setOffset(Duration.ZERO);
                 HardDeletes.row(Models.get(HostModel.class), server);
                 FakeHostVolumes.uninstall();
             }
         });
+    }
+
+    /**
+     * Records the server's drives D1, D2 and D3 at these temperatures as its storage reading of now, D2 stating no
+     * limit and the others 60, and settles a minute's reading of it, which judges their heat.
+     */
+    private static void heat(int serverId, int d1, int d2, int d3) {
+        Row server = stored(serverId);
+        List<StorageDevice> drives = new ArrayList<>();
+        int[] celsius = {d1, d2, d3};
+        for (int number = 1; number <= 3; number++) {
+            drives.add(StorageDevice.judged(StorageHealthSources.SMART.id(), "D" + number, StorageHealth.HEALTHY,
+                null, null).withTemperature(new DriveTemperature(celsius[number - 1], DriveTemperature.ASSUMED_LIMIT,
+                number != 2, false)));
+        }
+        HostStorage.record(server, drives, Now.instant());
+        Models.get(HostModel.class).save(server);
+        UsageTrouble.settle(serverId, Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(1_000, 0,
+            8_000, 0, 8_192_000, 0, 0, "86400.55"))), Now.instant());
+    }
+
+    /** @return the server's row as stored now */
+    private static @NonNull Row stored(int serverId) {
+        return Objects.requireNonNull(Models.get(HostModel.class).find().noCache().where(HostModel.ID.eq(serverId))
+            .first());
     }
 
     /** @return a pool's member on the drive {@code serial}, as stored now */

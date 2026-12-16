@@ -596,8 +596,10 @@ public final class StorageHealthSources {
                 return StorageDevice.notKnown(ID, disk, NotKnown.ASLEEP, null);
             }
             if (parts) {
-                return node.startsWith("nvme") ? logVerdict(disk, json.toString(), bits)
+                StorageDevice judged = node.startsWith("nvme") ? logVerdict(disk, json.toString(), bits)
                     : ataVerdict(disk, json.toString(), bits);
+                return judged.state() == StorageHealth.NOT_KNOWN ? judged
+                    : judged.withTemperature(temperature(json.toString(), judged.log()));
             }
             if ((bits & (FAILING | PREFAIL_AT_THRESHOLD)) != 0) {
                 return StorageDevice.judged(ID, disk, StorageHealth.FAILING, null, null);
@@ -637,6 +639,20 @@ public final class StorageHealthSources {
             }
             return StorageDevice.ofLog(ID, disk, errors.longValue(), new StorageDevice.HealthLog(spare.intValue(),
                 threshold.intValue(), used.intValue(), warning.intValue(), errors.longValue()));
+        }
+
+        /**
+         * @param log the health log an NVMe drive was judged by, null for an ATA drive
+         * @return the drive's temperature in its JSON answer, null where it reports none or the answer is unreadable
+         */
+        private static @Nullable DriveTemperature temperature(@NonNull String json,
+                                                              StorageDevice.@Nullable HealthLog log) {
+            try {
+                return Zenit.DRY.parseJsonTree(json) instanceof Map<?, ?> read ? DriveTemperature.read(read, log)
+                    : null;
+            } catch (RuntimeException unreadable) {
+                return null;
+            }
         }
 
         /**
@@ -736,7 +752,7 @@ public final class StorageHealthSources {
             if (now.smart() != null && now.name() != null) {
                 DriveSmart was = before == null ? null : before.smart();
                 return StorageDevice.ofSmart(ID, now.name(), now.smart().acceptedFrom(was, Now.instant()))
-                    .at(now.node());
+                    .at(now.node()).withTemperature(now.temperature());
             }
             StorageDevice.HealthLog log = now.log();
             if (log == null || now.name() == null || now.errors() == null) {
@@ -744,7 +760,8 @@ public final class StorageHealthSources {
             }
             StorageDevice.HealthLog was = before == null ? null : before.log();
             long accepted = was == null ? log.accepted() : Math.min(was.accepted(), now.errors());
-            return StorageDevice.ofLog(ID, now.name(), now.errors(), log.acceptedAt(accepted)).at(now.node());
+            return StorageDevice.ofLog(ID, now.name(), now.errors(), log.acceptedAt(accepted)).at(now.node())
+                .withTemperature(now.temperature());
         }
 
         /**

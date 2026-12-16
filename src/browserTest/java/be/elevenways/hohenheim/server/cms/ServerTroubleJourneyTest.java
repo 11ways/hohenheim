@@ -6,8 +6,13 @@ import be.elevenways.hohenheim.app.DashboardStat;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.NotificationChannelModel;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.hohenheim.test.HardDeletes;
@@ -51,11 +56,12 @@ import static be.elevenways.hohenheim.test.FixtureRows.application;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A server read once a minute through the four rules of trouble (board FO158, section D): its processor busy for half
- * an hour, its memory short for a quarter, its processor too hot at its sensor's own limits and its system disk nearly
- * full, each entering with one mail naming what it holds, staying without a second while it is over its leaving line,
- * and leaving with one more; a gap in the readings, or a reading without its disks, moves no latch. The dashboard's
- * attention lines and its Servers tile say the same while it lasts.
+ * A server read once a minute through the four rules of trouble (board FO158, section D) and its drives' heat: its
+ * processor busy for half an hour, its memory short for a quarter, its processor too hot at its sensor's own limits,
+ * its system disk nearly full and its drives at their own limits, each entering with one mail naming what it holds,
+ * staying without a second while it is over its leaving line, and leaving with one more; a gap in the readings, or a
+ * reading without its disks, moves no latch. The dashboard's attention lines and its Servers tile say the same while
+ * it lasts.
  *
  * AIDEV-NOTE: the minutes are stamped two days ahead, an hour boundary at minute 60: the stores' periods only move
  * forward, so readings in the future are never folded into a period the stores' own ticks opened meanwhile.
@@ -266,6 +272,39 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
             failed.set(HostModel.LAST_ERROR_KIND, HostProbe.FailureKind.DOCKER_ABSENT.token);
             Models.get(HostModel.class).save(failed);
             assertThat(tile()[2] - tileBefore[2]).as("step 9: the tile counts it").isEqualTo(1);
+
+            // 10. Its drives' heat, from the hourly storage reading: ZA19CECT at its own limit of 70, ZA19D4TR past
+            //     the 60 assumed for a drive stating none, ZA19NEVR asleep and never read: one mail naming the two,
+            //     one line, and the page's drive row says the heat. Read again hotter, then ZA19CECT at 67 (under its
+            //     limit, not 5 under it) and ZA19D4TR asleep (its heat kept as last read): no mail, still one line.
+            //     ZA19CECT at 64 and ZA19D4TR at 54: one mail, cooled, no line.
+            drives(server, hot("ZA19CECT", 70, true), hot("ZA19D4TR", 65, false), asleep("ZA19NEVR"));
+            minutes.read(70, 100, ROOMY_KB, CALM_SENSOR, 40);
+            String advice = ". A drive this hot wears out sooner and can fail. Give the drives air: check that the"
+                + " case fans turn and blow across the drives, and that nothing blocks the airflow.";
+            assertThat(mails()).as("step 10: one mail naming both").containsExactly(ADDRESS + " | 2 drives of " + name
+                + " are too hot | ZA19CECT at 70 degrees (its own limit 70) and ZA19D4TR at 65 degrees (no limit of"
+                + " its own read, 60 assumed)" + advice);
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10: one line for the server")
+                .containsExactly("warning 2 drives of " + name + " are too hot | ZA19CECT at 70 degrees (its own"
+                    + " limit 70) and ZA19D4TR at 65 degrees (no limit of its own read, 60 assumed)" + advice + open);
+            assertThat(adminGet(page).body()).as("step 10: the drive's row says its heat")
+                .contains("Healthy. 70 degrees, its own limit 70")
+                .contains("Healthy. 65 degrees; no limit of its own read, 60 assumed");
+            drives(server, hot("ZA19CECT", 72, true), hot("ZA19D4TR", 66, false), asleep("ZA19NEVR"));
+            minutes.read(71, 100, ROOMY_KB, CALM_SENSOR, 40);
+            drives(server, hot("ZA19CECT", 67, true), asleep("ZA19D4TR"), asleep("ZA19NEVR"));
+            minutes.read(72, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(mails()).as("step 10: hotter, then within 5 degrees of its limit: quiet").isEmpty();
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10: still one line, the asleep drive"
+                + " as last read").containsExactly("warning 2 drives of " + name + " are too hot | ZA19CECT at 67"
+                    + " degrees (its own limit 70) and ZA19D4TR at 66 degrees (no limit of its own read, 60 assumed),"
+                    + " as last read" + advice + open);
+            drives(server, hot("ZA19CECT", 64, true), hot("ZA19D4TR", 54, false), asleep("ZA19NEVR"));
+            minutes.read(73, 100, ROOMY_KB, CALM_SENSOR, 40);
+            assertThat(subjects()).as("step 10: one mail, cooled")
+                .containsExactly("The drives of " + name + " have cooled down again");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, server)).as("step 10: no line").isEmpty();
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
         }
@@ -275,6 +314,25 @@ class ServerTroubleJourneyTest extends HohenheimHttpTestBase {
     private static UsageTrouble.Finding disk(int server, String mount) {
         return UsageTrouble.of(server(server), UsageTrouble.Rule.DISK).stream()
             .filter(finding -> finding.mount().equals(mount)).findFirst().orElseThrow();
+    }
+
+    /** Records the server's storage reading of now: its drives as SMART read them, the heartbeat's way. */
+    private static void drives(int server, StorageDevice... drives) {
+        Row row = Models.get(HostModel.class).find().noCache().where(HostModel.ID.eq(server)).first();
+        HostStorage.record(Objects.requireNonNull(row), List.of(drives), Now.instant());
+        Models.get(HostModel.class).save(row);
+    }
+
+    /** @return a healthy drive at {@code celsius}, its limit 70 where it states it, else the 60 assumed */
+    private static StorageDevice hot(String serial, int celsius, boolean stated) {
+        return StorageDevice.judged(StorageHealthSources.SMART.id(), serial, StorageHealth.HEALTHY, null, null)
+            .withTemperature(new DriveTemperature(celsius, stated ? 70 : DriveTemperature.ASSUMED_LIMIT, stated,
+                false));
+    }
+
+    /** @return a drive asleep, not woken to be read: its temperature not known */
+    private static StorageDevice asleep(String serial) {
+        return StorageDevice.notKnown(StorageHealthSources.SMART.id(), serial, StorageDevice.NotKnown.ASLEEP, null);
     }
 
     /** The journey's server read once a minute, its processor counters running on, its apps swept after it. */

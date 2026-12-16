@@ -61,8 +61,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * AIDEV-NOTE: the ZFS, md and SMART rows are composed in the documented formats (OpenZFS {@code zpool status -p},
  * {@code /proc/mdstat}, smartmontools 7 {@code smartctl -n standby -H} with its exit status, and for an NVMe drive
  * its {@code -H -A -j} JSON as smartmontools' nvmeprint.cpp writes it); the rows marked "as read on" are real output
- * of a real machine. No NVMe output of a real machine is here yet. The test servers carry btrfs only, so
- * StorageHealthLiveTest proves the read itself against a real machine.
+ * of a real machine, and the temperature rows marked "recorded from" carry the fields and values of smartctl answers
+ * of real drives (a Samsung SSD 860 EVO, smartctl 7.0 {@code -x -j}, in scrutiny's test data; a WD181KRYZ and a
+ * FireCuda 530, smartctl 7.3 {@code --all --json}, in netdata's), cut to what the read takes. StorageHealthLiveTest
+ * proves the read itself against a real machine; no drive a test server has reports a temperature (Daystrom's is a
+ * virtual disk without smartctl), so no temperature is proven live.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -126,6 +129,69 @@ class StorageHealthJourneyTest {
 
     private static final Part MD_PART_DEGRADED = new Part(StorageHealthSources.MD,
         MD_TANK.replace("[4/4] [UUUU]", "[4/3] [UUU_]") + "@@md hoh-tank-p1 ../md127\n", 0);
+
+    /** A Samsung SSD 860 EVO's {@code smartctl -x -j} answer (smartctl 7.0), recorded, cut to what the read takes. */
+    private static final String SAMSUNG_860 = """
+        {
+          "json_format_version": [1, 0],
+          "smartctl": {"version": [7, 0], "exit_status": 0},
+          "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+          "model_name": "Samsung SSD 860 EVO 500GB",
+          "user_capacity": {"blocks": 976773168, "bytes": 500107862016},
+          "smart_status": {"passed": true},
+          "ata_smart_attributes": {"revision": 1, "table": [
+            {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 10,
+              "raw": {"value": 0, "string": "0"}},
+            {"id": 187, "name": "Uncorrectable_Error_Cnt", "value": 100, "worst": 100, "thresh": 0,
+              "raw": {"value": 0, "string": "0"}},
+            {"id": 190, "name": "Airflow_Temperature_Cel", "value": 64, "worst": 43, "thresh": 0,
+              "raw": {"value": 36, "string": "36"}}
+          ]},
+          "temperature": {"current": 36, "power_cycle_min": 28, "power_cycle_max": 57, "lifetime_min": 24,
+            "lifetime_max": 57, "op_limit_max": 70, "op_limit_min": 0, "limit_min": 0, "limit_max": 70},
+          "ata_sct_status": {"format_version": 3, "sct_version": 256,
+            "temperature": {"current": 36, "power_cycle_min": 28, "power_cycle_max": 57, "lifetime_min": 24,
+              "lifetime_max": 57, "op_limit_max": 70, "under_limit_count": 0, "over_limit_count": 0}},
+          "ata_sct_temperature_history": {"version": 2, "sampling_period_minutes": 1, "logging_interval_minutes": 10,
+            "temperature": {"op_limit_min": 0, "op_limit_max": 70, "limit_min": 0, "limit_max": 70}, "size": 128}
+        }""";
+
+    /** A WD181KRYZ's {@code smartctl --all --json} answer (smartctl 7.3), recorded, cut to what the read takes. */
+    private static final String WD_181 = """
+        {
+          "json_format_version": [1, 0],
+          "smartctl": {"version": [7, 3], "exit_status": 0},
+          "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+          "model_name": "WDC WD181KRYZ-01AGBB0",
+          "user_capacity": {"blocks": 35156656128, "bytes": 18000207937536},
+          "smart_status": {"passed": true},
+          "ata_smart_attributes": {"revision": 16, "table": [
+            {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 1,
+              "raw": {"value": 0, "string": "0"}},
+            {"id": 194, "name": "Temperature_Celsius", "value": 43, "worst": 43, "thresh": 0,
+              "raw": {"value": 240519741489, "string": "49 (Min/Max 24/56)"}},
+            {"id": 197, "name": "Current_Pending_Sector", "value": 100, "worst": 100, "thresh": 0,
+              "raw": {"value": 0, "string": "0"}},
+            {"id": 198, "name": "Offline_Uncorrectable", "value": 100, "worst": 100, "thresh": 0,
+              "raw": {"value": 0, "string": "0"}}
+          ]},
+          "temperature": {"current": 49}
+        }""";
+
+    /** A Seagate FireCuda 530's {@code smartctl --all --json} answer (smartctl 7.3), recorded, cut. */
+    private static final String FIRECUDA = """
+        {
+          "json_format_version": [1, 0],
+          "smartctl": {"version": [7, 3], "exit_status": 0},
+          "device": {"name": "/dev/nvme0", "info_name": "/dev/nvme0", "type": "nvme", "protocol": "NVMe"},
+          "model_name": "Seagate FireCuda 530 ZP4000GM30023",
+          "smart_status": {"passed": true, "nvme": {"value": 0}},
+          "nvme_smart_health_information_log": {"critical_warning": 0, "temperature": 39, "available_spare": 100,
+            "available_spare_threshold": 5, "percentage_used": 0, "data_units_read": 52, "data_units_written": 0,
+            "power_on_hours": 3113, "media_errors": 0, "num_err_log_entries": 4, "warning_temp_time": 0,
+            "critical_comp_time": 0},
+          "temperature": {"current": 39}
+        }""";
 
     @BeforeAll
     static void boot() throws Exception {
@@ -506,6 +572,34 @@ class StorageHealthJourneyTest {
                 StorageHealthSources.SMART, listing("sdb=WD-CCC") + ata("sdb", 0, 0, null, null)
                     .replace("\"passed\": true}", "\"passed\": false}").replace("@@exit 0", "@@exit 8"), 0,
                 List.of("WD-CCC failing")),
+            Arguments.of("smart: a drive's temperature and its own limit, recorded from a Samsung SSD 860 EVO: SCT"
+                    + " status, SCT history and its statistics all state 70", StorageHealthSources.SMART,
+                listing("sda=S3YZNB0K") + parts("sda", 0, SAMSUNG_860), 0, List.of("S3YZNB0K healthy temp=36/70")),
+            Arguments.of("smart: a drive stating no limit, recorded from a WD181KRYZ (no SCT asked), is judged against"
+                    + " the 60 degrees assumed; its attribute 194's raw word is never the temperature",
+                StorageHealthSources.SMART, listing("sda=WD-181") + parts("sda", 0, WD_181), 0,
+                List.of("WD-181 healthy temp=49/60 assumed")),
+            Arguments.of("smart: a limit of 0 written last over the global one (a history after a status of 60) leaves"
+                    + " the lowest limit the drive stated", StorageHealthSources.SMART, listing("sda=ST-8")
+                    + parts("sda", 4, """
+                        {"smart_status": {"passed": true}, "ata_smart_attributes": {"table": []},
+                          "temperature": {"current": 58, "op_limit_max": 0},
+                          "ata_sct_status": {"temperature": {"current": 58, "op_limit_max": 60}},
+                          "ata_sct_temperature_history": {"temperature": {"op_limit_max": 0, "limit_max": 0}}}"""),
+                0, List.of("ST-8 healthy temp=58/60")),
+            Arguments.of("smart: an NVMe's temperature, recorded from a FireCuda 530 (smartctl 7.3 states no limit):"
+                    + " judged by its own warning, which is clear", StorageHealthSources.SMART,
+                "disk nvme0n1\n" + parts("nvme0n1", 0, FIRECUDA), 0, List.of("nvme0n1 healthy errors=0 temp=39/-")),
+            Arguments.of("smart: an NVMe whose warning says it is hot (smartctl's FAILED and exit bit 3 follow it),"
+                    + " and a smartctl 7.5 stating its warning threshold: both at their limit, neither failing",
+                StorageHealthSources.SMART, "disk nvme0n1\ndisk nvme1n1\n"
+                    + parts("nvme0n1", 8, FIRECUDA.replace("\"critical_warning\": 0", "\"critical_warning\": 2")
+                        .replace("\"passed\": true, \"nvme\": {\"value\": 0}",
+                            "\"passed\": false, \"nvme\": {\"value\": 2}")
+                        .replace("\"current\": 39", "\"current\": 81"))
+                    + parts("nvme1n1", 0, FIRECUDA.replace("\"current\": 39", "\"current\": 72, \"op_limit_max\": 70,"
+                        + " \"critical_limit_max\": 75")), 0,
+                List.of("nvme0n1 healthy errors=0 temp=81/- warned", "nvme1n1 healthy errors=0 temp=72/70")),
             Arguments.of("md: an array is named by its /dev/md link, its kernel name only where it is",
                 StorageHealthSources.MD, MD_TANK + "@@md hoh-tank-p1 ../md127\n", 0,
                 List.of("hoh-tank-p1 healthy", "md0 healthy")));
@@ -1096,6 +1190,11 @@ class StorageHealthJourneyTest {
             + ata("sdd", pendingD, 0, null, null));
     }
 
+    /** @return what the SMART lines print for one drive asked as JSON: the marker, its answer and its exit status */
+    private static String parts(String node, int exit, String json) {
+        return "== " + node + "\n@@parts\n" + json + "\n@@exit " + exit + "\n";
+    }
+
     /**
      * @return what the SMART lines of a helper 9 print for an ATA drive of 8 TB: the marker, smartctl 7.4's
      *         {@code -H -i -A -l selftest -j} answer composed from the fields smartmontools ataprint.cpp writes (read
@@ -1362,6 +1461,13 @@ class StorageHealthJourneyTest {
                 if (device.tool() != null) {
                     words.append('(').append(device.tool()).append(')');
                 }
+            }
+            DriveTemperature heat = device.temperature();
+            if (heat != null) {
+                words.append(" temp=").append(heat.celsius()).append('/')
+                    .append(heat.limit() == null ? "-" : heat.limit())
+                    .append(heat.limit() != null && !heat.stated() ? " assumed" : "")
+                    .append(heat.warned() ? " warned" : "");
             }
             devices.add(words.toString());
         }

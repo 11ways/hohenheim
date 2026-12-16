@@ -26801,5 +26801,16 @@
   ],
   "shm_size_below_one": {"text": "Gedeeld geheugen is minstens 1 MB; laat u het leeg voor de 64 MB van Docker", "scope": "violations"},
   "shm_size_above_memory": {"text": "Gedeeld geheugen van {$shm} MB is meer dan het maximale geheugen van {$memory} MB van deze app: Docker telt wat /dev/shm bevat binnen dat geheugen, dus het kan nooit meer bevatten. Verlaagt u het, of verhoogt u het maximale geheugen", "scope": "violations"},
-  "setting_volume_root": {"text": "De volumemap is een absoluut pad op de host, zoals /srv/hohenheim/volumes; laat u ze leeg om volumes in het datapad te bewaren", "scope": "violations"}
+  "setting_volume_root": {"text": "De volumemap is een absoluut pad op de host, zoals /srv/hohenheim/volumes; laat u ze leeg om volumes in het datapad te bewaren", "scope": "violations"},
+  "drive_temperature": {"text": "{$words}. {$celsius :integer} graden, de eigen grens is {$limit :integer}", "scope": "storage_health"},
+  "drive_temperature_assumed": {"text": "{$words}. {$celsius :integer} graden; geen eigen grens gelezen, {$limit :integer} aangenomen", "scope": "storage_health"},
+  "drive_temperature_alone": {"text": "{$words}. {$celsius :integer} graden", "scope": "storage_health"},
+  "drive_heat_limit": {"text": "{$drive} op {$celsius :integer} graden (de eigen grens is {$limit :integer})", "scope": "storage_health"},
+  "drive_heat_assumed": {"text": "{$drive} op {$celsius :integer} graden (geen eigen grens gelezen, {$limit :integer} aangenomen)", "scope": "storage_health"},
+  "drive_heat_warned": {"text": "{$drive} op {$celsius :integer} graden (boven de eigen waarschuwingsgrens)", "scope": "storage_health"},
+  "drive_heat_unread": {"text": "{$line}, zoals laatst gelezen", "scope": "storage_health"},
+  "server_drives_too_hot": {"text": ".match {$count :integer}\none {{Een schijf van {$name} is te warm}}\n* {{{$count :integer} schijven van {$name} zijn te warm}}", "scope": "attention_title"},
+  "server_drives_too_hot_detail": {"text": "{$drives}. Een schijf die zo warm is, slijt sneller en kan uitvallen. Geeft u de schijven lucht: kijkt u of de ventilatoren van de kast draaien en over de schijven blazen, en of niets de luchtstroom tegenhoudt.", "scope": "attention_detail"},
+  "server_drives_cooled_subject": {"text": "De schijven van {$name} zijn weer afgekoeld", "scope": "alert"},
+  "pool_join_check_waits_hot": {"text": "{$last}; de controle is aan de beurt en wacht tot de schijf is afgekoeld (nu {$celsius :integer} graden)", "scope": "disk_pool"}
 }

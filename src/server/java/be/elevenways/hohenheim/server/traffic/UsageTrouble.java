@@ -6,11 +6,15 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.host.DiskSpace;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDisk;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -46,8 +50,9 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * THE four rules of a server in trouble (board FO158, section D), judged at each minute's reading, stored beside it and
- * alerted once on entering and once on leaving through the server's latches ({@link HostAlerts}).
+ * THE rules of a server in trouble (board FO158, section D, and its drives' heat beside them), judged at each minute's
+ * reading, stored beside it and alerted once on entering and once on leaving through the server's latches
+ * ({@link HostAlerts}).
  *
  * AIDEV-NOTE: a sustained rule ENTERS on the kept minute levels (UsageCounting), never on one reading: each of the
  * window's minutes up to the reading's own must hold a level over the line, so a missed sweep is a gap that starts the
@@ -62,6 +67,13 @@ import java.util.function.Supplier;
  *
  * AIDEV-NOTE: the stored judgement is shown only while the reading it came with is one of now
  * (HostReadings.freshUsageOf): a server that stopped answering shows no old trouble as now.
+ *
+ * AIDEV-NOTE: a drive's heat is the storage reading's (HostStorage, SMART, read hourly by the reconcile sweep and at
+ * each Check again), judged at each minute against the drive's own limit (DriveTemperature): one finding per server
+ * naming every drive at or over its limit, which stays for a drive until it is more than HEAT_MARGIN under its limit
+ * and for one not read now (asleep, unread) with its heat as last read, and which a stale or missing storage reading
+ * keeps as it is. A drive whose temperature was never read raises nothing. A scheduled check of a pool's drive does
+ * not start on a drive this finding names (JoinedPoolChecks).
  *
  * @author Jelle De Loecker
  * @since  0.1.0
@@ -145,13 +157,14 @@ public final class UsageTrouble {
             kept = Set.copyOf(kept);
         }
     }
-    /** The four rules, each with its latch subject, its glyph and the events it alerts by. */
+    /** The rules, each with its latch subject, its glyph and the events it alerts by. */
     public enum Rule {
 
         DISK(HostAlerts.DISK, "hard-drive", NotificationEvents.DISK_FULL, NotificationEvents.DISK_ROOM),
         MEMORY("memory", "memory", NotificationEvents.MEMORY_SHORT, NotificationEvents.MEMORY_ROOM),
         PROCESSOR("processor", "microchip", NotificationEvents.PROCESSOR_BUSY, NotificationEvents.PROCESSOR_CALM),
-        TEMPERATURE("temperature", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED);
+        TEMPERATURE("temperature", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED),
+        DRIVE_HEAT("drive_heat", "gauge-high", NotificationEvents.TOO_HOT, NotificationEvents.COOLED);
 
         private final @NonNull String token;
         private final @NonNull String icon;
@@ -418,7 +431,83 @@ public final class UsageTrouble {
                     Map.of("celsius", celsius, "limit", error ? critical : line)));
             }
         }
+        judgeDrives(server, at, stored, found, kept);
         return new Judgement(found, kept);
+    }
+
+    /** Judges the server's drives against their own limits, from its storage reading, into one finding. */
+    private static void judgeDrives(@NonNull Row server, @NonNull Instant at, @NonNull Map<String, Finding> stored,
+                                    @NonNull List<Finding> found, @NonNull Set<Rule> kept) {
+        HostStorage.Reading storage = HostStorage.storedOf(server);
+        if (storage == null || !storage.fresh()) {
+            keep(Rule.DRIVE_HEAT, stored, found, kept);
+            return;
+        }
+        Finding was = stored.get(Rule.DRIVE_HEAT.subject(""));
+        Map<String, Map<?, ?>> said = new HashMap<>();
+        for (Map<?, ?> drive : drivesOf(was)) {
+            said.put(String.valueOf(drive.get("name")), drive);
+        }
+        List<Map<String, Object>> hot = new ArrayList<>();
+        for (StorageDevice device : storage.devices()) {
+            if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null) {
+                continue;
+            }
+            DriveTemperature temperature = device.temperature();
+            Map<?, ?> before = said.get(device.name());
+            if (temperature == null) {
+                // Not read now (asleep, unread): its heat stays as last read, never cooled by absence.
+                DriveTemperature last = before == null ? null : DriveTemperature.fromStored(before);
+                if (last != null) {
+                    hot.add(heatEntry(device.name(), last, true));
+                }
+            } else if (temperature.atLimit() || before != null && !temperature.cooled(HEAT_MARGIN)) {
+                hot.add(heatEntry(device.name(), temperature, false));
+            }
+        }
+        if (!hot.isEmpty()) {
+            found.add(new Finding(Rule.DRIVE_HEAT, "", Strain.WARNING.token(), was != null ? was.since()
+                : Objects.requireNonNullElse(storage.measuredAt(), at), Map.of("drives", hot)));
+        }
+    }
+
+    /** @return one hot drive as its finding stores it: its name, its heat, and whether it was not read now */
+    private static @NonNull Map<String, Object> heatEntry(@NonNull String name, @NonNull DriveTemperature heat,
+                                                          boolean unread) {
+        Map<String, Object> entry = new LinkedHashMap<>(heat.toMap());
+        entry.put("name", name);
+        entry.put("unread", unread);
+        return entry;
+    }
+
+    /** @return the drives a drive-heat finding names, as stored; none for no finding */
+    private static @NonNull List<Map<?, ?>> drivesOf(@Nullable Finding finding) {
+        List<Map<?, ?>> drives = new ArrayList<>();
+        if (finding != null && finding.figures().get("drives") instanceof List<?> stored) {
+            for (Object drive : stored) {
+                if (drive instanceof Map<?, ?> entry && entry.get("name") != null) {
+                    drives.add(entry);
+                }
+            }
+        }
+        return drives;
+    }
+
+    /**
+     * @return the drives of the server too hot now, by name (a drive's serial), with their heat as last read: those
+     *         its drive-heat finding names while its reading is one of now; none for a server whose drives are cool
+     */
+    public static @NonNull Map<String, DriveTemperature> hotDrives(@NonNull Row server) {
+        Map<String, DriveTemperature> hot = new LinkedHashMap<>();
+        for (Finding finding : of(server, Rule.DRIVE_HEAT)) {
+            for (Map<?, ?> drive : drivesOf(finding)) {
+                DriveTemperature heat = DriveTemperature.fromStored(drive);
+                if (heat != null) {
+                    hot.put(String.valueOf(drive.get("name")), heat);
+                }
+            }
+        }
+        return hot;
     }
 
     /** Records the findings on the row, stamped {@code at}, without saving it. */
@@ -482,7 +571,7 @@ public final class UsageTrouble {
                 }
             }
         }
-        for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE)) {
+        for (Rule rule : List.of(Rule.MEMORY, Rule.PROCESSOR, Rule.TEMPERATURE, Rule.DRIVE_HEAT)) {
             if (judgement.kept().contains(rule)) {
                 continue;
             }
@@ -567,6 +656,8 @@ public final class UsageTrouble {
             case PROCESSOR -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_processor_busy").withArg("name", name)
                 .withArg("percent", Percent.of(PROCESSOR_PERCENT)).withArg("for", lasting(finding, now));
             case TEMPERATURE -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_too_hot").withArg("name", name);
+            case DRIVE_HEAT -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_too_hot").withArg("name", name)
+                .withArg("count", drivesOf(finding).size());
         };
     }
 
@@ -625,6 +716,20 @@ public final class UsageTrouble {
                     Strain.ofToken(finding.state()) == Strain.ERROR ? "server_too_hot_critical" : "server_too_hot_limit")
                 .withArg("celsius", Math.round(finding.decimal("celsius")))
                 .withArg("limit", Math.round(finding.decimal("limit"))).withArg("for", lasting(finding, now));
+            case DRIVE_HEAT -> {
+                List<Microcopy> drives = new ArrayList<>();
+                for (Map<?, ?> drive : drivesOf(finding)) {
+                    DriveTemperature heat = DriveTemperature.fromStored(drive);
+                    if (heat == null) {
+                        continue;
+                    }
+                    Microcopy line = heat.hotWords(Microcopy.literal(String.valueOf(drive.get("name"))));
+                    drives.add(Boolean.TRUE.equals(drive.get("unread"))
+                        ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_heat_unread").withArg("line", line) : line);
+                }
+                yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_drives_too_hot_detail")
+                    .withArg("drives", Microcopy.list(drives));
+            }
         };
     }
 
@@ -695,6 +800,7 @@ public final class UsageTrouble {
             case PROCESSOR -> HohenheimMicrocopy.ALERT.of("server_processor_calm_subject").withArg("name", name)
                 .withArg("percent", Percent.of(PROCESSOR_CALM_PERCENT));
             case TEMPERATURE -> HohenheimMicrocopy.ALERT.of("server_cooled_subject").withArg("name", name);
+            case DRIVE_HEAT -> HohenheimMicrocopy.ALERT.of("server_drives_cooled_subject").withArg("name", name);
         };
     }
 

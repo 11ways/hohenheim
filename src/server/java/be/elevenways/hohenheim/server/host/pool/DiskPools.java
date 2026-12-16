@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.DiskPoolPartModel;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -30,6 +31,7 @@ import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -1564,9 +1566,18 @@ public final class DiskPools {
      * @param folders the shared folders on its place
      * @param journal its open operation's journal, null for none
      * @param drives  its server's drives by serial
+     * @param hot     its server's drives too hot to be checked now, by serial (UsageTrouble's drive heat); empty
+     *                where only its health is said, which their heat is no part of
      */
     public record Recorded(@NonNull List<Row> parts, @NonNull List<Row> members, @NonNull List<Row> folders,
-                           @Nullable Row journal, @NonNull Map<String, Row> drives) {
+                           @Nullable Row journal, @NonNull Map<String, Row> drives,
+                           @NonNull Map<String, DriveTemperature> hot) {
+
+        /** What a pool's rows hold where its health is said, without its drives' heat. */
+        public Recorded(@NonNull List<Row> parts, @NonNull List<Row> members, @NonNull List<Row> folders,
+                        @Nullable Row journal, @NonNull Map<String, Row> drives) {
+            this(parts, members, folders, journal, drives, Map.of());
+        }
     }
 
     /**
@@ -1639,6 +1650,11 @@ public final class DiskPools {
                 drives.put(serial, drive);
             }
         }
+        // The drives too hot to be checked now, as each server's drive heat names them: one query.
+        Map<String, DriveTemperature> hot = new HashMap<>();
+        for (Row server : Models.get(HostModel.class).find().where(HostModel.ID.in(ids)).all()) {
+            hot.putAll(UsageTrouble.hotDrives(server));
+        }
         Map<Integer, List<Row>> membersOf = new LinkedHashMap<>();
         for (Row member : Models.get(DiskPoolMemberModel.class).find().noCache()
                 .where(DiskPoolMemberModel.POOL_ID.in(poolIds)).orderBy(DiskPoolMemberModel.NUMBER, SortOrder.ASC)
@@ -1664,7 +1680,7 @@ public final class DiskPools {
                 .withArg("mount", pool.get(DiskPoolModel.MOUNT_POINT)).withArg("said", unknownTypeWords(pool))
                 : type.read(pool, new Recorded(partsOf.getOrDefault(id, List.of()),
                     membersOf.getOrDefault(id, List.of()), foldersOnPlace(pool, areas, foldersOn), journals.get(id),
-                    drives));
+                    drives, hot));
             lines.computeIfAbsent(String.valueOf((Object) pool.get(DiskPoolModel.SERVER_ID)),
                 unused -> new ArrayList<>()).add(new RecordReadLines.Line(READ_LINE + pool.get(DiskPoolModel.NAME),
                     said.resolve(locales, resolver)));

@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSource;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
@@ -272,7 +273,9 @@ public final class JoinedPoolChecks {
                 }
             }
             if (!running && open(pool)) {
-                Row next = due(members, now);
+                // A drive at its temperature limit waits until it cooled down (UsageTrouble's drive heat); a check
+                // already running on a drive that grew hot is left to run: stopping it would only delay it.
+                Row next = due(members, now, UsageTrouble.hotDrives(server).keySet());
                 if (next != null) {
                     try {
                         begin(shell, name, next, "start", now);
@@ -343,16 +346,19 @@ public final class JoinedPoolChecks {
         return "unfinished";
     }
 
-    /** @return the drive whose check is due first: never checked, else the one whose last check started longest ago */
-    private static @Nullable Row due(@NonNull List<Row> members, @NonNull Instant now) {
+    /** @return the drive whose check is due first and is not too hot: never checked, else the longest ago */
+    private static @Nullable Row due(@NonNull List<Row> members, @NonNull Instant now, @NonNull Set<String> hot) {
         return members.stream().filter(JoinedPoolChecks::there)
-            .filter(member -> {
-                Instant started = member.get(DiskPoolMemberModel.CHECK_STARTED_AT);
-                return started == null || !started.plus(EVERY).isAfter(now);
-            })
+            .filter(member -> dueAt(member.get(DiskPoolMemberModel.CHECK_STARTED_AT), now))
+            .filter(member -> !hot.contains((String) member.get(DiskPoolMemberModel.SERIAL)))
             .min(Comparator.comparing((Row member) -> (Instant) member.get(DiskPoolMemberModel.CHECK_STARTED_AT),
                 Comparator.nullsFirst(Comparator.naturalOrder())))
             .orElse(null);
+    }
+
+    /** @return whether a drive whose last check started at {@code started} (null for never) is due at {@code now} */
+    static boolean dueAt(@Nullable Instant started, @NonNull Instant now) {
+        return started == null || !started.plus(EVERY).isAfter(now);
     }
 
     /** @return whether the pool is open and no operation works on it */

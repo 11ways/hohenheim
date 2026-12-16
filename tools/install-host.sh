@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=42
+HELPER_VERSION=43
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -5532,12 +5532,12 @@ case "$verb" in
         ;;
     smart-health)
         # Read only: the SMART verdict of every whole disk, which smartctl gives root alone; a drive asleep is not
-        # woken, and smartctl's exit status follows each answer. An NVMe drive is asked for its health log as JSON
-        # too, and every other drive for its attributes and self-test log, each after an @@parts line. The line
-        # below is PrivilegedHelper.SMART_HEALTH_LINES, the very text a root controller runs itself
-        # (PrivilegedHelperDriftTest binds the two).
+        # woken, and smartctl's exit status follows each answer. An NVMe drive is asked for its health log and its
+        # capabilities as JSON too, and every other drive for its attributes, self-test log and temperature limits, each
+        # after an @@parts line. The line below is PrivilegedHelper.SMART_HEALTH_LINES, the very text a root controller
+        # runs itself (PrivilegedHelperDriftTest binds the two).
         [ $# -eq 0 ] || usage
-        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE | while read -r n t; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; s=0; a='-i -A -l selftest -j'; case "$n" in nvme*) a='-A -j' ;; esac; echo '@@parts'; smartctl -n standby -H $a "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
+        if command -v smartctl >/dev/null 2>&1; then lsblk -dn -o NAME,TYPE | while read -r n t; do [ "$t" = disk ] || continue; case "$n" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo "== $n"; s=0; a='-i -A -l selftest -l scttemp -l devstat,5 -j'; case "$n" in nvme*) a='-A -c -j' ;; esac; echo '@@parts'; smartctl -n standby -H $a "/dev/$n" 2>&1 || s=$?; echo "@@exit $s"; done; else echo 'missing smartctl'; fi
         ;;
     pool-drives)
         # Read only: every whole disk with what is on it, the drive inventory of the storage sweep. The line below is

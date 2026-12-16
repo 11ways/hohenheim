@@ -324,7 +324,7 @@ public final class HostAttention {
 
     /**
      * Every host in trouble by one rule of its stored judgement ({@link UsageTrouble}): memory short, the processor
-     * busy or too hot, one item per host, said while the reading it came with is one of now.
+     * busy or too hot, its drives too hot, one item per host, said while the reading it came with is one of now.
      */
     public static void usageTrouble(@NonNull List<AttentionItem> items, UsageTrouble.@NonNull Rule rule) {
         Instant now = Now.instant();

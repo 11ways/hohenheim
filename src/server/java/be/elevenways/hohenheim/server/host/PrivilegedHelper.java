@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 42;
+    public static final int VERSION = 43;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -175,18 +175,23 @@ public final class PrivilegedHelper {
     /**
      * The lines the helper's {@code smart-health} arm runs, the very text a root shell runs itself: smartctl asked with
      * {@code -n standby}, so a drive asleep is not woken, and its exit status printed after each drive's answer. Every
-     * drive is asked as JSON after a marker line in the same one read: an NVMe drive for its health log
-     * ({@code -A -j}), every other for its identity, attributes and self-test log ({@code -i -A -l selftest -j}).
+     * drive is asked as JSON after a marker line in the same one read: an NVMe drive for its health log and its
+     * capabilities ({@code -A -c -j}, the latter its warning temperature from smartctl 7.5), every other for its
+     * identity, attributes, self-test log, SCT temperature status and history and its temperature statistics
+     * ({@code -i -A -l selftest -l scttemp -l devstat,5 -j}), which say its own temperature limit.
      *
      * AIDEV-NOTE: ONE text in two places, the controller's root lane and the helper's arm in install-host.sh;
      * {@code PrivilegedHelperDriftTest} binds the arm to this constant. POSIX and {@code set -eu} safe, as the helper
      * runs under {@code set -euo pipefail}: a failing smartctl ends in its status line, never in the helper's exit.
-     * A helper 8 asks an ATA drive for its word alone, and that answer is judged by the word as before.
+     * A helper 8 asks an ATA drive for its word alone, and that answer is judged by the word as before. A drive
+     * without SCT or device statistics only sets smartctl's exit bit 2 (an optional command failed), which judges
+     * nothing; a helper 42 or older asks for no limit, so its drives are judged against the assumed one.
      */
     public static final String SMART_HEALTH_LINES = "if command -v smartctl >/dev/null 2>&1; then"
         + " lsblk -dn -o NAME,TYPE | while read -r n t; do [ \"$t\" = disk ] || continue;"
-        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0; a='-i -A -l selftest -j';"
-        + " case \"$n\" in nvme*) a='-A -j' ;; esac; echo '" + StorageHealthSources.SmartDrives.PARTS + "';"
+        + " case \"$n\" in ''|*[!A-Za-z0-9_-]*) continue ;; esac; echo \"== $n\"; s=0;"
+        + " a='-i -A -l selftest -l scttemp -l devstat,5 -j';"
+        + " case \"$n\" in nvme*) a='-A -c -j' ;; esac; echo '" + StorageHealthSources.SmartDrives.PARTS + "';"
         + " smartctl -n standby -H $a \"/dev/$n\" 2>&1 || s=$?; echo \"" + StorageHealthSources.SmartDrives.EXIT
         + "$s\"; done; else echo '" + StorageHealthSources.MISSING + "smartctl'; fi";
 

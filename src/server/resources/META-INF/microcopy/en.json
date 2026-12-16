@@ -26801,5 +26801,16 @@
   ],
   "shm_size_below_one": {"text": "Shared memory is at least 1 MB; leave it empty for Docker's 64 MB", "scope": "violations"},
   "shm_size_above_memory": {"text": "Shared memory of {$shm} MB is more than this app's maximum memory of {$memory} MB: Docker counts what /dev/shm holds inside that memory, so it can never hold more. Lower it, or raise the maximum memory", "scope": "violations"},
-  "setting_volume_root": {"text": "The volume root is an absolute path on the host, such as /srv/hohenheim/volumes; leave it empty to keep volumes in the data path", "scope": "violations"}
+  "setting_volume_root": {"text": "The volume root is an absolute path on the host, such as /srv/hohenheim/volumes; leave it empty to keep volumes in the data path", "scope": "violations"},
+  "drive_temperature": {"text": "{$words}. {$celsius :integer} degrees, its own limit {$limit :integer}", "scope": "storage_health"},
+  "drive_temperature_assumed": {"text": "{$words}. {$celsius :integer} degrees; no limit of its own read, {$limit :integer} assumed", "scope": "storage_health"},
+  "drive_temperature_alone": {"text": "{$words}. {$celsius :integer} degrees", "scope": "storage_health"},
+  "drive_heat_limit": {"text": "{$drive} at {$celsius :integer} degrees (its own limit {$limit :integer})", "scope": "storage_health"},
+  "drive_heat_assumed": {"text": "{$drive} at {$celsius :integer} degrees (no limit of its own read, {$limit :integer} assumed)", "scope": "storage_health"},
+  "drive_heat_warned": {"text": "{$drive} at {$celsius :integer} degrees (above its own warning threshold)", "scope": "storage_health"},
+  "drive_heat_unread": {"text": "{$line}, as last read", "scope": "storage_health"},
+  "server_drives_too_hot": {"text": ".match {$count :integer}\none {{A drive of {$name} is too hot}}\n* {{{$count :integer} drives of {$name} are too hot}}", "scope": "attention_title"},
+  "server_drives_too_hot_detail": {"text": "{$drives}. A drive this hot wears out sooner and can fail. Give the drives air: check that the case fans turn and blow across the drives, and that nothing blocks the airflow.", "scope": "attention_detail"},
+  "server_drives_cooled_subject": {"text": "The drives of {$name} have cooled down again", "scope": "alert"},
+  "pool_join_check_waits_hot": {"text": "{$last}; its check is due and waits until the drive has cooled down ({$celsius :integer} degrees now)", "scope": "disk_pool"}
 }

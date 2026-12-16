@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -1009,7 +1010,7 @@ public final class JoinedPoolType implements DiskPoolType {
                 .withArg("label", labelWords(drive.label()))
                 .withArg("state", presenceWords(drive.presence())).withArg("used", drive.usedBytes())
                 .withArg("size", drive.sizeBytes())
-                .withArg("checked", checkWords(drive)));
+                .withArg("checked", checkWords(drive, recorded.hot().get(drive.serial()))));
         }
         List<String> folders = new ArrayList<>();
         state.folders().forEach(folder -> folders.add(folder.get(SharedFolderModel.NAME)));
@@ -1097,12 +1098,24 @@ public final class JoinedPoolType implements DiskPoolType {
         return DiskPools.sentences(said);
     }
 
-    /** @return what a drive's check says in the server's read: running, or when it last read every file */
-    private static @NonNull Microcopy checkWords(DiskPoolState.@NonNull Drive drive) {
+    /**
+     * @param hot the drive's heat while it is too hot to be checked, null while it is not
+     * @return what a drive's check says in the server's read: running, when it last read every file, and a check due
+     *         that waits while the drive is too hot
+     */
+    private static @NonNull Microcopy checkWords(DiskPoolState.@NonNull Drive drive, @Nullable DriveTemperature hot) {
         if (drive.checking()) {
             return DiskPools.words("pool_join_checking").withArg("since", Objects.requireNonNull(drive.checkStarted()))
                 .withArg("percent", Objects.requireNonNullElse(drive.checkPercent(), 0));
         }
+        Microcopy said = checkedWords(drive);
+        return hot == null || drive.presence() != DiskPoolState.Presence.THERE
+            || !JoinedPoolChecks.dueAt(drive.checkStarted(), Now.instant()) ? said
+            : DiskPools.words("pool_join_check_waits_hot").withArg("last", said).withArg("celsius", hot.celsius());
+    }
+
+    /** @return when a drive's check last read every file, and how its last one ended where it did not */
+    private static @NonNull Microcopy checkedWords(DiskPoolState.@NonNull Drive drive) {
         Microcopy last = drive.checkedAt() == null ? DiskPools.words("pool_join_never_checked")
             : DiskPools.words("pool_join_checked").withArg("at", drive.checkedAt());
         if (drive.check() == null || DiskPoolMemberModel.CHECK_DONE.equals(drive.check())
