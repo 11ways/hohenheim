@@ -1,7 +1,8 @@
-{#- A pool's own page (DiskPoolPage, board FO184 screens 3, 4 and 5): the alert of what is wrong or just changed, with
-    "Open without it" and its dialog while a drive closes it; its health and the one honest sentence on the quiet page;
-    its room, folders and users; what else is true of its files; then its drives. A pool of a kind this build does not
-    know is its one line. Every word is the server's (DiskPoolPageView). -#}
+{#- A pool's own page (DiskPoolPage, board FO184 screens 3, 4, 5 and 10): the alert of what is wrong or just changed,
+    with "Open without it" and its dialog while a drive closes it; what a check found damaged, its files and "Check
+    this drive again"; its health and the one honest sentence on the quiet page; its room, folders, users and last
+    checks; what else is true of its files; then its drives and how they are checked. A pool of a kind this build does
+    not know is its one line. Every word is the server's (DiskPoolPageView). -#}
 {% declare title: String %}
 {% declare head: RecordHeadState = null %}
 {% declare view: DiskPoolPageView %}
@@ -38,6 +39,32 @@
         </pl-dialog>
     </div>
     {% /if %}
+    {% each view.damage as found %}
+    <pl-alert variant="destructive" data-hh-pool-damage>
+        <pl-alert-title data-hh-pool-damage-title>{{ found.title }}</pl-alert-title>
+        <pl-alert-description>{% each found.lines as line %}<div data-hh-pool-damage-line>{{ line }}</div>{% /each %}</pl-alert-description>
+    </pl-alert>
+    <pl-table variant="card" data-hh-pool-damage-files>
+        <pl-table-header><pl-table-row>
+            <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("pool_page_file", scope: "disk_pool") }}</pl-table-head>
+            <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("pool_page_found", scope: "disk_pool") }}</pl-table-head>
+            {#- The board's room for its mark (FO184's .mark, 140px), as the drives' table holds it. -#}
+            <pl-table-head columnWidth="lg" nowrap={% true %}></pl-table-head>
+        </pl-table-row></pl-table-header>
+        <pl-table-body>
+            {% each found.files as file %}
+            <pl-table-row data-hh-pool-damage-file>
+                <pl-table-cell><span data-hh-pool-damage-name>{{ file.name }}</span>{% if file.also != null %}<div class="text-sm text-muted" data-hh-pool-damage-also>{{ file.also }}</div>{% /if %}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}>{{ file.found }}</pl-table-cell>
+                <pl-table-cell nowrap={% true %}><pl-badge variant="destructive">{{ file.mark }}</pl-badge></pl-table-cell>
+            </pl-table-row>
+            {% /each %}
+        </pl-table-body>
+    </pl-table>
+    {% if found.again != null %}
+    <div data-hh-pool-check-again>{% render "zenitcms:form/page-action" var:page=found.again var:inline=true %}</div>
+    {% /if %}
+    {% /each %}
     {% if view.state != null %}
     <p class="text-lg" data-hh-pool-state>{{ view.state }}</p>
     {% /if %}
@@ -64,6 +91,12 @@
             <span>{% each view.facts.folders as folder %}<a href={% folder.href %} data-hh-pool-folder>{{ folder.name }}</a> {% /each %}</span>
             <span data-hh-pool-used-by>{{ view.facts.usedBy }}</span>
         </div>
+        {% if view.facts.lastChecks != null %}
+        <div class="hh-pool-fact" data-hh-pool-last-checks>
+            <span class="hh-pool-fact-label">{{ t("pool_page_last_checks", scope: "disk_pool") }}</span>
+            <span>{{ view.facts.lastChecks }}</span>
+        </div>
+        {% /if %}
     </div>
     {% /if %}
     {% if view.onTwoDrives != null || view.inNoFolder != null %}
@@ -103,6 +136,7 @@
                 {% /each %}
             </pl-table-body>
         </pl-table>
+        {% if view.checks != null %}<p class="text-sm text-muted" data-hh-pool-checks-note>{{ view.checks }}</p>{% /if %}
     </section>
     {% /if %}
 </section>

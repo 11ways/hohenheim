@@ -96,6 +96,19 @@ public final class StorageHealthSources {
         return status == 0 ? null : Answer.unread(NotKnown.UNREADABLE, null);
     }
 
+    /** A machine stamp in the C locale's {@code ctime} shape, its weekday optional and its day maybe padded. */
+    private static final Pattern CTIME = Pattern.compile("(?:[A-Z][a-z]{2} +)?([A-Z][a-z]{2}) +(\\d{1,2})"
+        + " (\\d{2}):(\\d{2}):(\\d{2}) (\\d{4})");
+
+    /**
+     * @return the instant a tool printed in the C locale's {@code ctime} text in UTC ({@code Wed Dec 16 07:11:45 2026}),
+     *         as {@link ZfsPools#scrubEnd} reads a scrub's end; null for none or a date this build cannot read
+     */
+    public static @Nullable Instant ctimeOf(@NonNull String text) {
+        Matcher stamp = CTIME.matcher(text);
+        return stamp.find() ? ZfsPools.scrubEnd(stamp) : null;
+    }
+
     /** A pool's devices, sources of the pool events. */
     private abstract static class PoolSource implements StorageHealthSource {
 
@@ -275,7 +288,9 @@ public final class StorageHealthSources {
 
     /**
      * Every mounted btrfs filesystem, from the kernel's own per-device error counters
-     * ({@code /sys/fs/btrfs/<uuid>/devinfo/<id>/error_stats}, readable without root) and its missing devices.
+     * ({@code /sys/fs/btrfs/<uuid>/devinfo/<id>/error_stats}, readable without root) and its missing devices; each named
+     * by its label (its UUID when it has none) and standing at its UUID ({@link StorageDevice#node}), by which a pool of
+     * drives as they are knows its drives' filesystems.
      *
      * AIDEV-NOTE: the counters only grow until an operator resets them ({@code btrfs device stats -z}), so a
      * filesystem stays degraded after one error until that reset: the counters are the kernel's whole memory of it. A
@@ -306,6 +321,7 @@ public final class StorageHealthSources {
             }
             List<StorageDevice> filesystems = new ArrayList<>();
             String name = null;
+            String uuid = null;
             long errors = 0;
             boolean missing = false;
             boolean unreported = false;
@@ -315,9 +331,10 @@ public final class StorageHealthSources {
                 }
                 if (line.startsWith("fs ")) {
                     if (name != null) {
-                        filesystems.add(this.filesystem(name, errors, missing, unreported));
+                        filesystems.add(this.filesystem(name, uuid, errors, missing, unreported));
                     }
                     String[] parts = line.substring("fs ".length()).split(" ", 2);
+                    uuid = parts[0];
                     name = parts.length > 1 && !parts[1].isBlank() ? parts[1].trim() : parts[0];
                     errors = 0;
                     missing = false;
@@ -338,18 +355,18 @@ public final class StorageHealthSources {
                 }
             }
             if (name != null) {
-                filesystems.add(this.filesystem(name, errors, missing, unreported));
+                filesystems.add(this.filesystem(name, uuid, errors, missing, unreported));
             }
             return Answer.of(filesystems);
         }
 
-        private @NonNull StorageDevice filesystem(@NonNull String name, long errors, boolean missing,
-                                                  boolean unreported) {
+        private @NonNull StorageDevice filesystem(@NonNull String name, @Nullable String uuid, long errors,
+                                                  boolean missing, boolean unreported) {
             if (unreported) {
-                return StorageDevice.notKnown(this.id(), name, NotKnown.UNREPORTED, null);
+                return StorageDevice.notKnown(this.id(), name, NotKnown.UNREPORTED, null).at(uuid);
             }
             return StorageDevice.judged(this.id(), name,
-                missing || errors > 0 ? StorageHealth.DEGRADED : StorageHealth.HEALTHY, errors, null);
+                missing || errors > 0 ? StorageHealth.DEGRADED : StorageHealth.HEALTHY, errors, null).at(uuid);
         }
     }
 

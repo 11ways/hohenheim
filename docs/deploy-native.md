@@ -397,6 +397,7 @@ guest (a database dump, a workspace's own git) are no server's programs.
 | `update-grub` | `grub2-common` | incus | every server | the kernel setting that keeps a card apart |
 | `lspci` | `pciutils` | base | every server | the names of its cards, on a server without Incus |
 | `setfacl` | `acl` | base | every server | a shared folder's group and default ACL |
+| `getfacl` | `acl` | base | every server | a shared folder's default ACLs, read by its Repair access |
 | `ip` | `iproute2` | base | every server | the route table of a network's way out through one of its apps |
 | `cage` | `cage` | screen | every server | its own screen showing a page or nothing |
 | `firefox-esr` | `firefox-esr` | screen | every server | its own screen showing a page or nothing |

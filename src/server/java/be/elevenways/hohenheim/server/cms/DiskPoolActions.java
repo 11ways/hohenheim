@@ -161,6 +161,13 @@ public final class DiskPoolActions {
     public record OpenWithoutAsked(@Nullable String name, @Nullable String drive, @Nullable String label) {
     }
 
+    /**
+     * @param name  the pool's name
+     * @param drive the drive whose check starts or stops, by serial
+     */
+    public record CheckAsked(@Nullable String name, @Nullable String drive) {
+    }
+
     private static final OperationInput<Asked> INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(DRIVES).add(CONFIRM).build(), Asked.class,
         values -> new Asked(values.get(NAME), values.get(DRIVES), values.get(CONFIRM)));
@@ -185,6 +192,10 @@ public final class DiskPoolActions {
     private static final OperationInput<OpenWithoutAsked> OPEN_WITHOUT_INPUT = OperationInput.of(
         FormSpec.builder().add(NAME).add(DRIVE).add(CONFIRM_DRIVE).build(), OpenWithoutAsked.class,
         values -> new OpenWithoutAsked(values.get(NAME), values.get(DRIVE), values.get(CONFIRM_DRIVE)));
+
+    private static final OperationInput<CheckAsked> CHECK_INPUT = OperationInput.of(
+        FormSpec.builder().add(NAME).add(DRIVE).build(), CheckAsked.class,
+        values -> new CheckAsked(values.get(NAME), values.get(DRIVE)));
     /** Previews a pool of a server's drives: its plan, or every reason it is refused; nothing is touched. */
     public static final Operation<Row, MakeAsked, Microcopy> PREVIEW = StorageAreaActions.onServer("preview_disk_pool")
         .input(MAKE_INPUT)
@@ -287,6 +298,25 @@ public final class DiskPoolActions {
             .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
             .register();
 
+    /**
+     * Checks one drive of a pool now, beside its schedule: its files read once by the kernel at the lowest priority;
+     * nothing is changed on it.
+     */
+    public static final Operation<Row, CheckAsked, Microcopy> CHECK =
+        StorageAreaActions.onServer("check_disk_pool_drive")
+            .input(CHECK_INPUT)
+            .result(Microcopy.class)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .register();
+
+    /** Stops the running check of one drive of a pool; its next turn comes a month after it started. */
+    public static final Operation<Row, CheckAsked, Microcopy> STOP_CHECK =
+        StorageAreaActions.onServer("stop_disk_pool_check")
+            .input(CHECK_INPUT)
+            .result(Microcopy.class)
+            .command(OperationCommand.perSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .register();
+
     static {
         OperationHandlers.attach(PREVIEW).handle(call -> new DiskPools().preview(call.subject(),
             Objects.requireNonNull(call.input()).request(), HostShell.forHost(call.subject())));
@@ -327,10 +357,23 @@ public final class DiskPoolActions {
         // unknown: the pool opened while every caller was told "Do not repeat this operation").
         OperationHandlers.attach(SET_RESERVE).handle(call -> reserve(call, false));
         OperationHandlers.attach(PREVIEW_OPEN_WITHOUT).handle(call -> openWithout(call, true));
-        // A pool's page places it over the pool's own server, read through this source (DiskPoolPage.OPEN_WITHOUT).
-        OperationHandlers.attach(OPEN_WITHOUT).source(RecordSource.of(HostModel.REF)
-            .id(HohenheimIds.id("pool_servers")).project(HostModel.ID).build())
-            .handle(call -> openWithout(call, false));
+        // A pool's page places these over the pool's own server, read through this source (DiskPoolPage.OPEN_WITHOUT,
+        // DiskPoolPage.CHECK_AGAIN).
+        RecordSource<HostModel> servers = RecordSource.of(HostModel.REF).id(HohenheimIds.id("pool_servers"))
+            .project(HostModel.ID).build();
+        OperationHandlers.attach(OPEN_WITHOUT).source(servers).handle(call -> openWithout(call, false));
+        // AIDEV-NOTE: a check, like open_without, answers its words and reports no outcome.
+        OperationHandlers.attach(CHECK).source(servers)
+            .handle(call -> {
+                CheckAsked asked = Objects.requireNonNull(call.input());
+                return new DiskPools().check(call.subject(), Objects.toString(asked.name(), "").trim(),
+                    Objects.toString(asked.drive(), "").trim(), HostShell.forHost(call.subject()));
+            });
+        OperationHandlers.attach(STOP_CHECK).handle(call -> {
+            CheckAsked asked = Objects.requireNonNull(call.input());
+            return new DiskPools().stopCheck(call.subject(), Objects.toString(asked.name(), "").trim(),
+                Objects.toString(asked.drive(), "").trim(), HostShell.forHost(call.subject()));
+        });
     }
 
     private DiskPoolActions() {

@@ -44,6 +44,12 @@ public final class DiskPoolVerbs {
     /** A closed pool opened without one of its drives, which is away; it joins again by itself once back. */
     public static final Verb OPEN_WITHOUT = new Verb("open_without", null);
 
+    /** One drive of a pool checked now, beside its schedule. */
+    public static final Verb CHECK = new Verb("check", null);
+
+    /** The running check of one drive of a pool stopped. */
+    public static final Verb STOP_CHECK = new Verb("stop_check", null);
+
     private DiskPoolVerbs() {
     }
 }

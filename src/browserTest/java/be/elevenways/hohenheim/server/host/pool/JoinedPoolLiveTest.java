@@ -55,10 +55,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * with those drives allowed, mergerfs installed from its pinned release by the making itself (nothing installed by
  * hand), and Hohenheim judging, making, closing and opening the pool through its host shell seam; a Docker container
  * and an unprivileged Incus system container write through the pool's folder, Repair access walks its drives (preview,
- * repair, a second repair that changes nothing, then writers that change what another made), and a Hohenheim app on
- * the machine's Docker daemon is stopped and started by the pool's watch as hardware loses and returns a drive.
+ * repair, a second repair that changes nothing, then writers that change what another made), the drives' checks run on
+ * the kernel's own scrub (a damaged block named by its file, followed across a restart of the controller, held while
+ * the pool is closed), and a Hohenheim app on the machine's Docker daemon is stopped and started by the pool's watch as
+ * hardware loses and returns a drive.
  *
- * AIDEV-NOTE: the machine and its volumes are named {@code ra1-<random>} (the last wave that ran it on the shared test
+ * AIDEV-NOTE: the machine and its volumes are named {@code p4-<random>} (the last wave that ran it on the shared test
  * server) and deleted at the end, also when a step
  * fails. The volumes are 20 GiB each, sparse (a few MiB written), so the join's 15 GiB minimum free room on a member
  * still takes new files. The pool belongs to the controller's own server record, whose shell is the machine's and whose
@@ -87,7 +89,7 @@ class JoinedPoolLiveTest {
     void drivesAsTheyAreAreJoinedClosedAndOpenedWithoutOneOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
         daystrom = LiveIncusHost.requirePrimary();
-        vm = "ra1-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "p4-" + UUID.randomUUID().toString().substring(0, 8);
         String images = daystrom.hostCommand("incus", "image", "list", "-f", "csv", "-c", "f");
         try {
             for (String drive : DRIVES) {
@@ -381,6 +383,92 @@ class JoinedPoolLiveTest {
             .doesNotContain("8388608");
         lap("damage");
 
+        // 5b. (P4) The checks, on the kernel's own scrub. A reader of a file on a2 through the join, before and while
+        //     a2 is scrubbed at the idle I/O class through the check's own arm (measured, said in the report).
+        String uuidA1 = uuidOf(made.pool(), "incus_a1");
+        String uuidA2 = uuidOf(made.pool(), "incus_a2");
+        String a2Folder = "/srv/pool/.tardis/" + uuidA2 + "/shared/tardis";
+        in("head -c 268435456 /dev/urandom > " + a2Folder + "/videos/read.bin && head -c 1073741824 /dev/urandom > "
+            + a2Folder + "/videos/big.bin && chown 8001:8002 " + a2Folder + "/videos/read.bin " + a2Folder
+            + "/videos/big.bin && sync", 300);
+        String reader = "echo 3 > /proc/sys/vm/drop_caches; dd if=" + folderPath + "/videos/read.bin"
+            + " of=/dev/null bs=1M 2>&1 | tail -n 1";
+        SECONDS.add("reader alone: " + in(reader, 120));
+        in(PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.MEMBER_CHECK_SINCE, PrivilegedHelper.Verb.POOL_CHECK,
+            "tardis", "scrub", uuidA2, "start"), 60);
+        SECONDS.add("reader while a2 is checked: " + in(reader, 120) + "; the check then: " + in(PrivilegedHelper
+            .throughHelper(SHELL, PrivilegedHelper.MEMBER_CHECK_SINCE, PrivilegedHelper.Verb.POOL_CHECK, "tardis",
+                "scrub", uuidA2, "status"), 60).lines().filter(line -> line.startsWith("Status:")
+                    || line.startsWith("Bytes scrubbed:") || line.startsWith("Rate:")).toList());
+        in(PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.MEMBER_CHECK_SINCE, PrivilegedHelper.Verb.POOL_CHECK,
+            "tardis", "scrub", uuidA2, "stop") + "; sleep 2", 60);
+        // a2's scrub slowed for the test only (16 MiB/s over 1.3 GB): long enough to restart the controller in it.
+        in("echo 16777216 > /sys/fs/btrfs/" + uuidA2 + "/devinfo/1/scrub_speed_max", 30);
+
+        //     The hourly run checks a1 first, then a2 in the same run that ends a1's: the damaged film named, the
+        //     counters it ended at the kernel's own, one alert and one error item naming the file.
+        List<String> ran = runUntil(server, "tardis checked incus_a1");
+        assertThat(ran).as("step 5b: a1 first, then a2 in the run that ended a1's")
+            .startsWith("tardis check incus_a1").contains("tardis check incus_a2")
+            .doesNotContain("tardis check incus_a3");
+        Row a1Member = member(made.pool(), "incus_a1");
+        assertThat(JoinedPoolChecks.Found.of(a1Member.get(DiskPoolMemberModel.CHECK_FOUND)))
+            .as("step 5b: the film named, by the kernel's own line").satisfies(found -> {
+                assertThat(found.files()).containsExactly(List.of("shared/tardis/videos/film.mkv"));
+                assertThat(found.blocks()).isPositive();
+            });
+        assertThat((Long) a1Member.get(DiskPoolMemberModel.ERRORS_COUNTED)).as("step 5b: the counters read back")
+            .isEqualTo(Long.parseLong(in("cat /sys/fs/btrfs/" + uuidA1 + "/devinfo/*/error_stats | awk '{ s += $2 }"
+                + " END { print s }'", 30))).isPositive();
+        assertThat(DiskPools.troubled(Map.of((Integer) server.get(HostModel.ID), server))).as("step 5b: one item")
+            .singleElement().satisfies(trouble -> assertThat(said(trouble.words())).contains("found a damaged file on ")
+                .contains(": videos/film.mkv. There is no copy to repair from"));
+        assertThat(Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis")
+            .get(DiskPoolModel.HEALTH).toString()).as("step 5b: degraded, its one alert").isEqualTo("degraded");
+        lap("check a1");
+
+        //     A restart of the controller in a2's check: the scrub is its own unit, not the caller's; a controller
+        //     that knows only the rows follows the same scrub, never starting it again.
+        String unit = "hohenheim-pool-check-tardis-" + uuidA2;
+        assertThat(in("systemctl is-active " + unit + "; grep -c " + unit + " /proc/$(systemctl show -p MainPID"
+            + " --value " + unit + ")/cgroup", 30)).as("step 5b: a2's scrub runs in its own unit").isEqualTo("active\n1");
+        String status = PrivilegedHelper.throughHelper(SHELL, PrivilegedHelper.MEMBER_CHECK_SINCE,
+            PrivilegedHelper.Verb.POOL_CHECK, "tardis", "scrub", uuidA2, "status");
+        String startedBefore = in(status, 30).lines().filter(line -> line.startsWith("Scrub started:")).findFirst()
+            .orElseThrow();
+        assertThat(DiskPools.runDue(server, SHELL, Now.instant())).as("step 5b: followed after the restart")
+            .containsExactly("tardis checking incus_a2");
+        assertThat(in(status, 30)).as("step 5b: the same scrub, going on").contains(startedBefore)
+            .contains("Status:           running");
+
+        //     Closed while a2's check runs (a1 detached): a2's check ends on its own drive; nothing starts while the
+        //     pool is closed, though a3 is due and there; open again, a3's check starts.
+        detach("a1");
+        pools.observe(server, SHELL);
+        assertThat(Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis")
+            .get(DiskPoolModel.STATE).toString()).as("step 5b: closed").isEqualTo("not_mounted");
+        ran = runUntil(server, "tardis checked incus_a2");
+        assertThat(ran).as("step 5b: nothing starts while closed").noneMatch(line -> line.startsWith("tardis check "));
+        attach("a1");
+        pools.observe(server, SHELL);
+        assertThat(DiskPools.runDue(server, SHELL, Now.instant())).as("step 5b: open, a3 next")
+            .containsExactly("tardis check incus_a3");
+        runUntil(server, "tardis checked incus_a3");
+        lap("checks a2 a3");
+
+        //     The film deleted (the board's way), a1 checked again on request: clean, healthy again.
+        in("rm " + a1 + "/shared/tardis/videos/film.mkv && sync", 30);
+        assertThat(said(pools.check(server, "tardis", "incus_a1", SHELL))).as("step 5b: started on request")
+            .contains(" started: each of its files is read once");
+        runUntil(server, "tardis checked incus_a1");
+        assertThat(JoinedPoolChecks.Found.of(member(made.pool(), "incus_a1").get(DiskPoolMemberModel.CHECK_FOUND))
+            .damage()).as("step 5b: nothing found").isFalse();
+        assertThat(Models.get(DiskPoolModel.class).findNamed(server.get(HostModel.ID), "tardis")
+            .get(DiskPoolModel.HEALTH).toString()).as("step 5b: healthy again").isEqualTo("healthy");
+        in("rm " + a2Folder + "/videos/read.bin " + a2Folder + "/videos/big.bin && echo 0 > /sys/fs/btrfs/" + uuidA2
+            + "/devinfo/1/scrub_speed_max", 30);
+        lap("check again");
+
         String others = in("for u in " + uuidOf(made.pool(), "incus_a1") + " " + uuidOf(made.pool(), "incus_a2")
             + "; do (cd /srv/pool/.tardis/$u/shared/tardis && find . -type f); done | sort -u", 30);
 
@@ -614,6 +702,22 @@ class JoinedPoolLiveTest {
     /** The making of the pool tardis of these drives, of drives as they are. */
     private static DiskPools.@NonNull Request request(@NonNull String... serials) {
         return new DiskPools.Request("tardis", List.of(serials), List.of(), JoinedPoolType.ID.getPath());
+    }
+
+    /** @return every hourly run's answer until one says {@code expected}, run every two seconds for four minutes */
+    private static @NonNull List<String> runUntil(@NonNull Row server, @NonNull String expected) {
+        List<String> ran = new ArrayList<>();
+        Poll.until(expected, Duration.ofMinutes(4), Duration.ofSeconds(2), () -> {
+            ran.addAll(DiskPools.runDue(server, SHELL, Now.instant()));
+            return ran.contains(expected);
+        });
+        return ran;
+    }
+
+    /** @return the pool's member on the drive {@code serial}, as stored now */
+    private static @NonNull Row member(@NonNull Row pool, @NonNull String serial) {
+        return DiskPools.poolMembers(pool).stream().filter(member -> serial.equals(member.get(
+            DiskPoolMemberModel.SERIAL))).findFirst().orElseThrow();
     }
 
     /** @return the filesystem UUID of the pool's member on the drive {@code serial} */

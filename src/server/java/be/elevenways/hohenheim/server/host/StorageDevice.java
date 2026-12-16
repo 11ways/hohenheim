@@ -34,8 +34,9 @@ import java.util.Objects;
  * @param heldFrom   when the state it holds was read, null for a state this reading judged
  * @param log        the parts of an NVMe drive's health log it is judged by, null for a device judged otherwise; kept
  *                   while it is not read, so the media errors it was accepted at survive a drive asleep
- * @param node       where the kernel put a drive at this reading ({@code sda}), null for a device named where it is;
- *                   a drive's name is what it is (its serial), so a renumbered drive keeps its state and its latch
+ * @param node       where the kernel put a drive at this reading ({@code sda}), or the UUID a btrfs filesystem named by
+ *                   its label stands at; null for a device named where it is; a drive's name is what it is (its
+ *                   serial), so a renumbered drive keeps its state and its latch
  * @param smart      the counters and self-tests an ATA drive is judged by, null for a device judged otherwise; kept
  *                   while it is not read, as {@code log} is
  * @author Jelle De Loecker

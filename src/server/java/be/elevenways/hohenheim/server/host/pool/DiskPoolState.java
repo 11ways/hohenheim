@@ -65,20 +65,28 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
     /**
      * One drive of the pool.
      *
-     * @param bay       the bay it was last seen in, its controller port where no slot is known; null for neither
-     * @param loose     the files beside its top folders
-     * @param outside   the folders at its root beside the pool's own when it was last read mounted: their files show
-     *                  in no folder of the pool
-     * @param checkedAt when its files were last checked, null for never
-     * @param awaySince since when it is away, null while it is there
-     * @param leftOutAt when the pool was opened without it, null while it is not left out
-     * @param backAt    when it joined again after being left out, null for never
-     * @param lostInUse whether it went away while the pool was open, rather than being away at its start
+     * @param bay          the bay it was last seen in, its controller port where no slot is known; null for neither
+     * @param loose        the files beside its top folders
+     * @param outside      the folders at its root beside the pool's own when it was last read mounted: their files
+     *                     show in no folder of the pool
+     * @param checkedAt    when its last check that read every file ended, null for never
+     * @param awaySince    since when it is away, null while it is there
+     * @param leftOutAt    when the pool was opened without it, null while it is not left out
+     * @param backAt       when it joined again after being left out, null for never
+     * @param lostInUse    whether it went away while the pool was open, rather than being away at its start
+     * @param check        where its last check stands (DiskPoolMemberModel's CHECK_ tokens), null for never
+     * @param checkStarted when its last check started, null for never
+     * @param checkPercent how much of it the running check had read when last followed, null for none
+     * @param found        what its last check that read every file found, null for none
+     * @param errorsSince  the errors its filesystem's counters counted since its last check (since ever, before one),
+     *                     as the server's storage was last read
      */
     public record Drive(int number, @NonNull String serial, @Nullable String label, @Nullable String bay,
                         long sizeBytes, long usedBytes, int loose, int outside, @Nullable Instant checkedAt,
                         @NonNull Presence presence, @Nullable Instant awaySince, @Nullable Instant leftOutAt,
-                        @Nullable Instant backAt, boolean lostInUse) {
+                        @Nullable Instant backAt, boolean lostInUse, @Nullable String check,
+                        @Nullable Instant checkStarted, @Nullable Integer checkPercent,
+                        JoinedPoolChecks.@Nullable Found found, long errorsSince) {
 
         /** @return a member's row as the drive it is, its bay read off the server's drives by serial */
         static @NonNull Drive of(@NonNull Row member, @NonNull Map<String, Row> drives) {
@@ -86,6 +94,8 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
             Instant away = member.get(DiskPoolMemberModel.AWAY_SINCE);
             Presence presence = !DiskPoolMemberModel.STATE_IN.equals(member.get(DiskPoolMemberModel.STATE))
                 ? Presence.LEFT_OUT : away == null ? Presence.THERE : Presence.AWAY;
+            Long read = member.get(DiskPoolMemberModel.ERRORS_READ);
+            Long counted = member.get(DiskPoolMemberModel.ERRORS_COUNTED);
             return new Drive(Objects.requireNonNullElse(member.get(DiskPoolMemberModel.NUMBER), 0), serial,
                 member.get(DiskPoolMemberModel.LABEL),
                 bayOf(drives.get(serial)), Objects.requireNonNullElse(member.get(DiskPoolMemberModel.SIZE_BYTES), 0L),
@@ -94,7 +104,20 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
                 Objects.requireNonNullElse(member.get(DiskPoolMemberModel.OUTSIDE), 0),
                 member.get(DiskPoolMemberModel.CHECKED_AT), presence, away,
                 member.get(DiskPoolMemberModel.LEFT_OUT_AT), member.get(DiskPoolMemberModel.BACK_AT),
-                member.get(DiskPoolMemberModel.LOST_AT) != null);
+                member.get(DiskPoolMemberModel.LOST_AT) != null, member.get(DiskPoolMemberModel.CHECK_STATE),
+                member.get(DiskPoolMemberModel.CHECK_STARTED_AT), member.get(DiskPoolMemberModel.CHECK_PERCENT),
+                JoinedPoolChecks.Found.of(member.get(DiskPoolMemberModel.CHECK_FOUND)),
+                read == null ? 0 : Math.max(0, read - Objects.requireNonNullElse(counted, 0L)));
+        }
+
+        /** @return whether its last check found a damaged file or block */
+        public boolean damaged() {
+            return this.found != null && this.found.damage();
+        }
+
+        /** @return whether a check of it runs now */
+        public boolean checking() {
+            return DiskPoolMemberModel.CHECK_RUNNING.equals(this.check);
         }
     }
 
@@ -129,6 +152,21 @@ public record DiskPoolState(@NonNull Row pool, @Nullable DiskPoolType type, @Nul
     /** @return the drives in a state, in the join's order */
     public @NonNull List<Drive> drives(@NonNull Presence presence) {
         return this.drives.stream().filter(drive -> drive.presence() == presence).toList();
+    }
+
+    /** @return the drives in the pool whose last check found damage, in the join's order; a drive left out says none */
+    public @NonNull List<Drive> damaged() {
+        return this.drives.stream().filter(drive -> drive.presence() != Presence.LEFT_OUT && drive.damaged()).toList();
+    }
+
+    /** @return the drives whose filesystem counted errors since their last check, in the join's order */
+    public @NonNull List<Drive> counting() {
+        return this.drives.stream().filter(drive -> drive.errorsSince() > 0).toList();
+    }
+
+    /** @return whether a check of any of its drives ever read every file */
+    public boolean checked() {
+        return this.drives.stream().anyMatch(drive -> drive.checkedAt() != null);
     }
 
     /** @return the drives that joined again after being left out, at or after {@code since} */

@@ -375,7 +375,7 @@ public final class HostAttention {
      * Every host whose storage reading ({@link HostStorage}) holds a pool, array or drive worse than healthy: one item
      * per device, a warning for a degraded one, an error for a failing or faulted one, a held one with when it was
      * read. A device nobody can judge (its tool missing) raises nothing; the host page names it. A disk pool in
-     * trouble is one item of its own, its parts never one each.
+     * trouble is one item of its own, its parts and its drives' filesystems never one each.
      */
     public static void storageInTrouble(@NonNull List<AttentionItem> items) {
         Map<Integer, Row> servers = new HashMap<>();
@@ -393,12 +393,10 @@ public final class HostAttention {
                 if (severity == null) {
                     continue;
                 }
-                if (device.source().equals(StorageHealthSources.MD.id())) {
-                    // A part of a recorded disk pool: the pool raises its one item below.
-                    spoken = spoken != null ? spoken : DiskPools.spokenFor(id);
-                    if (spoken.partOf(device)) {
-                        continue;
-                    }
+                // A part of a recorded disk pool, or a drive's filesystem of one: the pool raises its one item below.
+                spoken = spoken != null ? spoken : DiskPools.spokenFor(id);
+                if (spoken.covers(device)) {
+                    continue;
                 }
                 items.add(item(severity, "hard-drive",
                     HohenheimMicrocopy.ATTENTION_TITLE.of("storage_trouble").withArg("device", device.label())

@@ -47,6 +47,9 @@ import java.util.List;
  * What a shared folder holds and the switch of a server's SFTP (lane hh-screens, 2026-12-16, wave S3e):
  * shared_folders.used_bytes, its last measure, and servers.serves_sftp, the local server's switch, null until an
  * administrator first moves it; two nullable columns only, so down() drops them first.
+ * The checks of a pool of drives as they are (lane hh-gw, 2026-12-16, wave P4): disk_pool_members.check_state,
+ * check_started_at, check_percent, check_found, errors_counted and errors_read, where each drive's check stands, what
+ * its last one found and its counters then and now; six nullable columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -186,10 +189,28 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
             column -> column.nullable(true)));
         builder.alterTable("servers", table -> table.addColumn("serves_sftp", ColumnType.BOOLEAN,
             column -> column.nullable(true)));
+        // The checks of a pool of drives as they are (lane hh-gw, 2026-12-16, wave P4).
+        builder.alterTable("disk_pool_members", table -> {
+            table.addColumn("check_state", ColumnType.STRING, column -> column.nullable(true).maxLength(16));
+            table.addColumn("check_started_at", ColumnType.DATETIME, column -> column.nullable(true));
+            table.addColumn("check_percent", ColumnType.INTEGER, column -> column.nullable(true));
+            table.addColumn("check_found", ColumnType.TEXT, column -> column.nullable(true));
+            table.addColumn("errors_counted", ColumnType.LONG, column -> column.nullable(true));
+            table.addColumn("errors_read", ColumnType.LONG, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // The checks of a pool of drives as they are (lane hh-gw, 2026-12-16, wave P4).
+        builder.alterTable("disk_pool_members", table -> {
+            table.dropColumn("errors_read");
+            table.dropColumn("errors_counted");
+            table.dropColumn("check_found");
+            table.dropColumn("check_percent");
+            table.dropColumn("check_started_at");
+            table.dropColumn("check_state");
+        });
         // What a shared folder holds and a server's SFTP switch (lane hh-screens, 2026-12-16).
         builder.alterTable("servers", table -> table.dropColumn("serves_sftp"));
         builder.alterTable("shared_folders", table -> table.dropColumn("used_bytes"));

@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 41;
+    public static final int VERSION = 42;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -156,6 +156,13 @@ public final class PrivilegedHelper {
      * a top folder of the place the folder is made on.
      */
     public static final int DECLARED_OWNER_SINCE = 41;
+
+    /**
+     * The lowest helper whose {@link Verb#POOL_CHECK} checks one drive of a pool of drives as they are
+     * ({@code scrub <uuid> start|resume|stop|status|findings}); asked only of a server holding such a pool, so an older
+     * helper refuses that in its words and every other pool keeps its checks.
+     */
+    public static final int MEMBER_CHECK_SINCE = 42;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -422,7 +429,11 @@ public final class PrivilegedHelper {
          */
         POOL_MEND("pool-mend", 14, false, true, true),
 
-        /** {@code <pool> scrub | check <part> <uuid>}: the weekly scrub and a part's monthly array check (since 12). */
+        /**
+         * {@code <pool> scrub | check <part> <uuid>}: the weekly scrub and a part's monthly array check (since 12);
+         * {@code <pool> scrub <uuid> start|resume|stop|status | findings <epoch>}: one drive of a pool of drives as
+         * they are checked in a unit of its own, followed and stopped ({@link #MEMBER_CHECK_SINCE}).
+         */
         POOL_CHECK("pool-check", 12, false, true, true),
 
         /**

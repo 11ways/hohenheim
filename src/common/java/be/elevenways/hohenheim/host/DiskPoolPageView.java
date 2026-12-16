@@ -10,8 +10,8 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.util.List;
 
 /**
- * A pool's own page (board FO184 screens 3, 4 and 5), every line said by the server: a pool of a kind this build does
- * not know is its one line and nothing else.
+ * A pool's own page (board FO184 screens 3, 4, 5 and 10), every line said by the server: a pool of a kind this build
+ * does not know is its one line and nothing else.
  *
  * @param unknown   the one line of a pool whose kind this build does not know; every other part is then empty
  * @param alert     what is wrong or just changed, null while all is quiet
@@ -23,6 +23,8 @@ import java.util.List;
  * @param inNoFolder  the files beside the folders, null for none
  * @param drives    its drives in the join's order, a drive left out last
  * @param openWithout the dialog that opens it without the drive that is away, null while none may be
+ * @param damage    what the last check of each drive that found damage found, empty for none
+ * @param checks    the line under the drives saying how they are checked, null where the board does not draw it
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -31,7 +33,8 @@ public record DiskPoolPageView(@Nullable Microcopy unknown, @Nullable PoolAlert 
                                @Nullable Microcopy protects, @Nullable Microcopy waiting, @Nullable PoolFacts facts,
                                @Nullable Microcopy onTwoDrives, @Nullable Microcopy inNoFolder,
                                @NonNull List<PoolDrive> drives,
-                               @Nullable PoolOpenWithout openWithout) {
+                               @Nullable PoolOpenWithout openWithout, @NonNull List<PoolDamage> damage,
+                               @Nullable Microcopy checks) {
 
     /**
      * The alert at the page's top.
@@ -45,16 +48,17 @@ public record DiskPoolPageView(@Nullable Microcopy unknown, @Nullable PoolAlert 
     }
 
     /**
-     * Its room, its folders and their users.
+     * Its room, its folders and their users, and what its checks found.
      *
-     * @param percent the share of the room its files take, 0 to 100
-     * @param used    its files of its room, in words
-     * @param folders its shared folders, each opening its page
-     * @param usedBy  how many apps its folders are given to
+     * @param percent    the share of the room its files take, 0 to 100
+     * @param used       its files of its room, in words
+     * @param folders    its shared folders, each opening its page
+     * @param usedBy     how many apps its folders are given to
+     * @param lastChecks what the last check of each drive found together, null while none ever read every file
      */
     @HawkeyeClass
     public record PoolFacts(int percent, @NonNull Microcopy used, @NonNull List<PoolLink> folders,
-                            @NonNull Microcopy usedBy) {
+                            @NonNull Microcopy usedBy, @Nullable Microcopy lastChecks) {
     }
 
     /** A record's name opening its page. */
@@ -88,5 +92,32 @@ public record DiskPoolPageView(@Nullable Microcopy unknown, @Nullable PoolAlert 
     @HawkeyeClass
     public record PoolOpenWithout(@NonNull Microcopy title, @NonNull DrawnSentence drive, @NonNull Microcopy gone,
                               @NonNull Microcopy back, @NonNull PageFormState form, @NonNull String cancel) {
+    }
+
+    /**
+     * What one drive's last check found damaged: the alert saying it, the files it names and the way to check the
+     * drive again.
+     *
+     * @param title  the alert's title: when, how many, which drive
+     * @param lines  what it means and what to do
+     * @param files  each damaged file
+     * @param again  "Check this drive again", the operation's own form; null where it is not offered here
+     */
+    @HawkeyeClass
+    public record PoolDamage(@NonNull Microcopy title, @NonNull List<Microcopy> lines, @NonNull List<PoolFile> files,
+                             @Nullable PageFormState again) {
+    }
+
+    /**
+     * One damaged file.
+     *
+     * @param name  its name inside the pool's folder
+     * @param also  its other names (hard links) in words, null for none
+     * @param found when the check found it
+     * @param mark  its mark
+     */
+    @HawkeyeClass
+    public record PoolFile(@NonNull String name, @Nullable Microcopy also, @NonNull Microcopy found,
+                           @NonNull Microcopy mark) {
     }
 }

@@ -108,7 +108,7 @@ base:curl:curl base:gnupg:gpg base:sqlite3:sqlite3 base:unzip:unzip base:nftable
 base:dnsutils:dig base:zstd:zstd base:smartmontools:smartctl base:git:git base:openssh-client:ssh
 base:openssh-client:ssh-keygen base:openssh-client:ssh-keyscan base:iputils-ping:ping base:openssl:openssl
 base:systemd:journalctl base:systemd:systemctl base:e2fsprogs:chattr base:e2fsprogs:lsattr base:systemd:systemd-run
-base:kmod:modprobe base:pciutils:lspci base:acl:setfacl base:iproute2:ip
+base:kmod:modprobe base:pciutils:lspci base:acl:setfacl base:acl:getfacl base:iproute2:ip
 docker:docker-ce:dockerd docker:docker-ce-cli:docker
 btrfs:btrfs-progs:btrfs
 xfs:xfsprogs:xfs_quota xfs:xfsprogs:xfs_io
@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=41
+HELPER_VERSION=42
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2880,6 +2880,7 @@ usage() {
     printf '       hohenheim-helper pool-mend <pool> read <part> <uuid> <offset> | write <part> <uuid> <offset>' >&2
     printf ' <slot> <sha256> <page>\n' >&2
     printf '       hohenheim-helper pool-check <pool> scrub | check <part> <uuid>\n' >&2
+    printf '       hohenheim-helper pool-check <pool> scrub <uuid> start|resume|stop|status | findings <epoch>\n' >&2
     printf '       hohenheim-helper pool-join <pool> read <serial>... | state|conflicts <uuid>...\n' >&2
     printf '       hohenheim-helper pool-join <pool> adopt <folder> <group> <uuid>... | open <uuid>... | close\n' >&2
     printf '       hohenheim-helper pool-join <pool> release <uuid>... | lost <uuid>\n' >&2
@@ -6291,6 +6292,65 @@ case "$verb" in
         pool="$1"
         action="$2"
         shift 2
+        if [ "$action" = scrub ] && [ $# -ge 1 ]; then
+            # One drive of a pool of drives as they are (since 42), by its filesystem's UUID: its Btrfs scrub runs in a
+            # transient unit of its own at the idle I/O class, so it outlives this call and a restart of Hohenheim (the
+            # kernel's scrub ends with the process that asked it); status says the unit and btrfs's own account in
+            # UTC, findings the kernel's lines naming a damaged block of that drive since an epoch second. Nothing here
+            # repairs, moves or deletes a file.
+            [ $# -eq 2 ] || [ $# -eq 3 ] || usage
+            join_uuid "$1"
+            mnt="$POOL_MOUNTS/.$pool/$1"
+            unit="hohenheim-pool-check-$pool-$1"
+            [ "$(findmnt -n -o FSTYPE,UUID "$mnt" 2>/dev/null | tr -s ' ' || true)" = "btrfs $1" ] \
+                || refuse "the filesystem $1 of $pool is not mounted at $mnt"
+            case "$2" in
+                start|resume)
+                    [ $# -eq 2 ] || usage
+                    pool_lock "$pool"
+                    if systemctl is-active -q "$unit"; then
+                        echo running
+                    else
+                        systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+                        systemd-run --unit="$unit" --collect --quiet -p IOSchedulingClass=idle \
+                            btrfs scrub "$2" -B -c 3 "$mnt" >/dev/null 2>&1 \
+                            || refuse "the check of $1 of $pool could not start"
+                        echo started
+                    fi
+                    ;;
+                stop)
+                    [ $# -eq 2 ] || usage
+                    pool_lock "$pool"
+                    btrfs scrub cancel "$mnt" >/dev/null 2>&1 || true
+                    # Said stopped only once the scrub's unit has ended: the kernel lets go of it within seconds.
+                    waited=0
+                    while [ "$waited" -lt 30 ] && systemctl is-active -q "$unit"; do
+                        sleep 1
+                        waited=$((waited + 1))
+                    done
+                    ! systemctl is-active -q "$unit" || refuse "the check of $1 of $pool did not stop"
+                    echo stopped
+                    ;;
+                status)
+                    [ $# -eq 2 ] || usage
+                    if systemctl is-active -q "$unit"; then echo '@@unit active'; else echo '@@unit inactive'; fi
+                    LC_ALL=C TZ=UTC btrfs scrub status "$mnt" 2>/dev/null || true
+                    echo '@@raw'
+                    LC_ALL=C TZ=UTC btrfs scrub status -R "$mnt" 2>/dev/null || true
+                    ;;
+                findings)
+                    [ $# -eq 3 ] && [[ "$3" =~ ^[0-9]{1,12}$ ]] || usage
+                    dev="$(findmnt -n -o SOURCE "$mnt")"
+                    dev="$(basename "$(readlink -f "${dev%%\[*}")")"
+                    # At most 1000 lines; awk reads to the end without an early exit (SIGPIPE under pipefail).
+                    journalctl -k --no-pager -o cat --since "@$3" 2>/dev/null \
+                        | awk -v d="(device $dev)" -v e=" error at logical " -v p="(path: " -v most=1000 \
+                            'index($0, d) && index($0, e) && index($0, p) { if (n < most) print; n++ }' || true
+                    ;;
+                *) usage ;;
+            esac
+            exit 0
+        fi
         pool_lock "$pool"
         mnt="$POOL_MOUNTS/$pool"
         case "$action" in
@@ -6972,7 +7032,8 @@ case "$verb" in
             address_shape='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
             [[ "$gateway" =~ $address_shape ]] || refuse "'$gateway' is not an IPv4 address"
             [[ "$own" =~ $address_shape ]] || refuse "'$own' is not an IPv4 address"
-            [[ "$block" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || refuse "'$block' is not an IPv4 block"
+            block_shape='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'
+            [[ "$block" =~ $block_shape ]] || refuse "'$block' is not an IPv4 block"
             ip -4 -o addr show dev "$bridge" | grep -qF " inet $own/" || refuse "$bridge does not hold $own"
             ip -4 route show table main dev "$bridge" | grep -qE "^${block//./\\.}( |\$)" \
                 || refuse "the machine routes no $block on $bridge"
@@ -7579,7 +7640,8 @@ case "$verb" in
         if [ "$cursor" = - ]; then
             cursor=""
         else
-            [[ "$cursor" =~ ^([0-9a-f]{2}){1,4096}$ ]] || refuse "'$cursor' is not where a repair stopped"
+            cursor_shape='^([0-9a-f]{2}){1,4096}$'
+            [[ "$cursor" =~ $cursor_shape ]] || refuse "'$cursor' is not where a repair stopped"
         fi
         folder="$VOLUME_ROOT/$rel"
         enter "$VOLUME_ROOT" "$rel"

@@ -21,9 +21,10 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import java.util.List;
 
 /**
- * Starts what is due of each server's disk pools ({@link DiskPools#runDue}, each pool's type saying what): for a
- * RAID 6 pool the weekly scrub and each part's monthly array check, hourly, one thing per pool and run; what they find
- * reaches the watcher through the kernel's log and the parts' counters at the storage sweep.
+ * Starts what is due of each server's disk pools and follows what runs ({@link DiskPools#runDue}, each pool's type
+ * saying what), hourly: for a RAID 6 pool the weekly scrub and each part's monthly array check, whose findings reach
+ * the watcher through the kernel's log and the parts' counters at the storage sweep; for a pool of drives as they are
+ * one drive's monthly check at a time, followed until it ends and its damaged files are named.
  *
  * AIDEV-NOTE: a quarantined server and one whose shell is not on its own machine are left alone, as the self-tests
  * are; a server without pools is asked nothing.

@@ -132,6 +132,28 @@ public interface DiskPoolType {
     }
 
     /**
+     * Starts the check of one drive of a pool now, beside its schedule, under the lease of its name the shell holds.
+     *
+     * @param drive the drive, by serial
+     * @throws be.elevenways.zenit.common.validation.Violations every refusal, before anything starts
+     */
+    default @NonNull Microcopy check(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                     @NonNull String drive, @NonNull HostShell shell) {
+        throw unoffered(DiskPoolVerbs.CHECK);
+    }
+
+    /**
+     * Stops the running check of one drive of a pool, under the lease of its name the shell holds.
+     *
+     * @param drive the drive, by serial
+     * @throws be.elevenways.zenit.common.validation.Violations when none runs
+     */
+    default @NonNull Microcopy stopCheck(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                         @NonNull String drive, @NonNull HostShell shell) {
+        throw unoffered(DiskPoolVerbs.STOP_CHECK);
+    }
+
+    /**
      * Takes apart what a pool's operations made on the machine, its undo journal written first, and gives up its
      * storage area once the machine let go of its mount ({@link DiskPools#giveUpArea}); the shell forgets the pool.
      *
@@ -158,8 +180,13 @@ public interface DiskPoolType {
      */
     @Nullable Collection<String> present(@NonNull Row server, @NonNull Row pool, @NonNull HostShell shell);
 
-    /** @return what was started of the checks due on the pool, nothing on a pool not ready and healthy */
-    @NonNull List<String> startDue(@NonNull Row pool, @NonNull HostShell shell, @NonNull Instant now);
+    /**
+     * Starts what is due of the checks of a pool, and follows those that run, as the hourly task asks.
+     *
+     * @return what was started or ended, nothing on a pool not ready
+     */
+    @NonNull List<String> startDue(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                   @NonNull HostShell shell, @NonNull Instant now);
 
     /**
      * @param recorded what the pool's rows hold, read for every pool of the read at once
@@ -172,6 +199,22 @@ public interface DiskPoolType {
 
     /** @return the name prefixes of the storage devices the pool speaks for, which raise nothing of their own */
     @NonNull Set<String> speaksFor(@NonNull Row pool);
+
+    /**
+     * @param members the pool's members as recorded, read for every pool of its server at once
+     * @return the UUIDs of the Btrfs filesystems the pool speaks for, whose counters raise nothing of their own
+     */
+    default @NonNull Set<String> filesystemsOf(@NonNull Row pool, @NonNull List<Row> members) {
+        return Set.of();
+    }
+
+    /**
+     * @param members the pool's members as recorded, read for every pool at once
+     * @return whether the pool holds a damaged file its checks found, which its attention item says as an error
+     */
+    default boolean holdsDamage(@NonNull Row pool, @NonNull List<Row> members) {
+        return DiskPools.holdsDamage(pool);
+    }
 
     /** @return the defect of a verb asked of a type that does not offer it, past the shell's refusal */
     static @NonNull IllegalStateException unoffered(DiskPoolVerbs.@NonNull Verb verb) {

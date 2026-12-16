@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.host.pool;
 
+import be.elevenways.hohenheim.AttentionSeverity;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.DiskPoolJournalModel;
 import be.elevenways.hohenheim.model.DiskPoolMemberModel;
@@ -22,6 +23,9 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -56,11 +60,14 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -1017,6 +1024,215 @@ class DiskPoolJourneyTest {
     }
 
     /**
+     * The checks of a pool of drives as they are (design D1 section 4 HEALTH, board FO184 10), on the journey's
+     * machine; the scrub itself, its unit and the kernel's lines are proven in JoinedPoolLiveTest. 1. Made, nothing
+     * checked: the hourly run starts the first drive's check and only it; the read says it. 2. Followed while it runs:
+     * its share read kept, no second drive beside it, an operator's check of another refused in words. 3. It ends
+     * having found one file damaged under two names: recorded with the counters it ended at, the pool degraded with one
+     * alert and one error item naming the file, the next drive started in the same run. 4. Its operator stops that
+     * one: its words, then the next drive due starts, never the stopped one. 5. The pool closed while a check runs:
+     * that check unfinished, nothing starts or is started on request while closed; open again, nothing is due. 6. A
+     * month later the first drive is due again: a check a restart of the machine cut is resumed, never started anew;
+     * its clean end makes the pool healthy and its alert recovered. 7. A drive's counters grown since: degraded and
+     * said, its filesystem raising nothing of its own. 8. The attention list and the read cost the same with another
+     * pool of four drives.
+     */
+    @Test
+    void aPoolOfDrivesAsTheyAreChecksOneDriveAtATimeAndNamesTheFilesItFound() throws Exception {
+        FakeHostVolumes.install();
+        FakeHostVolumes.SHARED_GROUPS.put(SERVER, new LinkedHashMap<>(Map.of("/srv/pool/tardis/shared/tardis",
+            8002)));
+        Db.run(APP.database(), () -> {
+            Row server = server();
+            int serverId = server.get(HostModel.ID);
+            String key = String.valueOf(serverId);
+            try {
+                DiskPools pools = new DiskPools(SMALL);
+                JoinMachine machine = new JoinMachine();
+                Row pool = pools.make(server, new DiskPools.Request("tardis", List.of("D1", "D2", "D3"), List.of(),
+                    "joined"), machine, DiskPools.Progress.NONE).pool();
+
+                // 1. The first drive's check, alone.
+                machine.calls.clear();
+                assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 1: the first drive")
+                    .containsExactly("tardis check D1");
+                assertThat(machine.calls).as("step 1: started on the machine")
+                    .containsExactly("pool-check tardis scrub " + JoinMachine.U1 + " start");
+                assertThat(readLines(server)).as("step 1: the read says it").anySatisfy(line -> assertThat(line)
+                    .startsWith("pool tardis: ").contains("D1 (botany, there, ").contains(", being checked since ")
+                    .contains(", 0% read)").contains("D2 (no label, there, ").contains(", never checked)")
+                    .doesNotContain("Last checks"));
+
+                // 2. Followed: its share read kept, nothing else started; another drive's check refused.
+                machine.scrubs.get(JoinMachine.U1).percent = 41;
+                machine.calls.clear();
+                assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 2: still checking")
+                    .containsExactly("tardis checking D1");
+                assertThat(machine.calls).as("step 2: only read")
+                    .containsExactly("pool-check tardis scrub " + JoinMachine.U1 + " status");
+                assertThat(member(pool, "D1").get(DiskPoolMemberModel.CHECK_PERCENT)).as("step 2: its share read")
+                    .isEqualTo(41);
+                assertThatThrownBy(() -> pools.check(server, "tardis", "D2", machine))
+                    .as("step 2: one drive at a time").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused))
+                        .startsWith("One drive is checked at a time: botany is being checked since ")
+                        .endsWith(". Stop that check first, or wait until it ends."));
+
+                // 3. It ends: one file damaged under two names; the pool degraded, one alert, one error item naming
+                //    the file; the next drive started in the same run.
+                machine.kernel.put(JoinMachine.U1, "BTRFS error (device sda): unable to fixup (regular) error at"
+                    + " logical 14680064 on dev /dev/sda physical 14680064\n"
+                    + "BTRFS warning (device sda): checksum error at logical 14680064 on dev /dev/sda, physical"
+                    + " 14680064, root 5, inode 261, offset 1048576, length 4096, links 2 (path:"
+                    + " shared/tardis/videos/film.mkv)\n"
+                    + "BTRFS warning (device sda): checksum error at logical 14680064 on dev /dev/sda, physical"
+                    + " 14680064, root 5, inode 261, offset 1048576, length 4096, links 2 (path:"
+                    + " shared/tardis/downloads/film.mkv)\n");
+                machine.counters.put(JoinMachine.U1, 3L);
+                machine.finish(1);
+                machine.calls.clear();
+                assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 3: ended, the next started")
+                    .containsExactly("tardis checked D1", "tardis check D2");
+                assertThat(machine.calls).as("step 3: its findings read since it started")
+                    .anySatisfy(call -> assertThat(call).startsWith("pool-check tardis scrub " + JoinMachine.U1
+                        + " findings "))
+                    .contains("pool-check tardis scrub " + JoinMachine.U2 + " start");
+                Row d1 = member(pool, "D1");
+                assertThat(d1.get(DiskPoolMemberModel.CHECK_STATE) + " " + d1.get(DiskPoolMemberModel.ERRORS_COUNTED)
+                    + " " + JoinedPoolChecks.Found.of(d1.get(DiskPoolMemberModel.CHECK_FOUND)))
+                    .as("step 3: recorded with its counters").isEqualTo("done 3 Found[blocks=1, files=[["
+                        + "shared/tardis/videos/film.mkv, shared/tardis/downloads/film.mkv]], unnamed=0]");
+                assertThat((Instant) d1.get(DiskPoolMemberModel.CHECKED_AT)).as("step 3: its last check").isNotNull();
+                assertThat((String) Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
+                    .get(DiskPoolModel.HEALTH)).as("step 3: degraded").isEqualTo("degraded");
+                assertThat(latchOf(server, "tardis")).as("step 3: one alert").isEqualTo("degraded");
+                assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 3: one error item naming the file")
+                    .singleElement().satisfies(trouble -> {
+                        assertThat(trouble.severity()).isEqualTo(AttentionSeverity.ERROR);
+                        assertThat(said(trouble.words())).startsWith("The check of ")
+                            .endsWith(" found a damaged file on botany: videos/film.mkv. There is no copy to repair"
+                                + " from: this pool protects against nothing.");
+                    });
+                assertThat(readLines(server)).as("step 3: the read's last checks").anySatisfy(line -> assertThat(line)
+                    .startsWith("pool tardis: ").contains("D1 (botany, there, ").contains(", last checked ")
+                    .contains("Last checks: 1 file damaged"));
+
+                // 4. Its operator stops D2's check; the next due is D3, never the stopped one.
+                machine.calls.clear();
+                assertThat(said(pools.stopCheck(server, "tardis", "D2", machine))).as("step 4: stopped")
+                    .startsWith("The check of the drive D2 is stopped. Its next turn comes on ");
+                assertThat(machine.calls).as("step 4: followed, then cancelled on the machine")
+                    .containsExactly("pool-check tardis scrub " + JoinMachine.U2 + " status",
+                        "pool-check tardis scrub " + JoinMachine.U2 + " stop");
+                assertThatThrownBy(() -> pools.stopCheck(server, "tardis", "D2", machine))
+                    .as("step 4: nothing more to stop").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused))
+                        .isEqualTo("No check of the drive D2 runs"));
+                assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 4: the next drive due")
+                    .containsExactly("tardis check D3");
+
+                // 5. Closed while D3's check runs: unfinished, nothing starts while closed; open, nothing due.
+                machine.away.add(JoinMachine.U3);
+                pools.observe(server, machine);
+                machine.calls.clear();
+                assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 5: its drive went")
+                    .containsExactly("tardis unfinished D3");
+                assertThat(machine.calls).as("step 5: nothing asked of the machine").isEmpty();
+                assertThatThrownBy(() -> pools.check(server, "tardis", "D1", machine))
+                    .as("step 5: no check while closed").isInstanceOf(Violations.class)
+                    .satisfies(refused -> assertThat(said((Violations) refused))
+                        .isEqualTo("tardis is closed: its drives are checked once it is open again."));
+                machine.away.clear();
+                pools.observe(server, machine);
+                assertThat(DiskPools.runDue(server, machine, Now.instant())).as("step 5: open, nothing due").isEmpty();
+
+                // 6. A month later D1 is due first; a restart of the machine cuts its check: resumed, never anew; its
+                //    clean end makes the pool healthy again.
+                Instant later = Now.instant().plus(31, ChronoUnit.DAYS);
+                machine.clock = later;
+                assertThat(DiskPools.runDue(server, machine, later)).as("step 6: the longest unchecked")
+                    .containsExactly("tardis check D1");
+                machine.scrubs.get(JoinMachine.U1).active = false;
+                machine.scrubs.get(JoinMachine.U1).state = "interrupted";
+                machine.calls.clear();
+                assertThat(DiskPools.runDue(server, machine, later)).as("step 6: resumed")
+                    .containsExactly("tardis resumed D1");
+                assertThat(machine.calls).as("step 6: where it was, never from the start")
+                    .containsExactly("pool-check tardis scrub " + JoinMachine.U1 + " status",
+                        "pool-check tardis scrub " + JoinMachine.U1 + " resume");
+                machine.kernel.clear();
+                machine.finish(0);
+                assertThat(DiskPools.runDue(server, machine, later)).as("step 6: clean, the next started")
+                    .containsExactly("tardis checked D1", "tardis check D2");
+                assertThat((String) Models.get(DiskPoolModel.class).findById(pool.get(DiskPoolModel.ID))
+                    .get(DiskPoolModel.HEALTH)).as("step 6: healthy").isEqualTo("healthy");
+                assertThat(latchOf(server, "tardis")).as("step 6: the alert recovered").isEqualTo("healthy");
+                assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 6: nothing to attend to").isEmpty();
+
+                // 7. argon's filesystem counted 2 errors since (never checked to the end): the pool says it, the
+                //    filesystem's own reading raises nothing.
+                StorageDevice argon = StorageDevice.judged(StorageHealthSources.BTRFS.id(), "argon",
+                    StorageHealth.DEGRADED, 2L, null).at(JoinMachine.U3);
+                HostStorage.record(server, List.of(argon), Now.instant());
+                pools.observe(server, machine);
+                assertThat(DiskPools.troubled(Map.of(serverId, server))).as("step 7: one warning, said")
+                    .singleElement().satisfies(trouble -> {
+                        assertThat(trouble.severity()).isEqualTo(AttentionSeverity.WARNING);
+                        assertThat(said(trouble.words())).isEqualTo("argon has counted 2 errors: a check of it names"
+                            + " the files.");
+                    });
+                assertThat(DiskPools.spokenFor(serverId).covers(argon)).as("step 7: its filesystem is the pool's")
+                    .isTrue();
+
+                // 8. Flat: another pool of four drives costs the attention list and the read nothing more.
+                DatasourceProbe.Statements onePool = troubledStatements(server);
+                DatasourceProbe.Statements oneRead = readStatements(key);
+                Row attic = DiskPools.newPool(server, "attic", Objects.requireNonNull(DiskPoolTypes.ofToken("joined")));
+                attic.set(DiskPoolModel.PART_MIB, 0L);
+                attic.set(DiskPoolModel.JOURNAL_MIB, 0L);
+                attic.set(DiskPoolModel.STATE, DiskPools.State.READY.token());
+                attic.set(DiskPoolModel.HEALTH, StorageHealth.HEALTHY.token());
+                Models.get(DiskPoolModel.class).save(attic);
+                for (int number = 1; number <= 4; number++) {
+                    Row drive = Models.get(DiskPoolMemberModel.class).createEmptyRow();
+                    drive.set(DiskPoolMemberModel.POOL_ID, attic.get(DiskPoolModel.ID));
+                    drive.set(DiskPoolMemberModel.NUMBER, number);
+                    drive.set(DiskPoolMemberModel.SERIAL, "A" + number);
+                    drive.set(DiskPoolMemberModel.PARTITION, 0);
+                    drive.set(DiskPoolMemberModel.FS_UUID, "aaaaaaaa-aaaa-4aaa-8aaa-00000000000" + number);
+                    drive.set(DiskPoolMemberModel.STATE, DiskPoolMemberModel.STATE_IN);
+                    Models.get(DiskPoolMemberModel.class).save(drive);
+                }
+                onePool.requireFlat(troubledStatements(server), "step 8: the attention list with two pools");
+                oneRead.requireFlat(readStatements(key), "step 8: the read with two pools");
+            } finally {
+                HardDeletes.row(Models.get(HostModel.class), server);
+                FakeHostVolumes.uninstall();
+            }
+        });
+    }
+
+    /** @return a pool's member on the drive {@code serial}, as stored now */
+    private static @NonNull Row member(@NonNull Row pool, @NonNull String serial) {
+        return Models.get(DiskPoolMemberModel.class).findByPoolId(pool.get(DiskPoolModel.ID)).stream()
+            .filter(member -> serial.equals(member.get(DiskPoolMemberModel.SERIAL))).findFirst().orElseThrow();
+    }
+
+    /** @return what the attention list's pools and what the pools speak for cost, every statement named */
+    private static DatasourceProbe.@NonNull Statements troubledStatements(@NonNull Row server) {
+        int id = server.get(HostModel.ID);
+        DiskPools.troubled(Map.of(id, server));
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Models.get(DiskPoolModel.class)
+            .getResolvedDatasource());
+        try (DatasourceProbe.Armed ignored = probe.measuringOnlyThisThread()) {
+            return probe.statementsOf(() -> TenantConduits.as(null, () -> {
+                DiskPools.troubled(Map.of(id, server));
+                DiskPools.spokenFor(id);
+            }));
+        }
+    }
+
+    /**
      * 1. Three apps use the folder of a pool of drives as they are on the server Hohenheim runs on: two run, the one
      *    whose start order comes first made second, and its operator stopped the third. 2. A drive lost in use the way
      *    hardware loses it, the join unmounted by systemd before any look and only the udev mark saying when: the
@@ -1743,6 +1959,10 @@ class DiskPoolJourneyTest {
         /** One helper call: its verb and its arguments. */
         private static final Pattern HELPER = Pattern.compile("hohenheim-helper' ([a-z-]+)((?: '[^']*')*); else");
 
+        /** btrfs-progs' stamp of a scrub's start, in UTC as the helper asks it. */
+        private static final DateTimeFormatter CTIME = DateTimeFormatter.ofPattern("EEE MMM ppd HH:mm:ss yyyy",
+            Locale.ENGLISH).withZone(ZoneOffset.UTC);
+
         private static final Map<String, String> READ = Map.of(
             "D1", "@@drive D1 0 btrfs 2147483648\n@@fs D1 " + U1 + " botany\n@@space D1 2147483648 1100000000\n"
                 + "@@top D1 8001 8002 2775 videos\n@@top D1 8003 8003 777 downloads\n@@loosefile D1 key.pub\n"
@@ -1766,6 +1986,45 @@ class DiskPoolJourneyTest {
         final Map<String, Long> lost = new LinkedHashMap<>();
         /** The programs of a pool of drives as they are the machine lacks until programs-install brings them. */
         final Set<String> lacking = new LinkedHashSet<>();
+        /** Per member, its scrub as btrfs keeps it and whether its unit runs; none before its first. */
+        final Map<String, Scrub> scrubs = new LinkedHashMap<>();
+        /** Per member, the kernel's lines naming its damaged blocks. */
+        final Map<String, String> kernel = new LinkedHashMap<>();
+        /** Per member's filesystem, the errors its counters hold. */
+        final Map<String, Long> counters = new LinkedHashMap<>();
+        /** The machine's clock, at which a scrub starts; null for the controller's. */
+        @Nullable Instant clock;
+
+        /** One member's scrub. */
+        static final class Scrub {
+            boolean active = true;
+            String state = "running";
+            Instant started;
+            int percent;
+            long uncorrectable;
+
+            Scrub(@NonNull Instant started) {
+                this.started = started;
+            }
+
+            /** @return what the helper's status prints of it, as btrfs-progs 6.14 does (EXPERIMENTS: Daystrom) */
+            @NonNull String status() {
+                return "@@unit " + (this.active ? "active" : "inactive") + "\nUUID:             x\nScrub started:    "
+                    + CTIME.format(this.started) + "\nStatus:           " + this.state + "\nBytes scrubbed:   1.00GiB  ("
+                    + this.percent + ".00%)\n@@raw\n\tuncorrectable_errors: " + this.uncorrectable + "\n";
+            }
+        }
+
+        /** Ends every running scrub, having found {@code uncorrectable} blocks it could not repair. */
+        void finish(long uncorrectable) {
+            for (Scrub scrub : this.scrubs.values()) {
+                if (scrub.active) {
+                    scrub.active = false;
+                    scrub.state = "finished";
+                    scrub.uncorrectable = uncorrectable;
+                }
+            }
+        }
 
         @Override
         public @NonNull Result run(@NonNull String script, long timeoutSeconds) {
@@ -1790,6 +2049,13 @@ class DiskPoolJourneyTest {
                 }
                 return new Result(0, answer.toString());
             }
+            if (script.equals(StorageHealthSources.BTRFS.lines(this))) {
+                StringBuilder counted = new StringBuilder();
+                this.counters.forEach((uuid, errors) -> counted.append("fs ").append(uuid).append("\ndev 1 missing=0\n")
+                    .append("write_errs 0\nread_errs 0\nflush_errs 0\ncorruption_errs ").append(errors)
+                    .append("\ngeneration_errs 0\n"));
+                return new Result(0, counted.toString());
+            }
             Matcher call = HELPER.matcher(script);
             assertThat(call.find()).as("a helper arm: " + script).isTrue();
             List<String> args = new ArrayList<>(List.of(call.group(2).replace("'", "").trim().split(" ")));
@@ -1803,6 +2069,9 @@ class DiskPoolJourneyTest {
                     said.append(this.lacking.remove(program) ? "installed " : "present ").append(program).append('\n');
                 }
                 return new Result(0, said.toString());
+            }
+            if (call.group(1).equals("pool-check")) {
+                return this.check(args);
             }
             if (!call.group(1).equals("pool-join")) {
                 return new Result(0, "");
@@ -1865,6 +2134,32 @@ class DiskPoolJourneyTest {
                     .append(this.lost.containsKey(uuid) ? ":lost" : "");
             }
             return watched.toString();
+        }
+
+        /** @return what pool-check's form for one member answers: {@code <pool> scrub <uuid> <verb> [<epoch>]} */
+        private @NonNull Result check(@NonNull List<String> args) {
+            String uuid = args.get(2);
+            Scrub scrub = this.scrubs.get(uuid);
+            return switch (args.get(3)) {
+                case "start", "resume" -> {
+                    if (scrub != null && scrub.active) {
+                        yield new Result(0, "running");
+                    }
+                    this.scrubs.put(uuid, new Scrub(this.clock != null ? this.clock : Now.instant()));
+                    yield new Result(0, "started");
+                }
+                case "stop" -> {
+                    if (scrub != null) {
+                        scrub.active = false;
+                        scrub.state = "aborted";
+                    }
+                    yield new Result(0, "stopped");
+                }
+                case "status" -> new Result(0, scrub == null ? "@@unit inactive\n\tno stats available\n@@raw\n"
+                    : scrub.status());
+                case "findings" -> new Result(0, this.kernel.getOrDefault(uuid, ""));
+                default -> new Result(64, "usage");
+            };
         }
     }
 }

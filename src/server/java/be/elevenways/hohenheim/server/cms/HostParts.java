@@ -209,6 +209,12 @@ public final class HostParts {
     /** Opens a closed disk pool without a drive that is away. */
     public static final Operation<Row, ?, Microcopy> OPEN_POOL_WITHOUT = DiskPoolActions.OPEN_WITHOUT;
 
+    /** Checks one drive of a disk pool now, beside its schedule. */
+    public static final Operation<Row, ?, Microcopy> CHECK_POOL_DRIVE = DiskPoolActions.CHECK;
+
+    /** Stops the running check of one drive of a disk pool. */
+    public static final Operation<Row, ?, Microcopy> STOP_POOL_CHECK = DiskPoolActions.STOP_CHECK;
+
     /** Installs the programs a server lacks, as its page lists them, through its privileged helper. */
     public static final Operation<Row, Void, Microcopy> INSTALL_MISSING_PROGRAMS = ServerProgramActions.INSTALL;
 

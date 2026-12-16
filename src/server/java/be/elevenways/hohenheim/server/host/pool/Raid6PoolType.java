@@ -850,7 +850,8 @@ public final class Raid6PoolType implements DiskPoolType {
     }
 
     @Override
-    public @NonNull List<String> startDue(@NonNull Row pool, @NonNull HostShell shell, @NonNull Instant now) {
+    public @NonNull List<String> startDue(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                          @NonNull HostShell shell, @NonNull Instant now) {
         return DiskPoolMending.startDue(pool, shell, now);
     }
 

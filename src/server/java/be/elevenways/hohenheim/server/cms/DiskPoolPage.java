@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolState;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolType;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolTypes;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolChecks;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.plumage.component.CodeWords;
 import be.elevenways.protoblast.common.i18n.DrawnSentence;
@@ -26,6 +27,7 @@ import be.elevenways.zenit.cms.common.action.ConfirmationSpec;
 import be.elevenways.zenit.cms.common.action.PanelAction;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
+import be.elevenways.zenit.cms.common.render.action.PageFormState;
 import be.elevenways.zenit.cms.common.resource.RecordTab;
 import be.elevenways.zenit.cms.server.page.PageActions;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -37,21 +39,27 @@ import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * A pool's own page (board FO184 screens 3, 4 and 5): open, closed by a drive that is not there with "Open without
- * it", or open without that drive, and the drive back; a pool of a kind this build does not know says so in one line.
- * Every fact is DiskPoolState's; this page only words it.
+ * A pool's own page (board FO184 screens 3, 4, 5 and 10): open, closed by a drive that is not there with "Open
+ * without it", or open without that drive, and the drive back; what a drive's check found damaged with "Check this
+ * drive again"; a pool of a kind this build does not know says so in one line. Every fact is DiskPoolState's; this
+ * page only words it.
  *
- * AIDEV-NOTE: "Open without it" is the server_pool_set tool's own operation (DiskPoolActions.OPEN_WITHOUT) over the
- * pool's server, placed here by route with the pool and the drive fixed: the typed label is its own input, refused
- * by the operation in its words. Regions the board draws with no mechanism yet are absent, never stubbed: the list
- * of what was on a drive, the count of its files written again while it was away, the last checks, add, take out.
+ * AIDEV-NOTE: "Open without it" and "Check this drive again" are the server_pool_set tool's own operations
+ * (DiskPoolActions.OPEN_WITHOUT, DiskPoolActions.CHECK) over the pool's server, placed here by route with the pool and
+ * the drive fixed: the typed label is its own input, refused by the operation in its words. Regions the board draws
+ * with no mechanism yet are absent, never stubbed: the list of what was on a drive, the count of its files written
+ * again while it was away, a drive's row opening to its self-tests, add, take out. "Check this drive again" is
+ * offered for the drive whose damage is drawn first (the newest check's); a second damaged drive is checked again
+ * through the tool.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -88,6 +96,24 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
         .selectedByRoute(pool -> String.valueOf((Object) pool.get(DiskPoolModel.SERVER_ID)))
         .build();
 
+    /**
+     * Checks the drive whose last check found damage again, now, in the board's words ("Check this drive again").
+     */
+    static final PanelAction<Row> CHECK_AGAIN = PanelAction.<Row, Microcopy>places(DiskPoolActions.CHECK,
+            ActionPlacement.PAGE, (request, started) -> CmsActionResult.refreshWithToast(started))
+        .label(words("pool_page_check_again"))
+        .confirmation(ConfirmationSpec.builder().title(words("pool_page_check_again"))
+            .confirmLabel(words("pool_page_check_again")).style(ActionStyle.DEFAULT).build())
+        .fixed((pool, request) -> {
+            DiskPoolState.Drive damaged = damagedOf(pool);
+            Map<String, @Nullable Object> fixed = new HashMap<>();
+            fixed.put("name", pool.get(DiskPoolModel.NAME));
+            fixed.put("drive", damaged == null ? null : damaged.serial());
+            return fixed;
+        })
+        .selectedByRoute(pool -> String.valueOf((Object) pool.get(DiskPoolModel.SERVER_ID)))
+        .build();
+
     @Override public @NonNull Identifier id() { return HohenheimIds.id("disk_pool_page"); }
     @Override public @NonNull Microcopy label() { return words("pool_page_tab"); }
     @Override public @NonNull String slug() { return HohenheimSlugs.Tab.SUMMARY; }
@@ -108,7 +134,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
 
     @Override
     public @NonNull List<PanelAction<Row>> actions() {
-        return List.of(OPEN_WITHOUT);
+        return List.of(OPEN_WITHOUT, CHECK_AGAIN);
     }
 
     @Override
@@ -143,7 +169,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
     /** @return the page of a pool whose kind this build does not know: its one calm line, nothing offered */
     private static @NonNull DiskPoolPageView unknown() {
         return new DiskPoolPageView(words("pool_page_unknown"), null, null, null, null, null, null, null, List.of(),
-            null);
+            null, List.of(), null);
     }
 
     private @NonNull DiskPoolPageView view(@NonNull PanelRequest request, @NonNull Row pool, @Nullable Row server,
@@ -157,6 +183,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
                 drive.checkedAt() == null ? null : words("pool_page_checked").withArg("at", drive.checkedAt()),
                 drive.presence() == DiskPoolState.Presence.THERE ? null : words("pool_page_not_there")));
         }
+        List<DiskPoolPageView.PoolDamage> damage = this.damage(request, pool, state);
         DiskPoolState.Openness openness = state.openness();
         if (openness == DiskPoolState.Openness.CLOSED && !state.drives(DiskPoolState.Presence.AWAY).isEmpty()) {
             List<DiskPoolState.Drive> away = state.drives(DiskPoolState.Presence.AWAY);
@@ -183,7 +210,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
             return new DiskPoolPageView(null, new DiskPoolPageView.PoolAlert(false, words("pool_join_closed")
                 .withArg("drive", JoinedPoolType.driveWords(first))
                 .withArg("since", Objects.requireNonNull(first.awaySince())), lines), null, null,
-                waiting(apps), null, null, null, drives, open);
+                waiting(apps), null, null, null, drives, open, List.of(), null);
         }
         DiskPoolPageView.PoolFacts facts = this.facts(request, state);
         if (openness == DiskPoolState.Openness.OPEN_WITHOUT) {
@@ -198,7 +225,7 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
                 : words("pool_page_without_title").withArg("since", first.leftOutAt());
             return new DiskPoolPageView(null, new DiskPoolPageView.PoolAlert(false,
                 title.withArg("drive", JoinedPoolType.driveWords(first)), lines), null, null,
-                null, facts, null, null, drives, null);
+                null, facts, null, null, drives, null, damage, null);
         }
         List<DrawnSentence> back = new ArrayList<>();
         for (DiskPoolState.Drive drive : state.back()) {
@@ -208,14 +235,16 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
                     drive.serial()))).withArg("name", name)
                 .withArg("at", Objects.requireNonNull(drive.backAt()))));
         }
-        // The honest sentence stands on the quiet page; the board's page of a drive just back draws it not.
+        // The honest sentence stands on the quiet page; the board's page of a drive just back draws it not, nor that of
+        // a check that found damage, whose alert says it.
+        boolean quiet = back.isEmpty() && damage.isEmpty();
         return new DiskPoolPageView(null, back.isEmpty() ? null : new DiskPoolPageView.PoolAlert(true, null, back),
-            openness == DiskPoolState.Openness.OPEN
+            openness == DiskPoolState.Openness.OPEN && damage.isEmpty()
                 ? words("pool_join_healthy").withArg("count", state.drives().size()) : null,
-            back.isEmpty() ? words("pool_page_protects_nothing") : null, null, facts,
+            quiet ? words("pool_page_protects_nothing") : null, null, facts,
             state.conflicts() > 0 ? words("pool_page_on_two_drives_line").withArg("count", state.conflicts()) : null,
             state.loose() > 0 ? words("pool_page_in_no_folder_line").withArg("count", state.loose()) : null, drives,
-            null);
+            null, damage, damage.isEmpty() ? words("pool_page_checks_note") : null);
     }
 
     /** @return the pool's room, its folders each opening its page, and how many apps use them */
@@ -231,7 +260,61 @@ public final class DiskPoolPage implements RecordTab.Rendered<Row> {
         return new DiskPoolPageView.PoolFacts(size <= 0 ? 0 : (int) Math.min(100, Math.round(100.0 * used / size)),
             words("pool_page_used_of").withArg("share", new ByteShare(used, size)),
             folders,
-            words("pool_page_used_by").withArg("count", state.apps().size()));
+            words("pool_page_used_by").withArg("count", state.apps().size()),
+            state.checked() ? JoinedPoolType.lastChecks(state, "pool_page_checks_") : null);
+    }
+
+    /**
+     * @return what each drive's last check found damaged, the newest check first (board 10): its alert, its files and,
+     *         for the first, "Check this drive again" while the operation may be offered
+     */
+    private @NonNull List<DiskPoolPageView.PoolDamage> damage(@NonNull PanelRequest request, @NonNull Row pool,
+                                                              @NonNull DiskPoolState state) {
+        List<DiskPoolPageView.PoolDamage> damage = new ArrayList<>();
+        String poolName = state.name();
+        for (DiskPoolState.Drive drive : damagedInOrder(state)) {
+            JoinedPoolChecks.Found found = Objects.requireNonNull(drive.found());
+            Instant at = Objects.requireNonNullElse(drive.checkedAt(), Instant.EPOCH);
+            List<DiskPoolPageView.PoolFile> files = new ArrayList<>();
+            for (List<String> names : found.files()) {
+                List<String> others = names.subList(1, names.size()).stream()
+                    .map(name -> JoinedPoolChecks.shown(name, poolName)).toList();
+                files.add(new DiskPoolPageView.PoolFile(JoinedPoolChecks.shown(names.getFirst(), poolName),
+                    others.isEmpty() ? null : words("pool_page_damage_also").withArg("names",
+                        Microcopy.literal(String.join(", ", others))), words("pool_page_checked").withArg("at", at),
+                    words("pool_page_damaged")));
+            }
+            long count = found.files().size();
+            List<Microcopy> lines = new ArrayList<>(List.of(
+                words("pool_page_damage_no_copy").withArg("count", Math.max(1, count)),
+                words("pool_page_damage_then").withArg("count", Math.max(1, count))));
+            if (found.unnamed() > 0 || count == 0) {
+                lines.add(words("pool_page_damage_unnamed").withArg("count", count == 0 ? found.blocks()
+                    : found.unnamed()));
+            }
+            PageFormState again = damage.isEmpty() && PageActions.open(request, this, pool, CHECK_AGAIN.id())
+                instanceof PageActions.Form form ? form.state() : null;
+            damage.add(new DiskPoolPageView.PoolDamage(words(count == 0 ? "pool_page_damage_title_blocks"
+                    : "pool_page_damage_title").withArg("count", count == 0 ? found.blocks() : count)
+                .withArg("at", at).withArg("drive", JoinedPoolType.driveWords(drive)), lines, files, again));
+        }
+        return damage;
+    }
+
+    /** @return the drives whose last check found damage, the newest check first */
+    private static @NonNull List<DiskPoolState.Drive> damagedInOrder(@NonNull DiskPoolState state) {
+        return state.damaged().stream().sorted(Comparator.comparing((DiskPoolState.Drive drive) ->
+            Objects.requireNonNullElse(drive.checkedAt(), Instant.EPOCH)).reversed()).toList();
+    }
+
+    /** @return the drive whose damage the page draws first, null for none */
+    private static DiskPoolState.@Nullable Drive damagedOf(@NonNull Row pool) {
+        Row server = Models.get(HostModel.class).findById(pool.get(DiskPoolModel.SERVER_ID));
+        if (server == null) {
+            return null;
+        }
+        List<DiskPoolState.Drive> damaged = damagedInOrder(DiskPoolState.read(server, pool));
+        return damaged.isEmpty() ? null : damaged.getFirst();
     }
 
     /** @return the waiting apps: how many, the first few by name and how many more */

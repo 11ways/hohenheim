@@ -13,6 +13,7 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.LongField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.ModelRef;
 import be.elevenways.zenit.common.orm.model.Schema;
@@ -47,6 +48,21 @@ public class DiskPoolMemberModel extends Model {
 
     /** A member the pool was opened without on purpose: it joins again, last, once it is back. */
     public static final String STATE_LEFT_OUT = "left_out";
+
+    /** A check of its files runs, or waits to be resumed where a restart of its machine cut it. */
+    public static final String CHECK_RUNNING = "running";
+
+    /** Its last check was stopped by an operator before it had read every file. */
+    public static final String CHECK_STOPPED = "stopped";
+
+    /**
+     * Its last check ended before it had read every file, and no operator stopped it: it was cancelled on the machine,
+     * its drive went, or it never ran.
+     */
+    public static final String CHECK_UNFINISHED = "unfinished";
+
+    /** Its last check read every file: {@link #CHECKED_AT} says when and {@link #CHECK_FOUND} what it found. */
+    public static final String CHECK_DONE = "done";
 
     public static final Schema SCHEMA = new Schema();
     /** A linked master keeps a stored record of these rows (docs/cluster.md says which kinds and why). */
@@ -119,6 +135,43 @@ public class DiskPoolMemberModel extends Model {
      */
     public static final IntegerField OUTSIDE = SCHEMA.addField(IntegerField.builder().name("outside").nullable(true)
         .build());
+
+    /**
+     * Where its last check stands: {@link #CHECK_RUNNING}, {@link #CHECK_STOPPED}, {@link #CHECK_UNFINISHED} or
+     * {@link #CHECK_DONE}; null for never checked. Any other token is held as unfinished.
+     */
+    public static final StringField CHECK_STATE = SCHEMA.addField(StringField.builder().name("check_state")
+        .nullable(true).build());
+
+    /** When its last check started: the next one is due a month after it, null for never started. */
+    public static final DateTimeField CHECK_STARTED_AT = SCHEMA.addField(DateTimeField.builder()
+        .name("check_started_at").nullable(true).build());
+
+    /** How much of its files the running check had read when it was last followed, 0 to 100; null for none. */
+    public static final IntegerField CHECK_PERCENT = SCHEMA.addField(IntegerField.builder().name("check_percent")
+        .nullable(true).build());
+
+    /**
+     * What its last finished check found, as JSON: {@code blocks} the kernel could not repair, {@code files} each
+     * damaged file as the names it has (below the drive's root, hard links together) and {@code unnamed} the blocks
+     * no file was named for; null before a check finished.
+     */
+    public static final TextField CHECK_FOUND = SCHEMA.addField(TextField.builder().name("check_found")
+        .nullable(true).build());
+
+    /**
+     * The errors its filesystem's own counters held when its last check ended (the counters only grow), null before
+     * one: more than these are errors counted since.
+     */
+    public static final LongField ERRORS_COUNTED = SCHEMA.addField(LongField.builder().name("errors_counted")
+        .nullable(true).build());
+
+    /**
+     * The errors its filesystem's own counters held when the server's storage was last read, null before one: more
+     * than {@link #ERRORS_COUNTED} are errors counted since its last check.
+     */
+    public static final LongField ERRORS_READ = SCHEMA.addField(LongField.builder().name("errors_read")
+        .nullable(true).build());
 
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());

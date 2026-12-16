@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,9 +41,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * A pool of drives as they are, seen on its own page (board FO184 screens 3, 4 and 5) as whoever manages its server
- * opens it, over DiskPoolJourneyTest's fake machine: open, closed by a drive lost in use, "Open without it" refusing
- * the wrong word and taking the drive's label, the drive back, a drive away at the server's start, someone without
+/**
+ * A pool of drives as they are, seen on its own page (board FO184 screens 3, 4, 5 and 10) as whoever manages its
+ * server opens it, over DiskPoolJourneyTest's fake machine: open, closed by a drive lost in use, "Open without it"
+ * refusing the wrong word and taking the drive's label, the drive back, its drives checked clean and then a damaged
+ * file found with "Check this drive again", a drive away at the server's start, someone without
  * rights refused alike by the tool and the page, and a pool of a kind this build does not know. A pool outlives no
  * server: disk_pools.server_id is a foreign key, so no step reads a pool whose server row is gone.
  *
@@ -106,8 +111,12 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
                     assertThat(rows.get(1)).contains("D2").contains("None");
                     assertThat(rows.get(2)).contains("D3").contains("argon").doesNotContain("Not there");
                 });
-            assertThat(page.locator("[data-hh-pool-alert], [data-hh-pool-open-without]").count())
-                .as("step 2: nothing loud, nothing offered").isZero();
+            assertThat(page.locator("[data-hh-pool-alert], [data-hh-pool-open-without], [data-hh-pool-damage]")
+                .count()).as("step 2: nothing loud, nothing offered").isZero();
+            assertThat(page.locator("[data-hh-pool-last-checks]").count()).as("step 2: no check ran, none said")
+                .isZero();
+            assertThat(page.locator("[data-hh-pool-checks-note]").textContent()).as("step 2: how they are checked")
+                .isEqualTo("The files of each drive are checked once a month, one drive at a time.");
             assertThat(page.getByText("Details", new Page.GetByTextOptions().setExact(true)).count())
                 .as("step 2: no tab the board does not draw").isZero();
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-pool.png")).setFullPage(true));
@@ -200,6 +209,72 @@ class DiskPoolPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator("[data-hh-pool-drive]").allTextContents().getLast()).as("step 5: argon last")
                 .contains("argon");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("5-back.png")).setFullPage(true));
+
+            // 5b. Board 3's checks: each drive checked in turn, clean: "Last checks" says No errors once, each row its
+            //     date, the line under the drives.
+            DiskPools.runDue(server, machine, Now.instant());
+            for (int drive = 0; drive < 3; drive++) {
+                machine.finish(0);
+                DiskPools.runDue(server, machine, Now.instant());
+            }
+            navigateToApp(poolPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-last-checks]").textContent()).as("step 5b: said once")
+                .contains("Last checks").contains("No errors");
+            assertThat(page.locator("[data-hh-pool-drive]").allTextContents()).as("step 5b: each row its date")
+                .hasSize(3).allSatisfy(row -> assertThat(row).containsPattern("\\d{4}-\\d{2}-\\d{2}"));
+            assertThat(page.locator("[data-hh-pool-checks-note]").count()).as("step 5b: the line").isEqualTo(1);
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("3-checked.png")).setFullPage(true));
+
+            // 5c. Board 10: a month later botany's check finds a damaged file under two names: the red alert names
+            //     the drive, its file with its second name, no copy to repair from; Check this drive again starts it.
+            Instant aMonthOn = Now.instant().plus(31, ChronoUnit.DAYS);
+            machine.clock = aMonthOn;
+            DiskPools.runDue(server, machine, aMonthOn);
+            machine.kernel.put(DiskPoolJourneyTest.JoinMachine.U1, "BTRFS warning (device sda): checksum error at"
+                + " logical 14680064 on dev /dev/sda, physical 14680064, root 5, inode 261, offset 1048576, length"
+                + " 4096, links 2 (path: shared/tardis/videos/films/Stalker (1979)/Stalker (1979).mkv)\n"
+                + "BTRFS warning (device sda): checksum error at logical 14680064 on dev /dev/sda, physical 14680064,"
+                + " root 5, inode 261, offset 1048576, length 4096, links 2 (path:"
+                + " shared/tardis/downloads/complete/Stalker.1979.1080p.BluRay.mkv)\n");
+            machine.finish(1);
+            DiskPools.runDue(server, machine, aMonthOn);
+            navigateToApp(poolPage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-pool-damage-title]").textContent().strip()).as("step 5c: the title")
+                .matches("The check of \\d{4}-\\d{2}-\\d{2} found a damaged file on botany");
+            assertThat(page.locator("[data-hh-pool-damage-line]").allTextContents()).as("step 5c: what it means")
+                .containsExactly("There is no copy to repair it from: this pool protects against nothing.",
+                    "Put the file back from another copy, or delete it. Then check the drive again.");
+            assertThat(page.locator("[data-hh-pool-damage-name]").allTextContents()).as("step 5c: the file")
+                .containsExactly("videos/films/Stalker (1979)/Stalker (1979).mkv");
+            assertThat(page.locator("[data-hh-pool-damage-also]").textContent()).as("step 5c: its second name")
+                .isEqualTo("The same file as downloads/complete/Stalker.1979.1080p.BluRay.mkv");
+            assertThat(page.locator("[data-hh-pool-damage-file]").textContent()).as("step 5c: found, marked")
+                .containsPattern("\\d{4}-\\d{2}-\\d{2}").contains("Damaged");
+            assertThat(page.locator("[data-hh-pool-last-checks]").textContent()).as("step 5c: the last checks")
+                .contains("1 file damaged");
+            assertThat(page.locator("[data-hh-pool-state], [data-hh-pool-protects], [data-hh-pool-checks-note]")
+                .count()).as("step 5c: no calm line beside it").isZero();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("10-check.png")).setFullPage(true));
+            // The run that ended botany's check started the next drive's: stopped first, one drive at a time.
+            pools.stopCheck(server, "tardis", "D2", machine);
+            machine.calls.clear();
+            page.locator("[data-hh-pool-check-again] [data-cms-page-action-submit]").click();
+            // A form whose input is all fixed asks the shell's confirmation before it posts, in the button's words.
+            String confirm = "pl-button[data-cms-confirm-ok]";
+            page.waitForSelector(toast + ", " + confirm, new Page.WaitForSelectorOptions().setTimeout(15_000));
+            if (page.locator(confirm).count() > 0 && page.locator(confirm).first().isVisible()) {
+                page.locator(confirm).first().click();
+            }
+            page.waitForSelector(toast, new Page.WaitForSelectorOptions().setTimeout(15_000));
+            assertThat(page.locator(toast).textContent()).as("step 5c: started, said")
+                .contains("The check of botany started");
+            assertThat(machine.calls).as("step 5c: botany's check started on the machine")
+                .contains("pool-check tardis scrub " + DiskPoolJourneyTest.JoinMachine.U1 + " start");
+            machine.finish(0);
+            machine.kernel.clear();
+            DiskPools.runDue(server, machine, aMonthOn);
 
             // 6. Board 4, at the server's start: the join was not mounted and argon is not there: the same page
             //    without the sentence about the last 30 seconds.

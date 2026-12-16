@@ -184,6 +184,9 @@ public final class ServerPrograms {
     /** A shared folder's group and default ACL, given by the privileged helper's volume-share arm. */
     public static final ServerProgram SETFACL = server("setfacl", "acl", InstallerStep.BASE);
 
+    /** The default ACLs Repair access reads of a shared folder's entries, in batches (the volume-repair arm's walk). */
+    public static final ServerProgram GETFACL = server("getfacl", "acl", InstallerStep.BASE);
+
     /** The route table of a network's way out through one of its apps (the helper's network-route arm). */
     public static final ServerProgram IP = server("ip", "iproute2", InstallerStep.BASE);
 
@@ -298,6 +301,8 @@ public final class ServerPrograms {
         server("touch", "coreutils", InstallerStep.DEBIAN);
         // The accounts and the groups of a server's served shared folders, made and removed by files-serve.
         server("userdel", "passwd", InstallerStep.DEBIAN);
+        // A shared folder's Repair access walks it in one perl process (the volume-repair arm): Debian's perl-base.
+        server("perl", "perl-base", InstallerStep.DEBIAN);
         server("groupadd", "passwd", InstallerStep.DEBIAN);
         server("groupdel", "passwd", InstallerStep.DEBIAN);
     }

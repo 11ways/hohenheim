@@ -312,7 +312,8 @@ public final class HostStorage {
         String host = String.valueOf((Object) server.get(HostModel.NAME));
         Object id = server.get(HostModel.ID);
         Set<String> listed = new HashSet<>();
-        // A recorded disk pool alerts for its parts and the drives it loses itself, once (DiskPools.observeOne).
+        // A recorded disk pool alerts for its parts, its drives' filesystems and the drives it loses itself, once
+        // (DiskPools.observeOne).
         DiskPools.Spoken spoken = DiskPools.spokenFor((Integer) id);
         Map<String, StorageDevice> named = new HashMap<>();
         if (before != null) {
@@ -327,7 +328,7 @@ public final class HostStorage {
                 // Named by its kernel name before this build: its latch moves to what it is, with no alert.
                 latches.rename(was.key(), device.key());
             }
-            if (device.judgedNow() && !spoken.partOf(device)) {
+            if (device.judgedNow() && !spoken.covers(device)) {
                 judge(latches, host, id, device, was);
             }
         }
@@ -353,8 +354,9 @@ public final class HostStorage {
                 }
                 StorageDevice gone = named.get(subject);
                 Microcopy label = gone != null ? gone.label() : Microcopy.literal(subject);
-                // A drive of a disk pool, or a part of one, that goes: its pool's own alert names it, once.
-                boolean pooled = gone != null && (spoken.partOf(gone) || spoken.driveOf(gone));
+                // A drive of a disk pool, a part of one or a drive's filesystem, that goes: its pool's own alert names
+                // it, once.
+                boolean pooled = gone != null && (spoken.covers(gone) || spoken.driveOf(gone));
                 latches.forget(subject, Alerts.about(HostModel.MODEL_ID, id + "/" + subject), pooled ? null
                     : () -> new HostAlerts.Alarm(source.vanished(),
                         HohenheimMicrocopy.ALERT.of("storage_vanished_subject").withArg("device", label)

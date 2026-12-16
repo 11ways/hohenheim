@@ -10,13 +10,16 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ProgramUse;
 import be.elevenways.hohenheim.server.host.ProgramUses;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
 import be.elevenways.protoblast.common.Blast;
@@ -116,7 +119,8 @@ public final class JoinedPoolType implements DiskPoolType {
 
     @Override
     public @NonNull List<DiskPoolVerbs.Verb> verbs() {
-        return List.of(DiskPoolVerbs.MAKE, DiskPoolVerbs.OPEN_WITHOUT, DiskPoolVerbs.TAKE_APART);
+        return List.of(DiskPoolVerbs.MAKE, DiskPoolVerbs.OPEN_WITHOUT, DiskPoolVerbs.TAKE_APART, DiskPoolVerbs.CHECK,
+            DiskPoolVerbs.STOP_CHECK);
     }
 
     @Override
@@ -665,6 +669,7 @@ public final class JoinedPoolType implements DiskPoolType {
             return pool;
         }
         Instant now = Now.instant();
+        Map<String, Long> counted = countedBy(server);
         boolean wasOpen = DiskPools.State.ofToken(pool.get(DiskPoolModel.STATE)) == DiskPools.State.READY;
         Instant closedSince = null;
         List<Row> in = new ArrayList<>();
@@ -700,6 +705,9 @@ public final class JoinedPoolType implements DiskPoolType {
             }
             if (read != null && read.outside() != null) {
                 member.set(DiskPoolMemberModel.OUTSIDE, read.outside());
+            }
+            if (counted.containsKey(uuid)) {
+                member.set(DiskPoolMemberModel.ERRORS_READ, counted.get(uuid));
             }
             Models.get(DiskPoolMemberModel.class).save(member);
             if (isIn) {
@@ -741,7 +749,10 @@ public final class JoinedPoolType implements DiskPoolType {
         boolean leftOut = after.stream().anyMatch(member -> !DiskPoolMemberModel.STATE_IN.equals(
             member.get(DiskPoolMemberModel.STATE)));
         boolean outside = after.stream().anyMatch(JoinedPoolType::holdsOutside);
-        StorageHealth health = !joined ? StorageHealth.FAULTED : leftOut || outside ? StorageHealth.DEGRADED
+        // What its checks found, or errors its drives' counters counted since: errors counted, so never healthy.
+        boolean found = after.stream().anyMatch(member -> DiskPoolMemberModel.STATE_IN.equals(member.get(
+            DiskPoolMemberModel.STATE)) && troubled(DiskPoolState.Drive.of(member, Map.of())));
+        StorageHealth health = !joined ? StorageHealth.FAULTED : leftOut || outside || found ? StorageHealth.DEGRADED
             : StorageHealth.HEALTHY;
         long size = 0;
         for (Row member : after) {
@@ -783,6 +794,30 @@ public final class JoinedPoolType implements DiskPoolType {
         Integer outside = member.get(DiskPoolMemberModel.OUTSIDE);
         return DiskPoolMemberModel.STATE_IN.equals(member.get(DiskPoolMemberModel.STATE)) && outside != null
             && outside > 0;
+    }
+
+    /** @return whether a drive's last check found damage, or its filesystem counted errors since */
+    static boolean troubled(DiskPoolState.@NonNull Drive drive) {
+        return drive.damaged() || drive.errorsSince() > 0;
+    }
+
+    /**
+     * @return the errors each Btrfs filesystem of the server counted, by its UUID, as the server's storage was last
+     *         read (the Btrfs health source's one reading); empty where it was never read
+     */
+    private static @NonNull Map<String, Long> countedBy(@NonNull Row server) {
+        Map<String, Long> counted = new LinkedHashMap<>();
+        HostStorage.Reading reading = HostStorage.storedOf(server);
+        if (reading == null) {
+            return counted;
+        }
+        for (StorageDevice device : reading.devices()) {
+            if (device.source().equals(StorageHealthSources.BTRFS.id()) && device.node() != null
+                    && device.errors() != null && device.heldFrom() == null) {
+                counted.put(device.node(), device.errors());
+            }
+        }
+        return counted;
     }
 
     /** Joins the members {@code in} at the pool's place, in their order. */
@@ -867,12 +902,25 @@ public final class JoinedPoolType implements DiskPoolType {
 
     @Override
     public void tend(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool, @NonNull HostShell shell) {
-        // Its upkeep (a scrub per member, the listing of what each holds) is the next wave's.
+        // Its drives' checks are the hourly task's (startDue); the listing of what each holds is a later wave's.
     }
 
     @Override
-    public @NonNull List<String> startDue(@NonNull Row pool, @NonNull HostShell shell, @NonNull Instant now) {
-        return List.of();
+    public @NonNull List<String> startDue(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                          @NonNull HostShell shell, @NonNull Instant now) {
+        return JoinedPoolChecks.runDue(pools, server, pool, shell, now);
+    }
+
+    @Override
+    public @NonNull Microcopy check(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                    @NonNull String drive, @NonNull HostShell shell) {
+        return JoinedPoolChecks.start(server, pool, drive, shell);
+    }
+
+    @Override
+    public @NonNull Microcopy stopCheck(@NonNull DiskPools pools, @NonNull Row server, @NonNull Row pool,
+                                        @NonNull String drive, @NonNull HostShell shell) {
+        return JoinedPoolChecks.stop(server, pool, drive, shell);
     }
 
     @Override
@@ -961,8 +1009,7 @@ public final class JoinedPoolType implements DiskPoolType {
                 .withArg("label", labelWords(drive.label()))
                 .withArg("state", presenceWords(drive.presence())).withArg("used", drive.usedBytes())
                 .withArg("size", drive.sizeBytes())
-                .withArg("checked", drive.checkedAt() == null ? DiskPools.words("pool_join_never_checked")
-                    : DiskPools.words("pool_join_checked").withArg("at", drive.checkedAt())));
+                .withArg("checked", checkWords(drive)));
         }
         List<String> folders = new ArrayList<>();
         state.folders().forEach(folder -> folders.add(folder.get(SharedFolderModel.NAME)));
@@ -972,6 +1019,9 @@ public final class JoinedPoolType implements DiskPoolType {
         }
         if (state.loose() > 0) {
             more.add(DiskPools.words("pool_join_loose_kept").withArg("count", state.loose()));
+        }
+        if (state.checked()) {
+            more.add(lastChecks(state, "pool_check_last_"));
         }
         return DiskPools.words("pool_join_read").withArg("mount", state.mount())
             .withArg("state", DiskPools.words("pool_state_" + (made == null ? "unknown" : made.token())))
@@ -1024,6 +1074,17 @@ public final class JoinedPoolType implements DiskPoolType {
                 if (!leftOut.isEmpty()) {
                     said.add(DiskPools.words("pool_join_rejoins"));
                 }
+                for (DiskPoolState.Drive drive : state.damaged()) {
+                    said.add(foundWords(drive, state));
+                }
+                if (!state.damaged().isEmpty()) {
+                    said.add(DiskPools.words("pool_check_no_copy"));
+                }
+                for (DiskPoolState.Drive drive : state.counting()) {
+                    said.add(DiskPools.words(drive.checkedAt() != null ? "pool_check_counting"
+                        : "pool_check_counting_never").withArg("drive", driveWords(drive))
+                        .withArg("count", drive.errorsSince()));
+                }
             }
             case HEALTHY, NOT_KNOWN, WATCH, FAILING, REPLACE_SOON -> {
                 said.add(DiskPools.words("pool_join_healthy").withArg("count", state.drives().size()));
@@ -1034,6 +1095,50 @@ public final class JoinedPoolType implements DiskPoolType {
             }
         }
         return DiskPools.sentences(said);
+    }
+
+    /** @return what a drive's check says in the server's read: running, or when it last read every file */
+    private static @NonNull Microcopy checkWords(DiskPoolState.@NonNull Drive drive) {
+        if (drive.checking()) {
+            return DiskPools.words("pool_join_checking").withArg("since", Objects.requireNonNull(drive.checkStarted()))
+                .withArg("percent", Objects.requireNonNullElse(drive.checkPercent(), 0));
+        }
+        Microcopy last = drive.checkedAt() == null ? DiskPools.words("pool_join_never_checked")
+            : DiskPools.words("pool_join_checked").withArg("at", drive.checkedAt());
+        if (drive.check() == null || DiskPoolMemberModel.CHECK_DONE.equals(drive.check())
+                || drive.checkStarted() == null) {
+            return last;
+        }
+        return DiskPools.words(DiskPoolMemberModel.CHECK_STOPPED.equals(drive.check()) ? "pool_join_check_stopped"
+            : "pool_join_check_unfinished").withArg("last", last).withArg("since", drive.checkStarted());
+    }
+
+    /**
+     * @param key the words' key before {@code damaged}, {@code blocks} or {@code clean}: the read's, or the page's
+     * @return the pool's last checks in one line: no errors, or how many files they found damaged
+     */
+    public static @NonNull Microcopy lastChecks(@NonNull DiskPoolState state, @NonNull String key) {
+        long files = 0;
+        long blocks = 0;
+        for (DiskPoolState.Drive drive : state.damaged()) {
+            JoinedPoolChecks.Found found = Objects.requireNonNull(drive.found());
+            files += found.files().size();
+            blocks += found.files().isEmpty() ? found.blocks() : found.unnamed();
+        }
+        return files > 0 ? DiskPools.words(key + "damaged").withArg("count", files)
+            : blocks > 0 ? DiskPools.words(key + "blocks").withArg("count", blocks)
+            : DiskPools.words(key + "clean");
+    }
+
+    /** @return what a drive's last check found, the files by name: said in the pool's health and its one alert */
+    private static @NonNull Microcopy foundWords(DiskPoolState.@NonNull Drive drive, @NonNull DiskPoolState state) {
+        JoinedPoolChecks.Found found = Objects.requireNonNull(drive.found());
+        Instant at = Objects.requireNonNullElse(drive.checkedAt(), Instant.EPOCH);
+        Microcopy said = found.files().isEmpty()
+            ? DiskPools.words("pool_check_found_blocks").withArg("count", found.blocks())
+            : DiskPools.words("pool_check_found").withArg("count", found.files().size())
+                .withArg("files", JoinedPoolChecks.filesWords(found, state.name()));
+        return said.withArg("at", at).withArg("drive", driveWords(drive));
     }
 
     /** @return how a member's drive is named: its label and bay, whichever it has, else its serial */
@@ -1089,6 +1194,20 @@ public final class JoinedPoolType implements DiskPoolType {
     @Override
     public @NonNull Set<String> speaksFor(@NonNull Row pool) {
         return Set.of();
+    }
+
+    /** @return the filesystems of all its drives, in it or left out: the pool says their counters */
+    @Override
+    public @NonNull Set<String> filesystemsOf(@NonNull Row pool, @NonNull List<Row> members) {
+        Set<String> uuids = new LinkedHashSet<>();
+        members.forEach(member -> uuids.add(member.get(DiskPoolMemberModel.FS_UUID)));
+        return uuids;
+    }
+
+    @Override
+    public boolean holdsDamage(@NonNull Row pool, @NonNull List<Row> members) {
+        return members.stream().anyMatch(member -> DiskPoolMemberModel.STATE_IN.equals(member.get(
+            DiskPoolMemberModel.STATE)) && DiskPoolState.Drive.of(member, Map.of()).damaged());
     }
 
     /** @return the filesystem UUIDs of the pool's members in it, in the join's order */

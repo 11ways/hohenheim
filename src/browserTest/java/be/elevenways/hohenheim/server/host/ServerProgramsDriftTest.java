@@ -277,6 +277,13 @@ class ServerProgramsDriftTest {
 
         private static final char DOUBLE = '\u0002';
 
+        /**
+         * A here-document: its body is its command's input (the helper's walk is a perl program), never commands of
+         * the text, so it is read up to its delimiter as input from nowhere.
+         */
+        private static final Pattern HEREDOC = Pattern.compile("<<-?[ \\t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\\1"
+            + "([^\\n]*)\\n(?s:.*?)\\n[ \\t]*\\2[ \\t]*(?=\\n|$)");
+
         private ShellWords() {
         }
 
@@ -285,7 +292,7 @@ class ServerProgramsDriftTest {
         }
 
         static void commands(@NonNull String text, @NonNull Set<String> out) {
-            commands(text, out, new HashSet<>());
+            commands(HEREDOC.matcher(text).replaceAll("< /dev/null$3"), out, new HashSet<>());
         }
 
         private static void commands(@NonNull String text, @NonNull Set<String> out, @NonNull Set<String> functions) {

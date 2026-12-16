@@ -945,6 +945,46 @@ public final class DiskPools {
     }
 
     /**
+     * Starts the check of one drive of a pool now through its type, under the lease of its name.
+     *
+     * @param drive the drive, by serial
+     * @throws Violations every refusal, before anything starts
+     */
+    public @NonNull Microcopy check(@NonNull Row server, @NonNull String name, @NonNull String drive,
+                                    @NonNull HostShell shell) {
+        Row pool = offering(server, name, DiskPoolVerbs.CHECK);
+        Lease lease = leases().acquireReentrant(keyOf(server, name), 0);
+        if (lease == null) {
+            throw Violations.ofForm(words("pool_busy").withArg("name", name));
+        }
+        try {
+            return Objects.requireNonNull(typeOf(pool)).check(this, server, pool, drive, shell);
+        } finally {
+            lease.release();
+        }
+    }
+
+    /**
+     * Stops the running check of one drive of a pool through its type, under the lease of its name.
+     *
+     * @param drive the drive, by serial
+     * @throws Violations when none runs
+     */
+    public @NonNull Microcopy stopCheck(@NonNull Row server, @NonNull String name, @NonNull String drive,
+                                        @NonNull HostShell shell) {
+        Row pool = offering(server, name, DiskPoolVerbs.STOP_CHECK);
+        Lease lease = leases().acquireReentrant(keyOf(server, name), 0);
+        if (lease == null) {
+            throw Violations.ofForm(words("pool_busy").withArg("name", name));
+        }
+        try {
+            return Objects.requireNonNull(typeOf(pool)).stopCheck(this, server, pool, drive, shell);
+        } finally {
+            lease.release();
+        }
+    }
+
+    /**
      * @return the one drive whose failure the reserve takes now, null when none should start: the reserve kept, the
      *         pool degraded by exactly one drive gone or thrown out, and no operation open on it
      */
@@ -1280,17 +1320,18 @@ public final class DiskPools {
     }
 
     /**
-     * Starts what is due of a server's pools, each through its type; a pool of a type this build does not know is
-     * never checked.
+     * Starts what is due of a server's pools, and follows what runs, each through its type; a pool of a type this
+     * build does not know is never checked.
      *
-     * @return what was started, as each type says it
+     * @return what was started or ended, as each type says it
      */
     public static @NonNull List<String> runDue(@NonNull Row server, @NonNull HostShell shell, @NonNull Instant now) {
         List<String> started = new ArrayList<>();
+        DiskPools pools = new DiskPools();
         for (Row pool : Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID))) {
             DiskPoolType type = typeOf(pool);
             if (type != null) {
-                started.addAll(type.startDue(pool, shell, now));
+                started.addAll(type.startDue(pools, server, pool, shell, now));
             }
         }
         return started;
@@ -1679,10 +1720,12 @@ public final class DiskPools {
                           @NonNull Microcopy words) {
     }
 
-    /** @return every pool in trouble, as last recorded: one query, then one per server that has one */
+    /** @return every pool in trouble, as last recorded: two queries, then one per server that has one */
     public static @NonNull List<Trouble> troubled(@NonNull Map<Integer, Row> servers) {
         List<Trouble> troubled = new ArrayList<>();
-        for (Row pool : Models.get(DiskPoolModel.class).find().where(DiskPoolModel.HEALTH.isNotNull()).all()) {
+        List<Row> pools = Models.get(DiskPoolModel.class).find().where(DiskPoolModel.HEALTH.isNotNull()).all();
+        Map<Integer, List<Row>> membersOf = membersOf(pools);
+        for (Row pool : pools) {
             StorageHealth health = StorageHealth.ofToken(pool.get(DiskPoolModel.HEALTH));
             Row server = servers.get((Integer) pool.get(DiskPoolModel.SERVER_ID));
             DiskPoolType type = typeOf(pool);
@@ -1696,7 +1739,8 @@ public final class DiskPools {
             }
             // One item per pool: its health's, or a week's mended blocks (a warning) and damaged files (an error).
             AttentionSeverity severity = health.severity();
-            if (holdsDamage(pool)) {
+            List<Row> members = membersOf.getOrDefault((Integer) pool.get(DiskPoolModel.ID), List.of());
+            if (type.holdsDamage(pool, members)) {
                 severity = AttentionSeverity.ERROR;
             } else if (severity == null && !damageOf(pool).isEmpty()) {
                 severity = AttentionSeverity.WARNING;
@@ -1706,10 +1750,25 @@ public final class DiskPools {
             }
             Row journal = Models.get(DiskPoolJournalModel.class).findByPoolId(pool.get(DiskPoolModel.ID));
             troubled.add(new Trouble(server, pool.get(DiskPoolModel.NAME), severity, type.health(health, pool,
-                new Recorded(partsOf(pool), poolMembers(pool), List.of(), journal,
-                    driveRows(server.get(HostModel.ID))))));
+                new Recorded(partsOf(pool), members, List.of(), journal, driveRows(server.get(HostModel.ID))))));
         }
         return troubled;
+    }
+
+    /** @return the members of these pools by pool id, in each join's order: one query */
+    static @NonNull Map<Integer, List<Row>> membersOf(@NonNull List<Row> pools) {
+        Map<Integer, List<Row>> membersOf = new LinkedHashMap<>();
+        if (pools.isEmpty()) {
+            return membersOf;
+        }
+        List<Integer> ids = new ArrayList<>();
+        pools.forEach(pool -> ids.add(pool.get(DiskPoolModel.ID)));
+        for (Row member : Models.get(DiskPoolMemberModel.class).find().noCache()
+                .where(DiskPoolMemberModel.POOL_ID.in(ids)).orderBy(DiskPoolMemberModel.NUMBER, SortOrder.ASC).all()) {
+            membersOf.computeIfAbsent(member.get(DiskPoolMemberModel.POOL_ID), unused -> new ArrayList<>())
+                .add(member);
+        }
+        return membersOf;
     }
 
     /** @return the folders that live on the pool's place, of those read for the servers at once */
@@ -1765,13 +1824,15 @@ public final class DiskPools {
 
     /**
      * What a server's recorded pools speak for in its storage reading: the devices their types name (a RAID 6 pool's
-     * part arrays), which raise no alert or attention item of their own (the pool raises one), and the going of their
-     * drives. A pool of a type this build does not know speaks for no device: each says its own.
+     * part arrays, the Btrfs filesystems of the drives of a pool of drives as they are), which raise no alert or
+     * attention item of their own (the pool raises one), and the going of their drives. A pool of a type this build
+     * does not know speaks for no device: each says its own.
      *
-     * @param parts  the name prefixes of the devices they speak for, {@code hoh-<pool>-p} for a RAID 6 pool's arrays
-     * @param drives the identities of the drives they hold
+     * @param parts       the name prefixes of the devices they speak for, {@code hoh-<pool>-p} for a RAID 6 pool's arrays
+     * @param drives      the identities of the drives they hold
+     * @param filesystems the UUIDs of the Btrfs filesystems they speak for
      */
-    public record Spoken(@NonNull Set<String> parts, @NonNull Set<String> drives) {
+    public record Spoken(@NonNull Set<String> parts, @NonNull Set<String> drives, @NonNull Set<String> filesystems) {
 
         /** @return whether {@code device} is the array of a recorded pool's part */
         public boolean partOf(@NonNull StorageDevice device) {
@@ -1787,6 +1848,17 @@ public final class DiskPools {
             return false;
         }
 
+        /** @return whether {@code device} is the filesystem of a drive a recorded pool holds, by the UUID it stands at */
+        public boolean filesystemOf(@NonNull StorageDevice device) {
+            return device.node() != null && device.source().equals(StorageHealthSources.BTRFS.id())
+                && this.filesystems.contains(device.node());
+        }
+
+        /** @return whether a recorded pool says {@code device}'s health in its stead: a part or a drive's filesystem */
+        public boolean covers(@NonNull StorageDevice device) {
+            return this.partOf(device) || this.filesystemOf(device);
+        }
+
         /** @return whether {@code device} is a drive a recorded pool holds, as its SMART source names it */
         public boolean driveOf(@NonNull StorageDevice device) {
             return device.name() != null && device.source().equals(StorageHealthSources.SMART.id())
@@ -1794,25 +1866,29 @@ public final class DiskPools {
         }
     }
 
-    /** @return what the server's recorded pools speak for: one query, two when it has a pool */
+    /** @return what the server's recorded pools speak for: one query, three when it has a pool */
     public static @NonNull Spoken spokenFor(int serverId) {
         Set<String> parts = new LinkedHashSet<>();
+        Set<String> filesystems = new LinkedHashSet<>();
         List<Row> pools = Models.get(DiskPoolModel.class).findByServerId(serverId);
+        if (pools.isEmpty()) {
+            return new Spoken(Set.of(), Set.of(), Set.of());
+        }
+        Map<Integer, List<Row>> membersOf = membersOf(pools);
         for (Row pool : pools) {
             DiskPoolType type = typeOf(pool);
             if (type != null) {
                 parts.addAll(type.speaksFor(pool));
+                filesystems.addAll(type.filesystemsOf(pool, membersOf.getOrDefault((Integer) pool.get(
+                    DiskPoolModel.ID), List.of())));
             }
-        }
-        if (pools.isEmpty()) {
-            return new Spoken(Set.of(), Set.of());
         }
         Set<String> drives = new LinkedHashSet<>();
         for (Row drive : Models.get(HostDriveModel.class).find().where(HostDriveModel.SERVER_ID.eq(serverId))
                 .where(HostDriveModel.POOL_ID.isNotNull()).all()) {
             drives.add(drive.get(HostDriveModel.IDENTITY));
         }
-        return new Spoken(Set.copyOf(parts), Set.copyOf(drives));
+        return new Spoken(Set.copyOf(parts), Set.copyOf(drives), Set.copyOf(filesystems));
     }
 
     // -- the pool's records ---------------------------------------------------------------------------------------

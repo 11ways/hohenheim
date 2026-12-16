@@ -141,10 +141,11 @@ public final class ProgramUses {
     public static final ProgramUse DISK_POOLS = everywhere("disk_pools", diskPoolPrograms(),
         server -> aPoolRuns(server, "disk_pools"));
 
-    /** A pool of drives as they are on the server: its join, its members' mounts and their units. */
+    /** A pool of drives as they are on the server: its join, its members' mounts and their units, their checks. */
     public static final ProgramUse JOINED_POOLS = everywhere("joined_pools", List.of(ServerPrograms.MERGERFS,
         ServerPrograms.RSYNC, ServerPrograms.SETFATTR, ServerPrograms.GETFATTR, ServerPrograms.FUSERMOUNT3,
-        ServerPrograms.BTRFS, ServerPrograms.SYSTEMCTL, ServerPrograms.CHATTR, ServerPrograms.LSATTR),
+        ServerPrograms.BTRFS, ServerPrograms.SYSTEMCTL, ServerPrograms.CHATTR, ServerPrograms.LSATTR,
+        ServerPrograms.SYSTEMD_RUN),
         server -> aPoolRuns(server, "joined_pools"));
 
     /**
@@ -201,7 +202,8 @@ public final class ProgramUses {
      * The group and default ACL of a server's shared folders on its own storage (the helper's volume-share), where it
      * holds one; a folder of another machine has no group of Hohenheim's.
      */
-    public static final ProgramUse SHARED_FOLDERS = everywhere("shared_folders", List.of(ServerPrograms.SETFACL),
+    public static final ProgramUse SHARED_FOLDERS = everywhere("shared_folders", List.of(ServerPrograms.SETFACL,
+        ServerPrograms.GETFACL),
         server -> Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID)).stream()
             .anyMatch(folder -> folder.get(SharedFolderModel.REMOTE_KIND) == null));
 
