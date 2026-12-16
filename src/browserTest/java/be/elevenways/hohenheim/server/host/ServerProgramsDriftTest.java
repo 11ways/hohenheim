@@ -303,6 +303,7 @@ class ServerProgramsDriftTest {
             boolean pattern = false;
             boolean redirected = false;
             boolean array = false;
+            boolean test = false;
             for (Token token : tokens) {
                 if (token.kind() == 'r') {
                     redirected = true;
@@ -315,6 +316,15 @@ class ServerProgramsDriftTest {
                 redirected = false;
                 if (array) {
                     array = !(token.kind() == 'o' && token.value().equals(")"));
+                    continue;
+                }
+                // A test's own words ([[ "$own" =~ ^(a)$ ]]) run nothing, whatever brackets its pattern holds.
+                if (test) {
+                    test = !(token.kind() == 'w' && token.value().equals("]]"));
+                    continue;
+                }
+                if (token.kind() == 'w' && token.value().equals("[[")) {
+                    test = true;
                     continue;
                 }
                 if (pattern) {
