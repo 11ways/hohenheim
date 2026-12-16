@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 50;
+    public static final int VERSION = 51;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -183,6 +183,13 @@ public final class PrivilegedHelper {
      * access, so an older helper refuses that in words and the folder's read says so.
      */
     public static final int KEEP_ACCESS_SINCE = 49;
+
+    /**
+     * The lowest helper whose {@link Verb#VPN_ROUTE} answers {@code read}: the interface its client was enrolled on and
+     * that interface's own address and prefix. Asked only by a machine serving its folders that routes its local
+     * network into the VPN; an older helper refuses it and its VPN's devices are not let in, failing closed.
+     */
+    public static final int VPN_READ_SINCE = 51;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"
@@ -560,7 +567,9 @@ public final class PrivilegedHelper {
          * {@code up <management address> <peer name>}, a setup key on stdin, {@code | down}: the NetBird client the
          * programs-install arm brought enrolled as the server's own routing peer with forwarding on, or taken off the
          * VPN and removed with forwarding put back as it was found. Asked only while an operator has a server route its
-         * local network into the VPN, so an older helper refuses that in words (since 22).
+         * local network into the VPN, so an older helper refuses that in words (since 22). {@code read}: the client's
+         * interface and its own address, {@code through <interface> <address>/<prefix>}, while the route is up
+         * ({@link #VPN_READ_SINCE}).
          */
         VPN_ROUTE("vpn-route", 22, false, true),
 

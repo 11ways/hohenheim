@@ -567,11 +567,34 @@ public final class WorkloadNetworkPolicy {
     }
 
     /**
+     * One way into the server door beside its ranges: a block let in only where it arrives on one interface, the VPN's
+     * devices on the interface of the machine's own VPN client (ServedFolders).
+     *
+     * @param iface the interface the block must arrive on, {@code wt0}
+     * @param range the block, written as its network, {@code 100.81.0.0/16}
+     */
+    public record Through(@NonNull String iface, @NonNull String range) {
+    }
+
+    /**
      * @return the server door's rules as the kernel lists them: {@code port} accepted from each range, IPv4 or IPv6
      *         by its spelling, then dropped from every other source
      */
     public static @NonNull List<String> serverDoorRules(int port, @NonNull List<String> ranges) {
+        return serverDoorRules(port, ranges, List.of());
+    }
+
+    /**
+     * @return the server door's rules as the kernel lists them: {@code port} accepted from each block of
+     *         {@code through} arriving on its interface, then from each range, then dropped from every other source
+     */
+    public static @NonNull List<String> serverDoorRules(int port, @NonNull List<String> ranges,
+                                                        @NonNull List<Through> through) {
         List<String> rules = new ArrayList<>();
+        for (Through way : through) {
+            rules.add("iifname \"" + way.iface() + "\" " + (way.range().indexOf(':') >= 0 ? "ip6" : "ip") + " saddr "
+                + way.range() + " tcp dport " + port + " accept");
+        }
         for (String range : ranges) {
             rules.add((range.indexOf(':') >= 0 ? "ip6" : "ip") + " saddr " + range + " tcp dport " + port + " accept");
         }

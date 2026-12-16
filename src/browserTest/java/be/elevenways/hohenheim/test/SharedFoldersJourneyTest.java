@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
+import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.MachineName;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
@@ -64,6 +65,7 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.security.NftService;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.ObserveInstanceDisk;
+import be.elevenways.hohenheim.server.vpn.VpnConnections;
 import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -2035,6 +2037,67 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             ServedFolders.settleAll();
             assertThat(serving.written).as("step 5: nothing written again").hasSize(1);
 
+            // 5b. (S4) Over the VPN: the machine's network routed into it. Chosen but its device not enrolled, the
+            //     look lets nothing of the VPN in and the read claims nothing of it (fail closed); enrolled, the door
+            //     lets the VPN's block in on the interface its client says, before the local network, Samba untouched,
+            //     and the read says the same addresses; the client saying nothing (an older helper, the client down)
+            //     withdraws it and the read says why; the route off withdraws it and the line goes.
+            Row connection = VpnConnections.stored();
+            boolean madeConnection = connection == null;
+            if (madeConnection) {
+                connection = Models.get(VpnConnectionModel.class).createEmptyRow();
+                connection.set(VpnConnectionModel.ADDRESS, "https://vpn.invalid");
+                Models.get(VpnConnectionModel.class).save(connection);
+            }
+            Row before = Objects.requireNonNull(VpnConnections.stored());
+            cleanUp.push(() -> {
+                if (madeConnection) {
+                    HardDeletes.byId(Models.get(VpnConnectionModel.class), VpnConnectionModel.SINGLETON_ID);
+                } else {
+                    route(before.get(VpnConnectionModel.LAN_SERVER), before.get(VpnConnectionModel.LAN_HOST),
+                        before.get(VpnConnectionModel.LAN_PEER), before.get(VpnConnectionModel.LAN_SCOPED));
+                }
+            });
+            serving.through = new WorkloadNetworkPolicy.Through("wt0", "100.81.0.0/16");
+            List<String> vpnDoor = List.of("iifname \"wt0\" ip saddr 100.81.0.0/16 tcp dport 445 accept",
+                "ip saddr 192.0.2.0/24 tcp dport 445 accept", "tcp dport 445 drop");
+            route(serverId, serverId, null, "192.0.2.0/24");
+            ServedFolders.settleAll();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: not enrolled, the local network"
+                + " alone").isEqualTo(door);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "Over the VPN"))
+                .as("step 5b: not enrolled, no VPN line").isEmpty();
+            route(serverId, serverId, "s4peerjourney0001", "192.0.2.0/24");
+            ServedFolders.settleAll();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: enrolled, the VPN's block on its"
+                + " interface").isEqualTo(vpnDoor);
+            assertThat(serving.written).as("step 5b: Samba untouched").hasSize(1);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "Over the VPN"))
+                .as("step 5b: the line").containsExactly("The same addresses");
+            assertThat(adminGet("/admin/shared-folders/" + musicId + "/page/summary").body())
+                .as("step 5b: the folder's page, board FO183 v4").contains("Over the VPN")
+                .contains("The same addresses");
+            assertThat(adminGet(CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId,
+                RecordOverview.SLUG).toUrl()).body()).as("step 5b: under the server's switch")
+                .contains("local network and over the VPN. Never from the internet.");
+            serving.through = null;
+            ServedFolders.settleAll();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: the client says nothing")
+                .isEqualTo(door);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "Over the VPN"))
+                .as("step 5b: why not").containsExactly("Not now: " + serverName + "'s VPN client has not said where"
+                    + " the VPN's devices arrive, so they are not let in. Hohenheim looks every minute.");
+            serving.through = new WorkloadNetworkPolicy.Through("wt0", "100.81.0.0/16");
+            ServedFolders.settleAll();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: let in again").isEqualTo(vpnDoor);
+            route(null, null, null, null);
+            ServedFolders.settleAll();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: the route off withdraws it")
+                .isEqualTo(door);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "Over the VPN"))
+                .as("step 5b: the line gone").isEmpty();
+            assertThat(serving.written).as("step 5b: Samba never rewritten for it").hasSize(1);
+
             // 6. The reader's account taken from the source: written at once without it, and Music, whose accounts
             //    shrank, closed so its open session ends.
             given.remove("kbob");
@@ -2839,6 +2902,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
         volatile List<String> stubborn = List.of();
         private final Map<String, Integer> numbers = new LinkedHashMap<>();
         private ServedState inForce = ServedState.NOTHING;
+        /** Where the VPN's devices arrive, as the machine's client says it; null while it says nothing. */
+        volatile WorkloadNetworkPolicy.Through through;
+
+        @Override
+        public WorkloadNetworkPolicy.Through vpnThrough() {
+            return this.through;
+        }
 
         @Override
         public synchronized List<String> write(ServedState state) {
@@ -2890,6 +2960,14 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             }
             return new ServerProgramInstall.Done(outcomes, null, false);
         }
+    }
+
+    /** Sets the stored connection's route as a round would have left it, without a round. */
+    private static void route(Object server, Object host, Object peer, Object scoped) {
+        Models.get(VpnConnectionModel.class).find().where(VpnConnectionModel.ID.eq(VpnConnectionModel.SINGLETON_ID))
+            .assign(VpnConnectionModel.LAN_SERVER, (Integer) server).assign(VpnConnectionModel.LAN_HOST, (Integer) host)
+            .assign(VpnConnectionModel.LAN_PEER, (String) peer).assign(VpnConnectionModel.LAN_SCOPED, (String) scoped)
+            .updateAll();
     }
 
     /** Waits for the mounts and unmounts a save or removal handed to the background. */

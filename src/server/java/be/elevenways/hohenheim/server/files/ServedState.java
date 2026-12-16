@@ -1,5 +1,6 @@
 package be.elevenways.hohenheim.server.files;
 
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -19,10 +20,13 @@ import java.util.stream.Collectors;
  * (ServedFolders) and written whole by the privileged helper's {@code files-serve} arm, which also prints it back.
  *
  * AIDEV-NOTE: Samba's bind addresses and the firewall's server door are both read from the one value, so they cannot
- * disagree: {@link #addresses} are what Samba binds to, {@link #ranges} who the door lets in on {@link #port}. An
- * account's NT hash is as good as its password: it is written to the helper's stdin alone ({@link #text}), never read
- * back, never in {@link #toString}. A computed account carries no number: the helper gives it one from its window and
- * keeps it, and its read says it ({@link Account#uid}).
+ * disagree: {@link #addresses} are what Samba binds to, {@link #ranges} and {@link #vpn} who the door lets in on
+ * {@link #port}. The VPN's devices reach Samba's own address on the local network through the machine's VPN client:
+ * they arrive on its interface with their VPN address as source (measured on Daystrom 2026-12-16), so the door lets
+ * them in by that interface and range and Samba stays bound where it is. An account's NT hash is as good as its
+ * password: it is written to the helper's stdin alone ({@link #text}), never read back, never in {@link #toString}. A
+ * computed account carries no number: the helper gives it one from its window and keeps it, and its read says it
+ * ({@link Account#uid}).
  * @param port      the port Samba serves on and the door opens, null for a state serving nothing
  * @param addresses the server's own addresses Samba is bound to
  * @param ranges    the ranges the server door lets reach {@link #port}
@@ -30,12 +34,15 @@ import java.util.stream.Collectors;
  * @param accounts  the accounts that may open any of them, by name
  * @param foreign   what a read found in force that the helper did not write: Samba's own file, or a section of
  *                  Samba's settings by {@code [name]}; none in a computed state
+ * @param vpn       the VPN's devices the door lets reach {@link #port} too, by the machine's own VPN client's
+ *                  interface and range; null where the machine routes its local network into no VPN, and in a read
+ *                  state (the door is the firewall's, never the helper's files-serve)
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
                           @NonNull List<Share> shares, @NonNull List<Account> accounts,
-                          @NonNull List<String> foreign) {
+                          @NonNull List<String> foreign, WorkloadNetworkPolicy.@Nullable Through vpn) {
 
     /** What an account may be called, as the helper's {@code SERVE_ACCOUNT_RULE} takes it: a Unix account's name. */
     public static final String ACCOUNT_RULE = "^[a-z][a-z0-9_-]{0,30}$";
@@ -58,10 +65,28 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         foreign = List.copyOf(foreign);
     }
 
-    /** A state as computed, or as in force with nothing foreign. */
+    /** A state as computed without the VPN, or as in force with nothing foreign. */
     public ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
                        @NonNull List<Share> shares, @NonNull List<Account> accounts) {
-        this(port, addresses, ranges, shares, accounts, List.of());
+        this(port, addresses, ranges, shares, accounts, List.of(), null);
+    }
+
+    /** A state as a read finds it in force. */
+    public ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
+                       @NonNull List<Share> shares, @NonNull List<Account> accounts, @NonNull List<String> foreign) {
+        this(port, addresses, ranges, shares, accounts, foreign, null);
+    }
+
+    /** @return the server door's rules for this state, none for a state serving nothing */
+    public @NonNull List<String> doorRules() {
+        return this.port == null ? List.of() : WorkloadNetworkPolicy.serverDoorRules(this.port, this.ranges,
+            this.vpn == null ? List.of() : List.of(this.vpn));
+    }
+
+    /** @return this state as Samba takes it: without {@link #vpn}, which only the door reads */
+    public @NonNull ServedState forSamba() {
+        return this.vpn == null ? this : new ServedState(this.port, this.addresses, this.ranges, this.shares,
+            this.accounts, this.foreign, null);
     }
 
     /**

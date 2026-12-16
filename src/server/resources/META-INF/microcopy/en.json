@@ -27034,5 +27034,9 @@
   "drives_in_pool": {"text": "The drive {$drive} is part of {$name}, a pool or set of drives: take it out of that first", "scope": "violations"},
   "drives_mounted": {"text": "The drive {$drive} holds a filesystem mounted at {$mount}: unmount it first", "scope": "violations"},
   "server_drives": {"text": "Take a drive of this server out of use or put it back in use, <serial>=<state>, comma separated: out_of_use (Hohenheim stops its motor and never wakes it again: no reading, no self-test, no fan follows it, and its leaving raises no alert) or in_use (read and tested again); such as Z8414GCY=out_of_use. Only a drive in no pool, without a mounted filesystem and not one the server runs from can be taken out of use.", "scope": "help"},
-  "cooling_read_heat_out_of_use": {"text": "{$name} out of use since {$since :datetime}, not followed", "scope": "server_overview"}
+  "cooling_read_heat_out_of_use": {"text": "{$name} out of use since {$since :datetime}, not followed", "scope": "server_overview"},
+  "sf_from_vpn": {"text": "Over the VPN", "scope": "shared_folder"},
+  "sf_from_vpn_same": {"text": "The same addresses", "scope": "shared_folder"},
+  "sf_read_vpn_unread": {"text": "Not now: {$server}'s VPN client has not said where the VPN's devices arrive, so they are not let in. Hohenheim looks every minute.", "scope": "shared_folder"},
+  "sf_serve_where_vpn": {"text": "Your computers open them as network folders: on {$server}'s local network and over the VPN. Never from the internet.", "scope": "shared_folder"}
 }

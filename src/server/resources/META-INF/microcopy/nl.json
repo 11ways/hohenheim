@@ -27034,5 +27034,9 @@
   "drives_in_pool": {"text": "De schijf {$drive} hoort bij {$name}, een pool of set van schijven: haal ze daar eerst uit", "scope": "violations"},
   "drives_mounted": {"text": "De schijf {$drive} bevat een bestandssysteem dat aangekoppeld is op {$mount}: koppel het eerst af", "scope": "violations"},
   "server_drives": {"text": "Stel een schijf van deze server buiten gebruik of weer in gebruik, <serienummer>=<staat>, gescheiden door komma's: out_of_use (Hohenheim zet haar motor stil en maakt haar nooit meer wakker: geen lezing, geen zelftest, geen ventilator volgt haar, en haar vertrek geeft geen melding) of in_use (weer gelezen en getest); zoals Z8414GCY=out_of_use. Alleen een schijf in geen enkele pool, zonder aangekoppeld bestandssysteem en niet een waarvan de server draait, kan buiten gebruik worden gesteld.", "scope": "help"},
-  "cooling_read_heat_out_of_use": {"text": "{$name} buiten gebruik sinds {$since :datetime}, niet gevolgd", "scope": "server_overview"}
+  "cooling_read_heat_out_of_use": {"text": "{$name} buiten gebruik sinds {$since :datetime}, niet gevolgd", "scope": "server_overview"},
+  "sf_from_vpn": {"text": "Via de VPN", "scope": "shared_folder"},
+  "sf_from_vpn_same": {"text": "Dezelfde adressen", "scope": "shared_folder"},
+  "sf_read_vpn_unread": {"text": "Nu niet: de VPN-client van {$server} heeft niet gezegd waar de toestellen van de VPN binnenkomen, dus ze worden niet binnengelaten. Hohenheim kijkt elke minuut.", "scope": "shared_folder"},
+  "sf_serve_where_vpn": {"text": "Uw computers openen ze als netwerkmappen: op het lokale netwerk van {$server} en via de VPN. Nooit vanaf het internet.", "scope": "shared_folder"}
 }

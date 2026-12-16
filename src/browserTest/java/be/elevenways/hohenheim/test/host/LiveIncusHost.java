@@ -18,6 +18,7 @@ import be.elevenways.hohenheim.server.task.ReapIncusControllers;
 import be.elevenways.hohenheim.server.ControllerIdentity;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.runtime.IncusInstanceRuntime;
+import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.server.process.ProcessOutcome;
@@ -47,6 +48,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import be.elevenways.protoblast.common.time.Now;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * The enrollment facts for a GENUINELY REMOTE Incus host, supplied out of band by an
@@ -1014,6 +1016,22 @@ public final class LiveIncusHost {
                 script.length())) + " -> " + result.text());
         }
         return result.text().trim();
+    }
+
+    /** @return nft in a guest of the host as root, its stdin given: an applier given it programs the guest's kernel */
+    public NftRunner guestNft(String guest) {
+        return (args, stdin) -> {
+            String script = "nft " + args.stream().map(HostShell::quote).collect(Collectors.joining(" "));
+            HostShell.Result result;
+            try {
+                result = hostCommandGiving(stdin == null ? "" : stdin, 90, "incus", "exec", guest, "-T", "--", "sh",
+                    "-c", HostShell.quote(script));
+            } catch (IOException unreached) {
+                result = new HostShell.Result(255, String.valueOf(unreached.getMessage()));
+            }
+            return result.ok() ? new NftRunner.Result(0, result.text(), "")
+                : new NftRunner.Result(result.exitCode(), "", result.text());
+        };
     }
 
     /**

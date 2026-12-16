@@ -106,7 +106,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("50 167e9c65898cd90cb920d5ba22af893b26cf808256970041a226bd89fed46455");
+            .isEqualTo("51 faa9e8e69c94fd54a8704605c797de9ec076b7b5578d9d531c3dcdc861b0132a");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -602,5 +602,15 @@ class PrivilegedHelperDriftTest {
             .contains("setfacl -m \"d:g:$group:rwx,d:o::rx\" -- \"$point/shared/$folder\"")
             .as("step 30: a pool's inner group files-serve named is still its writers' (volume-files, volume-repair)")
             .contains("        ! machine_group \"$group\" || continue\n");
+
+        // 31. (S4, 2026-12-16) Helper 51: vpn-route read says the interface the client was enrolled on and that
+        //     interface's own address, only while the route is up, which a machine serving its folders asks alone, so
+        //     no server is asked for 51 and an older helper lets nothing of the VPN in.
+        assertThat(PrivilegedHelper.VPN_READ_SINCE).as("step 31: since 51").isEqualTo(51);
+        assertThat(PrivilegedHelper.needed()).as("step 31: no server is asked for 51").isLessThan(51);
+        assertThat(body).as("step 31: only while the route's scope is written, from the client's own interface")
+            .contains("                if [ -f \"$VPN_ROUTE_DIR/forward.nft\" ]; then\n"
+                + "                    own=\"$(ip -o -4 addr show dev \"$VPN_ROUTE_INTERFACE\" 2>/dev/null")
+            .contains("                        echo \"through $VPN_ROUTE_INTERFACE $own\"\n");
     }
 }

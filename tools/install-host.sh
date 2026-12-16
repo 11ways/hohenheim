@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=50
+HELPER_VERSION=51
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3018,7 +3018,7 @@ usage() {
     printf '       hohenheim-helper network-route <bridge> <table> <gateway> <own address> <block> | <bridge> <table> none\n' >&2
     printf '       hohenheim-helper volume-share <path> <group>\n' >&2
     printf '       hohenheim-helper vpn-route up <https management address> <peer name> <ranges> < setup key\n' >&2
-    printf '       hohenheim-helper vpn-route ranges <ranges> | down\n' >&2
+    printf '       hohenheim-helper vpn-route ranges <ranges> | down | read\n' >&2
     printf '       hohenheim-helper volume-group <path> claim [<group>]|map [<group>]|release\n' >&2
     printf '       hohenheim-helper volume-group list\n' >&2
     printf '       hohenheim-helper remote-mount <name> mount|read nfs|smb <machine> <folder> <version> <options|-> [<account>] | unmount\n' >&2
@@ -7895,6 +7895,18 @@ case "$verb" in
                     rm -f "$NETBIRD_SOURCES" "$NETBIRD_KEYRING" "$VPN_ROUTE_DIR/installed"
                 fi
                 echo down
+                ;;
+            read)
+                # Where the VPN's devices arrive on this machine (since 51): the interface the client was enrolled on
+                # and that interface's own address with its prefix, as the kernel holds them, only while the route is
+                # up (its scope written); nothing else is said, and Hohenheim then lets nothing of the VPN in.
+                [ $# -eq 1 ] || usage
+                if [ -f "$VPN_ROUTE_DIR/forward.nft" ]; then
+                    own="$(ip -o -4 addr show dev "$VPN_ROUTE_INTERFACE" 2>/dev/null | awk '{ print $4; exit }')" || own=""
+                    if [[ "$own" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
+                        echo "through $VPN_ROUTE_INTERFACE $own"
+                    fi
+                fi
                 ;;
             *) usage ;;
         esac

@@ -406,7 +406,8 @@ public final class ServedFolderScreens {
         boolean installing = on && ServedFolders.installing(serverId);
         ServedFolders.Unsettled unsettled = installing ? null : ServedFolders.unsettled().get(serverId);
         return new ServerSharedFoldersView.Serving(on, press,
-            HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_where").withArg("server", name),
+            HohenheimMicrocopy.SHARED_FOLDER.of(ServedFolders.overVpn(server) ? "sf_serve_where_vpn" : "sf_serve_where")
+                .withArg("server", name),
             on ? null : HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installs").withArg("server", name),
             installing ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing").withArg("server", name) : null,
             refused, refused == null ? "" : AttentionCollector.securitySettingsTarget().toUrl(),
@@ -478,6 +479,11 @@ public final class ServedFolderScreens {
                     "\\\\" + reached + "\\" + folderName, HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_in_windows"),
                     host.name() != null && host.address() != null ? "smb://" + host.address() + "/" + folderName
                         : null));
+            Microcopy overVpn = reached == null ? null : SharedFolderParts.overVpn(served);
+            if (overVpn != null) {
+                ways.add(new SharedFolderPageView.Way("vpn", HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_vpn"), "",
+                    null, null, overVpn, null));
+            }
         } else {
             notServed = HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_not_served").withArg("server", serverName);
         }

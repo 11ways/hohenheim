@@ -2,11 +2,14 @@ package be.elevenways.hohenheim.server.host;
 
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.files.ServedState;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.platform.PlatformSeam;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,6 +39,12 @@ public interface FolderServing {
      * @throws Violations {@code served_folders_refused} in the helper's words: a read that did not answer is no state
      */
     @NonNull ServedState read();
+
+    /**
+     * @return where the VPN's devices arrive on the machine, as its own VPN client says it (VpnLanRoute#through); null
+     *         where it says nothing, and nothing of the VPN is let in then
+     */
+    WorkloadNetworkPolicy.@Nullable Through vpnThrough();
 
     /**
      * Installs those of the programs that the server lacks through its helper's programs-install arm, as Install what
@@ -101,6 +110,11 @@ public interface FolderServing {
                 throw refused(result.text());
             }
             return ServedState.read(result.text());
+        }
+
+        @Override
+        public WorkloadNetworkPolicy.@Nullable Through vpnThrough() {
+            return VpnLanRoute.through(this.shell);
         }
 
         @Override

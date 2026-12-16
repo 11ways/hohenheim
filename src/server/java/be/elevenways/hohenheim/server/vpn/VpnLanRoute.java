@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -394,13 +395,29 @@ public final class VpnLanRoute {
      *     VPN, and the server's own address there inside a range its forwarding is scoped to
      */
     public static boolean reaches(@NonNull Row localNetwork) {
-        Row connection = VpnConnections.stored();
         Integer server = localNetwork.get(LocalNetworkModel.SERVER_ID);
+        return server != null && reachesThrough(localNetwork, Set.of(server));
+    }
+
+    /**
+     * @param records every record of one machine (ServerMachines#recordsOf)
+     * @return whether the route stands for the machine's local network through any record of it: that record chosen
+     *     and enrolled as a device of the VPN, and the machine's own address on the network inside a range its
+     *     forwarding is scoped to; a route still joining or left fails closed
+     */
+    public static boolean reachesMachine(@NonNull Row localNetwork, @NonNull List<Row> records) {
+        Set<Integer> servers = new LinkedHashSet<>();
+        records.forEach(record -> servers.add(record.get(HostModel.ID)));
+        return reachesThrough(localNetwork, servers);
+    }
+
+    private static boolean reachesThrough(@NonNull Row localNetwork, @NonNull Set<Integer> servers) {
+        Row connection = VpnConnections.stored();
         String own = localNetwork.get(LocalNetworkModel.ADDRESS);
         byte[] address = own == null ? null : IpRanges.parseLiteral(own);
-        if (connection == null || server == null || address == null
-                || !server.equals(connection.get(VpnConnectionModel.LAN_SERVER))
-                || !server.equals(connection.get(VpnConnectionModel.LAN_HOST))
+        Integer chosen = connection == null ? null : connection.get(VpnConnectionModel.LAN_SERVER);
+        if (connection == null || chosen == null || address == null || !servers.contains(chosen)
+                || !chosen.equals(connection.get(VpnConnectionModel.LAN_HOST))
                 || connection.get(VpnConnectionModel.LAN_PEER) == null) {
             return false;
         }
@@ -411,6 +428,45 @@ public final class VpnLanRoute {
             }
         }
         return false;
+    }
+
+    /**
+     * Where the VPN's devices arrive on a machine whose client routes its local network: the interface the helper
+     * enrolled the client on and the VPN's block, read from that interface's own address, as the helper's
+     * {@code vpn-route read} says them (since {@link PrivilegedHelper#VPN_READ_SINCE}).
+     *
+     * AIDEV-NOTE: never a constant: the block is the client's own address and prefix as NetBird gave it. It fails
+     * closed: a helper that does not answer (older, or the client not up), an interface name or a block outside
+     * NetBird's own range ({@link #NETBIRD_RANGE}, so never wider than /10) answers null, and nothing is let in.
+     *
+     * @return the interface and the block as its network, null where none is read
+     */
+    public static WorkloadNetworkPolicy.@Nullable Through through(@NonNull HostShell shell) {
+        HostShell.Result read = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.VPN_READ_SINCE,
+            PrivilegedHelper.Verb.VPN_ROUTE, "read"), RANGES_SECONDS);
+        return read.ok() ? throughOf(read.text()) : null;
+    }
+
+    /** @return what a helper's {@code vpn-route read} printed, judged as {@link #through} says; else null */
+    static WorkloadNetworkPolicy.@Nullable Through throughOf(@NonNull String text) {
+        IpRanges.Range netbird = Objects.requireNonNull(NetworkSubnets.rangeOf(NETBIRD_RANGE));
+        for (String line : text.split("\n")) {
+            String[] words = line.trim().split("\\s+");
+            if (words.length != 3 || !"through".equals(words[0]) || !words[1].matches("[A-Za-z0-9_.-]{1,15}")) {
+                continue;
+            }
+            IpRanges.Range block = NetworkSubnets.rangeOf(words[2]);
+            if (block == null || block.network().length != 4 || block.prefixLength() < netbird.prefixLength()
+                    || !netbird.matches(block.network())) {
+                return null;
+            }
+            byte[] network = block.network().clone();
+            for (int bit = block.prefixLength(); bit < 32; bit++) {
+                network[bit / 8] &= (byte) ~(0x80 >>> (bit % 8));
+            }
+            return new WorkloadNetworkPolicy.Through(words[1], IpRanges.format(network) + "/" + block.prefixLength());
+        }
+        return null;
     }
 
     /**

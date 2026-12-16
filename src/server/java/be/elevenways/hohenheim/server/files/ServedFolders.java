@@ -26,6 +26,7 @@ import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.hohenheim.shared.RemoteFolderKinds;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
@@ -53,6 +54,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * THE mechanism of a server serving its shared folders to computers over SMB: its serving state ({@link ServedState})
@@ -340,7 +342,8 @@ public final class ServedFolders {
             return false;
         }
         try {
-            return written.equals(compute(server, null, Set.of()));
+            // The VPN client's interface is the one last read: a change of it is the minute's look's to find.
+            return written.equals(compute(server, null, Set.of(), record -> written.vpn()));
         } catch (Uncomputed uncomputed) {
             return false;
         }
@@ -466,7 +469,7 @@ public final class ServedFolders {
             Microcopy why = null;
             ServedState want;
             try {
-                want = compute(server, place, folders);
+                want = compute(server, place, folders, record -> FolderServing.forHost(record).vpnThrough());
             } catch (Uncomputed uncomputed) {
                 if (!withdrawing) {
                     judge(server, uncomputed.why);
@@ -510,12 +513,14 @@ public final class ServedFolders {
         String machine = ServerMachines.keyOf(server);
         FolderServing serving = FolderServing.forHost(server);
         ServedState inForce = serving.read();
-        List<String> rules = want.port() == null ? List.of()
-            : WorkloadNetworkPolicy.serverDoorRules(want.port(), want.ranges());
+        List<String> rules = want.doorRules();
         if (want.serves() && !door.isEnforcedServerDoor(rules)) {
             door.applyServerDoor(rules);
         }
-        if (!want.inForce(inForce) || !want.accounts().isEmpty() && !want.equals(WRITTEN.get(machine))) {
+        ServedState written = WRITTEN.get(machine);
+        // The VPN's way in is the door's alone: a change of it alone never rewrites Samba.
+        if (!want.inForce(inForce) || !want.accounts().isEmpty() && (written == null
+                || !want.forSamba().equals(written.forSamba()))) {
             List<String> shrunk = inForce.shrunkIn(want);
             List<String> closed = serving.write(want);
             for (String share : shrunk) {
@@ -550,11 +555,14 @@ public final class ServedFolders {
      * The state of the server's machine as set: nothing while none of its records is switched on; else one share per
      * shared folder on the own storage of a record switched on that has its group, less those on a pool of the machine
      * that is not open (or whose place is about to be unmounted) and those about to be deleted, each with the accounts
-     * the sources give it, served on the machine's local network address to its range.
+     * the sources give it, served on the machine's local network address to its range, and to the VPN's devices where
+     * the machine routes that network into the VPN ({@link #overVpn}) and its client says where they arrive.
      *
+     * @param vpn where the VPN's devices arrive on the machine, asked of its record only while it routes its network
      * @throws Uncomputed when the machine's local network is not known, or two sources name one account
      */
-    static @NonNull ServedState compute(@NonNull Row server, @Nullable String place, @NonNull Set<Integer> folders)
+    static @NonNull ServedState compute(@NonNull Row server, @Nullable String place, @NonNull Set<Integer> folders,
+                                        @NonNull Function<Row, WorkloadNetworkPolicy.@Nullable Through> vpn)
             throws Uncomputed {
         List<Row> records = machineOf(server);
         List<Row> serving = records.stream().filter(ServedFolders::on).toList();
@@ -612,7 +620,7 @@ public final class ServedFolders {
         groups.forEach((account, written) -> served.add(new ServedState.Account(account, null,
             accounts.get(account).ntHash(), written)));
         return new ServedState(RemoteFolderKinds.SMB.servedPort(), List.of(reach.address()), List.of(reach.range()),
-            shares, served);
+            shares, served, List.of(), reach.routed() ? vpn.apply(server) : null);
     }
 
     private static @NonNull Set<Integer> union(@NonNull Set<Integer> one, @NonNull Set<Integer> other) {
@@ -626,8 +634,9 @@ public final class ServedFolders {
      *
      * @param range   the block the door lets in, {@code 192.168.188.0/24}
      * @param address the address Samba binds to
+     * @param routed  whether the machine routes that network into the VPN, its device enrolled (VpnLanRoute)
      */
-    private record Reach(@NonNull String range, @NonNull String address) {
+    private record Reach(@NonNull String range, @NonNull String address, boolean routed) {
     }
 
     /**
@@ -661,7 +670,7 @@ public final class ServedFolders {
                 .withArg("server", name).withArg("holder", String.valueOf((Object) holder.get(HostModel.NAME)))
                 .withArg("parent", String.valueOf((Object) holder.get(HostModel.LAN_PARENT))));
         }
-        return new Reach(range, address);
+        return new Reach(range, address, VpnLanRoute.reachesMachine(network, records));
     }
 
     /**
@@ -719,23 +728,29 @@ public final class ServedFolders {
                 accounts.add(new ServedState.Account(account.name(), null, account.ntHash(), groups));
             }
         }
-        return new ServedState(state.port(), state.addresses(), state.ranges(), shares, accounts);
+        return new ServedState(state.port(), state.addresses(), state.ranges(), shares, accounts, List.of(),
+            state.vpn());
     }
 
     /**
      * How one of a server's folders is served now, as its read and its page say it: the address Samba answers it on,
-     * or why none is claimed.
+     * or why none is claimed; and over the VPN, while the machine routes its local network into it.
      *
      * @param address the machine's address Samba is bound to, read back in force; null when none is claimed
      * @param why     why it is not served now, null with an address
+     * @param vpn     whether the VPN's devices reach it at the same addresses, the door read back with them; null
+     *                where the machine routes no local network into the VPN
+     * @param vpnWhy  why they do not now although it routes, null otherwise
      */
-    public record FolderServed(@Nullable String address, @Nullable Microcopy why) {
+    public record FolderServed(@Nullable String address, @Nullable Microcopy why, @Nullable Boolean vpn,
+                               @Nullable Microcopy vpnWhy) {
     }
 
     /**
      * THE answer of whether a folder of a server switched on is served now: an address only once this process wrote
      * a state of the server's machine serving it and read it back, and no record of the machine is latched not as
-     * set; else installing, the server list's why, or that it is not served at the moment.
+     * set; else installing, the server list's why, or that it is not served at the moment. Over the VPN likewise:
+     * only once the state read back admits the VPN's devices.
      *
      * AIDEV-NOTE: an operation claims only what it established: after a start nothing is claimed until the first
      * look wrote and read back, and a folder on a closed pool is never offered by an address.
@@ -744,22 +759,38 @@ public final class ServedFolders {
         String name = String.valueOf((Object) server.get(HostModel.NAME));
         if (installing(server.get(HostModel.ID))) {
             return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing")
-                .withArg("server", name));
+                .withArg("server", name), null, null);
         }
         for (Row record : machineOf(server)) {
             Unsettled unsettled = UNSETTLED.get((Integer) record.get(HostModel.ID));
             if (unsettled != null) {
                 return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unsettled")
                     .withArg("server", String.valueOf((Object) record.get(HostModel.NAME)))
-                    .withArg("why", unsettled.why()));
+                    .withArg("why", unsettled.why()), null, null);
             }
         }
         ServedState written = WRITTEN.get(ServerMachines.keyOf(server));
         if (written != null && written.share(folder) != null && !written.addresses().isEmpty()) {
-            return new FolderServed(written.addresses().getFirst(), null);
+            boolean routed = overVpn(server);
+            return new FolderServed(written.addresses().getFirst(), null,
+                routed ? Boolean.valueOf(written.vpn() != null) : null, !routed || written.vpn() != null ? null
+                    : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_vpn_unread").withArg("server", name));
         }
         return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unserved")
-            .withArg("server", name).withArg("folder", folder));
+            .withArg("server", name).withArg("folder", folder), null, null);
+    }
+
+    /**
+     * THE fact that a machine's served folders are for the VPN's devices too: one of its records routes the machine's
+     * local network into the VPN, its device enrolled (VpnLanRoute#reachesMachine). The VPN's own rules say who may
+     * reach that network; Hohenheim keeps no second list of people.
+     *
+     * @return whether it holds for the server's machine, as stored
+     */
+    public static boolean overVpn(@NonNull Row server) {
+        List<Row> records = machineOf(server);
+        Row network = LocalNetworks.ofMachine(records);
+        return network != null && VpnLanRoute.reachesMachine(network, records);
     }
 
     /**

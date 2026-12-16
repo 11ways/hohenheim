@@ -208,7 +208,7 @@ public final class SharedFolderParts {
                 if (way != null) {
                     said.add(new RecordReadLines.Line(anywhereLabel, access.text(way)));
                 }
-                said.add(smbLine(folder, servers, access));
+                said.addAll(smbLines(folder, servers, access));
                 Set<String> opening = reaching.getOrDefault(folderId, Set.of());
                 said.addAll(signInLines(access, ownPasswords, opening));
                 said.add(new RecordReadLines.Line(mayOpenLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
@@ -271,23 +271,25 @@ public final class SharedFolderParts {
     /**
      * @return how the folder is opened as a network folder (FO183 screen 2): its SMB address on the local network
      *         once its server's machine serves it, read back in force (ServedFolders#folderServed), by the machine's
-     *         name and its address there; else why not, as its server says it; while its server is switched off, that
-     *         it does not serve yet and where it is switched on
+     *         name and its address there, and over the VPN while the machine routes its local network into it; else
+     *         why not, as its server says it; while its server is switched off, that it does not serve yet and where it
+     *         is switched on
      */
-    private static RecordReadLines.@NonNull Line smbLine(@NonNull Row folder, @NonNull Map<Integer, Row> servers,
-                                                         @NonNull AccessContext access) {
+    private static @NonNull List<RecordReadLines.Line> smbLines(@NonNull Row folder, @NonNull Map<Integer, Row> servers,
+                                                               @NonNull AccessContext access) {
         Integer serverId = folder.get(SharedFolderModel.SERVER_ID);
         Row server = servers.get(serverId);
         String name = server == null ? "" : String.valueOf((Object) server.get(HostModel.NAME));
         if (server == null || !Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
-            return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_network_folder")),
-                access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_not_served").withArg("server", name)));
+            return List.of(new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of(
+                "sf_read_network_folder")), access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_not_served")
+                .withArg("server", name))));
         }
         String folderName = String.valueOf((Object) folder.get(SharedFolderModel.NAME));
         ServedFolders.FolderServed served = ServedFolders.folderServed(server, folderName);
         String label = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network"));
         if (served.why() != null) {
-            return new RecordReadLines.Line(label, access.text(served.why()));
+            return List.of(new RecordReadLines.Line(label, access.text(served.why())));
         }
         SmbHost host = smbHost(server, served.address());
         Microcopy said = host.name() != null && host.address() != null
@@ -298,7 +300,20 @@ public final class SharedFolderParts {
             : host.address() != null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_address")
                 .withArg("address", host.address()).withArg("folder", folderName)
             : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unknown");
-        return new RecordReadLines.Line(label, access.text(said));
+        RecordReadLines.Line local = new RecordReadLines.Line(label, access.text(said));
+        Microcopy overVpn = overVpn(served);
+        return overVpn == null ? List.of(local) : List.of(local, new RecordReadLines.Line(access.text(
+            HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_vpn")), access.text(overVpn)));
+    }
+
+    /**
+     * @return what the VPN line of a served folder says (FO183 v4 screen 2): the same addresses once the door read
+     *         back lets the VPN's devices in, why not while its machine routes its network and they are not let in yet;
+     *         null where the machine routes no local network into the VPN
+     */
+    static @Nullable Microcopy overVpn(ServedFolders.@NonNull FolderServed served) {
+        return served.vpn() == null ? null : Boolean.TRUE.equals(served.vpn())
+            ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_vpn_same") : served.vpnWhy();
     }
 
     /**
