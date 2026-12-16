@@ -6,6 +6,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -42,9 +43,36 @@ public final class HostProcesses {
     }
 
     /**
+     * Who one process of a workload runs as, as the kernel checks its file access: its filesystem user and group and
+     * its supplementary groups, numbers of the host.
+     *
+     * @param hostPid its number in the host's process namespace
+     * @param name    its command's name, as the kernel keeps it
+     * @param uid     its filesystem user
+     * @param gid     its filesystem group
+     * @param groups  its supplementary groups
+     */
+    public record Program(long hostPid, @NonNull String name, long uid, long gid, @NonNull Set<Long> groups) {
+
+        /** @return its group and supplementary groups together */
+        public @NonNull Set<Long> allGroups() {
+            Set<Long> all = new LinkedHashSet<>();
+            all.add(this.gid);
+            all.addAll(this.groups);
+            return all;
+        }
+    }
+
+    /**
      * @return the command's process and its descendants, empty when it is gone or the host could not be read
      */
     public static @NonNull List<Process> treeOf(@NonNull HostShell shell, long hostPid) {
+        List<Process> tree = treeRead(shell, hostPid);
+        return tree == null ? new ArrayList<>() : tree;
+    }
+
+    /** @return {@link #treeOf}, null when the host could not be read, which establishes nothing */
+    private static @Nullable List<Process> treeRead(@NonNull HostShell shell, long hostPid) {
         String script = "top=" + hostPid + "; level=$(awk '/^NSpid:/ { print NF - 1 }' /proc/$top/status"
             + " 2>/dev/null); [ -n \"$level\" ] || exit 0; all=$top; next=$top;"
             + " while [ -n \"$next\" ]; do kids=; for p in $next; do for c in /proc/$p/task/*/children; do"
@@ -56,7 +84,7 @@ public final class HostProcesses {
         HostShell.Result result = shell.run(script, READ_SECONDS);
         List<Process> tree = new ArrayList<>();
         if (!result.ok()) {
-            return tree;
+            return null;
         }
         for (String line : result.text().split("\n")) {
             Process process = parse(line.trim());
@@ -93,6 +121,70 @@ public final class HostProcesses {
             }
         }
         return running;
+    }
+
+    /**
+     * Reads who every process of the tree under {@code hostPid} runs as, from the host's {@code /proc}, which anyone
+     * may read; a zombie, which has ended, is left out.
+     *
+     * AIDEV-NOTE: the filesystem ids (the fourth number of {@code Uid:} and {@code Gid:}) and {@code Groups:} are what
+     * the kernel checks a file access against; an image that starts as root and switches to its own user (s6's
+     * setuidgid, gosu, su-exec) sets that user's groups from its own group database, dropping the extra groups the
+     * engine gave the first process, which is why this is read from the program and never from the workload's config.
+     *
+     * @return its processes, empty when it is gone; null when the host could not be read, which establishes nothing
+     */
+    public static @Nullable List<Program> programsOf(@NonNull HostShell shell, long hostPid) {
+        List<Process> tree = treeRead(shell, hostPid);
+        if (tree == null) {
+            return null;
+        }
+        if (tree.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder script = new StringBuilder();
+        for (Process process : tree) {
+            script.append("awk -v p=").append(process.hostPid()).append(" '/^(Name|State|Uid|Gid|Groups):/ {"
+                + " sub(/^[A-Za-z]+:[ \\t]*/, \"\"); gsub(/[ \\t]+/, \" \"); line = line \"|\" $0 }"
+                + " END { if (line != \"\") print p line }' /proc/").append(process.hostPid())
+                .append("/status 2>/dev/null; ");
+        }
+        script.append("true");
+        HostShell.Result result = shell.run(script.toString(), READ_SECONDS);
+        if (!result.ok()) {
+            return null;
+        }
+        List<Program> programs = new ArrayList<>();
+        for (String line : result.text().split("\n")) {
+            Program program = program(line.trim());
+            if (program != null) {
+                programs.add(program);
+            }
+        }
+        return programs;
+    }
+
+    /** @return one line of {@link #programsOf}'s script ({@code pid|name|state|uids|gids|groups}), null for a zombie */
+    static @Nullable Program program(@NonNull String line) {
+        String[] fields = line.split("\\|", -1);
+        if (fields.length < 5 || !fields[0].matches("\\d+") || fields[2].startsWith("Z")) {
+            return null;
+        }
+        String[] uids = fields[3].trim().split(" ");
+        String[] gids = fields[4].trim().split(" ");
+        if (uids.length != 4 || gids.length != 4 || !uids[3].matches("\\d+") || !gids[3].matches("\\d+")) {
+            return null;
+        }
+        Set<Long> groups = new LinkedHashSet<>();
+        if (fields.length > 5) {
+            for (String group : fields[5].trim().split(" ")) {
+                if (group.matches("\\d+")) {
+                    groups.add(Long.parseLong(group));
+                }
+            }
+        }
+        return new Program(Long.parseLong(fields[0]), fields[1].trim(), Long.parseLong(uids[3]),
+            Long.parseLong(gids[3]), groups);
     }
 
     /** @return one line of {@link #treeOf}'s script, null for anything else */

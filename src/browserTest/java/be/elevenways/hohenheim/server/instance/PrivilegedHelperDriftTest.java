@@ -109,7 +109,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("56 16bb6b946c897cb0cc21e46671db9b205a09e7aa1bce9efe9fb22ea75cd93f9e");
+            .isEqualTo("57 3f7dfe532dbbf3c19d2d3bad57bfc4e3973345cabf7ccef7045cbc002383737e");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -603,7 +603,8 @@ class PrivilegedHelperDriftTest {
             .contains("fix_dir($fh, \\@fs, $gid, $path) unless unchanged(\\@fs);")
             .as("step 30: others keep at most what they had, without write")
             .contains("(my $kept = $others) =~ tr/w/-/;")
-            .contains("system('setfacl', '-m', \"d:g:$gid:rwx,d:o::$kept\", '--', @{ $wanted{$want} }) == 0")
+            .contains("push @spec, \"d:g:$gid:rwx\", \"d:o::$kept\";")
+            .contains("system('setfacl', '-m', $spec, '--', @{ $wanted{$spec} }) == 0")
             .as("step 30: the folder of a pool's drives inherits as volume-share's does")
             .contains("setfacl -m \"d:g:$group:rwx,d:o::rx\" -- \"$point/shared/$folder\"")
             .as("step 30: a pool's inner group files-serve named is still its writers' (volume-files, volume-repair)")
@@ -651,17 +652,17 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.needed()).as("step 34: no server is asked for 55").isLessThan(55);
         assertThat(body).as("step 34: the arm takes the two ways of closing")
             .contains("        case \"$2\" in preview|repair|preview-close|repair-close) ;; *) usage ;; esac\n")
-            .as("step 34: only write of others is taken, only from an entry left in the group it is walked in")
-            .contains("    my $close = $closing && ($mode & 0002) && $to == $gid;\n")
+            .as("step 34: only write of others is taken (G1: once the entry names every group of the folder)")
+            .contains("    my $close = $closing && ($mode & 0002);\n")
             .contains("    my $want = $close ? $group & ~0002 : $group;\n")
             .as("step 34: a set-id file stays as it is, counted")
             .contains("    if ($mode & 06000) {\n        $n{world}++ if $mode & 0002;\n        $n{other}++;\n");
         int folderGroup = body.indexOf("    if ($repair && $ch_g) { chown(-1, $gid, $fh)");
         assertThat(folderGroup).as("step 34: a folder's group is set before its rights")
-            .isPositive().isLessThan(body.indexOf("    if ($repair && $ch_m) { chmod($want, $fh)"));
-        int fileGroup = body.indexOf("        if ($ch_g) { chown(-1, $gid, $fh)");
+            .isPositive().isLessThan(body.indexOf("    if ($repair && $mode != $group) { chmod($group, $fh)"));
+        int fileGroup = body.indexOf("        if ($ch_g) { chown(-1, $to, $fh)");
         assertThat(fileGroup).as("step 34: and a file's").isPositive()
-            .isLessThan(body.indexOf("        if ($ch_m) { chmod($want, $fh)"));
+            .isLessThan(body.indexOf("        if ($mode != $now) { chmod($now, $fh)"));
 
         // 35. (H1, 2026-12-16) Helper 56: ssh-penalties writes the one drop-in SshPenalties.FILE and takes away the
         //     interim file and nothing else, sshd checks the whole configuration before the reload, and a check or a
@@ -692,5 +693,22 @@ class PrivilegedHelperDriftTest {
         assertThat(List.of(restoring, written, checked, reloaded, disarmed))
             .as("step 35: put back armed, written, checked, reloaded, then disarmed").isSorted()
             .allSatisfy(at -> assertThat(at).isPositive());
+
+        // 36. (G1, 2026-12-16) Helper 57: every entry of a folder of several groups names them all in its ACL and
+        //     every folder's default ACL names them all, so a program holding any one changes all of it; others lose
+        //     write only after that; a pool's join hands an ACL on (posix_acl). Asked only by a repair or keeping that
+        //     closes, so no server is asked for 57.
+        assertThat(PrivilegedHelper.NAMES_EVERY_GROUP_SINCE).as("step 36: since 57").isEqualTo(57);
+        assertThat(PrivilegedHelper.needed()).as("step 36: no server is asked for 57").isLessThan(57);
+        assertThat(body).as("step 36: every group but the entry's own, by name, and in a folder's default ACL")
+            .contains("        my @named = $many ? grep { $_ != $gid } @every : ();\n")
+            .contains("            push @spec, \"g::$p\", map { \"g:$_:$p\" } @named;\n")
+            .contains("                push @spec, map { \"d:g:$_:rwx\" } @named;\n")
+            .as("step 36: it says which groups every entry names")
+            .contains("    print \"\\@\\@every \", join(',', @every), \"\\n\";\n");
+        assertThat(script).as("step 36: the join hands an entry's ACL to the kernel")
+            .containsPattern("\nJOIN_OPTIONS=[^\n]*,posix_acl=true\n");
+        assertThat(body.indexOf("system('setfacl', '-m', $spec")).as("step 36: others lose write after the names")
+            .isPositive().isLessThan(body.indexOf("chmod($e->{want}, $e->{fh})"));
     }
 }

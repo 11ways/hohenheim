@@ -26705,7 +26705,7 @@
     {"text": "{$actor} herstelde de toegang tot {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
   "repair_folder_access_description": {"text": "Zet elk bestand en elke map van deze gedeelde map, of van een bovenste map erin, in haar groep met de rechten van die groep, zoals een nieuwe gedeelde map ze heeft, zodat haar apps kunnen wijzigen wat een andere er schreef of naartoe verplaatste. Op een pool van schijven zoals ze zijn houdt elke bovenste map haar eigen groep; een map waarvan de groep geen van die van de map is, blijft zoals ze is. Eigenaars veranderen nooit. Tenzij anders gevraagd neemt het ook iedereen buiten de groep van de map het recht af om haar bestanden en mappen te wijzigen, nadat de groep haar rechten kreeg; lezen blijft. Het loopt op de achtergrond en gaat verder waar een onderbroken herstel stopte. Alleen beheerders.", "scope": "hohenheim"},
-  "mcp_shared_folder_repair_access": {"text": "preview telt wat Toegang herstellen van de map (of van top, een map rechtstreeks erin) zou wijzigen en wijzigt niets; run start het op de achtergrond, lees de run; het lezen van de map zegt wanneer het laatst liep en wat het wijzigde. close_to_others (standaard true) neemt ook iedereen buiten de groep van de map het recht af om te wijzigen, nooit om te lezen; false laat dat zoals het is.", "scope": "hohenheim"},
+  "mcp_shared_folder_repair_access": {"text": "preview telt wat Toegang herstellen van de map (of van top, een map rechtstreeks erin) zou wijzigen en wijzigt niets; run start het op de achtergrond, lees de run; het lezen van de map zegt wanneer het laatst liep en wat het wijzigde. close_to_others (standaard true) neemt ook iedereen buiten de groep van de map het recht af om te wijzigen, nooit om te lezen; false laat dat zoals het is. close_despite noemt, bij code, de apps waarvoor een herstel toch sluit: een app waarvan het draaiende programma niet meer zou kunnen schrijven, of waarvan dat niet bekend is, houdt het anders tegen; het lezen van de map zegt per app hoe ze de map wijzigt.", "scope": "hohenheim"},
   "repair_top_folder": [
     {"text": "Bovenste map", "scope": "hohenheim_field"},
     {"text": "Alleen deze map rechtstreeks in de gedeelde map, bij haar naam, zoals audio; leeg voor de hele gedeelde map.", "scope": "help"}
@@ -26752,6 +26752,26 @@
   "sf_repair_closed": {"text": "Bestanden en mappen die iedereen mocht wijzigen, nu gesloten voor iedereen buiten hun groep, die ze wel blijven lezen: {$closed :integer}.", "scope": "shared_folder"},
   "sf_repair_example_closed": {"text": "Bijvoorbeeld {$path}: groep {$from} naar {$to}, en alleen nog te wijzigen door de eigenaar en de groep, niet meer door iedereen.", "scope": "shared_folder"},
   "sf_kept_closes": {"text": "Zoals haar laatste Toegang herstellen deed, sluit ze ook voor iedereen buiten haar groep wat voor iedereen wijzigbaar opduikt.", "scope": "shared_folder"},
+  "sf_reach_label": {"text": "Wijzigt haar als", "scope": "shared_folder"},
+  "sf_reach_who": {"text": "{$name} als gebruiker {$uid}, groep {$gid}, andere groepen {$also}", "scope": "shared_folder"},
+  "sf_reach_all": {"text": "{$app}: zijn programma draait als {$who}, in elke groep van de map ({$groups}); het wijzigt alles erin.", "scope": "shared_folder"},
+  "sf_reach_named": {"text": "{$app}: zijn programma draait als {$who}, in {$held} van de groepen van de map ({$groups}); elk bestand en elke map noemt ze allemaal, dus het wijzigt alles erin.", "scope": "shared_folder"},
+  "sf_reach_part": {"text": "{$app}: zijn programma draait als {$who}, in {$held} van de groepen van de map ({$groups}); het wijzigt wat {$held} draagt, en de rest alleen waar iedereen dat mag. {$why}", "scope": "shared_folder"},
+  "sf_reach_none": {"text": "{$app}: zijn programma draait als {$who}, in geen enkele groep van de map ({$groups}); het wijzigt alleen wat het zelf bezit en wat iedereen mag wijzigen.", "scope": "shared_folder"},
+  "sf_reach_stopped": {"text": "{$app} draait nu niet: als wie zijn programma draait, wordt gelezen terwijl het draait.", "scope": "shared_folder"},
+  "sf_reach_unread": {"text": "{$app}: als wie zijn programma draait, kon niet gelezen worden: {$reason}", "scope": "shared_folder"},
+  "sf_reach_unread_computer": {"text": "het is een volledige computer, waarvan de eigenaar de gebruikers bepaalt", "scope": "shared_folder"},
+  "sf_reach_why_walk": {"text": "Toegang herstellen van de hele map laat elk bestand en elke map al haar groepen noemen.", "scope": "shared_folder"},
+  "sf_reach_why_join": {"text": "De schijven van de pool geven die namen pas door zodra ze opnieuw samengevoegd zijn: sluit de pool en open ze.", "scope": "shared_folder"},
+  "sf_reach_why_unknown": {"text": "Of de schijven van de pool die namen doorgeven, kon niet gelezen worden.", "scope": "shared_folder"},
+  "sf_close_held": {"text": "Niet gesloten voor alle anderen, en er werd niets gewijzigd: deze apps zouden erdoor niet meer kunnen schrijven, of het is niet bekend of dat zo is ({$apps}). Noem ze elk in Toch sluiten om toch te sluiten, of herstel zonder te sluiten.", "scope": "shared_folder"},
+  "sf_close_held_preview": {"text": "Herstellen met sluiten voor alle anderen zou geweigerd worden: deze apps zouden erdoor niet meer kunnen schrijven, of het is niet bekend of dat zo is ({$apps}). Noem ze elk in Toch sluiten om toch te sluiten, of herstel zonder te sluiten.", "scope": "shared_folder"},
+  "sf_repair_naming": {"text": "Bestanden en mappen die het elke groep van de map zou laten noemen ({$groups}): {$named :integer}.", "scope": "shared_folder"},
+  "sf_repair_named": {"text": "Bestanden en mappen die nu elke groep van de map noemen ({$groups}): {$named :integer}.", "scope": "shared_folder"},
+  "repair_close_despite": [
+    {"text": "Toch sluiten", "scope": "hohenheim_field"},
+    {"text": "De apps, bij hun code, waarvoor Toegang herstellen toch sluit: een app die de map met schrijven kreeg en waarvan het programma door het sluiten niet meer zou kunnen schrijven, of waarvan dat niet bekend is, houdt het sluiten tegen tot ze hier genoemd wordt. Leeg voor geen.", "scope": "help"}
+  ],
   "fp_make_by_person_uncoded": {"text": "Een sleutel maakt nooit een bestandswachtwoord: alleen wie zelf aangemeld is, geeft er toegang tot mappen mee. Maak het op de pagina van {$folder} met Een bestandswachtwoord maken: {$page}", "scope": "shared_folder"},
   "fp_make_here_only": {"text": "Een bestandswachtwoord maakt wie bij deze Hohenheim zelf aangemeld is: meld u hier aan om er een te maken.", "scope": "shared_folder"},
   "fp_for_whom": {"text": "Voor {$who}, op een computer", "scope": "shared_folder"},

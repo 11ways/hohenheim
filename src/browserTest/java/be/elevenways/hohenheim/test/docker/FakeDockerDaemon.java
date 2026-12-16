@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.docker;
 
 import be.elevenways.hohenheim.model.AccessRuleModel;
+import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.DockerStreamConnection;
@@ -33,6 +34,8 @@ import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
 import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.runtime.CreatedBindingSupport;
+import be.elevenways.hohenheim.server.runtime.HostProcesses;
+import be.elevenways.hohenheim.server.runtime.ProgramIdentitySupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.runtime.WorkloadAttribution;
 import be.elevenways.hohenheim.server.runtime.WorkloadLiveness;
@@ -1171,13 +1174,24 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
 
     private class FakeReleaseRuntime implements InstanceRuntime, LinkNetworkSupport, PreDeploySupport,
             ImageIdentitySupport, FileStagingSupport, InstanceFileSupport, VolumeSnapshotSupport,
-            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport, SignalSupport {
+            FolderFirstUseSupport, WorkloadAttribution, CreatedBindingSupport, SignalSupport, ProgramIdentitySupport {
 
         /** A hang-up is a call the journey counts ({@code hangup:<handle>}); the workload keeps running. */
         @Override
         public void hangUp(@NonNull String handle, @NonNull Map<String, String> ownerLabels) throws IOException {
             require(handle);
             FakeDockerDaemon.this.calls.add("hangup:" + handle);
+        }
+
+        /**
+         * Who the workload's programs run as, read by the production driver over this daemon: its first process's
+         * number from the inspect, the tree under it from the local server's shell, as a real server's /proc.
+         */
+        @Override
+        public @Nullable List<HostProcesses.Program> programs(@NonNull InstanceSpec spec) throws IOException {
+            return new DockerInstanceRuntime(new DockerClient(FakeDockerDaemon.this), WorkloadNetworkPolicy.forHost(
+                "local"), NetworkPosture.PRIVATE, Egress.OPEN, null, HostModel.nameOf(HostModel.localHostId()))
+                .programs(spec);
         }
 
         /** The one binding the container was created with: its container port on the host port it asked for. */
@@ -2412,6 +2426,11 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         throw new IOException("FakeDockerDaemon: unhandled " + method + " " + path);
     }
 
+    /** @return the host number a running container's first process has here: one per name, above any kernel's limit */
+    public static long pidOf(@NonNull String handle) {
+        return 5_000_000L + Math.floorMod(handle.hashCode(), 100_000) * 10L;
+    }
+
     private @NonNull Map<String, Object> inspectOf(@NonNull Workload workload) {
         Map<String, Object> ports = new LinkedHashMap<>();
         if (workload.containerPort > 0 && workload.running) {
@@ -2425,6 +2444,7 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         state.put("OOMKilled", this.workloadDead.contains(workload.name));
         state.put("Restarting", this.restarting.contains(workload.name));
         state.put("ExitCode", this.exitCodes.getOrDefault(workload.name, 0));
+        state.put("Pid", workload.running ? pidOf(workload.name) : 0);
         if (this.hanging.contains(workload.name)) {
             Now.setOffset(Now.offset().plus(Duration.ofMinutes(31)));
         }

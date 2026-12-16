@@ -571,11 +571,14 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
 
             times.step("3a");
             // 3a. A read of the folder says what its page says: its server by code and name (never a raw id), where it
-            //     lies, and each app using it by its code, where it is inside it and whether it writes.
+            //     lies, and each app using it by its code, where it is inside it and whether it writes; (G1) of the
+            //     writer, which does not run yet, that who its program runs as is read while it runs.
             String folderRead = admin.call("read", Map.of("codes", List.of(folderCode))).text();
             assertThat(folderRead).as("step 3a: the folder's read\n" + folderRead)
                 .contains("server: " + serverCode + " " + serverName).contains(hostPath)
                 .contains(mediaCode + " at /media/films").contains(readerCode + " at /films")
+                .contains(mediaCode + " does not run now: who its program runs as is read while it runs.")
+                .doesNotContain(readerCode + " does not run now")
                 .doesNotContain("server_id").doesNotContain("area_id");
 
             times.step("3b");
@@ -1229,17 +1232,18 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             FakeHostVolumes.WALKS.add(walked(0, 30, 2, 1, 1, 0, "@@next " + hex("-/audio/z")));
             Row repairing = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folderId));
             List<Integer> calls = new ArrayList<>();
-            assertThatThrownBy(() -> AccessRepairs.repair(repairing, "audio", true, new AccessRepairs.Progress() {
-                @Override
-                public void walked(AccessRepairs.Tally tally) {
-                    calls.add(calls.size());
-                }
+            assertThatThrownBy(() -> AccessRepairs.repair(repairing, "audio", true, List.of(),
+                new AccessRepairs.Progress() {
+                    @Override
+                    public void walked(AccessRepairs.Tally tally) {
+                        calls.add(calls.size());
+                    }
 
-                @Override
-                public boolean stopRequested() {
-                    return !calls.isEmpty();
-                }
-            }))
+                    @Override
+                    public boolean stopRequested() {
+                        return !calls.isEmpty();
+                    }
+                }))
                 .as("step 13h: THE ASSERTION, stopped as asked after one call, counted from the failed one's")
                 .isInstanceOfSatisfying(Violations.class, stopped -> assertThat(english(stopped.all().get(0)
                     .message())).isEqualTo("Repair access of audio in " + name + " stopped as asked, walked: 90 files"
@@ -1385,6 +1389,90 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     + " otherwise is switched off.");
             assertThat(admin.call("shared_folder_set", Map.of("code", folderCode, "keeps_access", true)).error())
                 .as("step 13i: switched on again").isFalse();
+
+            times.step("13j");
+            // 13j. (G1) Whether each app given it with writes changes all of it through the folder's groups is read
+            //      from its RUNNING program on its server (the kernel's /proc, here the server's shell answering as
+            //      /proc does; the kernel and a real linuxserver.io image: SharedFolderReachLiveTest). The writer is
+            //      given it again and restarted with its group as an extra group of its first process.
+            McpHttpSession.Answer givenAgain = admin.call("shared_folder_app_set", Map.of("app", mediaCode, "folder",
+                folderCode, "container_path", "/media/films", "writes", true));
+            assertThat(givenAgain.error()).as("step 13j: " + givenAgain.text()).isFalse();
+            new InstanceService().restart(media);
+            String writing = FakeDockerDaemon.handleOf(Objects.requireNonNull(ApplicationReleases.ownedServing(media),
+                "step 13j: a release").get(InstanceModel.ID));
+            assertThat(apps.daemon().groupsOf(writing)).as("step 13j: its first process runs in the folder's group")
+                .isEqualTo(Set.of(String.valueOf(group)));
+            long pid = FakeDockerDaemon.pidOf(writing);
+            //      As every linuxserver.io image: its first process (s6, root) holds the group, its program runs as its
+            //      own user in a group of its own, the extra group dropped.
+            String[] proc = {pid + "|s6-svscan|S (sleeping)|0 0 0 0|0 0 0 0|" + group + "\n" + (pid + 1)
+                + "|Sonarr|S (sleeping)|8004 8004 8004 8004|8003 8003 8003 8003|1000 8003\n"};
+            HostShell.Shells shellsReach = HostShell.SHELLS.installed();
+            HostShell.Shells realReach = HostShell.SHELLS.require();
+            HostShell procShell = (script, timeoutSeconds) -> script.startsWith("top=" + pid + ";")
+                ? new HostShell.Result(0, proc[0].isEmpty() ? "" : pid + " 1 100\n" + (pid + 1) + " 2 101\n")
+                : script.startsWith("awk -v p=" + pid + " ") ? new HostShell.Result(0, proc[0])
+                : realReach.of(serverRow).run(script, timeoutSeconds);
+            HostShell.SHELLS.install(each -> each != null && Objects.equals(each.get(HostModel.ID), serverId)
+                ? procShell : realReach.of(each));
+            try {
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: THE ASSERTION, its program in none of the folder's groups, said by its own numbers")
+                    .contains(mediaCode + ": its program runs as Sonarr as user 8004, group 8003, other groups 1000,"
+                        + " 8003, in none of the folder's groups (" + group + "); it changes only what it owns and what"
+                        + " anyone may.");
+                //  The preview closing to everyone else names it as holding such a repair; the repair is refused
+                //  before it walks anything; named in Close despite, it closes.
+                FakeHostVolumes.SEEN.clear();
+                FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
+                assertThat(admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access", "preview"))
+                        .text())
+                    .as("step 13j: THE ASSERTION, the closing preview names the app that would lose write")
+                    .contains("A repair closing to everyone else would be refused: these apps would lose write by it,"
+                        + " or it is not known whether they would (" + mediaCode + "). Name each in Close despite to"
+                        + " close all the same, or repair without closing.")
+                    .contains(mediaCode + ": its program runs as Sonarr as user 8004")
+                    .contains("Nothing was changed.");
+                OperationRun held = repairRun(admin, folderCode, folderId, "", true, null, "step 13j");
+                assertThat(List.of(held.status(), english(Objects.requireNonNull(held.outcome())), walks().size()))
+                    .as("step 13j: THE ASSERTION, the closing repair refused before any walk").satisfiesExactly(
+                        status -> assertThat(status).isEqualTo(OperationRunStatus.FAILED),
+                        said -> assertThat(String.valueOf(said)).startsWith("Not closed to everyone else, and nothing"
+                            + " was changed: these apps would lose write by it, or it is not known whether they would ("
+                            + mediaCode + ").").contains(mediaCode + ": its program runs as Sonarr"),
+                        walked -> assertThat(walked).isEqualTo(1));
+                FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
+                OperationRun despite = repairRun(admin, folderCode, folderId, "", true,
+                    mediaCode.toLowerCase(Locale.ROOT), "step 13j");
+                assertThat(List.of(despite.status(), walks().getLast()))
+                    .as("step 13j: THE ASSERTION, named in Close despite, it closes")
+                    .containsExactly(OperationRunStatus.SUCCEEDED, "walk " + hostPath + " repair-close null null");
+                //  Its program run in the folder's group: it changes all of it, and nothing holds a closing.
+                proc[0] = pid + "|s6-svscan|S (sleeping)|0 0 0 0|0 0 0 0|" + group + "\n" + (pid + 1)
+                    + "|Sonarr|S (sleeping)|8004 8004 8004 8004|" + group + " " + group + " " + group + " " + group
+                    + "|1000 " + group + "\n";
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: THE ASSERTION, in the folder's group, it changes all of it")
+                    .contains(mediaCode + ": its program runs as Sonarr as user 8004, group " + group + ", other groups"
+                        + " 1000, " + group + ", in every group of the folder (" + group + "); it changes all of it.");
+                FakeHostVolumes.WALKS.add(walked(0, 130, 0, 0, 0, 0, "@@done"));
+                assertThat(admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access", "preview"))
+                        .text()).as("step 13j: nothing holds the closing").doesNotContain("would be refused");
+                //  No process under its first any more (it ended meanwhile): not known, never "reaches".
+                proc[0] = "";
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: THE ASSERTION, no program read, said as not running")
+                    .contains(mediaCode + " does not run now: who its program runs as is read while it runs.");
+            } finally {
+                HostShell.SHELLS.restoreInstalled(shellsReach);
+            }
+            //      Taken away again, as before step 14: its restart makes it anew without it.
+            assertThat(admin.call("delete", Map.of("code", McpCalls.code(SharedFolderUseModel.MODEL_ID,
+                Objects.requireNonNull(Models.get(SharedFolderUseModel.class).findPair(folderId, media))
+                    .get(SharedFolderUseModel.ID), operator))).error()).as("step 13j: taken away").isFalse();
+            new InstanceService().restart(media);
+            assertThat(Models.get(SharedFolderUseModel.class).findPair(folderId, media)).as("step 13j: gone").isNull();
 
             times.step("14");
             // 14. Taken down: once the reader, which does not run, has it taken away at once, the folder goes, and
@@ -3193,9 +3281,19 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
     /** @return the run a repair through shared_folder_set started, once it ended */
     private static OperationRun repairRun(McpHttpSession admin, String folderCode, int folderId, String top,
                                           boolean close, String step) {
+        return repairRun(admin, folderCode, folderId, top, close, null, step);
+    }
+
+    /** @return the run a repair through shared_folder_set started, closing despite these apps, once it ended */
+    private static OperationRun repairRun(McpHttpSession admin, String folderCode, int folderId, String top,
+                                          boolean close, String despite, String step) {
         long before = runsOf(folderId).stream().mapToLong(OperationRun::id).max().orElse(0L);
-        McpHttpSession.Answer started = admin.call("shared_folder_set", Map.of("code", folderCode, "repair_access",
-            "run", "top", top, "close_to_others", close));
+        Map<String, Object> arguments = new LinkedHashMap<>(Map.of("code", folderCode, "repair_access", "run", "top",
+            top, "close_to_others", close));
+        if (despite != null) {
+            arguments.put("close_despite", despite);
+        }
+        McpHttpSession.Answer started = admin.call("shared_folder_set", arguments);
         assertThat(started.error()).as(step + ": " + started.text()).isFalse();
         return Poll.value(step + ": the repair's run ends", Duration.ofSeconds(30), Duration.ofMillis(100),
             () -> runsOf(folderId).stream().filter(run -> run.id() > before && run.status().isTerminal()).findFirst()

@@ -26705,7 +26705,7 @@
     {"text": "{$actor} repaired the access of {$subject}", "scope": "hohenheim", "target": "happened"}
   ],
   "repair_folder_access_description": {"text": "Sets every file and folder of this shared folder, or of one top folder in it, in its group with the group's rights, as a new shared folder has them, so its apps can change what another wrote or moved there. On a pool of drives as they are each top folder keeps its own group; one whose group is none of the folder's is left alone. Owners never change. Unless asked not to, it also takes from everyone outside the folder's group the right to change its files and folders, once the group has its rights; they still read them. It runs in the background and goes on where an interrupted repair stopped. Operators only.", "scope": "hohenheim"},
-  "mcp_shared_folder_repair_access": {"text": "preview counts what Repair access of the folder (or of top, one folder directly inside it) would change and changes nothing; run starts it in the background, read its run; the folder's read says when it last ran and what it changed. close_to_others (default true) also takes from everyone outside the folder's group the right to change, never the right to read; false leaves it as it is.", "scope": "hohenheim"},
+  "mcp_shared_folder_repair_access": {"text": "preview counts what Repair access of the folder (or of top, one folder directly inside it) would change and changes nothing; run starts it in the background, read its run; the folder's read says when it last ran and what it changed. close_to_others (default true) also takes from everyone outside the folder's group the right to change, never the right to read; false leaves it as it is. close_despite names, by code, the apps a closing repair closes despite: one whose running program would lose write, or of which that is not known, holds it otherwise; the folder's read says per app how it changes the folder.", "scope": "hohenheim"},
   "repair_top_folder": [
     {"text": "Top folder", "scope": "hohenheim_field"},
     {"text": "Only this folder directly inside the shared folder, by its name, such as audio; empty for the whole shared folder.", "scope": "help"}
@@ -26752,6 +26752,26 @@
   "sf_repair_closed": {"text": "Files and folders anyone could change, now closed to everyone outside their group, who still read them: {$closed :integer}.", "scope": "shared_folder"},
   "sf_repair_example_closed": {"text": "For example {$path}: group {$from} to {$to}, and changed only by its owner and its group, no longer by anyone.", "scope": "shared_folder"},
   "sf_kept_closes": {"text": "As its last Repair access did, it also closes to everyone outside its group what turns up open to anyone.", "scope": "shared_folder"},
+  "sf_reach_label": {"text": "Changes it as", "scope": "shared_folder"},
+  "sf_reach_who": {"text": "{$name} as user {$uid}, group {$gid}, other groups {$also}", "scope": "shared_folder"},
+  "sf_reach_all": {"text": "{$app}: its program runs as {$who}, in every group of the folder ({$groups}); it changes all of it.", "scope": "shared_folder"},
+  "sf_reach_named": {"text": "{$app}: its program runs as {$who}, in {$held} of the folder's groups ({$groups}); every file and folder names all of them, so it changes all of it.", "scope": "shared_folder"},
+  "sf_reach_part": {"text": "{$app}: its program runs as {$who}, in {$held} of the folder's groups ({$groups}); it changes what carries {$held}, and the rest only where anyone may. {$why}", "scope": "shared_folder"},
+  "sf_reach_none": {"text": "{$app}: its program runs as {$who}, in none of the folder's groups ({$groups}); it changes only what it owns and what anyone may.", "scope": "shared_folder"},
+  "sf_reach_stopped": {"text": "{$app} does not run now: who its program runs as is read while it runs.", "scope": "shared_folder"},
+  "sf_reach_unread": {"text": "{$app}: who its program runs as could not be read: {$reason}", "scope": "shared_folder"},
+  "sf_reach_unread_computer": {"text": "it is a whole computer, whose users its owner sets", "scope": "shared_folder"},
+  "sf_reach_why_walk": {"text": "Repair access of the whole folder has every file and folder name all of its groups.", "scope": "shared_folder"},
+  "sf_reach_why_join": {"text": "The pool's drives hand those names on only once they are joined again: close the pool and open it.", "scope": "shared_folder"},
+  "sf_reach_why_unknown": {"text": "Whether the pool's drives hand those names on could not be read.", "scope": "shared_folder"},
+  "sf_close_held": {"text": "Not closed to everyone else, and nothing was changed: these apps would lose write by it, or it is not known whether they would ({$apps}). Name each in Close despite to close all the same, or repair without closing.", "scope": "shared_folder"},
+  "sf_close_held_preview": {"text": "A repair closing to everyone else would be refused: these apps would lose write by it, or it is not known whether they would ({$apps}). Name each in Close despite to close all the same, or repair without closing.", "scope": "shared_folder"},
+  "sf_repair_naming": {"text": "Files and folders it would have name every group of the folder ({$groups}): {$named :integer}.", "scope": "shared_folder"},
+  "sf_repair_named": {"text": "Files and folders that now name every group of the folder ({$groups}): {$named :integer}.", "scope": "shared_folder"},
+  "repair_close_despite": [
+    {"text": "Close despite", "scope": "hohenheim_field"},
+    {"text": "The apps, by code, that Repair access closes despite: an app given the folder with writes whose program would lose write by the closing, or of which that is not known, holds the closing until it is named here. Empty for none.", "scope": "help"}
+  ],
   "fp_make_by_person_uncoded": {"text": "A key never makes a file password: only someone signed in themselves gives one access to folders. Make it on {$folder}'s page with Make a file password: {$page}", "scope": "shared_folder"},
   "fp_make_here_only": {"text": "A file password is made by someone signed in to this Hohenheim itself: sign in here to make one.", "scope": "shared_folder"},
   "fp_for_whom": {"text": "For {$who}, on one computer", "scope": "shared_folder"},

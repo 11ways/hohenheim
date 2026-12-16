@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.files.HohenheimSftp;
 import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.FolderOpeners;
+import be.elevenways.hohenheim.server.instance.FolderReach;
 import be.elevenways.hohenheim.server.instance.KerberosKdc;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.RemoteFolders;
@@ -78,7 +79,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * A server's shared folders (board FO153): the list on its server's overview, a folder's one page with the apps using
@@ -187,10 +190,23 @@ public final class SharedFolderParts {
         String usedByLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_used_by"));
         String repairedLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_repair_label"));
         String keptLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_kept_label"));
+        String reachLabel = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_reach_label"));
         // Where a folder lives on its server and which apps use it are its server's facts: whoever manages the server
         // reads them; a person it is shared with reads how he opens it and who may (FO183 screen 2), never another
         // app's code.
         boolean manages = HohenheimAccess.isAdmin(access);
+        // (G1) Per app given a folder with writes, whether its RUNNING program changes all of it through the folder's
+        // groups: the same few statements for every folder read, a running app's program read on its server.
+        Map<Integer, Optional<Boolean>> byNameOf = new HashMap<>();
+        Function<Row, Boolean> byName = folder -> byNameOf.computeIfAbsent((Integer) folder.get(SharedFolderModel.ID),
+            id -> {
+                Row server = servers.get((Integer) folder.get(SharedFolderModel.SERVER_ID));
+                StorageAreas.Area area = areas.get(id);
+                return Optional.ofNullable(server == null || area == null ? null
+                    : FolderReach.takesGroupsByName(server, area));
+            }).orElse(null);
+        Map<Integer, List<FolderReach.Reach>> reaches = manages ? FolderReach.of(folders, folder -> Boolean.TRUE
+            .equals(byName.apply(folder)) && AccessRepairs.namesEveryGroup(folder)) : Map.of();
         for (Row folder : folders) {
             int folderId = folder.get(SharedFolderModel.ID);
             List<RecordReadLines.Line> said = new ArrayList<>();
@@ -212,6 +228,11 @@ public final class SharedFolderParts {
                     .withArg("path", String.valueOf((Object) use.get(SharedFolderUseModel.CONTAINER_PATH)))
                     .withArg("access", HohenheimMicrocopy.SHARED_FOLDER.of(Boolean.TRUE.equals(
                         use.get(SharedFolderUseModel.WRITES)) ? "sf_read_write" : "sf_read_only")))));
+            }
+            for (FolderReach.Reach reach : reaches.getOrDefault(folderId, List.of())) {
+                said.add(new RecordReadLines.Line(reachLabel, access.text(FolderReach.words(reach,
+                    FolderReach.groupsOf(folder), reach.verdict() == FolderReach.Verdict.PART ? byName.apply(folder)
+                    : null))));
             }
             if (!RemoteFolders.isRemote(folder)) {
                 Microcopy way = ways.get(String.valueOf(folderId));

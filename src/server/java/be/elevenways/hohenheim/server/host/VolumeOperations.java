@@ -199,6 +199,17 @@ public interface VolumeOperations {
     @NonNull InstanceFileSupport folderFiles();
 
     /**
+     * Whether a group an entry's ACL names reaches a program through the area's own mount, as the folder's own group
+     * does: true for a filesystem the kernel checks itself.
+     *
+     * @param root the area's root
+     * @return null where that could not be read
+     */
+    default @Nullable Boolean takesGroupsByName(@NonNull String root) {
+        return true;
+    }
+
+    /**
      * Walks a shared folder for Repair access, one call of at most {@code mostEntries} entries and {@code mostSeconds}
      * seconds: with {@code repair} every entry set as {@link #share} gives a new folder, without it only counted.
      *

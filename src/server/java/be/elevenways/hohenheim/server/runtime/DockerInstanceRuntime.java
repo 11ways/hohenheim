@@ -94,7 +94,7 @@ public final class DockerInstanceRuntime
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
                    StatsStreamSupport, ExecSupport, ExecFollowSupport, PtySupport, FolderFirstUseSupport,
-                   CreatedBindingSupport, LandingCreateSupport, SignalSupport {
+                   CreatedBindingSupport, LandingCreateSupport, SignalSupport, ProgramIdentitySupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -1640,6 +1640,40 @@ public final class DockerInstanceRuntime
     public void hangUp(@NonNull String handle, @NonNull Map<String, String> ownerLabels) throws IOException {
         requireOurs(handle, ownerLabels, "send a signal to");
         this.docker.signalContainer(handle, "HUP");
+    }
+
+    /**
+     * AIDEV-NOTE: the daemon names the container's first process by its host number (State.Pid); its tree and who each
+     * process runs as are read from its server's {@code /proc} (HostProcesses), which a runtime built without its
+     * server cannot, and says so.
+     */
+    @Override
+    public @Nullable List<HostProcesses.Program> programs(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect;
+        try {
+            inspect = this.docker.inspectContainer(spec.handle());
+        } catch (DockerClient.ApiException refused) {
+            if (refused.isNotFound()) {
+                return null;
+            }
+            throw refused;
+        }
+        Object labels = inspect.get("Config") instanceof Map<?, ?> config ? config.get("Labels") : null;
+        OwnerLabels.requireOwned(OwnerLabels.parse(labels instanceof Map<?, ?> map ? map : null), spec.ownerLabels(),
+            spec.handle(), "read the programs of");
+        if (!(inspect.get("State") instanceof Map<?, ?> state) || !Boolean.TRUE.equals(state.get("Running"))
+                || !(state.get("Pid") instanceof Number pid) || pid.longValue() <= 0) {
+            return null;
+        }
+        HostShell host = this.daemonHost();
+        if (host == null) {
+            throw new IOException("the server of this Docker daemon is not known, so its processes cannot be read");
+        }
+        List<HostProcesses.Program> programs = HostProcesses.programsOf(host, pid.longValue());
+        if (programs == null) {
+            throw new IOException("the processes of container " + spec.handle() + " could not be read on its server");
+        }
+        return programs;
     }
 
     /**

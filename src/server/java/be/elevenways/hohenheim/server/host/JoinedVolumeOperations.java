@@ -80,6 +80,20 @@ public final class JoinedVolumeOperations extends ShellVolumeOperations {
         throw refused(ownerPath);
     }
 
+    /**
+     * AIDEV-NOTE: mergerfs lets the kernel check access on its own inodes and hands it an entry's ACL only when it was
+     * mounted with posix_acl=true (measured on daystrom 2026-12-16, mergerfs 2.42: without it a member of a group
+     * named in the ACL is refused through the join and let in on the drive). A join keeps the options it was mounted
+     * with, so this reads what the mount says now (its control file, readable by anyone), never the unit's text.
+     */
+    @Override
+    public @Nullable Boolean takesGroupsByName(@NonNull String root) {
+        HostShell.Result result = this.shell.run(ServerPrograms.GETFATTR.command() + " --only-values -n"
+            + " user.mergerfs.posix_acl -- " + HostShell.quote(root + "/.mergerfs") + " 2>/dev/null", 30);
+        String said = result.ok() ? result.text().trim() : "";
+        return "true".equals(said) ? Boolean.TRUE : "false".equals(said) ? Boolean.FALSE : null;
+    }
+
     private static @NonNull Violations refused(@NonNull String hostPath) {
         return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_joined_refused").withArg("path", hostPath));
     }

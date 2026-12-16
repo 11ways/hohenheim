@@ -177,7 +177,9 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
 
     /**
      * Through the helper alone, as {@link #share}: its arm decides the groups by the folder's own kind (files_groups),
-     * walks a pool's drives under their own mounts and follows no link. Given the call's seconds and a minute more.
+     * walks a pool's drives under their own mounts and follows no link. Given the call's seconds and a minute more. A
+     * walk that closes asks a helper that names every group of the folder first
+     * ({@link PrivilegedHelper#NAMES_EVERY_GROUP_SINCE}): an older one would take write from a program holding one.
      */
     @Override
     public @NonNull AccessWalk walkAccess(@NonNull String hostPath, boolean repair, boolean close,
@@ -191,7 +193,8 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
         int helper = since == null ? PrivilegedHelper.Verb.VOLUME_REPAIR.since()
             : Math.max(this.helperMinimum, PrivilegedHelper.KEEP_ACCESS_SINCE);
         if (close) {
-            helper = Math.max(helper, PrivilegedHelper.CLOSE_OTHERS_SINCE);
+            helper = Math.max(helper, Math.max(PrivilegedHelper.CLOSE_OTHERS_SINCE,
+                PrivilegedHelper.NAMES_EVERY_GROUP_SINCE));
         }
         return AccessWalk.parse(this.shell.run(PrivilegedHelper.throughHelper(this.shell, helper,
             PrivilegedHelper.Verb.VOLUME_REPAIR, args), mostSeconds + 60L));

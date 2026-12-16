@@ -24,6 +24,7 @@ import java.util.Map;
  * @param groups    of those, the entries given their folder's group
  * @param modes     of those, the entries given the group's rights
  * @param acls      of those, the folders given the group's rights on what is made in them
+ * @param named     of those, the entries of a folder of several groups given every group of the folder by name
  * @param world     the entries anyone may change, left so
  * @param closed    the entries anyone could change that the walk closed to others, or that a preview would
  * @param links     the links, never followed nor changed
@@ -32,15 +33,18 @@ import java.util.Map;
  * @param drives    the places walked: a pool's drives, 1 for a plain folder
  * @param tops      a join's top folders walked, by name, with the group each keeps
  * @param foreign   a join's top folders left alone, by name, with the group that is none of the folder's
+ * @param every     the groups the walk has every entry name (all the folder's), empty from a helper older than
+ *                  {@link PrivilegedHelper#NAMES_EVERY_GROUP_SINCE}, which named none but each entry's own
  * @param absent    whether the top folder asked for is not there
  * @param next      where the next call goes on, as the arm printed it; null once the walk ended
  * @param refusal   the arm's words when it refused or stopped on a failure; null when it answered
  * @author Jelle De Loecker
  * @since  0.10.0
  */
-public record AccessWalk(long walked, long entries, long groups, long modes, long acls, long world, long closed,
-                         long links, long other, long elsewhere, int drives, @NonNull Map<String, Integer> tops,
-                         @NonNull Map<String, Integer> foreign, @NonNull List<Sample> samples, boolean absent,
+public record AccessWalk(long walked, long entries, long groups, long modes, long acls, long named, long world,
+                         long closed, long links, long other, long elsewhere, int drives,
+                         @NonNull Map<String, Integer> tops, @NonNull Map<String, Integer> foreign,
+                         @NonNull List<Integer> every, @NonNull List<Sample> samples, boolean absent,
                          @Nullable String next, @Nullable String refusal) {
 
     /** The most entries one call of a repair walks. */
@@ -82,6 +86,7 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
         Map<String, Integer> tops = new LinkedHashMap<>();
         Map<String, Integer> foreign = new LinkedHashMap<>();
         List<Sample> samples = new ArrayList<>();
+        List<Integer> every = new ArrayList<>();
         List<String> said = new ArrayList<>();
         boolean absent = false;
         boolean ended = false;
@@ -104,6 +109,11 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
                         samples.add(sample);
                     }
                     case "@@absent" -> absent = true;
+                    case "@@every" -> {
+                        for (String group : word[1].split(",")) {
+                            every.add(Integer.parseInt(group));
+                        }
+                    }
                     case "@@done" -> ended = true;
                     case "@@next" -> {
                         if (word[1].matches("([0-9a-f]{2})+")) {
@@ -121,17 +131,17 @@ public record AccessWalk(long walked, long entries, long groups, long modes, lon
         if (!result.ok() || !ended || !counts.containsKey("walked")) {
             refusal = said.isEmpty() ? "the helper answered nothing a repair reads" : String.join(" ", said);
             if (!counts.containsKey("walked")) {
-                return new AccessWalk(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Map.of(), Map.of(), List.of(), false, null,
-                    refusal);
+                return new AccessWalk(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Map.of(), Map.of(), List.of(), List.of(),
+                    false, null, refusal);
             }
         }
         return new AccessWalk(counts.getOrDefault("walked", 0L), counts.getOrDefault("entries", 0L),
             counts.getOrDefault("groups", 0L), counts.getOrDefault("modes", 0L), counts.getOrDefault("acls", 0L),
-            counts.getOrDefault("world", 0L), counts.getOrDefault("closed", 0L), counts.getOrDefault("links", 0L),
-            counts.getOrDefault("other", 0L),
+            counts.getOrDefault("named", 0L), counts.getOrDefault("world", 0L), counts.getOrDefault("closed", 0L),
+            counts.getOrDefault("links", 0L), counts.getOrDefault("other", 0L),
             counts.getOrDefault("elsewhere", 0L), counts.getOrDefault("drives", 0L).intValue(),
-            Collections.unmodifiableMap(tops), Collections.unmodifiableMap(foreign), List.copyOf(samples), absent, next,
-            refusal);
+            Collections.unmodifiableMap(tops), Collections.unmodifiableMap(foreign), List.copyOf(every),
+            List.copyOf(samples), absent, next, refusal);
     }
 
     /** @return a name the arm printed as hex, as text; a byte that is no UTF-8 reads as the replacement character */

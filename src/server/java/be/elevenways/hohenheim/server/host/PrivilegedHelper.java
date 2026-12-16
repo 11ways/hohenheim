@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 56;
+    public static final int VERSION = 57;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -198,6 +198,14 @@ public final class PrivilegedHelper {
      * network into the VPN; an older helper refuses it and its VPN's devices are not let in, failing closed.
      */
     public static final int VPN_READ_SINCE = 51;
+
+    /**
+     * The lowest helper whose {@link Verb#VOLUME_REPAIR} has every entry of a folder of several groups name them all
+     * in its ACL (and every folder's default ACL), so a program holding any one changes all of it, and says so
+     * ({@code @@every}); and whose join is mounted with posix_acl=true. An older helper's walk names none, which the
+     * folder's read and a closing repair's preview say (FolderReach).
+     */
+    public static final int NAMES_EVERY_GROUP_SINCE = 57;
 
     /** What a shell prints, to stderr, for a verb the installed helper does not answer yet. */
     public static final String TOO_OLD = "The privileged helper installed on this server is older than this Hohenheim"

@@ -27,6 +27,10 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.server.operation.OperationCall;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+
+import java.util.Arrays;
+import java.util.List;
+
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -57,15 +61,31 @@ public final class SharedFolderActions {
         .help(HohenheimMicrocopy.HELP.of("repair_close_to_others")).build();
 
     /**
-     * @param top   the one top folder repaired, by name; null or blank for the whole folder
-     * @param close whether others lose write too; null for the default, which closes
+     * The apps a closing repair is to close despite, by code, separated by commas or spaces: each one that would lose
+     * write by it, or of which that is not known, holds it until named here (brief G1); empty for none.
      */
-    public record Asked(@Nullable String top, @Nullable Boolean close) {
+    static final StringField CLOSE_DESPITE = StringField.builder("close_despite")
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("repair_close_despite"))
+        .help(HohenheimMicrocopy.HELP.of("repair_close_despite")).build();
+
+    /**
+     * @param top     the one top folder repaired, by name; null or blank for the whole folder
+     * @param close   whether others lose write too; null for the default, which closes
+     * @param despite the apps to close despite, by code, as typed; null for none
+     */
+    public record Asked(@Nullable String top, @Nullable Boolean close, @Nullable String despite) {
+
+        /** @return the codes {@link #despite} names */
+        @NonNull List<String> despiteCodes() {
+            return this.despite == null ? List.of() : Arrays.stream(this.despite.split("[,\\s]+"))
+                .filter(code -> !code.isBlank()).toList();
+        }
     }
 
     private static final OperationInput<Asked> INPUT = OperationInput.of(FormSpec.builder().add(TOP_FOLDER).add(CLOSE)
-        .build(), Asked.class, values -> new Asked(values.get(TOP_FOLDER), values.get(CLOSE)))
-        .component(CLOSE.getName(), "close");
+        .add(CLOSE_DESPITE).build(), Asked.class, values -> new Asked(values.get(TOP_FOLDER), values.get(CLOSE),
+            values.get(CLOSE_DESPITE)))
+        .component(CLOSE.getName(), "close").component(CLOSE_DESPITE.getName(), "despite");
 
     /** Counts what a repair of the folder's access would change, with a few examples; nothing is changed. */
     public static final Operation<Row, Asked, Microcopy> PREVIEW_REPAIR = onFolder("preview_folder_access")
@@ -92,24 +112,25 @@ public final class SharedFolderActions {
         OperationHandlers.attach(PREVIEW_REPAIR)
             .applies(folder -> !RemoteFolders.isRemote(folder))
             .notApplicable(SharedFolderActions::remote)
-            .handle(call -> AccessRepairs.preview(call.subject(), topOf(call), closes(call)));
+            .handle(call -> AccessRepairs.preview(call.subject(), topOf(call), closes(call), despiteOf(call)));
         OperationHandlers.attach(REPAIR)
             .applies(folder -> !RemoteFolders.isRemote(folder))
             .notApplicable(SharedFolderActions::remote)
             .handle(call -> {
                 Row folder = call.subject();
-                Microcopy done = AccessRepairs.repair(folder, topOf(call), closes(call), new AccessRepairs.Progress() {
-                    @Override
-                    public void walked(AccessRepairs.@NonNull Tally tally) {
-                        call.progress().reportProgressMessage(call.subjectAccess().text(
-                            AccessRepairs.running(folder, tally)));
-                    }
+                Microcopy done = AccessRepairs.repair(folder, topOf(call), closes(call), despiteOf(call),
+                    new AccessRepairs.Progress() {
+                        @Override
+                        public void walked(AccessRepairs.@NonNull Tally tally) {
+                            call.progress().reportProgressMessage(call.subjectAccess().text(
+                                AccessRepairs.running(folder, tally)));
+                        }
 
-                    @Override
-                    public boolean stopRequested() {
-                        return call.stopRequested();
-                    }
-                });
+                        @Override
+                        public boolean stopRequested() {
+                            return call.stopRequested();
+                        }
+                    });
                 call.reportStepDone(done);
                 call.reportOutcome(done);
                 return done;
@@ -131,6 +152,11 @@ public final class SharedFolderActions {
     private static @Nullable String topOf(@NonNull OperationCall<Row, Asked> call) {
         Asked asked = call.input();
         return asked == null ? null : asked.top();
+    }
+
+    private static @NonNull List<String> despiteOf(@NonNull OperationCall<Row, Asked> call) {
+        Asked asked = call.input();
+        return asked == null ? List.of() : asked.despiteCodes();
     }
 
     private static boolean closes(@NonNull OperationCall<Row, Asked> call) {

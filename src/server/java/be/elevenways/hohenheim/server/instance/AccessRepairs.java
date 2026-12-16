@@ -20,6 +20,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -93,18 +94,21 @@ public final class AccessRepairs {
      * @param closes  whether it takes others' write away; the folder's keeping does what its last repair did
      * @param state   done, stopped, failed or running
      * @param cursor  where it goes on; null once done
+     * @param named   the entries given every group of a folder of several by name
+     * @param every   the groups its walk had every entry name, empty when its helper named none (older than 57)
      * @param said    the helper's words for a failure, null for none
      * @param started when it started
      */
     public record Tally(@Nullable String top, boolean closes, @NonNull String state, @Nullable String cursor,
-                        long walked, long entries, long groups, long modes, long acls, long world, long closed,
-                        long links, long other, long elsewhere, int drives, @NonNull Map<String, Integer> tops,
-                        @NonNull Map<String, Integer> foreign, @NonNull List<AccessWalk.Sample> samples,
+                        long walked, long entries, long groups, long modes, long acls, long named, long world,
+                        long closed, long links, long other, long elsewhere, int drives,
+                        @NonNull Map<String, Integer> tops, @NonNull Map<String, Integer> foreign,
+                        @NonNull List<Integer> every, @NonNull List<AccessWalk.Sample> samples,
                         boolean absent, @Nullable String said, @NonNull Instant started) {
 
         static @NonNull Tally start(@Nullable String top, boolean closes) {
-            return new Tally(top, closes, RUNNING, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Map.of(), Map.of(),
-                List.of(), false, null, Now.instant());
+            return new Tally(top, closes, RUNNING, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, Map.of(), Map.of(),
+                List.of(), List.of(), false, null, Now.instant());
         }
 
         /** @return this tally with one more call's counts, where that call left the walk */
@@ -117,13 +121,17 @@ public final class AccessRepairs {
             for (AccessWalk.Sample sample : walk.samples()) {
                 if (examples.size() < EXAMPLES) examples.add(sample);
             }
+            // Every call of the walk must have named them, or the walk as a whole did not.
+            List<Integer> named = this.walked == 0 ? walk.every() : this.every.equals(walk.every()) ? this.every
+                : List.of();
             String state = walk.refusal() != null ? FAILED : walk.next() == null ? DONE : RUNNING;
             return new Tally(this.top, this.closes, state, walk.refusal() != null ? this.cursorAfter(walk)
                 : walk.next(), this.walked + walk.walked(), this.entries + walk.entries(),
                 this.groups + walk.groups(), this.modes + walk.modes(), this.acls + walk.acls(),
-                this.world + walk.world(), this.closed + walk.closed(), this.links + walk.links(),
-                this.other + walk.other(), this.elsewhere + walk.elsewhere(), Math.max(this.drives, walk.drives()),
-                walkedTops, left, List.copyOf(examples), this.absent || walk.absent(), walk.refusal(), this.started);
+                this.named + walk.named(), this.world + walk.world(), this.closed + walk.closed(),
+                this.links + walk.links(), this.other + walk.other(), this.elsewhere + walk.elsewhere(),
+                Math.max(this.drives, walk.drives()), walkedTops, left, named, List.copyOf(examples),
+                this.absent || walk.absent(), walk.refusal(), this.started);
         }
 
         /** @return where a call that failed after a part of its walk leaves it: its cursor, else where it began */
@@ -133,8 +141,8 @@ public final class AccessRepairs {
 
         @NonNull Tally in(@NonNull String newState) {
             return new Tally(this.top, this.closes, newState, this.cursor, this.walked, this.entries, this.groups,
-                this.modes, this.acls, this.world, this.closed, this.links, this.other, this.elsewhere, this.drives,
-                this.tops, this.foreign, this.samples, this.absent, this.said, this.started);
+                this.modes, this.acls, this.named, this.world, this.closed, this.links, this.other, this.elsewhere,
+                this.drives, this.tops, this.foreign, this.every, this.samples, this.absent, this.said, this.started);
         }
 
         /**
@@ -157,6 +165,7 @@ public final class AccessRepairs {
             map.put("groups", this.groups);
             map.put("modes", this.modes);
             map.put("acls", this.acls);
+            map.put("named", this.named);
             map.put("world", this.world);
             map.put("closed", this.closed);
             map.put("links", this.links);
@@ -165,6 +174,7 @@ public final class AccessRepairs {
             map.put("drives", this.drives);
             map.put("tops", this.tops);
             map.put("foreign", this.foreign);
+            map.put("every", this.every);
             map.put("absent", this.absent);
             map.put("said", this.said);
             map.put("started", this.started.toString());
@@ -177,14 +187,19 @@ public final class AccessRepairs {
                 return null;
             }
             try {
+                List<Integer> every = new ArrayList<>();
+                if (map.get("every") instanceof List<?> listed) {
+                    listed.forEach(group -> every.add((int) number(group)));
+                }
                 return new Tally(text(map.get("top")), Boolean.TRUE.equals(map.get("closes")),
                     Objects.requireNonNull(text(map.get("state"))), text(map.get("cursor")),
                     number(map.get("walked")), number(map.get("entries")), number(map.get("groups")),
-                    number(map.get("modes")), number(map.get("acls")), number(map.get("world")),
-                    number(map.get("closed")), number(map.get("links")), number(map.get("other")),
-                    number(map.get("elsewhere")), (int) number(map.get("drives")), groups(map.get("tops")),
-                    groups(map.get("foreign")), List.of(), Boolean.TRUE.equals(map.get("absent")),
-                    text(map.get("said")), Instant.parse(Objects.requireNonNull(text(map.get("started")))));
+                    number(map.get("modes")), number(map.get("acls")), number(map.get("named")),
+                    number(map.get("world")), number(map.get("closed")), number(map.get("links")),
+                    number(map.get("other")), number(map.get("elsewhere")), (int) number(map.get("drives")),
+                    groups(map.get("tops")), groups(map.get("foreign")), List.copyOf(every), List.of(),
+                    Boolean.TRUE.equals(map.get("absent")), text(map.get("said")),
+                    Instant.parse(Objects.requireNonNull(text(map.get("started")))));
             } catch (RuntimeException unread) {
                 return null;
             }
@@ -214,12 +229,16 @@ public final class AccessRepairs {
 
     /**
      * Walks the folder, or its one top folder, counting what a repair would change, and changes nothing: one call after
-     * another for at most {@link #PREVIEW_FOR}, what was not reached by then said so.
+     * another for at most {@link #PREVIEW_FOR}, what was not reached by then said so. A preview that closes names every
+     * app given the folder with writes that would lose write by it, or of which that is not known
+     * ({@link FolderReach}), and says such a repair is held for them.
      *
-     * @param close whether the repair previewed takes others' write away
+     * @param close   whether the repair previewed takes others' write away
+     * @param despite the codes of the apps a closing repair is to close despite
      * @throws Violations for a folder on another machine, or one whose server's helper refused, in words
      */
-    public static @NonNull Microcopy preview(@NonNull Row folder, @Nullable String asked, boolean close) {
+    public static @NonNull Microcopy preview(@NonNull Row folder, @Nullable String asked, boolean close,
+                                             @NonNull Collection<String> despite) {
         String top = topOf(asked);
         Instant until = Now.instant().plus(PREVIEW_FOR);
         Place place = placeOf(folder);
@@ -233,23 +252,56 @@ public final class AccessRepairs {
                     .withArg("reason", walk.refusal()));
             }
         } while (tally.cursor() != null && Now.instant().isBefore(until));
-        return said(folder, tally, true);
+        Microcopy said = said(folder, tally, true);
+        Microcopy held = close ? held(folder, despite, "sf_close_held_preview") : null;
+        return held == null ? said : CmsMicrocopy.sentences(List.of(said, held));
+    }
+
+    /**
+     * @return the words of a closing repair held by the apps that would lose write by it, or of which that is not
+     *         known, less those named to close despite; null when none holds it. A closing walk has every entry name
+     *         every group before others lose write, so a program holding any one of them keeps write wherever the
+     *         folder's area hands those names on.
+     */
+    private static @Nullable Microcopy held(@NonNull Row folder, @NonNull Collection<String> despite,
+                                            @NonNull String key) {
+        Boolean byName = FolderReach.takesGroupsByName(folder);
+        List<FolderReach.Reach> holding = FolderReach.holding(FolderReach.of(folder, Boolean.TRUE.equals(byName)),
+            despite);
+        return holding.isEmpty() ? null : FolderReach.heldWords(key, holding, FolderReach.groupsOf(folder), byName);
+    }
+
+    /**
+     * @return whether the folder's last whole repair had every entry name every group the folder has now, so a
+     *         program holding any one of them reaches all of it where the area hands those names on
+     */
+    public static boolean namesEveryGroup(@NonNull Row folder) {
+        Tally tally = lastOf(folder);
+        return tally != null && tally.top() == null && DONE.equals(tally.state())
+            && tally.every().containsAll(FolderReach.groupsOf(folder));
     }
 
     /**
      * Repairs the folder's access, or its one top folder's, in calls, each tallied on the folder's row; goes on where
-     * the last repair of the same top folder, closing the same way, stopped, if it did not end.
+     * the last repair of the same top folder, closing the same way, stopped, if it did not end. A repair that closes is
+     * refused before it walks while an app given the folder with writes would lose write by it, or while that is not
+     * known of one, unless that app is named in {@code despite}.
      *
-     * @param close whether others lose write too; the folder's keeping does the same from then on
+     * @param close   whether others lose write too; the folder's keeping does the same from then on
+     * @param despite the codes of the apps to close despite
      * @return what it changed, in words
-     * @throws Violations when it was stopped, a call failed (a drive away, the helper refused) or another repair of the
-     *                    folder runs, in words naming how far it got
+     * @throws Violations when it was held, stopped, a call failed (a drive away, the helper refused) or another repair
+     *                    of the folder runs, in words naming how far it got
      */
     public static @NonNull Microcopy repair(@NonNull Row folder, @Nullable String asked, boolean close,
-                                            @NonNull Progress progress) {
+                                            @NonNull Collection<String> despite, @NonNull Progress progress) {
         String top = topOf(asked);
         int folderId = folder.get(SharedFolderModel.ID);
         Place place = placeOf(folder);
+        Microcopy held = close ? held(folder, despite, "sf_close_held") : null;
+        if (held != null) {
+            throw Violations.ofForm(held);
+        }
         if (!REPAIRING.add(folderId)) {
             throw Violations.ofForm(words("sf_repair_busy").withArg("folder", nameOf(folder)));
         }
@@ -536,6 +588,10 @@ public final class AccessRepairs {
             .withArg("modes", tally.modes()).withArg("acls", tally.acls()));
         if (tally.drives() > 1) {
             said.add(words("sf_repair_drives").withArg("drives", tally.drives()));
+        }
+        if (tally.every().size() > 1) {
+            said.add(words(preview ? "sf_repair_naming" : "sf_repair_named").withArg("named", tally.named())
+                .withArg("groups", String.join(", ", tally.every().stream().map(String::valueOf).toList())));
         }
         tally.foreign().forEach((name, group) -> said.add(words("sf_repair_foreign").withArg("name", name)
             .withArg("group", String.valueOf(group))));

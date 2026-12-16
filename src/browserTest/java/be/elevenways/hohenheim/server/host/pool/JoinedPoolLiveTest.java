@@ -8,8 +8,6 @@ import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.model.SharedGroupReleaseModel;
 import be.elevenways.hohenheim.server.ControllerScope;
-import be.elevenways.hohenheim.server.docker.DockerClient;
-import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.AccessWalk;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -18,8 +16,6 @@ import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.AccessRepairs;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
-import be.elevenways.hohenheim.server.security.NftRunner;
-import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.HostFixtures;
@@ -150,23 +146,10 @@ class JoinedPoolLiveTest {
             assertThat(in("command -v mergerfs || echo none", 30)).as("step 1: no mergerfs yet").isEqualTo("none");
             lap("drives");
 
-            // The controller's own record reaches the machine wherever Hohenheim opens its shell, and its Docker daemon
-            // is the machine's; every other record keeps its real shell.
-            HostShell.Shells before = HostShell.SHELLS.installed();
-            HostShell.Shells real = HostShell.SHELLS.require();
-            HostShell.SHELLS.install(row -> row == null
-                || Objects.equals(row.get(HostModel.ID), HostModel.localHostId()) ? SHELL : real.of(row));
-            DockerClient.overrideLocalTransportForTest(() -> new ProcessDockerTransport(List.of("ssh", "-o",
-                "BatchMode=yes", "-o", "ConnectTimeout=10", "--", daystrom.trustTarget(), "incus", "exec", vm, "-T",
-                "--", "docker", "system", "dial-stdio")));
-            // Its apps' network policy is applied by nft in the machine's own kernel, as on a server Hohenheim runs on.
-            WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy((args, stdin) -> {
-                StringBuilder nft = new StringBuilder("nft");
-                args.forEach(arg -> nft.append(' ').append(HostShell.quote(arg)));
-                return NftRunner.Result.of(List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--",
-                    daystrom.trustTarget(), "incus", "exec", vm, "-T", "--", "sh", "-c",
-                    HostShell.quote(nft.toString())), stdin, 60);
-            }, () -> true));
+            // The controller's own record reaches the machine wherever Hohenheim opens its shell, its Docker daemon is
+            // the machine's and its apps' network policy is applied by nft in the machine's own kernel; every other
+            // record keeps its real shell.
+            Runnable controller = daystrom.controllerIn(vm, SHELL);
             try {
                 Db.run(APP.database(), () -> {
                     HostFixtures.LocalHostState local = HostFixtures.captureLocal();
@@ -177,9 +160,7 @@ class JoinedPoolLiveTest {
                     }
                 });
             } finally {
-                WorkloadNetworkPolicy.overrideForTest(null);
-                DockerClient.overrideLocalTransportForTest(null);
-                HostShell.SHELLS.restoreInstalled(before);
+                controller.run();
             }
         } finally {
             SECONDS.add("whole " + (System.nanoTime() - started) / 1_000_000_000L + " s");
@@ -368,14 +349,14 @@ class JoinedPoolLiveTest {
         //     read back the same.
         Row tardis = Objects.requireNonNull(Models.get(SharedFolderModel.class).findById(folder.get(
             SharedFolderModel.ID)));
-        String previewed = said(AccessRepairs.preview(tardis, null, true));
+        String previewed = said(AccessRepairs.preview(tardis, null, true, List.of()));
         assertThat(in(snapshot + " | cmp - /root/ra1-before && echo same", 120)).as("step 4b: the preview changed"
             + " nothing").isEqualTo("same");
         //     The repair: per top folder its own group, backups left alone and named, owners kept, the link's target
         //     untouched, what anyone may change closed to others; its counts are exactly what changed on the drives,
         //     and they are the preview's.
         long walking = System.nanoTime();
-        String repaired = said(AccessRepairs.repair(tardis, null, true, new AccessRepairs.Progress() {
+        String repaired = said(AccessRepairs.repair(tardis, null, true, List.of(), new AccessRepairs.Progress() {
             @Override
             public void walked(AccessRepairs.@NonNull Tally tally) {
             }
@@ -427,7 +408,7 @@ class JoinedPoolLiveTest {
                 "yes\nyes\nyes\nyes");
         //     A second repair changes nothing.
         String again = said(AccessRepairs.repair(Objects.requireNonNull(Models.get(SharedFolderModel.class)
-            .findById(folder.get(SharedFolderModel.ID))), null, true, new AccessRepairs.Progress() {
+            .findById(folder.get(SharedFolderModel.ID))), null, true, List.of(), new AccessRepairs.Progress() {
                 @Override
                 public void walked(AccessRepairs.@NonNull Tally seen) {
                 }

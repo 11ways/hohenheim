@@ -2,7 +2,9 @@ package be.elevenways.hohenheim.test.host;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.HostTrustSlot;
 import be.elevenways.hohenheim.model.ControllerIdentityModel;
+import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
+import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
@@ -46,6 +48,7 @@ import java.util.Set;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
+import java.util.Objects;
 import be.elevenways.protoblast.common.time.Now;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -1048,6 +1051,28 @@ public final class LiveIncusHost {
         }
         guestRun(guest, "useradd --system --user-group --shell /usr/sbin/nologin hohenheim && bash"
             + " /root/install-host.sh --helper-only " + arguments + " >/dev/null", 300);
+    }
+
+    /**
+     * Makes a guest of the host stand in for the controller's own server: that record's shell is {@code shell}, and
+     * its Docker daemon and its apps' network policy are the guest's, so Hohenheim deploys real apps there.
+     *
+     * @return what puts the controller's own server back
+     */
+    public Runnable controllerIn(String guest, HostShell shell) {
+        HostShell.Shells before = HostShell.SHELLS.installed();
+        HostShell.Shells real = HostShell.SHELLS.require();
+        HostShell.SHELLS.install(row -> row == null || Objects.equals(row.get(HostModel.ID), HostModel.localHostId())
+            ? shell : real.of(row));
+        DockerClient.overrideLocalTransportForTest(() -> new ProcessDockerTransport(List.of("ssh", "-o",
+            "BatchMode=yes", "-o", "ConnectTimeout=10", "--", trustTarget(), "incus", "exec", guest, "-T", "--",
+            "docker", "system", "dial-stdio")));
+        WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(guestNft(guest), () -> true));
+        return () -> {
+            WorkloadNetworkPolicy.overrideForTest(null);
+            DockerClient.overrideLocalTransportForTest(null);
+            HostShell.SHELLS.restoreInstalled(before);
+        };
     }
 
     /**

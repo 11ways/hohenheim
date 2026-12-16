@@ -1,0 +1,291 @@
+package be.elevenways.hohenheim.server.instance;
+
+import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceStatus;
+import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.model.SharedFolderUseModel;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.host.StorageAreas;
+import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
+import be.elevenways.hohenheim.server.runtime.HostProcesses;
+import be.elevenways.hohenheim.server.runtime.ProgramIdentitySupport;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.cms.common.CmsMicrocopy;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+
+/**
+ * Whether each app given a shared folder with writes changes all of it through the folder's groups, read from its
+ * RUNNING program (brief G1): what the folder's read says per app, and what holds a Repair access that closes to
+ * everyone else while an app would lose write by it.
+ *
+ * AIDEV-NOTE: an app is given the folder's groups as extra groups of its workload's first process (Docker GroupAdd,
+ * SharedFolders.writerGroupsOf), and an image that starts as root and switches to its own user drops them (every
+ * linuxserver.io image: s6's setuidgid; measured on Gobelijn 2026-12-16: Sonarr 8004:8003 with 1000 8003, Jellyfin
+ * 8001:100 with 44 100 990). So the program itself is read (HostProcesses), and the folder is made to need only ONE
+ * of its groups: a repair has every entry of a folder of several groups name them all (the helper's access_walk,
+ * helper 57), which a pool's join hands on only when mounted with posix_acl (VolumeOperations#takesGroupsByName).
+ * No image list and nothing an operator sets on the app: a program in none of the groups is said, and a closing
+ * repair is held for it until the operator names it.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+public final class FolderReach {
+
+    private FolderReach() {
+    }
+
+    /** How far an app's running program reaches a folder through its groups, worst first. */
+    public enum Verdict {
+        /** A program of it holds none of the folder's groups. */
+        NONE("sf_reach_none", true),
+        /** Who its programs run as could not be read. */
+        UNREAD("sf_reach_unread", true),
+        /** It does not run, so its programs cannot be read. */
+        STOPPED("sf_reach_stopped", true),
+        /** Its programs hold some of the folder's groups, and its entries or the join do not name the rest yet. */
+        PART("sf_reach_part", true),
+        /** Its programs hold some of the folder's groups, and every entry names them all. */
+        NAMED("sf_reach_named", false),
+        /** Its programs hold every group of the folder. */
+        ALL("sf_reach_all", false);
+
+        private final String key;
+        private final boolean holdsClosing;
+
+        Verdict(@NonNull String key, boolean holdsClosing) {
+            this.key = key;
+            this.holdsClosing = holdsClosing;
+        }
+
+        /** @return whether a repair closing to everyone else is held while an app stands so */
+        public boolean holdsClosing() {
+            return this.holdsClosing;
+        }
+    }
+
+    /**
+     * One app's reach of the folder.
+     *
+     * @param app     the app's code
+     * @param verdict the worst of its programs'
+     * @param program the program that verdict is of, null when none was read
+     * @param held    the folder's groups that program holds
+     * @param reason  why its programs could not be read, null when they were
+     */
+    public record Reach(@NonNull String app, @NonNull Verdict verdict, HostProcesses.@Nullable Program program,
+                        @NonNull Set<Integer> held, @Nullable Microcopy reason) {
+    }
+
+    /** @return the folder's groups: its own and a pool's inner groups, empty for a folder whose files take none */
+    public static @NonNull Set<Integer> groupsOf(@NonNull Row folder) {
+        Set<Integer> groups = new TreeSet<>();
+        Integer own = folder.get(SharedFolderModel.GROUP_ID);
+        if (own == null || RemoteFolders.isRemote(folder)) {
+            return groups;
+        }
+        groups.add(own);
+        groups.addAll(JoinedPoolType.innerGroupsOf(folder));
+        return groups;
+    }
+
+    /**
+     * @return whether a group an entry names reaches a program through the folder's area now: always on a plain
+     *         filesystem, on a pool's join only once it was mounted with posix_acl; null where not read
+     */
+    public static @Nullable Boolean takesGroupsByName(@NonNull Row folder) {
+        Row server = SharedFolders.serverOf(folder);
+        if (server == null || RemoteFolders.isRemote(folder)) {
+            return null;
+        }
+        try {
+            return takesGroupsByName(server, SharedFolders.areaOf(folder, server));
+        } catch (RuntimeException unread) {
+            return null;
+        }
+    }
+
+    /** @return {@link #takesGroupsByName(Row)} of a folder on this server's area, read with no record */
+    public static @Nullable Boolean takesGroupsByName(@NonNull Row server, StorageAreas.@NonNull Area area) {
+        try {
+            return StorageAreas.operations(server, area).takesGroupsByName(area.root());
+        } catch (RuntimeException unread) {
+            return null;
+        }
+    }
+
+    /**
+     * Reads the program of every app given the folder with writes, in the order the uses were made.
+     *
+     * @param named whether every entry names every group of the folder and the area hands those names on: then a
+     *              program holding one of them reaches all of it
+     */
+    public static @NonNull List<Reach> of(@NonNull Row folder, boolean named) {
+        return of(List.of(folder), each -> named).getOrDefault((Integer) folder.get(SharedFolderModel.ID), List.of());
+    }
+
+    /**
+     * {@link #of(Row, boolean)} of several folders in the same few statements however many there are; only an app
+     * whose workload runs is resolved and read on its server, and {@code named} is asked of a folder only where a
+     * program holds some but not all of its groups.
+     *
+     * @return per folder id with a writer, its writers' reaches
+     */
+    public static @NonNull Map<Integer, List<Reach>> of(@NonNull Collection<Row> folders,
+                                                        @NonNull Predicate<Row> named) {
+        Map<Integer, Row> byId = new LinkedHashMap<>();
+        for (Row folder : folders) {
+            if (!groupsOf(folder).isEmpty()) {
+                byId.put(folder.get(SharedFolderModel.ID), folder);
+            }
+        }
+        if (byId.isEmpty()) {
+            return Map.of();
+        }
+        List<Row> uses = new ArrayList<>();
+        Set<Integer> appIds = new LinkedHashSet<>();
+        for (Row use : Models.get(SharedFolderUseModel.class).find()
+                .where(SharedFolderUseModel.FOLDER_ID.in(List.copyOf(byId.keySet()))).all()) {
+            if (Boolean.TRUE.equals(use.get(SharedFolderUseModel.WRITES))
+                    && use.get(SharedFolderUseModel.TAKEN_AWAY_AT) == null) {
+                uses.add(use);
+                appIds.add(use.get(SharedFolderUseModel.INSTANCE_ID));
+            }
+        }
+        if (uses.isEmpty()) {
+            return Map.of();
+        }
+        uses.sort(Comparator.comparingInt(use -> use.get(SharedFolderUseModel.ID)));
+        List<Row> apps = Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(List.copyOf(appIds))).all();
+        List<String> codes = OwnedInstances.codesOf(OwnedInstances.knownAsAll(apps));
+        Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(apps);
+        Map<Integer, String> codeOf = new LinkedHashMap<>();
+        Map<Integer, Row> appOf = new LinkedHashMap<>();
+        for (int index = 0; index < apps.size(); index++) {
+            Row app = apps.get(index);
+            appOf.put(app.get(InstanceModel.ID), app);
+            codeOf.put(app.get(InstanceModel.ID), codes.get(index) != null ? codes.get(index)
+                : InstanceModel.nameOf(app));
+        }
+        Map<Integer, Boolean> namedOf = new LinkedHashMap<>();
+        Map<Integer, List<Reach>> reaches = new LinkedHashMap<>();
+        for (Row use : uses) {
+            Row folder = byId.get((Integer) use.get(SharedFolderUseModel.FOLDER_ID));
+            Integer appId = use.get(SharedFolderUseModel.INSTANCE_ID);
+            Row app = appOf.get(appId);
+            if (folder == null || app == null) {
+                continue;
+            }
+            Row runtime = runtimes.getOrDefault(appId, app);
+            InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
+            // An application with nothing serving, or a workload its record holds stopped, has no program to read.
+            Reach reach = status == null || !status.stoppable()
+                ? new Reach(codeOf.get(appId), Verdict.STOPPED, null, Set.of(), null)
+                : reach(codeOf.get(appId), runtime.get(InstanceModel.ID), groupsOf(folder), () -> namedOf
+                    .computeIfAbsent((Integer) folder.get(SharedFolderModel.ID), id -> named.test(folder)));
+            reaches.computeIfAbsent(folder.get(SharedFolderModel.ID), id -> new ArrayList<>()).add(reach);
+        }
+        return reaches;
+    }
+
+    /** @return the reaches that hold a repair closing to everyone else, less the apps named to close despite */
+    public static @NonNull List<Reach> holding(@NonNull List<Reach> reaches, @NonNull Collection<String> despite) {
+        Set<String> named = despite.stream().map(code -> code.trim().toUpperCase(Locale.ROOT))
+            .collect(Collectors.toSet());
+        return reaches.stream().filter(reach -> reach.verdict().holdsClosing()
+            && !named.contains(reach.app().toUpperCase(Locale.ROOT))).toList();
+    }
+
+    /** @return what the read says of one app's reach */
+    public static @NonNull Microcopy words(@NonNull Reach reach, @NonNull Set<Integer> groups,
+                                           @Nullable Boolean takesGroupsByName) {
+        Microcopy said = HohenheimMicrocopy.SHARED_FOLDER.of(reach.verdict().key).withArg("app", reach.app())
+            .withArg("groups", list(groups)).withArg("held", list(reach.held()));
+        HostProcesses.Program program = reach.program();
+        if (program != null) {
+            said = said.withArg("who", HohenheimMicrocopy.SHARED_FOLDER.of("sf_reach_who")
+                .withArg("name", program.name()).withArg("uid", String.valueOf(program.uid()))
+                .withArg("gid", String.valueOf(program.gid()))
+                .withArg("also", program.groups().isEmpty() ? "-" : list(program.groups())));
+        }
+        if (reach.verdict() == Verdict.UNREAD) {
+            said = said.withArg("reason", Objects.requireNonNull(reach.reason()));
+        }
+        if (reach.verdict() == Verdict.PART) {
+            said = said.withArg("why", HohenheimMicrocopy.SHARED_FOLDER.of(Boolean.FALSE.equals(takesGroupsByName)
+                ? "sf_reach_why_join" : takesGroupsByName == null ? "sf_reach_why_unknown" : "sf_reach_why_walk"));
+        }
+        return said;
+    }
+
+    /** @return the words of a closing repair held by these apps: why, then each one's reach */
+    public static @NonNull Microcopy heldWords(@NonNull String key, @NonNull List<Reach> holding,
+                                               @NonNull Set<Integer> groups, @Nullable Boolean takesGroupsByName) {
+        List<Microcopy> said = new ArrayList<>();
+        said.add(HohenheimMicrocopy.SHARED_FOLDER.of(key).withArg("apps",
+            holding.stream().map(Reach::app).collect(Collectors.joining(", "))));
+        holding.forEach(reach -> said.add(words(reach, groups, takesGroupsByName)));
+        return CmsMicrocopy.sentences(said);
+    }
+
+    /** @return the reach of one app whose workload is the runtime row {@code runtimeId} */
+    private static @NonNull Reach reach(@NonNull String app, int runtimeId, @NonNull Set<Integer> groups,
+                                        @NonNull BooleanSupplier named) {
+        List<HostProcesses.Program> programs;
+        try {
+            InstanceService.Resolved resolved = new InstanceService().resolve(runtimeId);
+            if (!(resolved.runtime() instanceof ProgramIdentitySupport support)) {
+                return new Reach(app, Verdict.UNREAD, null, Set.of(), HohenheimMicrocopy.SHARED_FOLDER
+                    .of("sf_reach_unread_computer"));
+            }
+            programs = support.programs(resolved.spec());
+        } catch (IOException | RuntimeException unread) {
+            return new Reach(app, Verdict.UNREAD, null, Set.of(), Microcopy.literal(Objects.toString(
+                unread.getMessage(), unread.getClass().getSimpleName())));
+        }
+        if (programs == null || programs.isEmpty()) {
+            return new Reach(app, Verdict.STOPPED, null, Set.of(), null);
+        }
+        // Of programs standing alike the last read wins: the tree lists the first process first, its app's own after.
+        Reach worst = null;
+        for (HostProcesses.Program program : programs) {
+            Set<Integer> held = new TreeSet<>();
+            for (long group : program.allGroups()) {
+                if (group <= Integer.MAX_VALUE && groups.contains((int) group)) {
+                    held.add((int) group);
+                }
+            }
+            Verdict verdict = held.isEmpty() ? Verdict.NONE : held.size() == groups.size() ? Verdict.ALL
+                : named.getAsBoolean() ? Verdict.NAMED : Verdict.PART;
+            if (worst == null || verdict.ordinal() <= worst.verdict().ordinal()) {
+                worst = new Reach(app, verdict, program, held, null);
+            }
+        }
+        return Objects.requireNonNull(worst);
+    }
+
+    /** @return numbers as the words list them, "8002, 8003" */
+    private static @NonNull String list(@NonNull Collection<? extends Number> numbers) {
+        return numbers.stream().map(String::valueOf).collect(Collectors.joining(", "));
+    }
+}

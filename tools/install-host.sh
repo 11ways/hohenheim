@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=56
+HELPER_VERSION=57
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2038,8 +2038,9 @@ SUBGID="$SHADOW_PREFIX/etc/subgid"
 # hybrid-hash keeps both names of a hard link one inode, FUSE passthrough keeps a read error an error, D1 E9), and the
 # one release of mergerfs a server runs, pinned by version and SHA-256 here alone: programs-install fetches exactly
 # that file from mergerfs's own releases and installs nothing whose SHA-256 differs (Debian 13 ships 2.40.2, which has
-# no passthrough). minfreespace keeps 15 GiB of every member free: a member short of it takes no new file.
-JOIN_OPTIONS=allow_other,category.create=mfs,minfreespace=15G,func.readdir=cosr,cache.files=auto-full,passthrough.io=rw,cache.readdir=true,inodecalc=hybrid-hash
+# no passthrough). minfreespace keeps 15 GiB of every member free: a member short of it takes no new file. posix_acl
+# (since 57) hands the kernel an entry's ACL, so a group it names reaches a program through the join (access_walk).
+JOIN_OPTIONS=allow_other,category.create=mfs,minfreespace=15G,func.readdir=cosr,cache.files=auto-full,passthrough.io=rw,cache.readdir=true,inodecalc=hybrid-hash,posix_acl=true
 MERGERFS_VERSION=2.42.0
 MERGERFS_SHA256=07241c090b33c56d07f09930bf71e3bfa1da86c326a3558b35d7ceaae7520337
 # The file mergerfs_release fetched, and why it could not.
@@ -3439,16 +3440,28 @@ files_as() {
 # it, then each place walked as <key>=<path> (a join's drive by its UUID, "-" for a plain folder). A directory gets its
 # group, the setgid bit, group rwx and a default ACL giving that group rwx and others at most what they have without
 # write; a file its group and group rw; owners and others' read and execute never change, nor a folder's sticky bit;
-# with -close others lose write in the same chmod that gives the group its rights, after the chown, so no member of
-# the group loses write; without it others' write is left and counted as world. Links, set-id files, other kinds and
-# what lies on another filesystem are counted and left. A file of several names keeps any of the folder's groups it
-# has (two top folders link one file: neither takes it from the other). Prints @@<count> lines, @@top/@@foreign <hex
-# name> <group>, up to ten @@sample lines, @@absent for a top folder that is not there, then @@next <hex> (where to go
-# on) or @@done; a failure prints them too, then refuses in words.
-# AIDEV-NOTE: -close closes only an entry whose group after the walk is the group it is walked in: a file of several
-# names keeping another of the folder's groups stays open (counted as world), as a member of this top folder's group
-# outside that group could write it only as "anyone". A top folder of a group none of the folder's is not walked at
-# all, so it keeps others' write too (sf_repair_foreign).
+# with -close others lose write once the group has its rights (and, of a folder of several groups, once the entry names
+# them all), so no member of a group of the folder loses write; without it others' write is left and counted as world.
+# Of a folder of several groups (a pool's inner groups, since 57) every directory and file also names every group of
+# the folder in its ACL with the rights its own group has, and every directory's default ACL names them all, so a
+# program holding any ONE of them changes all of it (counted as named). Links, set-id files, other kinds and what lies
+# on another filesystem are counted and left. A file of several names keeps any of the folder's groups it has (two top
+# folders link one file: neither takes it from the other). Prints @@<count> lines, @@top/@@foreign <hex name> <group>,
+# @@every <the groups every entry walked names>, up to ten @@sample lines, @@absent for a top folder that is not there,
+# then @@next <hex> (where to go on) or @@done; a failure prints them too, then refuses in words.
+# AIDEV-NOTE: an entry walked is changed in two steps: its group and the group's rights at once, then in a batch (one
+# getfacl and one setfacl per 200 entries, on /proc/<pid>/fd/<n> of handles the walker holds) its ACL, and only after
+# that others' write taken away. A file is opened (O_NOFOLLOW, O_NONBLOCK) for that only on a folder of several groups
+# or when it needs a change. A top folder of a group none of the folder's is not walked at all, so it keeps others'
+# write too (sf_repair_foreign).
+# AIDEV-NOTE: -close closes an entry once its group after the walk is one of the folder's: until helper 57 only the
+# group it is walked in, as a file of several names keeping another of the folder's groups could then be written by a
+# member of this top folder's group only as "anyone"; since 57 every entry of a folder of several groups names them all,
+# so that file is closed too.
+# AIDEV-NOTE: a group named in an ACL reaches a program through a pool's join only where mergerfs was mounted with
+# posix_acl=true (JOIN_OPTIONS since 57; measured on daystrom 2026-12-16, mergerfs 2.42: without it a member of the
+# named group is refused through the join and let in on the drive itself). A join mounted before keeps its old
+# options until it is mounted again; Hohenheim reads which (JoinedVolumeOperations.takesGroupsByName).
 # AIDEV-NOTE: the default ACLs are read and set in batches by getfacl and setfacl on /proc/<pid>/fd/<n> of the
 # walker's own open directories (measured on daystrom 2026-12-16: both follow that link to the very directory), so
 # no process is started per entry and no path is followed. A file is opened (O_NOFOLLOW, O_NONBLOCK) only when it
@@ -3468,8 +3481,10 @@ my ($mode, $joined, $own, $groups, $top, $cursor, $most, $seconds, $since, $view
 my $repair = $mode eq 'repair' || $mode eq 'repair-close';
 my $closing = $mode eq 'preview-close' || $mode eq 'repair-close';
 my %in = map { $_ => 1 } split /,/, $groups;
+my @every = sort { $a <=> $b } keys %in;
+my $many = @every > 1;
 my $deadline = time + $seconds;
-my %n = map { $_ => 0 } qw(walked entries groups modes acls world closed links other elsewhere);
+my %n = map { $_ => 0 } qw(walked entries groups modes acls named world closed links other elsewhere);
 my (@samples, @batch, %tops, %foreign, %top_gid, %linked);
 my ($last, $rootkey, $stopped, $failing, $batch_from) = ('', '', 0, 0, '');
 my @seen_top = length $top ? lstat("$view/$top") : ();
@@ -3482,6 +3497,7 @@ sub report {
     print "\@\@$_ $n{$_}\n" for sort keys %n;
     print "\@\@drives ", scalar(@roots), "\n";
     print "\@\@top ", hex_of($_), " $tops{$_}\n" for sort keys %tops;
+    print "\@\@every ", join(',', @every), "\n";
     print "\@\@foreign ", hex_of($_), " $foreign{$_}\n" for sort keys %foreign;
     print "\@\@sample $_\n" for @samples;
     print "\@\@absent\n" unless $found_top;
@@ -3513,37 +3529,74 @@ sub over {
 
 sub flush {
     return unless @batch;
-    # A batch whose access cannot be read or set leaves the walk where it was before the batch's first folder.
+    # A batch whose access cannot be read or set leaves the walk where it was before the batch's first entry.
     my $from = $batch_from;
-    my @paths = map { "/proc/$$/fd/" . fileno($_->[0]) } @batch;
+    my @paths = map { "/proc/$$/fd/" . fileno($_->{fh}) } @batch;
     my (%lines, $file);
-    open(my $out, '-|', 'getfacl', '-d', '-n', '-p', '--', @paths)
+    open(my $out, '-|', 'getfacl', '-n', '-p', '--', @paths)
         or do { $last = $from; fail("getfacl could not be started: $!"); };
     while (my $line = <$out>) {
         chomp $line;
         if ($line =~ m{^# file: (.*)$}) { $file = $1; next; }
+        $line =~ s/\s*#.*$//;
         $lines{$file}{$line} = 1 if defined $file && length $line;
     }
-    close($out) or do { $last = $from; fail('the default access of the folders walked could not be read'); };
+    close($out) or do { $last = $from; fail('the access of the entries walked could not be read'); };
     my %wanted;
     for my $i (0 .. $#batch) {
-        my ($fh, $gid, $path, $og, $om, $nm, $changed) = @{ $batch[$i] };
+        my $e = $batch[$i];
         my $has = $lines{$paths[$i]} || {};
-        my ($others) = map { substr($_, 7) } grep { /^other::/ } keys %$has;
-        $others = join('', map { $nm & $_->[0] ? $_->[1] : '-' } [4, 'r'], [2, 'w'], [1, 'x']) unless defined $others;
-        (my $kept = $others) =~ tr/w/-/;
-        my $acl = !($has->{"group:$gid:rwx"} && $has->{'mask::rwx'} && $has->{"other::$kept"});
-        if ($acl) { $n{acls}++; push @{ $wanted{"$gid:$kept"} }, $paths[$i]; }
-        if ($changed || $acl) { $n{entries}++; sample($path, $og, $gid, $om, $nm, $acl); }
+        my ($gid, $p) = ($e->{gid}, $e->{perms});
+        my (@want, @spec);
+        if ($e->{dir}) {
+            my ($others) = map { substr($_, 15) } grep { /^default:other::/ } keys %$has;
+            $others = join('', map { $e->{want} & $_->[0] ? $_->[1] : '-' } [4, 'r'], [2, 'w'], [1, 'x'])
+                unless defined $others;
+            (my $kept = $others) =~ tr/w/-/;
+            push @want, "default:group:$gid:rwx", 'default:mask::rwx', "default:other::$kept";
+            push @spec, "d:g:$gid:rwx", "d:o::$kept";
+        }
+        my @named = $many ? grep { $_ != $gid } @every : ();
+        if (@named) {
+            push @want, "group::$p", "mask::$p", map { "group:$_:$p" } @named;
+            push @spec, "g::$p", map { "g:$_:$p" } @named;
+            if ($e->{dir}) {
+                push @want, map { "default:group:$_:rwx" } @named;
+                push @spec, map { "d:g:$_:rwx" } @named;
+            }
+        }
+        my $need = grep { !$has->{$_} } @want;
+        my $unnamed = grep { !$has->{"group:$_:$p"} } @named;
+        if ($need) {
+            $n{acls}++ if $e->{dir} && grep { !$has->{$_} } @want[0 .. 2];
+            $n{named}++ if $unnamed;
+            push @{ $wanted{ join(',', @spec) } }, $paths[$i];
+        }
+        if ($e->{changed} || $need) {
+            $n{entries}++;
+            sample($e->{path}, $e->{og}, $gid, $e->{om}, $e->{want}, $need);
+        }
     }
     if ($repair) {
-        for my $want (sort keys %wanted) {
-            my ($gid, $kept) = split /:/, $want;
-            system('setfacl', '-m', "d:g:$gid:rwx,d:o::$kept", '--', @{ $wanted{$want} }) == 0
-                or do { $last = $from; fail('the default access of the folders walked could not be set'); };
+        for my $spec (sort keys %wanted) {
+            system('setfacl', '-m', $spec, '--', @{ $wanted{$spec} }) == 0
+                or do { $last = $from; fail('the access of the entries walked could not be set'); };
+        }
+        # Others lose write only now, once the entry names every group that may change it.
+        for my $e (@batch) {
+            next if $e->{want} == $e->{open};
+            chmod($e->{want}, $e->{fh}) or do { $last = $from; fail("the mode of '$e->{path}' could not be set: $!"); };
         }
     }
     @batch = ();
+}
+
+# Takes an entry into the batch, which reads and sets its ACL and then takes others' write away (flush).
+sub batched {
+    my ($entry) = @_;
+    $batch_from = $last unless @batch;
+    push @batch, $entry;
+    flush() if @batch >= 200;
 }
 
 sub fix_dir {
@@ -3555,13 +3608,12 @@ sub fix_dir {
     my ($ch_g, $ch_m) = ($st->[5] != $gid, $mode != $want);
     $n{world}++ if ($mode & 0002) && !$close;
     if ($repair && $ch_g) { chown(-1, $gid, $fh) or fail("the group of '$path' could not be set: $!"); }
-    if ($repair && $ch_m) { chmod($want, $fh) or fail("the mode of '$path' could not be set: $!"); }
+    if ($repair && $mode != $group) { chmod($group, $fh) or fail("the mode of '$path' could not be set: $!"); }
     $n{groups}++ if $ch_g;
     $n{modes}++ if $group != $mode;
     $n{closed}++ if $close;
-    $batch_from = $last unless @batch;
-    push @batch, [$fh, $gid, $path, $st->[5], $mode, $want, $ch_g || $ch_m];
-    flush() if @batch >= 200;
+    batched({ fh => $fh, dir => 1, gid => $gid, path => $path, og => $st->[5], om => $mode, open => $group,
+        want => $want, changed => $ch_g || $ch_m, perms => 'rwx' });
 }
 
 sub fix_file {
@@ -3577,13 +3629,14 @@ sub fix_file {
     my $ch_g = $st->[3] > 1 ? !$in{ $st->[5] } : $st->[5] != $gid;
     my $to = $ch_g ? $gid : $st->[5];
     my $group = $mode | 0060;
-    my $close = $closing && ($mode & 0002) && $to == $gid;
+    # Its group after the walk is always one of the folder's, which (of a folder of several) the entry names all of.
+    my $close = $closing && ($mode & 0002);
     my $want = $close ? $group & ~0002 : $group;
     my $ch_m = $mode != $want;
     $n{world}++ if ($mode & 0002) && !$close;
-    return unless $ch_g || $ch_m;
-    if ($repair) {
-        my $fh;
+    return unless $ch_g || $ch_m || $many;
+    my $fh;
+    if ($repair || $many) {
         if (!sysopen($fh, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY)) {
             return if $!{ENOENT} || $!{ELOOP};
             fail("'$path' could not be opened: $!");
@@ -3592,12 +3645,20 @@ sub fix_file {
         # Changed since it was looked at (another name, another group or mode): the next walk judges it again.
         return unless @fs && $fs[0] == $st->[0] && $fs[1] == $st->[1] && S_ISREG($fs[2])
             && $fs[2] == $st->[2] && $fs[5] == $st->[5];
-        if ($ch_g) { chown(-1, $gid, $fh) or fail("the group of '$path' could not be set: $!"); }
-        if ($ch_m) { chmod($want, $fh) or fail("the mode of '$path' could not be set: $!"); }
+    }
+    my $now = $many ? $group : $want;
+    if ($repair) {
+        if ($ch_g) { chown(-1, $to, $fh) or fail("the group of '$path' could not be set: $!"); }
+        if ($mode != $now) { chmod($now, $fh) or fail("the mode of '$path' could not be set: $!"); }
     }
     $n{groups}++ if $ch_g;
     $n{modes}++ if $group != $mode;
     $n{closed}++ if $close;
+    if ($many) {
+        batched({ fh => $fh, dir => 0, gid => $to, path => $path, og => $st->[5], om => $mode, open => $now,
+            want => $want, changed => $ch_g || $ch_m, perms => ($want & 0010) ? 'rwx' : 'rw-' });
+        return;
+    }
     $n{entries}++;
     sample($path, $st->[5], $to, $mode, $want, 0);
 }
@@ -8393,6 +8454,7 @@ case "$verb" in
         # With <changed since> (an epoch second, since 49) only what changed from then on is judged: a folder keeping
         # itself right (AccessRepairs.keep) walks so, and leaves what was there before to an operator's repair.
         # preview-close and repair-close (since 55) also take others' write away, once the group's rights are right.
+        # Of a folder of several groups (since 57) every entry also names them all, before others lose write.
         [ $# -eq 6 ] || [ $# -eq 7 ] || usage
         case "$2" in preview|repair|preview-close|repair-close) ;; *) usage ;; esac
         [[ "$5" =~ ^[1-9][0-9]{0,7}$ ]] && [[ "$6" =~ ^[1-9][0-9]{0,3}$ ]] || usage
