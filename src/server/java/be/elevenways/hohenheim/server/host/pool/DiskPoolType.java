@@ -54,6 +54,9 @@ public interface DiskPoolType {
     /** @return whether it erases the drives it takes, rather than keeping what they hold */
     boolean erasesDrives();
 
+    /** @return whether its pool has a page of its own (board FO184); one without is listed nowhere */
+    boolean hasPage();
+
     /** @return the programs a pool of it runs on its server */
     @NonNull ProgramUse programs();
 
