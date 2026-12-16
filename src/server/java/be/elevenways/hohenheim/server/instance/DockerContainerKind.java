@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.docker.CapabilitiesField;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.docker.ContainerSettings;
 import be.elevenways.hohenheim.server.game.GamePackages;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -238,6 +239,13 @@ public final class DockerContainerKind implements InstanceKindHandler {
     /** A published container port is exposable through a site's {@code instance} upstream. */
     @Override public boolean supportsSiteUpstream() { return true; }
 
+    /** Its {@code container_port}: the one port the routing tier reaches, published or on its own network. */
+    @Override
+    public @Nullable Integer appPort(@NonNull Map<String, Object> settings) {
+        return settings.get(CONTAINER_PORT.getName()) instanceof Number port && port.intValue() > 0
+            ? port.intValue() : null;
+    }
+
     /** Made by Docker with the server's device files: a shared graphics card and device files, at its next restart. */
     @Override
     public @NonNull DeviceHolder deviceHolder() { return DeviceHolder.PROGRAM_CONTAINER; }
@@ -279,7 +287,8 @@ public final class DockerContainerKind implements InstanceKindHandler {
     }
     /**
      * Its volumes are its declared host folders ({@link InstanceVolumes}), bound into the container; it keeps the
-     * owners its files carry, so the folders are never given to one uid.
+     * owners its files carry, so the folders are never given to one uid. An app whose connection is a network of one's
+     * own publishes no app port: the routing tier reaches its container port on its address there.
      */
     @Override
     public @NonNull InstanceSpec specFor(int instanceId, @NonNull Map<String, Object> settings) {
@@ -287,7 +296,7 @@ public final class DockerContainerKind implements InstanceKindHandler {
                 CapabilitiesField.resolved(HARDENING, "app " + instanceId, settings))
             .binds(InstanceVolumes.workloadMounts(instanceId))
             .deviceFiles(InstanceDevices.deviceFilesOf(instanceId))
-            .publications(publicationsOf(settings))
+            .publications(publicationsOf(settings, OwnNetworks.connectionOf(instanceId) != null))
             .build();
     }
 
@@ -343,14 +352,22 @@ public final class DockerContainerKind implements InstanceKindHandler {
     }
 
     /**
-     * The routing tier's single publication, then every published port.
+     * The routing tier's single publication, then every published port; an app reached on its own network publishes
+     * no single port of the plain shape (TCP on loopback, no host port of its choosing), which is its app port there.
      *
+     * AIDEV-NOTE: any other shape stays a publication on such an app, and its deploy refuses it in words
+     * (DeployFailure.OWN_NETWORK_PORTS): a public, UDP or fixed host port promises a reach from outside the network
+     * that nothing gives it.
+     *
+     * @param onItsNetwork whether its connection is a network of one's own ({@link OwnNetworks#connectionOf})
      * @throws Violations naming a half-declared single port or a published port that is no port spelling
      */
-    static @NonNull List<PortPublication> publicationsOf(@NonNull Map<String, Object> settings) {
+    static @NonNull List<PortPublication> publicationsOf(@NonNull Map<String, Object> settings,
+                                                         boolean onItsNetwork) {
         List<PortPublication> publications = new ArrayList<>();
         PortPublication single = publicationOf(settings);
-        if (single != null) {
+        if (single != null && !(onItsNetwork && !single.publicExposure()
+                && PortPublication.TCP.equals(single.protocol()) && single.declaredHostPort() == null)) {
             publications.add(single);
         }
         for (PublishedPort port : PublishedPort.of(settings)) {

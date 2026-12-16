@@ -164,6 +164,24 @@ public final class SiteOperations {
                 OperationSteps.step("switch", HohenheimMicrocopy.DEPLOYMENTS.of("rollback_step"))))
             .register();
 
+    /**
+     * Dials what an address serving an app reaches now, once, as the proxy's probe round does, and says whether it
+     * accepted a connection, or why there is nothing to dial; {@code test} on an address's code.
+     */
+    public static final Operation<Row, Void, Microcopy> TEST_APP_ADDRESS =
+        Operation.declare(HohenheimIds.id("test_app_address"))
+            .happened(OperationSentences.of("test_app_address"))
+            .label(HohenheimMicrocopy.SITE.of("test_app_address"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("test_app_address_description"))
+            .icon(Icon.of("stethoscope"))
+            .one(SITE)
+            .verb(HohenheimVerbs.TEST)
+            .gate(OperationGate.open())
+            .result(Microcopy.class)
+            .facts(OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
+            .command(COMMAND.execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .register();
+
     private SiteOperations() {
     }
 }

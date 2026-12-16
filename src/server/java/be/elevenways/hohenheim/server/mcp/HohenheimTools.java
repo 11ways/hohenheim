@@ -277,6 +277,7 @@ public final class HohenheimTools extends McpToolCollection {
             .route(NotificationChannelParts.TEST, HohenheimMcpAnswers::delivered)
             .route(GitProviderOperations.TEST_CONNECTION, HohenheimMcpAnswers::connection)
             .route(StackOperations.REFRESH, HohenheimMcpAnswers::output)
+            .route(SiteOperations.TEST_APP_ADDRESS, HohenheimMcpAnswers::said)
             .build();
         // DNS records have no code: they are read and set by their domain, each by its name and type.
         McpHostTool recordList = McpCodeTool.builder("dns_record_list", words("mcp_tool_dns_record_list"),

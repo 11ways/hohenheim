@@ -4,6 +4,9 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.PortAllocationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.ports.PortLedger;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -17,7 +20,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * WHERE the workload a site names sends its traffic right now: the loopback address of the
- * consuming instance's published port, re-resolved whenever that instance's generation moves.
+ * consuming instance's published port, or its app port at its address on the network of one's own that is its
+ * connection ({@link #onItsNetwork}), re-resolved whenever that instance's generation moves.
  *
  * AIDEV-NOTE: "application" throughout this class is the OWNER INSTANCE ID a site names
  * ({@code sites.instance_id}), not a separate record type. For a release-managed record the
@@ -60,6 +64,17 @@ public final class ApplicationUpstreams {
 
     /** What a handler holds: the address, and the generation it was resolved at. */
     public record Resolution(@Nullable URI upstream, long generation) {
+    }
+
+    /**
+     * Where a site reaches an app whose connection is a network of one's own: its address on that network and its app
+     * port, which no publication carries there.
+     *
+     * @param network the network's name
+     * @param port    its app port ({@code InstanceKindHandler.appPort}), null when it declares none: then nothing is
+     *                reached
+     */
+    public record OnItsNetwork(@NonNull String network, @NonNull String address, @Nullable Integer port) {
     }
 
     /** @return the application's current resolution generation */
@@ -127,20 +142,47 @@ public final class ApplicationUpstreams {
             return new Resolution(null, generation);
         }
 
-        Integer port = publishedPortOf(servingId);
+        OnItsNetwork network = onItsNetwork(servingId);
+        String host = network != null ? network.address() : BIND_ADDRESS;
+        Integer port = network != null ? network.port() : publishedPortOf(servingId);
 
         if (port == null) {
             return new Resolution(null, generation);
         }
 
         try {
-            return new Resolution(new URI(scheme, null, BIND_ADDRESS, port, "/", null, null),
-                generation);
+            return new Resolution(new URI(scheme, null, host, port, "/", null, null), generation);
         } catch (Exception malformed) {
             Blast.log("APPLICATION: upstream of application", applicationId,
                 "is unrepresentable -", malformed.getMessage());
             return new Resolution(null, generation);
         }
+    }
+
+    /**
+     * Where a site reaches an app whose connection is a network of one's own.
+     *
+     * AIDEV-NOTE: the proxy dials the member's address from the server's own network namespace, where the network's
+     * bridge holds the network's own address: the network's chains filter what is forwarded and what arrives, never
+     * what the server itself sends, and the answer comes back to that own address, which the input hook's
+     * {@code ct state established,related accept} lets in and the kernel's local table delivers before the network's
+     * route rule could send it to the way out (OwnNetworkLiveTest, measured on Daystrom 2026-12-16). So a member that
+     * leaves only through a gateway app is reached by the proxy with the gateway stopped, and its answers never leave
+     * by another card. Like a published loopback port, it assumes the proxy runs on the network's machine.
+     *
+     * @param servingId the instance a site's traffic goes to (ApplicationReleases.consumerInstanceOf)
+     * @return its address and app port there; null when it keeps its own connection, so a site reaches its published
+     *         port
+     */
+    public static @Nullable OnItsNetwork onItsNetwork(int servingId) {
+        OwnNetworks.Connection connection = OwnNetworks.connectionOf(servingId);
+        if (connection == null) {
+            return null;
+        }
+        Row serving = Models.get(InstanceModel.class).findById(servingId);
+        InstanceKindHandler kind = serving == null ? null : InstanceKinds.handlerOf(serving);
+        return new OnItsNetwork(connection.network(), connection.card().address(),
+            kind == null ? null : kind.appPort(InstanceModel.settingsOf(serving)));
     }
 
     /**

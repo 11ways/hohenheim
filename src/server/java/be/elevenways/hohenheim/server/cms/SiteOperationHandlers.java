@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.site.ProtectPath;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
+import be.elevenways.hohenheim.server.application.AppAddressReach;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimSlugs;
@@ -174,18 +175,26 @@ public final class SiteOperationHandlers {
             .applies(site -> live(site) && SiteKindWrites.DEV_NAMESPACE.holds(site))
             .handle(call -> SiteRegistrationTokens.regenerate(call.subject(),
                 Objects.requireNonNull(call.access(), "a new token has its caller")));
+        // An address serving an app dials what it reaches once, as the proxy's probe does: test on its code.
+        OperationHandlers.attach(SiteOperations.TEST_APP_ADDRESS)
+            .applies(site -> live(site) && AppAddressReach.servesApp(site))
+            .authorize(reachesSite())
+            .handle(call -> AppAddressReach.test(call.subject()));
         RecordReadLines.register(SiteModel.MODEL_ID, SiteOperationHandlers.class, SiteOperationHandlers::readLines);
     }
 
     private SiteOperationHandlers() {
     }
 
-    /** A read's lines of sites: their own files' room, then a registration token waiting for the reader. */
+    /**
+     * A read's lines of sites: their own files' room, then a registration token waiting for the reader, then where an
+     * address serving an app on a network of its own reaches it.
+     */
     private static @NonNull Map<String, List<RecordReadLines.Line>> readLines(@NonNull Collection<String> keys,
                                                                              @NonNull AccessContext reader) {
         Map<String, List<RecordReadLines.Line>> lines = new LinkedHashMap<>();
         for (Map<String, List<RecordReadLines.Line>> part : List.of(SiteFiles.readLines(keys, reader),
-                SiteRegistrationTokens.readLines(keys, reader))) {
+                SiteRegistrationTokens.readLines(keys, reader), AppAddressReach.readLines(keys, reader))) {
             part.forEach((key, said) -> lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(said));
         }
         return lines;

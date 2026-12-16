@@ -15,6 +15,7 @@ import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.NetworkMemberModel;
 import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
+import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
@@ -22,6 +23,8 @@ import be.elevenways.hohenheim.ports.ListedPort;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.ports.PublishedPort;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
+import be.elevenways.hohenheim.server.application.InstanceUpstreamHandler;
 import be.elevenways.hohenheim.server.cms.OwnNetworkNameParts;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
 import be.elevenways.hohenheim.server.database.DatabaseServerMoves;
@@ -46,6 +49,7 @@ import be.elevenways.hohenheim.server.runtime.GuestCardOutcome;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.NetworkCard;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
+import be.elevenways.hohenheim.server.runtime.PortPublication;
 import be.elevenways.hohenheim.server.util.Json;
 import be.elevenways.hohenheim.server.vpn.VpnWayInKind;
 import be.elevenways.hohenheim.server.task.KeepVpnWayIns;
@@ -112,7 +116,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * overview, on its own page and on an app's Network tab, adds an app through the page's dialog, lets sources reach a
  * hidden app's ports and a local-network guest's listed ports through the Allow dialog, reads the guest's address
  * from its server, holds the private names under a real zone, puts a managed database on it by its own code (its
- * engine joins beside its own connection), and takes it down again,
+ * engine joins beside its own connection), serves an app taking its way out from an address at its app port, and
+ * takes it down again,
  * every refusal said in words before anything changes and every removed app taken off at once. Each screen of board
  * FO154 it walks is saved under build/own-networks/ to compare with the board; that an allowed source reaches the
  * port and another is refused is IncusPublishedPortsLiveTest's and DockerPortRunLiveTest's proof on Daystrom.
@@ -502,13 +507,14 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                 .as("step 4c: " + what).isInstanceOf(ContainerHardening.Refused.class)
                 .hasMessageContaining("holds by a device row"));
             InstanceSpec publishing = new DockerContainerKind().specFor(tunnel, Map.of("image", "alpine", "tag",
-                "3.22", "container_port", 80)).withNetworkCards(List.of(webCard));
+                "3.22", "container_port", 80, "host_port", 48080)).withNetworkCards(List.of(webCard));
             Throwable ported = catchThrowable(() -> driver.create(publishing));
             assertThat(List.of(DeployFailure.of(ported), operator.text(DeployFailure.reasonOf(ported))))
-                .as("step 4c: a container port on a member taking the way out is refused in its own words (R4)")
+                .as("step 4c: a port published by a member taking the way out is refused in its own words (R4)")
                 .isEqualTo(List.of(DeployFailure.OWN_NETWORK_PORTS, "its connection is a network of one's own, which"
-                    + " nothing outside it reaches, so it publishes no port of its own: take its container port away;"
-                    + " it is reached at " + webCard.address() + " on that network"));
+                    + " nothing outside it reaches, so it publishes no port of its own: take its published ports away"
+                    + " and keep its container port, the app port it is reached on at " + webCard.address()
+                    + " on that network"));
             Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(tunnel))
                 .assign(InstanceModel.STATUS, InstanceModel.STATUS_STOPPED).updateAll();
             String tunnelRead = admin.call("read", Map.of("codes", List.of(networkCode))).text();
@@ -553,6 +559,93 @@ class OwnNetworksJourneyTest extends HohenheimTestBase {
                     InstanceModel.class).findById(gate))) + " cannot pass the network's packets on");
             assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "tunnel", "remove",
                 true)).error()).as("step 4c: the app leaves").isFalse();
+
+            times.step("4d");
+            // 4d. An app whose connection is the network (Deluge behind a VPN client) is reached by an address on its
+            //     address there and its app port, its container port, which nothing publishes. Without one, its
+            //     address's read and test say why it reaches nothing; with one set through the app's own tool, the
+            //     proxy's upstream is that address and port, its create carries its name there for the network's
+            //     Docker apps and no port binding, and the read and test say where it reaches. An app of the
+            //     server's ordinary network (Radarr) joins beside its own way out and keeps its published port.
+            int deluge = workload(cleanUp, "deluge-" + tag, "hohenheim:docker_container", HostModel.localHostId(),
+                Map.of("image", "alpine", "tag", "3.22"));
+            cleanUp.push(() -> OwnNetworks.deleteForInstance(deluge));
+            String delugeCode = McpCalls.code(InstanceModel.MODEL_ID, deluge, operator);
+            String delugeName = OwnNetworks.shownNameOf(Objects.requireNonNull(Models.get(InstanceModel.class)
+                .findById(deluge)));
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "deluge", "app",
+                delugeCode, "takes_way_out", true)).error()).as("step 4d: it takes the network's way out").isFalse();
+            McpHttpSession.Answer delugeSite = admin.call("address_app_set", Map.of("name", PREFIX + "deluge-" + tag,
+                "app", delugeCode));
+            assertThat(delugeSite.error()).as("step 4d: its address " + delugeSite.text()).isFalse();
+            int delugeSiteId = Objects.requireNonNull(Models.get(SiteModel.class).find()
+                .where(SiteModel.INSTANCE_ID.eq(deluge)).first(), "step 4d: the address").get(SiteModel.ID);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(SiteModel.class), delugeSiteId));
+            String delugeSiteCode = McpCalls.code(SiteModel.MODEL_ID, delugeSiteId, operator);
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(deluge))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            String noPort = delugeName + " has no app port. Its connection is network " + name + ", where it is"
+                + " reached only on the port its web interface answers on: set its container port (container_port)";
+            assertThat(ApplicationUpstreams.resolve(deluge).upstream()).as("step 4d: no app port, no upstream")
+                .isNull();
+            assertThat(admin.call("read", Map.of("codes", List.of(delugeSiteCode))).text())
+                .as("step 4d: THE ASSERTION, its address's read says why it reaches nothing")
+                .contains("reaches: nothing: " + noPort);
+            assertThat(admin.call("test", Map.of("code", delugeSiteCode)).text())
+                .as("step 4d: THE ASSERTION, and so does its test").contains("The proxy has nothing to reach: "
+                    + noPort + ".");
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(deluge))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_CREATED).updateAll();
+            McpHttpSession.Answer ported8112 = admin.call("app_docker_container_set", Map.of("code", delugeCode,
+                "container_port", 8112));
+            assertThat(ported8112.error()).as("step 4d: its app port set " + ported8112.text()).isFalse();
+            Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(deluge))
+                .assign(InstanceModel.STATUS, InstanceModel.STATUS_RUNNING).updateAll();
+            NetworkCard delugeCard = Objects.requireNonNull(OwnNetworks.connectionOf(deluge), "step 4d: its"
+                + " connection").card();
+            URI delugeUpstream = URI.create("http://" + delugeCard.address() + ":8112/");
+            assertThat(List.of(ApplicationUpstreams.resolve(deluge).upstream(), Objects.requireNonNull(
+                    new InstanceUpstreamHandler(delugeSiteId, deluge).current())))
+                .as("step 4d: THE ASSERTION, the proxy's upstream is its address on the network and its app port")
+                .isEqualTo(List.of(delugeUpstream, delugeUpstream));
+            InstanceSpec delugeSpec = new DockerContainerKind().specFor(deluge, InstanceModel.settingsOf(
+                Objects.requireNonNull(Models.get(InstanceModel.class).findById(deluge))))
+                .withNetworkCards(OwnNetworks.cardsFor(deluge));
+            assertThat(delugeSpec.publications()).as("step 4d: nothing of it is published").isEmpty();
+            driver.create(delugeSpec);
+            Map<?, ?> delugeBody = Objects.requireNonNull(daemon.createBodyOf(delugeSpec.handle()));
+            Map<?, ?> delugeEndpoint = (Map<?, ?>) ((Map<?, ?>) ((Map<?, ?>) delugeBody.get("NetworkingConfig"))
+                .get("EndpointsConfig")).get(delugeCard.dockerNetwork());
+            assertThat(Arrays.asList(delugeEndpoint.get("Aliases"), ((Map<?, ?>) delugeBody.get("HostConfig"))
+                    .get("PortBindings")))
+                .as("step 4d: THE ASSERTION, made under its name on the network and binding no port")
+                .isEqualTo(Arrays.asList(List.of("deluge." + delugeCard.domain()), null));
+            assertThat(admin.call("read", Map.of("codes", List.of(delugeSiteCode))).text())
+                .as("step 4d: THE ASSERTION, its address's read says where it reaches")
+                .contains("reaches: " + delugeCard.address() + ":8112, its address on network " + name);
+            assertThat(admin.call("test", Map.of("code", delugeSiteCode)).text())
+                .as("step 4d: its test dials it from here, where nothing answers on that network")
+                .contains("The proxy did not reach " + delugeName + " at " + delugeUpstream + ": nothing accepted a"
+                    + " connection there within 2 seconds.");
+            int radarr = workload(cleanUp, "radarr-" + tag, "hohenheim:docker_container", HostModel.localHostId(),
+                Map.of("image", "alpine", "tag", "3.22", "container_port", 7878));
+            cleanUp.push(() -> OwnNetworks.deleteForInstance(radarr));
+            String radarrCode = McpCalls.code(InstanceModel.MODEL_ID, radarr, operator);
+            assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", "radarr", "app",
+                radarrCode)).error()).as("step 4d: Radarr joins beside its own way out").isFalse();
+            InstanceSpec radarrSpec = new DockerContainerKind().specFor(radarr, InstanceModel.settingsOf(
+                Objects.requireNonNull(Models.get(InstanceModel.class).findById(radarr))))
+                .withNetworkCards(OwnNetworks.cardsFor(radarr));
+            assertThat(List.of(radarrSpec.publications().stream().map(PortPublication::containerPort).toList(),
+                    NetworkCard.mainOf(radarrSpec.networkCards()) == null, radarrSpec.networkCards().size(),
+                    ApplicationUpstreams.onItsNetwork(radarr) == null))
+                .as("step 4d: THE ASSERTION, it keeps its published port and its own way out, its card beside it")
+                .isEqualTo(List.of(List.of(7878), true, 1, true));
+            for (String leaving : List.of("deluge", "radarr")) {
+                assertThat(admin.call("network_app_set", Map.of("network", networkCode, "label", leaving, "remove",
+                    true)).error()).as("step 4d: " + leaving + " leaves").isFalse();
+            }
+            HardDeletes.byId(Models.get(SiteModel.class), delugeSiteId);
 
             times.step("5");
             // 5. A read of the network says its server by code and name and its apps by name and address; a list names

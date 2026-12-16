@@ -946,7 +946,9 @@ public final class ContainerHardening {
      * inside a subnet-keyed policy), {@code Links} and {@code DriverOpts}; DNS aliases are
      * a CONNECT-time argument in this codebase ({@code connectContainerToNetwork}), never
      * a create-body one. Nothing legitimate loses anything here today, and a later need
-     * arrives as a reviewed widening rather than as an unread map.
+     * arrives as a reviewed widening rather than as an unread map. The one widening: a member of a network of one's
+     * own whose connection that network is, at its row's address and with its own names there as aliases
+     * (2026-12-16), which only tell the network's other Docker apps the address the row gives it.
      *
      * @param connection the workload's card on the network of one's own its network mode names, from its member row;
      *                   null when its network mode names none
@@ -1008,20 +1010,24 @@ public final class ContainerHardening {
                 + " choosing its own address inside a subnet-keyed policy is the policy"
                 + " deciding nothing. DNS aliases are a connect-time argument. The one exception is the"
                 + " member's own address on a network of one's own, as its member row gives it, as"
-                + " IPAMConfig.IPv4Address alone.");
+                + " IPAMConfig.IPv4Address, with its own names there as its Aliases or none.");
         }
     }
 
     /**
      * Whether an endpoint's options are only the member's own fixed address on its network of one's own, exactly as
-     * its member row gives it: that network's rules are keyed to its bridge, never to an address.
+     * its member row gives it, and at most its own names there as its aliases: that network's rules are keyed to its
+     * bridge, never to an address, and a name only tells the network's other Docker apps that address.
      */
     private static boolean ownNetworkAddress(@Nullable NetworkCard connection, @NonNull Map<?, ?> options) {
-        if (connection == null || options.size() != 1
-                || !(caseFolded(options).get(fold("IPAMConfig")) instanceof Map<?, ?> ipam) || ipam.size() != 1) {
+        Map<String, Object> folded = caseFolded(options);
+        Object aliases = folded.get(fold("Aliases"));
+        if (connection == null || options.size() != (aliases == null ? 1 : 2)
+                || !(folded.get(fold("IPAMConfig")) instanceof Map<?, ?> ipam) || ipam.size() != 1) {
             return false;
         }
-        return connection.address().equals(caseFolded(ipam).get(fold("IPv4Address")));
+        return connection.address().equals(caseFolded(ipam).get(fold("IPv4Address")))
+            && (aliases == null || aliases instanceof List<?> named && named.equals(connection.ownNames()));
     }
 
     /**

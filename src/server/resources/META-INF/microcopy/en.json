@@ -12829,7 +12829,7 @@
   },
   "instance_port": [
     {
-      "text": "App port",
+      "text": "Published port name",
       "scope": "hohenheim_field"
     },
     {
@@ -21251,8 +21251,8 @@
   "mcp_spam_list_of_unknown": {"text": "No spam client is named {$code}.", "scope": "hohenheim"},
   "mcp_tool_certificate_renew": {"text": "Renews a Let's Encrypt certificate now for the same names, as the nightly renewal would, or finishes its waiting manual DNS order once the TXT records are published; which one follows from the certificate. A manual order that waited past a restart of Hohenheim has expired: order again with certificate_order. Needs Let's Encrypt switched on; counts against the 5 orders and renewals an hour unless it is refused first. Uploaded certificates are not renewed here. Answers the certificate's code, or the failure, which is also stored on the certificate.", "scope": "hohenheim"},
   "mcp_code_certificate_renew": {"text": "The certificate (C8) to renew or finish.", "scope": "hohenheim"},
-  "mcp_tool_test": {"text": "Checks something now. A hostname (D4): whether its name reaches this Hohenheim from outside, forgetting the last answer; read the hostname for the result. A domain (Z7): its health, as the domain's page checks it; a secondary domain has none to check. A backup target (BT1): whether it can be reached, and why not. A notification channel (NC2): sends it a test alert and says whether it was delivered, only handed off or not sent. A git connection (G3): reports the repository count or what to check if the connection fails. A stack (ST2): reads its live state back and answers its status. It changes nothing else.", "scope": "hohenheim"},
-  "mcp_code_test": {"text": "The hostname, domain, backup target, notification channel, git connection or stack to check.", "scope": "hohenheim"},
+  "mcp_tool_test": {"text": "Checks something now. A hostname (D4): whether its name reaches this Hohenheim from outside, forgetting the last answer; read the hostname for the result. A domain (Z7): its health, as the domain's page checks it; a secondary domain has none to check. A backup target (BT1): whether it can be reached, and why not. A notification channel (NC2): sends it a test alert and says whether it was delivered, only handed off or not sent. A git connection (G3): reports the repository count or what to check if the connection fails. A stack (ST2): reads its live state back and answers its status. An address serving an app (S12): dials what it reaches now, once, as the proxy does, and says whether it accepted a connection, or why there is nothing to dial. It changes nothing else.", "scope": "hohenheim"},
+  "mcp_code_test": {"text": "The hostname, domain, backup target, notification channel, git connection, stack or address serving an app to check.", "scope": "hohenheim"},
   "mcp_tool_dns_record_list": {"text": "Reads a domain's records, all or one name or type: name, type, TTL (or the domain's default it uses), the value as a resolver prints it, and whether it is switched off, made by Hohenheim itself (a certificate proof) or updated by dynamic DNS. as_zone_text answers the whole domain as zone-file text instead, for administrators only. Someone who is no administrator sees the records of names they manage and records shared with them to view. A secondary domain's records are read from the Hohenheim or nameserver that keeps them, or from this Hohenheim's copy when it cannot be asked; the first line says which.", "scope": "hohenheim"},
   "mcp_code_dns_zone_read": {"text": "The domain (Z7, or its origin such as example.com) whose records to read.", "scope": "hohenheim"},
   "mcp_tool_dns_record_set": {"text": "Sets a domain's records: each entry makes one name and type hold exactly its values, others removed; remove: true drops the name and type. All entries apply together or none. Records Hohenheim made itself cannot be changed. Someone who is no administrator sets only A, AAAA, CNAME, TXT, SRV and TLSA records under names they manage. dyndns makes, keeps or drops a value's dynamic DNS token; a new token is never answered, but shown once to your account on the domain's Records tab. A secondary domain is set on the Hohenheim keeping its records, without dyndns. Answers what changed per name and type.", "scope": "hohenheim"},
@@ -26444,7 +26444,7 @@
   "net_gateway_cannot_forward": {"text": "{$app} cannot pass the network's packets on: Hohenheim gives that only to a Docker container app, a system container or a virtual machine, so nothing leaves this network. Make another app its way out", "scope": "own_network"},
   "net_gateway_not_running": {"text": "{$app} is not running, so nothing leaves this network until it runs again", "scope": "own_network"},
   "container_made_again_gateway": {"text": "Its container was made again from the image it ran, as it became or stopped being the way out of a network.", "scope": "instance"},
-  "deploy_failed_own_network_ports": {"text": "its connection is a network of one's own, which nothing outside it reaches, so it publishes no port of its own: take its container port away; it is reached at {$address} on that network", "scope": "violations"},
+  "deploy_failed_own_network_ports": {"text": "its connection is a network of one's own, which nothing outside it reaches, so it publishes no port of its own: take its published ports away and keep its container port, the app port it is reached on at {$address} on that network", "scope": "violations"},
   "deploy_failed_device_missing": {"text": "a device file it is given is not on its server, as the server's log names it. Check the app's devices; the way out of a network is given the server's tunnel device too", "scope": "violations"},
   "deploy_failed_catalog_image": {"text": "its image {$image} is not one {$server} offers. A system container from the catalog names an image of that server, such as debian/13", "scope": "violations"},
   "workload_place_closed": [
@@ -26522,5 +26522,15 @@
   "set_dynamic_dns_name": [{"text": "Set a dynamic DNS name", "scope": "hohenheim"}, {"text": "{$actor} set a dynamic DNS name on {$subject}", "scope": "hohenheim", "target": "happened"}],
   "set_dynamic_dns_name_description": {"text": "Sets, changes or removes a name a server keeps pointing at its own address, named by the name and its record type.", "scope": "hohenheim"},
   "mcp_tool_host_dyndns_set": {"text": "Keeps a name pointing at a server's own changing address over dyndns2, on a server this Hohenheim runs on (code: the server, SR1). hostname and record_type (A for its IPv4 address, AAAA for its IPv6 address) name it; update_url (https: another Hohenheim's /nic/update, or https://freedns.afraid.org/nic/update), username (only where the update address asks one) and token (sent as the password) say where it reports; remove takes it away. It is reported within a minute and then every interval, without an address: the update address reads it off the connection. The server's read says each name's last answer, when, and the address in force; a refusing answer (badauth, nohost) stops it until one of these is changed.", "scope": "hohenheim"},
-  "report_server_addresses": [{"text": "Report the servers' addresses", "scope": "hohenheim", "target": "task_label"}, {"text": "Each name a server of this machine keeps current reported to its update address when it is due", "scope": "hohenheim", "target": "task_description"}]
+  "report_server_addresses": [{"text": "Report the servers' addresses", "scope": "hohenheim", "target": "task_label"}, {"text": "Each name a server of this machine keeps current reported to its update address when it is due", "scope": "hohenheim", "target": "task_description"}],
+  "app_address_reaches": {"text": "reaches", "scope": "own_network"},
+  "app_address_reaches_on_network": {"text": "{$upstream}, its address on network {$network}", "scope": "own_network"},
+  "app_address_reaches_nothing": {"text": "nothing: {$why}", "scope": "own_network"},
+  "app_address_no_app_port": {"text": "{$app} has no app port. Its connection is network {$network}, where it is reached only on the port its web interface answers on: set its container port (container_port)", "scope": "own_network"},
+  "test_app_address": [{"text": "Test what it reaches", "scope": "site"}, {"text": "{$actor} tested what {$subject} reaches", "scope": "hohenheim", "target": "happened"}],
+  "test_app_address_description": {"text": "Dials the app this address serves once, as the proxy's own check does, and says whether it accepted a connection there, or why there is nothing to dial.", "scope": "hohenheim"},
+  "test_app_address_answered": {"text": "The proxy reached {$app} at {$upstream}: it accepted a connection there.", "scope": "site"},
+  "test_app_address_silent": {"text": "The proxy did not reach {$app} at {$upstream}: nothing accepted a connection there within {$seconds :number} seconds.", "scope": "site"},
+  "test_app_address_nothing": {"text": "The proxy has nothing to reach: {$app} is not running, or publishes no port.", "scope": "site"},
+  "test_app_address_nothing_there": {"text": "The proxy has nothing to reach: {$why}.", "scope": "site"}
 }

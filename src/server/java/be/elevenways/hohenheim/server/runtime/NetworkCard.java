@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.server.ControllerScope;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -147,6 +148,20 @@ public record NetworkCard(@NonNull String bridge, @NonNull String dockerNetwork,
         return this.managed && !this.takesWayOut;
     }
 
+    /**
+     * @return the whole names its own address has on its network ({@code deluge.vpn.internal}), sorted: what a Docker
+     *         endpoint of the card carries as its aliases, so every Docker app on the network finds it by its name
+     */
+    public @NonNull List<String> ownNames() {
+        List<String> own = new ArrayList<>();
+        this.names.forEach((name, at) -> {
+            if (at.equals(this.address)) {
+                own.add(name);
+            }
+        });
+        own.sort(null);
+        return List.copyOf(own);
+    }
 
     /**
      * The Incus device of this card: on the network's managed bridge at its fixed address, held to its own hardware

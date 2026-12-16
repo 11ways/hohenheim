@@ -250,7 +250,8 @@ public final class DockerInstanceRuntime
         // An extra card joins after the create and before the first start, never as its default route.
         for (NetworkCard card : spec.networkCards()) {
             if (!card.takesWayOut()) {
-                this.docker.connectContainerAt(card.dockerNetwork(), spec.handle(), card.address());
+                this.docker.connectContainerAt(card.dockerNetwork(), spec.handle(), card.address(),
+                    card.ownNames());
             }
         }
         if (freshVolume) {
@@ -3020,10 +3021,15 @@ public final class DockerInstanceRuntime
         // posture: the default bridge IS the declaration, so nothing is attached here.
         NetworkCard main = NetworkCard.mainOf(spec.networkCards());
         if (main != null) {
-            // Its connection is a network of one's own: that network is its first, at its fixed address, and its
-            // names are asked of the network's own address (Docker's resolver would ask the machine's).
-            containerSpec.put("NetworkingConfig", Map.of("EndpointsConfig", Map.of(main.dockerNetwork(),
-                Map.of("IPAMConfig", Map.of("IPv4Address", main.address())))));
+            // Its connection is a network of one's own: that network is its first, at its fixed address under its
+            // names there (so the network's Docker apps find it by name), and its names are asked of the network's
+            // own address (Docker's resolver would ask the machine's).
+            Map<String, Object> endpoint = new LinkedHashMap<>();
+            endpoint.put("IPAMConfig", Map.of("IPv4Address", main.address()));
+            if (!main.ownNames().isEmpty()) {
+                endpoint.put("Aliases", main.ownNames());
+            }
+            containerSpec.put("NetworkingConfig", Map.of("EndpointsConfig", Map.of(main.dockerNetwork(), endpoint)));
         } else if (network != null) {
             containerSpec.put("NetworkingConfig",
                 Map.of("EndpointsConfig", Map.of(network, Map.of())));
@@ -3247,7 +3253,7 @@ public final class DockerInstanceRuntime
             && settings.get("Networks") instanceof Map<?, ?> held ? held : Map.of();
         if (now != null) {
             if (!networks.containsKey(now.dockerNetwork())) {
-                this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address());
+                this.docker.connectContainerAt(now.dockerNetwork(), handle, now.address(), now.ownNames());
             }
             return GuestCardOutcome.NONE;
         }

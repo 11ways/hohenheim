@@ -148,7 +148,7 @@ public class SiteDispatcher implements HttpHandler {
     private static final long UPSTREAM_PROBE_INTERVAL_MS = 30_000;
 
     /** How long one probe waits for a TCP connect before calling the upstream down. */
-    private static final int UPSTREAM_PROBE_TIMEOUT_MS = 2_000;
+    public static final int UPSTREAM_PROBE_TIMEOUT_MS = 2_000;
 
     // One probe round at a time: a round of slow upstreams must not pile up behind the next tick.
     private final AtomicBoolean probing = new AtomicBoolean();
@@ -208,8 +208,11 @@ public class SiteDispatcher implements HttpHandler {
         }
     }
 
-    /** Whether a TCP connect to the address succeeds within the probe timeout; an unresolvable name does not. */
-    private static boolean accepts(String host, int port) {
+    /**
+     * Whether a TCP connect to the address succeeds within the probe timeout, from this server as the proxy dials;
+     * an unresolvable name does not.
+     */
+    public static boolean accepts(String host, int port) {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(host, port), UPSTREAM_PROBE_TIMEOUT_MS);
             return true;

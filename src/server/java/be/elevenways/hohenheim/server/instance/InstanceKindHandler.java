@@ -585,6 +585,16 @@ public interface InstanceKindHandler extends InstanceKindInfo {
     }
 
     /**
+     * The TCP port a workload of this kind answers its web interface on inside itself: what a site reaches on its
+     * address in a network of one's own that is its connection, where no port of it is published.
+     *
+     * @return the port, null when these settings declare none or the kind has no such port
+     */
+    default @Nullable Integer appPort(@NonNull Map<String, Object> settings) {
+        return null;
+    }
+
+    /**
      * How a workload of this kind with these settings is reached from outside, the steps "Put something online" asks;
      * a kind a site serves is a website and any other a machine, unless the kind answers from its settings.
      */

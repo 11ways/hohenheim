@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.model.NetworkModel;
 import be.elevenways.hohenheim.model.NetworkNameModel;
 import be.elevenways.hohenheim.network.NetworkWayOut;
 import be.elevenways.hohenheim.server.ControllerScope;
+import be.elevenways.hohenheim.server.application.ApplicationUpstreams;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.instance.DockerContainerKind;
@@ -47,6 +48,7 @@ import org.xbill.DNS.Type;
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -64,9 +66,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nothing leave, way out through an app leaves through it and fails closed when it stops, an app outside the network
  * reaches none of them, an app taken off it reaches none of them at once, and taking it down leaves nothing on the
  * machine. A Docker app from a maintained WireGuard client image is a way out too: given what the way out is given by
- * being it, it tunnels the network out to a WireGuard server of the test's own and fails closed while it stops.
+ * being it, it tunnels the network out to a WireGuard server of the test's own and fails closed while it stops. A
+ * member that leaves only through such a way out is reached by the server at its address and app port, the way out
+ * running or stopped, and an app joining beside its own way out reaches it by name.
  * AIDEV-NOTE: the names are answered by this controller's inside listener, started on the address the machine reaches
- * it on (DESIGN-own-networks section 3); everything made carries the f4- prefix (the way out app's test g1-), and
+ * it on (DESIGN-own-networks section 3); everything made carries the f4- prefix (the way out app's test g1-, the
+ * reached member's g2-), and
  * teardown removes it all. The
  * gateway is a plain container that keeps its own way out and forwards: Hohenheim routes to it, the app routes on.
  * AIDEV-NOTE: the tunnel's provider is one throwaway virtual machine named g1-wg-*, its endpoint a TEST-NET-3 address
@@ -454,6 +459,129 @@ class OwnNetworkLiveTest {
             host("nft delete table inet g1_probe 2>/dev/null; ip route del " + ENDPOINT + "/32 2>/dev/null; incus"
                 + " delete -f " + HostShell.quote(provider) + " 2>/dev/null; true");
         }
+    }
+
+    /** A small maintained web answerer, pinned: it says the address a request came from. */
+    private static final String WHOAMI = "traefik/whoami";
+    private static final String WHOAMI_TAG =
+        "v1.11.0@sha256:200689790a0a0ea48ca45992e0450bc26ccab5307375b41c84dfc4f2475937ab";
+
+    /**
+     * Deluge's shape: a member that leaves only through a gateway app is reached at its address on the network and its
+     * app port, from the machine's own network namespace where the server's proxy dials, with the gateway running and
+     * stopped, and its answers never leave by another card; an app of the machine's ordinary network that joins
+     * beside its own way out reaches it by its name there and the outside by its own route.
+     *
+     * AIDEV-NOTE: the controller of this test is not the machine, so its own proxy cannot dial the network: the dial
+     * the proxy makes (to the address ApplicationUpstreams resolves) is made by the machine's shell, in the namespace
+     * a server's proxy runs in. Walked by hand on Daystrom 2026-12-16 first (a g2walk bridge with the same chains).
+     */
+    @Test
+    void aMemberLeavingThroughAGatewayIsReachedByTheServerAndAJoinerReachesItByName() {
+        try {
+            Db.run(datasource, () -> {
+                InstanceService service = new InstanceService();
+                int incus = Models.get(HostModel.class).findByName(INCUS).get(HostModel.ID);
+                int docker = Models.get(HostModel.class).findByName(DOCKER).get(HostModel.ID);
+                int network = network(incus, "g2-vpn");
+                int gw = app("g2-gw", DockerContainerKind.ID.toString(), docker, Map.of("image", "alpine", "tag",
+                    "3.22", "command", "sleep infinity"));
+                int member = app("g2-member", DockerContainerKind.ID.toString(), docker, Map.of("image", WHOAMI,
+                    "tag", WHOAMI_TAG, "container_port", 80));
+                int joiner = app("g2-joiner", DockerContainerKind.ID.toString(), docker, Map.of("image", "alpine",
+                    "tag", "3.22", "command", "sleep infinity", "container_port", 8080));
+                join(network, gw, false);
+                join(network, member, true);
+                join(network, joiner, false);
+                Row row = Models.get(NetworkModel.class).findById(network);
+                row.set(NetworkModel.WAY_OUT, NetworkWayOut.APP.token());
+                row.set(NetworkModel.GATEWAY_INSTANCE_ID, gw);
+                Models.get(NetworkModel.class).save(row);
+                for (int each : List.of(gw, member, joiner)) service.deploy(each);
+                OwnNetworkState state = OwnNetworks.stateOf(Models.get(NetworkModel.class).findById(network));
+                String gwHandle = handle(gw);
+                String memberHandle = handle(member);
+                String joinerHandle = handle(joiner);
+                String memberAddress = addressOf(state, member);
+                String memberName = name(state, member, "g2-member");
+                // The gateway passes the members' packets on with its own address, as a VPN client's tunnel would:
+                // how it is set up inside is the test's business, the role's grants are the product's.
+                host("docker exec " + HostShell.quote(gwHandle) + " sh -c 'apk add -q --no-cache iptables"
+                    + " >/dev/null 2>&1 && iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE'");
+
+                // 1. The proxy's upstream is the member's address on the network and its app port; nothing of it is
+                //    published; from the machine's own namespace a request there is answered by the member, which
+                //    sees it come from the network's own address.
+                URI upstream = ApplicationUpstreams.resolve(member).upstream();
+                assertThat(upstream).as("step 1: the proxy's upstream")
+                    .isEqualTo(URI.create("http://" + memberAddress + ":80/"));
+                assertThat(host("docker port " + HostShell.quote(memberHandle) + "; true").trim())
+                    .as("step 1: nothing of the member is published").isEmpty();
+                String answered = host("curl -s -m 5 " + upstream + "; true");
+                System.out.println("=== g2 the member, asked from the machine:\n" + answered);
+                assertThat(answered).as("step 1: THE ASSERTION, the member answers the machine's request")
+                    .contains("IP: " + memberAddress).contains("RemoteAddr: " + state.gateway() + ":");
+                // Its first request after the gateway's set-up was once not answered within five seconds (run 10 on
+                // 2026-12-16, the next run answered at once), so leaving is awaited as the f4 gateway's is.
+                try {
+                    Poll.until("the member leaves through the gateway", Duration.ofMinutes(1), STEP,
+                        () -> "301".equals(outside(memberHandle)));
+                } catch (AssertionError unreached) {
+                    System.out.println("=== g2 the member does not leave; what the gateway and the machine hold:\n"
+                        + quietlyOn("docker exec " + HostShell.quote(gwHandle) + " sh -c 'ip -4 addr; ip -4 route;"
+                            + " cat /proc/sys/net/ipv4/ip_forward; iptables -t nat -S -v'; ip rule; ip route show table "
+                            + state.routeTable() + "; ip route get 1.1.1.1 from " + memberAddress + " iif "
+                            + state.bridge() + "; true"));
+                    throw unreached;
+                }
+
+                // 2. The gateway stopped: the member still answers the machine, reaches nothing outside, and the
+                //    machine's counters show its packets arrived on the bridge and none left by any other card.
+                host("nft add table inet g2_probe && nft add chain inet g2_probe passing '{ type filter hook forward"
+                    + " priority -300; policy accept; }' && nft add rule inet g2_probe passing iifname "
+                    + HostShell.quote(state.bridge()) + " ip saddr " + memberAddress + " counter && nft add rule inet"
+                    + " g2_probe passing iifname " + HostShell.quote(state.bridge()) + " oifname != "
+                    + HostShell.quote(state.bridge()) + " ip saddr " + memberAddress + " counter");
+                service.stop(gw);
+                String stillAnswered = host("curl -s -m 5 " + upstream + "; true");
+                String closed = outside(memberHandle);
+                String counters = host("nft list chain inet g2_probe passing");
+                System.out.println("=== g2 gateway stopped, the member asked from the machine:\n" + stillAnswered
+                    + "\n=== g2 the member to the outside: [" + closed + "]\n=== g2 counters:\n" + counters);
+                assertThat(stillAnswered).as("step 2: THE ASSERTION, it is reached with the gateway stopped")
+                    .contains("IP: " + memberAddress).contains("RemoteAddr: " + state.gateway() + ":");
+                assertThat(closed).as("step 2: THE ASSERTION, and it does not leave").isNotEqualTo("301");
+                List<Long> counted = new ArrayList<>();
+                Matcher packets = Pattern.compile("counter packets (\\d+)").matcher(counters);
+                while (packets.find()) counted.add(Long.parseLong(packets.group(1)));
+                assertThat(counted).as("step 2: sent on the bridge, and nothing left by another card").hasSize(2)
+                    .satisfies(each -> assertThat(each.get(0)).isPositive())
+                    .satisfies(each -> assertThat(each.get(1)).isZero());
+
+                // 3. The joiner keeps its own way out and its published port: it reaches the member by its name on
+                //    the network, and the outside by the machine's own route while the gateway is stopped.
+                assertThat(host("docker port " + HostShell.quote(joinerHandle) + "; true"))
+                    .as("step 3: it keeps its published port").contains("8080/tcp -> 127.0.0.1:");
+                String byName = host("docker exec " + HostShell.quote(joinerHandle) + " wget -qO- -T 5 http://"
+                    + memberName + "/ 2>&1; true");
+                System.out.println("=== g2 the joiner asks " + memberName + ":\n" + byName);
+                assertThat(byName).as("step 3: THE ASSERTION, it reaches the member by its name")
+                    .contains("IP: " + memberAddress);
+                assertThat(outside(joinerHandle)).as("step 3: THE ASSERTION, and the outside by its own way out")
+                    .isEqualTo("301");
+
+                for (int each : List.of(gw, member, joiner)) service.destroy(each);
+                made.clear();
+                Models.get(NetworkModel.class).delete(Models.get(NetworkModel.class).findById(network));
+            });
+        } finally {
+            host("nft delete table inet g2_probe 2>/dev/null; true");
+        }
+    }
+
+    /** @return the HTTP status a plain request from an app's network namespace to 1.1.1.1 gets, 000 for none */
+    private static String outside(String handle) {
+        return dockerNet(handle).run("curl -s -m 5 -o /dev/null -w '%{http_code}' http://1.1.1.1/; true").trim();
     }
 
     /**

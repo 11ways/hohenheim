@@ -1116,24 +1116,41 @@ public final class OwnNetworks {
     }
 
     /**
+     * An app's place on the network of one's own that is its connection: the network's name and the card it has there.
+     */
+    public record Connection(@NonNull String network, @NonNull NetworkCard card) {
+    }
+
+    /**
+     * @return the network an app takes the way out of, which is its connection, with its card there, read from its
+     *         member rows; null when it keeps its own connection, or when there is no datasource to ask
+     */
+    public static @Nullable Connection connectionOf(int instanceId) {
+        if (!Models.get(NetworkMemberModel.class).resolvesDatasource()) {
+            return null;
+        }
+        for (Row row : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
+            if (!Boolean.TRUE.equals(row.get(NetworkMemberModel.TAKES_WAY_OUT))) {
+                continue;
+            }
+            Row network = Models.get(NetworkModel.class).findById(row.get(NetworkMemberModel.NETWORK_ID));
+            OwnNetworkState state = network == null ? null : stateOf(network);
+            OwnNetworkState.Member member = state == null ? null : state.memberOf(instanceId);
+            if (member != null && member.takesWayOut()) {
+                return new Connection(state.name(), state.cardOf(member));
+            }
+        }
+        return null;
+    }
+
+    /**
      * @return the card an app has as its connection on the network a Docker network of this controller is laid over,
      *         read from its member row; null when it is no member there taking that network's way out
      */
     public static @Nullable NetworkCard connectionOn(@Nullable Integer instanceId, @Nullable String dockerNetwork) {
-        if (instanceId == null || dockerNetwork == null) {
-            return null;
-        }
-        for (Row row : Models.get(NetworkMemberModel.class).findOfApps(List.of(instanceId))) {
-            Integer networkId = row.get(NetworkMemberModel.NETWORK_ID);
-            Row network = networkId == null || !OwnNetworkState.dockerNetworkOf(networkId).equals(dockerNetwork) ? null
-                : Models.get(NetworkModel.class).findById(networkId);
-            OwnNetworkState state = network == null ? null : stateOf(network);
-            OwnNetworkState.Member member = state == null ? null : state.memberOf(instanceId);
-            if (member != null && member.takesWayOut()) {
-                return state.cardOf(member);
-            }
-        }
-        return null;
+        Connection connection = instanceId == null || dockerNetwork == null ? null : connectionOf(instanceId);
+        return connection != null && connection.card().dockerNetwork().equals(dockerNetwork) ? connection.card()
+            : null;
     }
 
     private static void beforeNetworkRemove(@NonNull RemoveFromDatasource context) {

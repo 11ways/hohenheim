@@ -768,14 +768,21 @@ public class DockerClient {
     }
 
     /**
-     * Connect a container to a network at a fixed IPv4 address, never becoming its default route.
+     * Connect a container to a network at a fixed IPv4 address under its names there, never becoming its default
+     * route.
      *
      * AIDEV-NOTE: {@code GwPriority} below every other endpoint's (API 1.48+, Docker 28): a container that keeps its
      * own way out keeps its first network's gateway whatever order the daemon sorts its networks in.
+     *
+     * @param aliases the names Docker's own resolver answers with this address to the other containers on the network
      */
-    public void connectContainerAt(String network, String containerId, String ipv4Address) throws IOException {
+    public void connectContainerAt(String network, String containerId, String ipv4Address, List<String> aliases)
+            throws IOException {
         Map<String, Object> endpoint = new LinkedHashMap<>();
         endpoint.put("IPAMConfig", Map.of("IPv4Address", ipv4Address));
+        if (!aliases.isEmpty()) {
+            endpoint.put("Aliases", List.copyOf(aliases));
+        }
         endpoint.put("GwPriority", -1000);
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("Container", containerId);
