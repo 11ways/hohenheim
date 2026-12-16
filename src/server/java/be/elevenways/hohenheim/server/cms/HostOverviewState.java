@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HostTrustLane;
 import be.elevenways.hohenheim.WorkloadTier;
 import be.elevenways.hohenheim.HohenheimWidgets;
+import be.elevenways.hohenheim.host.CoolingView;
 import be.elevenways.hohenheim.host.DevicesView;
 import be.elevenways.hohenheim.host.DriveView;
 import be.elevenways.hohenheim.host.DrivesView;
@@ -221,15 +222,20 @@ public final class HostOverviewState {
                 foldersLeft.resolve(locales, resolver))));
         }
         // The four rules of trouble its last minute reading was judged by (UsageTrouble), in the words its attention
-        // line and alert use.
+        // line and alert use; drives near their limit that no fan follows end on the link that opens a fan's row.
         Instant judgedAt = Now.instant();
+        CoolingParts.declareOn(conduit);
         List<UsageTrouble.Finding> findings = UsageTrouble.of(server);
         Map<String, Microcopy> diskNames = UsageTrouble.diskNamesFor(server, findings);
         for (UsageTrouble.Finding finding : findings) {
+            String title = UsageTrouble.titleOnItsPage(finding, server, diskNames, judgedAt).resolve(locales, resolver);
+            String detail = UsageTrouble.detailOnItsPage(finding, judgedAt).resolve(locales, resolver);
+            String letAFanCool = UsageTrouble.noFanFollows(finding) && HohenheimAccess.isAdmin(accessContext)
+                ? CoolingParts.letAFanCool(server, panelSlug) : null;
             trouble.add(alert(finding.severity() == AttentionSeverity.ERROR ? AlertVariant.DESTRUCTIVE
-                : AlertVariant.WARNING, NoticeData.of(
-                UsageTrouble.titleOnItsPage(finding, server, diskNames, judgedAt).resolve(locales, resolver),
-                UsageTrouble.detail(finding, judgedAt).resolve(locales, resolver))));
+                : AlertVariant.WARNING, letAFanCool == null ? NoticeData.of(title, detail)
+                : NoticeData.link(title, detail, letAFanCool, HohenheimMicrocopy.SERVER_OVERVIEW.of("cooling_let_fan")
+                    .resolve(locales, resolver))));
         }
 
         PostureAcknowledgementView acknowledgement = acknowledgementViewOf(server);
@@ -285,6 +291,12 @@ public final class HostOverviewState {
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
                 .withData(drivesView(server, drives, locales, resolver)
                     .withPools(DiskPoolParts.links(server, panelSlug), makePool))))));
+        }
+        // Its temperatures and fans under its drives (board FO187): each against its own limit, what each fan cools.
+        CoolingView cooling = CoolingParts.view(server, panelSlug, accessContext);
+        if (cooling != null) {
+            bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_COOLING.id(), Map.of())
+                .withData(cooling)))));
         }
         // What waits for its restart, right above its devices (board FO157 screen 4): a fact its devices' read derives,
         // shown while it holds and gone with the read after the restart; the restart itself is the record's own action.

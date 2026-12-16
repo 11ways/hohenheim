@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimParams;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.activity.OperationSentences;
@@ -260,13 +261,18 @@ public final class ServedFolderScreens {
     private static final List<BooleanField> SWITCHED = List.of(HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP);
 
     /**
-     * The server's switches, "Serve shared folders to computers" and SFTP: its own change (server_set), turning the
-     * one its press names ({@link #SWITCH}) the other way.
+     * The presses of a server's page on its own change (server_set): its switches, "Serve shared folders to computers"
+     * and SFTP, turning the one its press names ({@link #SWITCH}) the other way, and a fan's choice of what it cools
+     * ({@link CoolingParts#pressed}), which names a fan instead.
      */
     static final PanelAction<Row> SERVE_SWITCH = PanelAction.<Row, String>places(HostingRecordWrites.HOSTS.change(),
             ActionPlacement.ROW, (request, code) -> CmsActionResult.refresh())
-        .query(SWITCH)
+        .query(SWITCH, HohenheimParams.FAN, HohenheimParams.FAN_COOLS)
         .preset((server, request) -> {
+            OperationInput.Values fan = CoolingParts.pressed(request.conduit());
+            if (fan != null) {
+                return fan;
+            }
             BooleanField field = switched(request.conduit().getParameter(SWITCH));
             return new OperationInput.Values(Map.of(field.getName(), !on(server, field)));
         })

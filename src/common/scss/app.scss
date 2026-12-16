@@ -646,6 +646,28 @@
         gap: var(--pl-space-lg);
     }
 
+    // A server's temperatures and fans (FO187 screen 1): the temperatures and the fans as two lists side by side, each
+    // with the lines under it a step apart.
+    .hh-cooling-lists {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: var(--pl-space-xl);
+        align-items: start;
+
+        > .hh-cooling-list {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-md);
+            min-width: 0;
+        }
+
+        // A row's one mark is never cut: its column, as wide as its cells, holds the whole badge.
+        .hh-cooling-mark {
+            display: inline-block;
+            min-inline-size: max-content;
+        }
+    }
+
     .hh-migrate-source {
         margin: var(--pl-space-xs) 0 0;
     }

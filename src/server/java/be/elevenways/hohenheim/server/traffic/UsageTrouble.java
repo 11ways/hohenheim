@@ -773,6 +773,23 @@ public final class UsageTrouble {
 
     /** @return what a finding means, with its figures and the app that holds or uses the most where there is one */
     public static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Instant now) {
+        return detail(finding, now, false);
+    }
+
+    /**
+     * @return {@link #detail} as the server's own page says it: drives near their limit that no fan follows end on
+     *         what the mainboard does, the way to a fan being the page's link ({@link #noFanFollows}), not a sentence
+     */
+    public static @NonNull Microcopy detailOnItsPage(@NonNull Finding finding, @NonNull Instant now) {
+        return detail(finding, now, true);
+    }
+
+    /** @return whether the finding is drives near or over their limit while no fan of their machine follows them */
+    public static boolean noFanFollows(@NonNull Finding finding) {
+        return finding.rule() == Rule.DRIVE_HEAT && finding.wholeOrNull("unfollowed") != null;
+    }
+
+    private static @NonNull Microcopy detail(@NonNull Finding finding, @NonNull Instant now, boolean onItsPage) {
         return switch (finding.rule()) {
             case DISK -> {
                 long used = finding.whole("used");
@@ -829,9 +846,9 @@ public final class UsageTrouble {
                     drives.add(Boolean.TRUE.equals(drive.get("unread"))
                         ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_heat_unread").withArg("line", line) : line);
                 }
-                Microcopy advice = finding.wholeOrNull("unfollowed") == null
+                Microcopy advice = !noFanFollows(finding)
                     ? HohenheimMicrocopy.ATTENTION_DETAIL.of("drive_heat_advice")
-                    : HohenheimMicrocopy.ATTENTION_DETAIL.of("drive_heat_no_fan")
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of(onItsPage ? "drive_heat_no_fan_here" : "drive_heat_no_fan")
                         .withArg("count", finding.whole("unfollowed"));
                 yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_drives_too_hot_detail")
                     .withArg("drives", Microcopy.list(drives))

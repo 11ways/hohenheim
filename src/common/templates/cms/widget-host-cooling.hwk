@@ -1,0 +1,86 @@
+{# A server's temperatures and fans under its drives (board FO187): the heading with its quiet line, then two lists side
+   by side, what is how hot against its own limit (its things, then the drives under their group row; a mark only on a
+   row close to its limit) and the fans per connector with what each cools (a mark only on one that stands still),
+   closed by the line of the connectors where nothing ever turned, which drive the drives' fans follow and the one
+   quiet sentence of what happens in doubt. For whoever manages the server a fan's row opens to its one choice
+   (hh-fan-choice), each answer's carrier form hidden here. A machine that runs its own fans shows its temperatures and
+   the one line under them. #}
+{% declare widget: WidgetInstance %}
+{% declare data: CoolingView = null %}
+
+{% if data %}
+<section class="widget hh-overview-card hh-cooling" id="hh-cooling" data-hh-cooling>
+    <pl-section-header>
+        <h2>{{ t("cooling_heading", scope: "server_overview") }}</h2>
+        <pl-section-header-lead data-hh-cooling-summary>{{ data.summary }}</pl-section-header-lead>
+    </pl-section-header>
+    <div class="hh-cooling-lists">
+        <div class="hh-cooling-list">
+            <pl-table variant="card" data-hh-cooling-temperatures>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_of", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_now", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_limit", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit"></pl-table-head>
+                </pl-table-row></pl-table-header>
+                <pl-table-body>
+                    {% each data.temperatures as heat %}
+                    <pl-table-row group={% heat.group %} attr:data-hh-heat={% heat.name %}>
+                        <pl-table-cell nowrap={% true %}>{{ heat.name }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{{ heat.now }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{{ heat.limit }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if heat.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="warning" data-hh-heat-near>{{ heat.mark }}</pl-badge></span>{% /if %}</pl-table-cell>
+                    </pl-table-row>
+                    {% /each %}
+                </pl-table-body>
+            </pl-table>
+            {% if data.ownFans != null %}<p data-hh-cooling-own-fans>{{ data.ownFans }}</p>{% /if %}
+        </div>
+        {% if data.drivable %}
+        <div class="hh-cooling-list">
+            {% each data.fans as fan %}
+            {% if fan.choice != null %}
+            {% each fan.choice.answers as answer %}
+            <form id={% fan.choice.forms + answer.token %} method="post" action={% answer.press %} hidden>{% csrf() %}</form>
+            {% /each %}
+            {% /if %}
+            {% /each %}
+            <pl-table variant="card" data-hh-cooling-fans>
+                <pl-table-header><pl-table-row>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_connector", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_speed", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_cools", scope: "server_overview") }}</pl-table-head>
+                    <pl-table-head columnWidth="fit"></pl-table-head>
+                    <pl-table-head columnWidth="fit"></pl-table-head>
+                </pl-table-row></pl-table-header>
+                {% each data.fans as fan %}
+                <pl-table-body fold={% fan.choice != null %} open={% fan.open %} attr:data-hh-fan={% fan.connector %}>
+                    <pl-table-row>
+                        <pl-table-cell nowrap={% true %}>{{ fan.connector }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %} data-hh-fan-speed>{{ fan.speed }}</pl-table-cell>
+                        <pl-table-cell data-hh-fan-cools>{{ fan.cools }}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}>{% if fan.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="destructive" data-hh-fan-still>{{ fan.mark }}</pl-badge></span>{% /if %}</pl-table-cell>
+                        <pl-table-cell>{% if fan.choice != null %}<pl-table-fold-trigger variant="ghost" ariaLabel={% fan.choice.label %}></pl-table-fold-trigger>{% /if %}</pl-table-cell>
+                    </pl-table-row>
+                    {% if fan.choice != null %}
+                    <pl-table-row data-detail>
+                        <pl-table-detail-cell>
+                            <hh-fan-choice choice={% fan.choice %} picked={% fan.choice.picked %}></hh-fan-choice>
+                        </pl-table-detail-cell>
+                    </pl-table-row>
+                    {% /if %}
+                </pl-table-body>
+                {% /each %}
+                {% if data.empty != null %}
+                <pl-table-body>
+                    <pl-table-row data-detail><pl-table-detail-cell><span class="text-muted" data-hh-cooling-empty>{{ data.empty }}</span></pl-table-detail-cell></pl-table-row>
+                </pl-table-body>
+                {% /if %}
+            </pl-table>
+            {% if data.follows != null %}<p data-hh-cooling-follows>{{ data.follows }}</p>{% /if %}
+            {% if data.note != null %}<span class="text-sm text-muted" data-hh-cooling-note>{{ data.note }}</span>{% /if %}
+        </div>
+        {% /if %}
+    </div>
+</section>
+{% /if %}

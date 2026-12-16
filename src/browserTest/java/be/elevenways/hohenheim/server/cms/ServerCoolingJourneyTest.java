@@ -1,18 +1,12 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.AttentionItem;
-import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
-import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
-import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.ServerCooling;
-import be.elevenways.hohenheim.server.host.StorageDevice;
-import be.elevenways.hohenheim.server.host.StorageHealth;
-import be.elevenways.hohenheim.server.host.StorageHealthSources;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.server.traffic.UsageTrouble;
@@ -20,19 +14,13 @@ import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TrafficFixtures;
-import be.elevenways.hohenheim.test.host.HostFixtures;
-import be.elevenways.protoblast.common.i18n.LocaleChain;
-import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
-import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Datasources;
-import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
-import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.test.support.DatasourceProbe;
@@ -40,7 +28,6 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -49,40 +36,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static be.elevenways.hohenheim.server.cms.CoolingWorld.drives;
+import static be.elevenways.hohenheim.server.cms.CoolingWorld.gobelijnHeat;
+import static be.elevenways.hohenheim.server.cms.CoolingWorld.machine;
+import static be.elevenways.hohenheim.server.cms.CoolingWorld.say;
+import static be.elevenways.hohenheim.server.cms.CoolingWorld.server;
 
 /**
- * A machine's temperatures and fans (board FO187) walked minute by minute on Gobelijn's own hwmon tree
- * (FACTS-gobelijn-hwmon, 2026-12-16): read as found, its fans given to the drives through server_set, set by the rule
- * through the privileged helper's fan-control arm, a fan that stands still, a helper that refuses, the fans given
- * back, and Lambik, whose fans run themselves.
- *
- * AIDEV-NOTE: the minutes are stamped two days ahead, as in ServerTroubleJourneyTest: the kept levels only move forward.
- * The servers are machines of their own (an ssh target each), so each is driven through its own record.
+ * A machine's temperatures and fans (board FO187) walked minute by minute on Gobelijn's own hwmon tree (CoolingWorld):
+ * read as found, its fans given to the drives through server_set, set by the rule through the privileged helper's
+ * fan-control arm, a fan that stands still, a helper that refuses, the fans given back, a helper too old to drive them,
+ * and Lambik, whose fans run themselves.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
-
-    /** Gobelijn's hwmon temperatures as the minute's script prints them, the processor's Tccd1 left to each minute. */
-    private static final String GOBELIJN_SENSORS = String.join("\n",
-        "nvme 57850 82850 84850 Composite", "nvme 48850 82850 84850 Composite", "k10temp 59625 - - Tctl",
-        "spd5118 44500 55000 85000 -", "spd5118 43250 55000 85000 -", "amdgpu 45000 - 110000 edge",
-        "amdgpu 52000 - 110000 junction", "amdgpu 42000 - 105000 mem", "amdgpu 56000 - - edge",
-        "nct6799 0 - - PCH_CHIP_CPU_MAX_TEMP", "nct6799 0 - - PCH_CHIP_TEMP", "nct6799 59625 - - TSI0_TEMP",
-        "nct6799 42000 80000 80000 SYSTIN", "nct6799 47000 80000 80000 CPUTIN", "nct6799 25000 127000 0 AUXTIN0",
-        "nct6799 59500 80000 - SMBUSMASTER 0", "nct6799 92000 - - AUXTIN5", "");
-
-    /** Lambik, an iMac: its processor's coretemp and the Apple sensors no source claims; no fan chip it may drive. */
-    private static final String LAMBIK_SENSORS = String.join("\n", "coretemp 47000 100000 100000 Package id 0",
-        "coretemp 45000 100000 100000 Core 0", "applesmc 39000 - - TA0P", "@@hh fan", "applesmc 1 1200 - -", "");
-
-    private static final long GIB = 1024L * 1024 * 1024;
 
     @Test
     void gobelijnsFansFollowTheDriveClosestToItsLimitAndLambikRunsItsOwn() throws Exception {
@@ -95,22 +66,18 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             int gobelijn = machine("cooling-gobelijn-" + tag, cleanUp);
             int lambik = machine("cooling-lambik-" + tag, cleanUp);
             cleanUp.push(() -> UsageCounting.retain(Set.of(), Set.of()));
-            Helper helper = new Helper();
+            CoolingWorld.Helper helper = new CoolingWorld.Helper();
             HostShell.SHELLS.install(server -> server != null && Objects.equals(server.get(HostModel.ID), gobelijn)
                 ? helper : real.of(server));
             cleanUp.push(() -> HostShell.SHELLS.restoreInstalled(shellsBefore));
-            drive(gobelijn, "ZA19CECT", "[{\"kind\":\"filesystem\",\"name\":\"botany\"}]", null);
-            drive(gobelijn, "Z8414GCY", "[{\"kind\":\"filesystem\",\"name\":\"argon\"}]", null);
-            drive(gobelijn, "ZVT291ZC", "[]", "Bay 2");
-            drive(gobelijn, "MS150100TTS000023091", "[{\"kind\":\"system\"}]", null);
-            cleanUp.push(() -> Models.get(HostDriveModel.class).find()
-                .where(HostDriveModel.SERVER_ID.eq(gobelijn)).all().forEach(Models.get(HostDriveModel.class)::delete));
+            CoolingWorld.gobelijnDrives(gobelijn, cleanUp);
             AccessContext operator = TenantConduits.operator();
             McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
             McpHttpSession admin = McpCalls.presetSession(mcp, URI.create(baseUrl() + "/zn/mcp/"
                 + HohenheimMcpModule.SERVER_NAME), TenantConduits.operatorUser().get(UserModel.ID), "Test Admin");
             String code = McpCalls.code(HostModel.MODEL_ID, gobelijn, operator);
-            Minutes minutes = new Minutes(Now.instant().truncatedTo(ChronoUnit.HOURS).plus(Duration.ofDays(2)));
+            CoolingWorld.Minutes minutes = new CoolingWorld.Minutes(Now.instant().truncatedTo(ChronoUnit.HOURS)
+                .plus(Duration.ofDays(2)));
             String name = "cooling-gobelijn-" + tag;
 
             // 1. Gobelijn as found on 2026-12-16 at 12:40, the case fans set to full by hand (pwm 255, mode 0): one row
@@ -118,8 +85,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             //    limit, AUXTIN5's 92 nowhere; the processor is the server's one temperature. Three fans: connector 2
             //    the mainboard's, 5 and 7 at one speed set outside Hohenheim; 1, 3 and 4 counted, never listed. Nothing
             //    chosen, so the helper is never called.
-            drives(gobelijn, Now.instant(), heat("ZA19CECT", 60, 70), heat("Z8414GCY", 48, 55),
-                heat("ZVT291ZC", 49, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant(), gobelijnHeat(60, 48, 49));
             minutes.read(gobelijn, 0, 62, "nct6799 2 994 125 5\nnct6799 5 1229 255 0\nnct6799 7 1235 255 0\n");
             ServerCooling.Cooling found = ServerCooling.of(server(gobelijn));
             assertThat(found.temperatures().stream().map(temperature -> say(temperature.name()) + " "
@@ -145,8 +111,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(helper.calls).as("step 1: ships off: nothing written").isEmpty();
 
             // 2. botany at 66 of 70: the drive warning says no fan follows the drives instead of its advice.
-            drives(gobelijn, Now.instant(), heat("ZA19CECT", 66, 70), heat("Z8414GCY", 48, 55),
-                heat("ZVT291ZC", 49, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant(), gobelijnHeat(66, 48, 49));
             minutes.read(gobelijn, 1, 62, "nct6799 2 994 125 5\nnct6799 5 648 90 5\nnct6799 7 631 88 5\n");
             assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 2: the warning's sentence")
                 .singleElement().asString().contains("ZA19CECT at 66 degrees, close to its own limit of 70")
@@ -162,8 +127,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                 .as("step 3: no such choice").contains("'5=cupboard' names no fan and what it cools");
             McpHttpSession.Answer chosen = admin.call("server_set", Map.of("code", code, "fans", "5=drives, 7=drives"));
             assertThat(chosen.error()).as("step 3: chosen: " + chosen.text()).isFalse();
-            drives(gobelijn, Now.instant(), heat("ZA19CECT", 60, 70), heat("Z8414GCY", 48, 55),
-                heat("ZVT291ZC", 49, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant(), gobelijnHeat(60, 48, 49));
             minutes.read(gobelijn, 2, 62, "nct6799 2 994 125 5\nnct6799 5 648 90 5\nnct6799 7 631 88 5\n");
             assertThat(helper.take()).as("step 3: set by the rule").containsExactly("set nct6799 5:235 7:235");
             minutes.read(gobelijn, 3, 62, "nct6799 2 994 125 5\nnct6799 5 1180 235 1\nnct6799 7 1164 235 1\n");
@@ -179,12 +143,10 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                     + " full from 5 degrees under it.");
 
             // 4. argon at 50 of 55, within 5: full. At 40, 15 under: 60%, pwm 153.
-            drives(gobelijn, Now.instant(), heat("ZA19CECT", 60, 70), heat("Z8414GCY", 50, 55),
-                heat("ZVT291ZC", 49, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant(), gobelijnHeat(60, 50, 49));
             minutes.read(gobelijn, 4, 62, "nct6799 2 994 125 5\nnct6799 5 1180 235 1\nnct6799 7 1164 235 1\n");
             assertThat(helper.take()).as("step 4: full at 5 under").containsExactly("set nct6799 5:255 7:255");
-            drives(gobelijn, Now.instant(), heat("ZA19CECT", 45, 70), heat("Z8414GCY", 40, 55),
-                heat("ZVT291ZC", 40, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant(), gobelijnHeat(45, 40, 40));
             minutes.read(gobelijn, 5, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
             assertThat(helper.take()).as("step 4: 15 under").containsExactly("set nct6799 5:153 7:153");
 
@@ -193,12 +155,10 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(helper.take()).as("step 5: full for the processor").containsExactly("set nct6799 5:255 7:255");
 
             // 6. The drives last read two hours ago: their temperature is not known, so full.
-            drives(gobelijn, Now.instant().minus(Duration.ofHours(2)), heat("ZA19CECT", 45, 70),
-                heat("Z8414GCY", 40, 55), heat("ZVT291ZC", 40, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant().minus(Duration.ofHours(2)), gobelijnHeat(45, 40, 40));
             minutes.read(gobelijn, 7, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
             assertThat(helper.take()).as("step 6: not known is full").containsExactly("set nct6799 5:255 7:255");
-            drives(gobelijn, Now.instant(), heat("ZA19CECT", 45, 70), heat("Z8414GCY", 40, 55),
-                heat("ZVT291ZC", 40, 60), heat("MS150100TTS000023091", 58, 85));
+            drives(gobelijn, Now.instant(), gobelijnHeat(45, 40, 40));
 
             // 7. The fan on 7 stands still: an error with its connector, speed and since when, one latch entered;
             //    turning again clears it.
@@ -239,6 +199,18 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             minutes.read(gobelijn, 13, 62, "nct6799 2 994 125 5\nnct6799 5 640 90 5\nnct6799 7 631 88 5\n");
             assertThat(helper.take()).as("step 9: nothing written after").isEmpty();
 
+            // 9a. A helper too old for fan-control: the view says why the drives or the processor cannot be given a
+            //     fan, in the words server_set refuses them with; the mainboard may still have them. Level again, none.
+            CoolingWorld.helperVersion(gobelijn, 1);
+            String refused = say(Objects.requireNonNull(ServerCooling.of(server(gobelijn)).drivingRefused()));
+            assertThat(refused).as("step 9a: the view's refusal").contains("version 1");
+            assertThat(admin.call("server_set", Map.of("code", code, "fans", "5=drives")).text())
+                .as("step 9a: the operation's own words").contains(refused);
+            assertThat(admin.call("server_set", Map.of("code", code, "fans", "5=mainboard")).error())
+                .as("step 9a: the mainboard's is no refusal").isFalse();
+            CoolingWorld.helperVersion(gobelijn, PrivilegedHelper.VERSION);
+            assertThat(ServerCooling.of(server(gobelijn)).drivingRefused()).as("step 9a: level, none").isNull();
+
             // 10. Lambik runs its fans itself: temperatures only, its processor against coretemp's 100, and one line;
             //     a choice for its fans is refused.
             minutes.readLambik(lambik, 0);
@@ -270,45 +242,6 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
-    /** @return a new admitted server that is a machine of its own: its own ssh target */
-    private static int machine(String name, Deque<Runnable> cleanUp) {
-        int id = HostFixtures.admittedDockerHost(name, 16_384);
-        cleanUp.push(() -> HostFixtures.remove(id));
-        Models.get(HostModel.class).find().where(HostModel.ID.eq(id))
-            .assign(HostModel.SSH_TARGET, "root@" + name + ".test").bypassBehaviours().updateAll();
-        return id;
-    }
-
-    private static Row server(int id) {
-        return Objects.requireNonNull(Models.get(HostModel.class).findById(id));
-    }
-
-    /** Adds a drive the inventory read, by serial, with what it holds and its enclosure slot. */
-    private static void drive(int serverId, String identity, String holds, String slot) {
-        Row drive = Models.get(HostDriveModel.class).createEmptyRow();
-        drive.set(HostDriveModel.SERVER_ID, serverId);
-        drive.set(HostDriveModel.IDENTITY, identity);
-        drive.set(HostDriveModel.HOLDS, holds);
-        drive.set(HostDriveModel.BAY_SLOT, slot);
-        Models.get(HostDriveModel.class).save(drive);
-    }
-
-    /** Records the server's storage reading as SMART read it at {@code at}. */
-    private static void drives(int serverId, Instant at, StorageDevice... devices) {
-        Row row = server(serverId);
-        HostStorage.record(row, List.of(devices), at);
-        Models.get(HostModel.class).save(row);
-    }
-
-    private static StorageDevice heat(String serial, int celsius, int limit) {
-        return StorageDevice.judged(StorageHealthSources.SMART.id(), serial, StorageHealth.HEALTHY, null, null)
-            .withTemperature(new DriveTemperature(celsius, limit, true, false));
-    }
-
-    private static String say(Microcopy words) {
-        return words.resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
-    }
-
     /** @return the server's read lines of its temperatures and fans, as one text */
     private static String read(int serverId, AccessContext operator) {
         List<String> said = new ArrayList<>();
@@ -334,64 +267,5 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
         return items.stream().filter(item -> item.target() != null && item.target().toUrl().endsWith(target))
             .map(item -> item.severity().key() + " " + say(item.title()) + " | "
                 + say(Objects.requireNonNull(item.detail()))).toList();
-    }
-
-    /** The machines' minute readings, each its processor counters running on. */
-    private static final class Minutes {
-
-        private final Instant base;
-        private long busy = 1_000;
-        private long idle = 8_000;
-
-        Minutes(Instant base) {
-            this.base = base;
-        }
-
-        /** Reads Gobelijn's minute {@code k}: its sensors with its processor at {@code processor}, then its fans. */
-        void read(int serverId, int k, int processor, String fans) {
-            this.settle(serverId, k, GOBELIJN_SENSORS + "k10temp " + processor * 1000 + " - - Tccd1\n"
-                + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans);
-        }
-
-        void readLambik(int serverId, int k) {
-            this.settle(serverId, k, LAMBIK_SENSORS);
-        }
-
-        private void settle(int serverId, int k, String sensors) {
-            this.busy += 100;
-            this.idle += 900;
-            HostReadings.Reading reading = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(
-                this.busy, 0, this.idle, 0, 8_192_000, 1_024_000, 1_000_000_000L, 0, 0, "86400.55", sensors,
-                100 * GIB + " " + 40 * GIB + " /\n")));
-            UsageTrouble.settle(serverId, reading, this.base.plus(Duration.ofMinutes(k)).plusSeconds(10));
-        }
-    }
-
-    /** Gobelijn's privileged helper as its fan-control arm answers: each call kept, a refusal when one is set. */
-    private static final class Helper implements HostShell {
-
-        private static final Pattern CALL = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH)
-            + "' fan-control((?: '[^']*')*)");
-
-        final List<String> calls = new CopyOnWriteArrayList<>();
-        volatile String refusal;
-
-        /** @return the calls since the last take, and forgets them */
-        List<String> take() {
-            List<String> taken = List.copyOf(this.calls);
-            this.calls.clear();
-            return taken;
-        }
-
-        @Override
-        public Result run(String script, long timeoutSeconds) {
-            Matcher call = CALL.matcher(script);
-            if (!call.find()) {
-                return new Result(1, "not on this machine");
-            }
-            this.calls.add(call.group(1).replace("'", "").trim());
-            return this.refusal == null ? new Result(0, "")
-                : new Result(77, "hohenheim-helper: refused: " + this.refusal);
-        }
     }
 }

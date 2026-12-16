@@ -27016,5 +27016,8 @@
   "instance_place_away": {"text": "App {$app} waits for its folder {$folder} and starts once the folder is back. What went wrong: {$reason}", "scope": "violations"},
   "disk_pool_failing": [{"text": "Failing", "scope": "hohenheim_field"}, {"text": "The drives whose own SMART says they are failing, by serial, named to have a pool made on them all the same; without it no failing drive is taken.", "scope": "help"}],
   "pool_one_drive": {"text": "the drive", "scope": "disk_pool"},
-  "pool_one_drive_at": {"text": "the drive at {$bay}", "scope": "disk_pool"}
+  "pool_one_drive_at": {"text": "the drive at {$bay}", "scope": "disk_pool"},
+  "drive_heat_no_fan_here": {"text": ".match {$count :integer}\none {{No fan follows the drives: the mainboard decides the fan, and it does not know how hot the drives are.}}\n* {{No fan follows the drives: the mainboard decides all {$count :integer}, and it does not know how hot the drives are.}}", "scope": "attention_detail"},
+  "cooling_save": {"text": "Save", "scope": "server_overview"},
+  "cooling_cancel": {"text": "Cancel", "scope": "server_overview"}
 }

@@ -1,0 +1,55 @@
+{% tag HhFanChoice {
+    /* An opened fan's row on a server's page (board FO187 screen 3): the ONE choice of what the fan cools, the one
+       sentence of the answer picked, which changes with the pick before anything is saved, why saving the drives or
+       the processor is refused now where it is, then Save and Cancel. Save posts the answer picked through its hidden
+       carrier form, which the part draws outside (FanChoiceView.forms ending in the answer's token); Cancel opens the
+       page again with no row open. */
+    public required choice: FanChoiceView
+
+    /* The answer picked on the screen, the stored one at first (the part hands choice.picked). */
+    public picked: String = ""
+
+    style {
+        display: block;
+
+        .hh-fan-choice {
+            inline-size: 470px;
+            max-inline-size: 100%;
+            white-space: normal;
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-md);
+            padding-block: var(--pl-space-sm);
+        }
+
+        .hh-fan-choice-buttons {
+            display: flex;
+            align-items: center;
+            gap: var(--pl-space-sm);
+        }
+    }
+
+    /* Save: the hidden form of the answer picked posts it. */
+    function save() {
+        Browser.submitForm(choice.forms + picked)
+    }
+
+    template {
+        <div class="hh-fan-choice" data-hh-fan-choice>
+            <pl-field>
+                <pl-label>{{ choice.label }}</pl-label>
+                <pl-select options={% choice.options %} value={% &picked %} search="off" data-hh-fan-pick></pl-select>
+            </pl-field>
+            {% each choice.answers as answer %}
+            {% if picked{:} == answer.token %}
+            <p data-hh-fan-sentence>{{ answer.sentence }}</p>
+            {% if answer.refused != null %}<pl-alert variant="destructive" data-hh-fan-refused>{{ answer.refused }}</pl-alert>{% /if %}
+            {% /if %}
+            {% /each %}
+            <div class="hh-fan-choice-buttons">
+                <pl-button type="button" variant="primary" size="sm" event:click={% save() %} data-hh-fan-save>{{ t("cooling_save", scope: "server_overview") }}</pl-button>
+                <pl-button variant="ghost" size="sm" href={% choice.cancel %} data-hh-fan-cancel>{{ t("cooling_cancel", scope: "server_overview") }}</pl-button>
+            </div>
+        </div>
+    }
+} %}

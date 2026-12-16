@@ -312,7 +312,7 @@ public final class HostParts {
         actions.add(ServerProgramActions.placed());
         actions.add(ServerRestartActions.placed());
         actions.add(ServerLeftovers.placed());
-        // The switch of its shared folders' serving, pressed on its overview (FO183 screen 1).
+        // The presses of its overview on its own change: its serving switches (FO183 screen 1), a fan's choice (FO187).
         actions.add(ServedFolderScreens.SERVE_SWITCH);
         List<ResourceFieldBinding> bindings = new ArrayList<>();
         for (String identity : LOCAL_IMMUTABLE) bindings.add(ResourceFieldBinding.of(identity,

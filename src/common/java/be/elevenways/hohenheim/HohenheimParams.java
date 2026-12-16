@@ -152,4 +152,14 @@ public final class HohenheimParams {
     public static final ParameterDefinition<String> TRAFFIC_DOWNLOAD =
         ParameterDefinition.builder(String.class).name("download")
             .stringResolver(value -> value).build();
+
+    /** The fan connector a server's page opens the row of, and a press of its choice sets (board FO187). */
+    public static final ParameterDefinition<String> FAN =
+        ParameterDefinition.builder(String.class).name("fan")
+            .stringResolver(value -> value).build();
+
+    /** What the fan of {@link #FAN} cools, as server_set's {@code fans} names it: picked on opening, set on a press. */
+    public static final ParameterDefinition<String> FAN_COOLS =
+        ParameterDefinition.builder(String.class).name("cools")
+            .stringResolver(value -> value).build();
 }

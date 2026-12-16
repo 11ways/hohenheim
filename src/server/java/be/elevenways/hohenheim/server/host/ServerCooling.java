@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Function;
 
 /**
@@ -222,7 +224,8 @@ public final class ServerCooling {
         public State {
             connectors = List.copyOf(connectors);
             things = List.copyOf(things);
-            taken = Set.copyOf(taken);
+            // By connector: Set.copyOf's order changes from one run to the next, and the helper is asked in this order.
+            taken = Collections.unmodifiableSortedSet(new TreeSet<>(taken));
         }
 
         /** @return the connector of that number, null for none */
@@ -502,7 +505,7 @@ public final class ServerCooling {
             asked.put(number, cools);
         }
         if (asked.values().stream().anyMatch(FanCools::driven)) {
-            Microcopy older = PrivilegedHelperCheck.verbRefusal(through, PrivilegedHelper.Verb.FAN_CONTROL);
+            Microcopy older = refusedDriving(through);
             if (older != null) {
                 throw Violations.ofField(FANS, text, older);
             }
@@ -675,10 +678,12 @@ public final class ServerCooling {
      * @param follows  the drive the drives' fans follow now, with its name; null for none
      * @param refusal  why the fans were not set at the last minute, null when they were
      * @param at       when the machine was last read, null for never
+     * @param drivingRefused why server_set refuses giving a fan to the drives or the processor now, in its own words;
+     *                 null where it would not
      */
     public record Cooling(@NonNull String machine, @NonNull List<Temperature> temperatures, boolean drivable,
                           @NonNull List<FanRow> fans, @NonNull List<Integer> empty, @Nullable Temperature follows,
-                          @Nullable Refusal refusal, @Nullable Instant at) {
+                          @Nullable Refusal refusal, @Nullable Instant at, @Nullable Microcopy drivingRefused) {
 
         /** @return the quiet line beside the part's heading: what is close to its limit, and whether the fans turn */
         public @NonNull Microcopy summary() {
@@ -813,7 +818,13 @@ public final class ServerCooling {
                 state.follows().limit()));
         }
         return new Cooling(name, List.copyOf(temperatures), drivable, List.copyOf(fans), List.copyOf(empty), follows,
-            state == null ? null : state.refusal(), state == null ? null : state.at());
+            state == null ? null : state.refusal(), state == null ? null : state.at(),
+            drivable ? refusedDriving(Objects.requireNonNull(through)) : null);
+    }
+
+    /** @return why server_set refuses giving a fan of the machine to the drives or the processor, null where not */
+    private static @Nullable Microcopy refusedDriving(@NonNull Row through) {
+        return PrivilegedHelperCheck.verbRefusal(through, PrivilegedHelper.Verb.FAN_CONTROL);
     }
 
     private static boolean near(int celsius, @Nullable Integer limit) {

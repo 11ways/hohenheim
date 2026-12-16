@@ -1,0 +1,185 @@
+package be.elevenways.hohenheim.server.cms;
+
+import be.elevenways.hohenheim.model.HostDriveModel;
+import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
+import be.elevenways.hohenheim.server.host.HostPreflight;
+import be.elevenways.hohenheim.server.host.HostReadings;
+import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.HostStorage;
+import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.StorageDevice;
+import be.elevenways.hohenheim.server.host.StorageHealth;
+import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.traffic.UsageTrouble;
+import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
+import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Deque;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The machines of a server's temperatures and fans (board FO187): Gobelijn's own hwmon tree (FACTS-gobelijn-hwmon,
+ * 2026-12-16) read minute by minute, its drives, its privileged helper's fan-control arm, and Lambik, an iMac whose
+ * fans run themselves.
+ *
+ * AIDEV-NOTE: the minutes are stamped from a base the caller picks two days ahead, as in ServerTroubleJourneyTest: the
+ * kept levels only move forward. Each server is a machine of its own (an ssh target each), driven through its record.
+ *
+ * @author Jelle De Loecker
+ * @since  0.10.0
+ */
+final class CoolingWorld {
+
+    /** Gobelijn's hwmon temperatures as the minute's script prints them, the processor's Tccd1 left to each minute. */
+    private static final String GOBELIJN_SENSORS = String.join("\n",
+        "nvme 57850 82850 84850 Composite", "nvme 48850 82850 84850 Composite", "k10temp 59625 - - Tctl",
+        "spd5118 44500 55000 85000 -", "spd5118 43250 55000 85000 -", "amdgpu 45000 - 110000 edge",
+        "amdgpu 52000 - 110000 junction", "amdgpu 42000 - 105000 mem", "amdgpu 56000 - - edge",
+        "nct6799 0 - - PCH_CHIP_CPU_MAX_TEMP", "nct6799 0 - - PCH_CHIP_TEMP", "nct6799 59625 - - TSI0_TEMP",
+        "nct6799 42000 80000 80000 SYSTIN", "nct6799 47000 80000 80000 CPUTIN", "nct6799 25000 127000 0 AUXTIN0",
+        "nct6799 59500 80000 - SMBUSMASTER 0", "nct6799 92000 - - AUXTIN5", "");
+
+    /** Lambik, an iMac: its processor's coretemp and the Apple sensors no source claims; no fan chip it may drive. */
+    private static final String LAMBIK_SENSORS = String.join("\n", "coretemp 47000 100000 100000 Package id 0",
+        "coretemp 45000 100000 100000 Core 0", "applesmc 39000 - - TA0P", "@@hh fan", "applesmc 1 1200 - -", "");
+
+    private static final long GIB = 1024L * 1024 * 1024;
+
+    private CoolingWorld() {
+    }
+
+    /** @return a new admitted server that is a machine of its own: its own ssh target */
+    static int machine(String name, Deque<Runnable> cleanUp) {
+        int id = HostFixtures.admittedDockerHost(name, 16_384);
+        cleanUp.push(() -> HostFixtures.remove(id));
+        Models.get(HostModel.class).find().where(HostModel.ID.eq(id))
+            .assign(HostModel.SSH_TARGET, "root@" + name + ".test").bypassBehaviours().updateAll();
+        return id;
+    }
+
+    static Row server(int id) {
+        return Objects.requireNonNull(Models.get(HostModel.class).findById(id));
+    }
+
+    /**
+     * Gobelijn's four drives the inventory read, by serial: botany and argon by their one filesystem, an empty one in
+     * enclosure slot 2, and the system drive; removed when the journey ends.
+     */
+    static void gobelijnDrives(int serverId, Deque<Runnable> cleanUp) {
+        drive(serverId, "ZA19CECT", "[{\"kind\":\"filesystem\",\"name\":\"botany\"}]", null);
+        drive(serverId, "Z8414GCY", "[{\"kind\":\"filesystem\",\"name\":\"argon\"}]", null);
+        drive(serverId, "ZVT291ZC", "[]", "Bay 2");
+        drive(serverId, "MS150100TTS000023091", "[{\"kind\":\"system\"}]", null);
+        cleanUp.push(() -> Models.get(HostDriveModel.class).find()
+            .where(HostDriveModel.SERVER_ID.eq(serverId)).all().forEach(Models.get(HostDriveModel.class)::delete));
+    }
+
+    /** Adds a drive the inventory read, by serial, with what it holds and its enclosure slot. */
+    private static void drive(int serverId, String identity, String holds, String slot) {
+        Row drive = Models.get(HostDriveModel.class).createEmptyRow();
+        drive.set(HostDriveModel.SERVER_ID, serverId);
+        drive.set(HostDriveModel.IDENTITY, identity);
+        drive.set(HostDriveModel.HOLDS, holds);
+        drive.set(HostDriveModel.BAY_SLOT, slot);
+        Models.get(HostDriveModel.class).save(drive);
+    }
+
+    /** Records the server's storage reading as SMART read it at {@code at}. */
+    static void drives(int serverId, Instant at, StorageDevice... devices) {
+        Row row = server(serverId);
+        HostStorage.record(row, List.of(devices), at);
+        Models.get(HostModel.class).save(row);
+    }
+
+    /** @return Gobelijn's four drives against their own limits: botany, argon, the empty one, the system drive */
+    static StorageDevice[] gobelijnHeat(int botany, int argon, int empty) {
+        return new StorageDevice[] {heat("ZA19CECT", botany, 70), heat("Z8414GCY", argon, 55),
+            heat("ZVT291ZC", empty, 60), heat("MS150100TTS000023091", 58, 85)};
+    }
+
+    private static StorageDevice heat(String serial, int celsius, int limit) {
+        return StorageDevice.judged(StorageHealthSources.SMART.id(), serial, StorageHealth.HEALTHY, null, null)
+            .withTemperature(new DriveTemperature(celsius, limit, true, false));
+    }
+
+    static String say(Microcopy words) {
+        return words.resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
+    }
+
+    /** Stores the check of the server's privileged helper as having found that version installed. */
+    static void helperVersion(int serverId, int version) {
+        HostPreflight.storeCheck(server(serverId), PrivilegedHelperCheck.NAME,
+            PrivilegedHelperCheck.of(new PrivilegedHelper.Standing(version), "true"));
+    }
+
+    /** The machines' minute readings, each its processor counters running on. */
+    static final class Minutes {
+
+        private final Instant base;
+        private long busy = 1_000;
+        private long idle = 8_000;
+
+        Minutes(Instant base) {
+            this.base = base;
+        }
+
+        /** Reads Gobelijn's minute {@code k}: its sensors with its processor at {@code processor}, then its fans. */
+        void read(int serverId, int k, int processor, String fans) {
+            this.settle(serverId, k, GOBELIJN_SENSORS + "k10temp " + processor * 1000 + " - - Tccd1\n"
+                + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans);
+        }
+
+        void readLambik(int serverId, int k) {
+            this.settle(serverId, k, LAMBIK_SENSORS);
+        }
+
+        private void settle(int serverId, int k, String sensors) {
+            this.busy += 100;
+            this.idle += 900;
+            HostReadings.Reading reading = Objects.requireNonNull(HostReadings.parse(HostFixtures.minuteOutput(
+                this.busy, 0, this.idle, 0, 8_192_000, 1_024_000, 1_000_000_000L, 0, 0, "86400.55", sensors,
+                100 * GIB + " " + 40 * GIB + " /\n")));
+            UsageTrouble.settle(serverId, reading, this.base.plus(Duration.ofMinutes(k)).plusSeconds(10));
+        }
+    }
+
+    /** Gobelijn's privileged helper as its fan-control arm answers: each call kept, a refusal when one is set. */
+    static final class Helper implements HostShell {
+
+        private static final Pattern CALL = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH)
+            + "' fan-control((?: '[^']*')*)");
+
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        volatile String refusal;
+
+        /** @return the calls since the last take, and forgets them */
+        List<String> take() {
+            List<String> taken = List.copyOf(this.calls);
+            this.calls.clear();
+            return taken;
+        }
+
+        @Override
+        public Result run(String script, long timeoutSeconds) {
+            Matcher call = CALL.matcher(script);
+            if (!call.find()) {
+                return new Result(1, "not on this machine");
+            }
+            this.calls.add(call.group(1).replace("'", "").trim());
+            return this.refusal == null ? new Result(0, "")
+                : new Result(77, "hohenheim-helper: refused: " + this.refusal);
+        }
+    }
+}
