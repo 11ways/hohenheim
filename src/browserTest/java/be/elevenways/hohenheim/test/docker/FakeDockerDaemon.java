@@ -176,6 +176,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
     private volatile boolean refuseNextArchiveRead;
     private final Set<String> images = new LinkedHashSet<>();
 
+    /** What each committed image held at /home/site/app.jar, by the reference it was committed under. */
+    private final Map<String, String> committed = new ConcurrentHashMap<>();
+
     /** The link networks the runtime face holds; see {@link FakeReleaseRuntime#ensureLinkNetwork}. */
     private final Set<String> linkNetworks = new LinkedHashSet<>();
 
@@ -631,6 +634,16 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             }
         }
         return mine;
+    }
+
+    /** @return the text a commit found at /home/site/app.jar of the image it made under {@code reference}, or null */
+    public @Nullable String committedApp(@NonNull String reference) {
+        return this.committed.get(reference);
+    }
+
+    /** @return whether the daemon holds an image under this reference */
+    public boolean hasImage(@NonNull String reference) {
+        return this.images.contains(reference);
     }
 
     /** Every recorded act, in order. */
@@ -2142,6 +2155,18 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         if ("DELETE".equals(method) && path.startsWith("/images/")) {
             this.images.remove(path.substring("/images/".length()));
             return json(200, List.of());
+        }
+        // A commit makes an image of the container's files under repo:tag; what it held at /home/site/app.jar is kept.
+        if ("POST".equals(method) && "/commit".equals(path)) {
+            String container = param(query, "container");
+            String reference = param(query, "repo") + ":" + param(query, "tag");
+            if (!this.workloads.containsKey(container)) {
+                return json(404, Map.of("message", "No such container: " + container));
+            }
+            this.images.add(reference);
+            String file = this.filesOf(container).text("/home/site/app.jar");
+            this.committed.put(reference, file == null ? "" : file);
+            return json(201, Map.of("Id", digestOf(reference)));
         }
 
         // -- volumes ---------------------------------------------------------

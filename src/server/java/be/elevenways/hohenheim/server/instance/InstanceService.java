@@ -2131,10 +2131,16 @@ public final class InstanceService {
      * {@code stopped} is written in between. Its stop and its deploy are still recorded, so a person's Restart reads
      * the same; what changed is that a controller stopped or killed between the two halves leaves a record that
      * claims {@code running} over a container that is gone, which the status sweep corrects and restarts (or reports),
-     * instead of a {@code stopped} no boot could tell from an operator's Stop. The two folded kinds keep
-     * stop-then-deploy: their stop and their deploy are a release's or a build's, and their deploy half runs AFTER a
-     * stop that stamped {@code stopped}, so a restart on a trigger that may not start a stopped workload would refuse
-     * its own second half there. No such surface exists -- a forge push never restarts.
+     * instead of a {@code stopped} no boot could tell from an operator's Stop. A source-deploying workspace keeps
+     * stop-then-deploy: its stop and its deploy are a build's, and its deploy half runs AFTER a stop that stamped
+     * {@code stopped}, so a restart on a trigger that may not start a stopped workload would refuse its own second
+     * half there. No such surface exists -- a forge push never restarts.
+     *
+     * AIDEV-NOTE: a release-managed app RELEASES FIRST, while its live release still serves: a changed variable or
+     * source is a new health-gated release, and one refused (its image cannot be made, its candidate is unhealthy)
+     * refuses the restart with the live release running. Only an app whose release is unchanged is then stopped and
+     * started from the image it has. On Gobelijn (2026-12-16 18:04) a restart after a variable change stopped the live
+     * container first and left the site down 18 minutes while the release's image build failed.
      */
     public void restart(int instanceId, @NonNull DeployTrigger trigger) {
         restart(instanceId, trigger, Bring.START);
@@ -2159,6 +2165,15 @@ public final class InstanceService {
                     && !WorkspaceBuilds.deploysSource(row)) {
                 admitDeploy(instanceId, trigger, bring);
                 deployWorkloadNow(instanceId, trigger, null, true, bring);
+            } else if (row != null && InstanceKinds.isReleaseManaged(row.get(InstanceModel.KIND))) {
+                // Unchanged: its serving release restarts as a container of its own does, every gate before the halt.
+                Row serving = deployNow(instanceId, trigger, Bring.RENEW).unchanged() == null ? null
+                    : ApplicationReleases.ownedServing(instanceId);
+                if (serving != null) {
+                    int servingId = serving.get(InstanceModel.ID);
+                    ApplicationReleases.inScopeUnchecked(instanceId, () -> restart(servingId, trigger, Bring.START));
+                    ApplicationUpstreams.invalidate(instanceId);
+                }
             } else {
                 stop(instanceId);
                 deploy(instanceId, trigger);

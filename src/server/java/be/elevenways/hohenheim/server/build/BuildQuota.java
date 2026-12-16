@@ -77,6 +77,12 @@ public record BuildQuota(double cpus, int memoryMb, long diskBytes, long timeout
             this.pidsLimit, this.logBytes, this.artifactBytes);
     }
 
+    /** @return the same quota with at least {@code seconds} of wall clock, never less than it had */
+    public @NonNull BuildQuota withTimeoutAtLeast(int seconds) {
+        return new BuildQuota(this.cpus, this.memoryMb, this.diskBytes, Math.max(this.timeoutMs, seconds * 1000L),
+            this.pidsLimit, this.logBytes, this.artifactBytes);
+    }
+
     /** The cgroup half, in the type the container spec already speaks. */
     public @NonNull ResourceLimits limits() {
         return ResourceLimits.of(this.memoryMb, this.cpus);

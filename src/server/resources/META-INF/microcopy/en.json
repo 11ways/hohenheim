@@ -5882,7 +5882,7 @@
     "scope": "stack"
   },
   "image_sweep_done": {
-    "text": ".match {$removed :integer}\none {{Image cleanup removed 1 image and reclaimed {$bytes :bytes}; on each host: {$hosts}. Only the images stacks use are swept.}}\n* {{Image cleanup removed {$removed :integer} images and reclaimed {$bytes :bytes}; on each host: {$hosts}. Only the images stacks use are swept.}}",
+    "text": ".match {$removed :integer}\none {{Image cleanup removed 1 image and reclaimed {$bytes :bytes}; on each host: {$hosts}. Only the images stacks use, and built runtime images no runtime image or release keeps, are swept.}}\n* {{Image cleanup removed {$removed :integer} images and reclaimed {$bytes :bytes}; on each host: {$hosts}. Only the images stacks use, and built runtime images no runtime image or release keeps, are swept.}}",
     "scope": "stack"
   },
   "image_sweep_host": {
@@ -21094,7 +21094,7 @@
   "runtime_image_workdir": {"text": "The folder an app's process starts in.", "scope": "help"},
   "runtime_image_shell": {"text": "The shell the console and app_exec use inside it.", "scope": "help"},
   "runtime_image_enabled": {"text": "False hides it from new apps and refuses apps that use it at their next deploy.", "scope": "help"},
-  "mcp_tool_runtime_image_set": {"text": "Creates or changes a runtime image: what Workspaces and Applications run inside (such as Node 22), with the command, port and build command they use unless they set their own. Built-in images cannot be changed; create a new one with their values for a variant. Administrators only. Hohenheim never builds an image made here: docker_image and incus_image must already be on the servers, or the deploy refuses. Answers the runtime image's code (RI5) and what changed.", "scope": "hohenheim"},
+  "mcp_tool_runtime_image_set": {"text": "Creates or changes a runtime image: what Workspaces and Applications run inside (such as Node 22), with the command, port and build command they use unless they set their own. Built-in images cannot be changed; create a new one with their values for a variant. Administrators only. Hohenheim never builds an image made here: docker_image and incus_image must already be on the servers, or the deploy refuses. A built-in image has a recipe: build true with server builds it there now (a refresh for security updates included), and a release that finds it not built builds it first; a release on a built image only adds its app's file. Answers the runtime image's code (RI5) and what changed.", "scope": "hohenheim"},
   "mcp_code_runtime_image_set": {"text": "The runtime image's code (RI5); leave out to create one.", "scope": "hohenheim"},
   "create_template": {"text": "Create a template", "scope": "hohenheim"},
   "create_template_description": {"text": "Creates an app template through the catalog's own create; it is not approved.", "scope": "hohenheim"},
@@ -21485,7 +21485,7 @@
   "mcp_client_key_kind": {"text": "ssh makes a new SSH client key; incus makes a new Incus client certificate. A kind the server lacks is refused.", "scope": "hohenheim"},
   "mcp_tool_host_leftover_cleanup": {"text": "Removes, from one Incus server, the shared objects (isolation ACL, extra-NIC bridge, presence marker) that OTHER Hohenheims left behind, including those with no presence stamp, which the scheduled sweep never touches. Objects this Hohenheim owns are never removed, and the daemon refuses to remove one still in use. This cannot be undone; old images are image_cleanup. Answers how many objects were removed and how many were refused.", "scope": "hohenheim"},
   "mcp_code_incus_host": {"text": "The Incus server, by its code (SR1).", "scope": "hohenheim"},
-  "mcp_tool_image_cleanup": {"text": "Starts the image cleanup on every server that runs a stack, now instead of at its nightly run: dangling images and superseded versions of the images stacks use are removed. Images in use, and images newer than the minimum age the apps settings keep, stay; a removed image is pulled again by the next deploy that needs it. Administrators only. What other Hohenheims left on an Incus server is server_leftover_cleanup. Answers what it removed and reclaimed on each server, and why a server was left alone.", "scope": "hohenheim"},
+  "mcp_tool_image_cleanup": {"text": "Starts the image cleanup on every server, now instead of at its nightly run: dangling images and superseded versions of the images stacks use are removed on a server that runs a stack, and built runtime images of an older recipe that no release still stands on on every server. Images in use, and images newer than the minimum age the apps settings keep, stay; a removed image is pulled again by the next deploy that needs it. Administrators only. What other Hohenheims left on an Incus server is server_leftover_cleanup. Answers what it removed and reclaimed on each server, and why a server was left alone.", "scope": "hohenheim"},
   "mcp_tool_host_media_set": {"text": "Puts an install medium (an ISO a new virtual machine boots from) on an Incus server by fetching it from a public URL, or removes one. It needs the right to manage install media. A fetch is checked at once, then downloads in the background, following up to five redirects, each checked again, but never from HTTPS to plain HTTP. The server's read (read SR1) lists its media: ready with their size, a fetch in flight with how far, a failed one with why; its Install media tab shows the same. A virtual machine can use the medium once it is there. An existing medium is never replaced: remove it first. One attached to an app cannot be removed; removing cannot be undone. Uploading an ISO is panel-only. Answers that the fetch started or the medium was removed.", "scope": "hohenheim"},
   "mcp_code_media_host": {"text": "The Incus server that holds the medium, by its code (SR1).", "scope": "hohenheim"},
   "mcp_remove_media": {"text": "True removes the medium named name from the server; it takes no url.", "scope": "hohenheim"},
@@ -27130,5 +27130,22 @@
   "volume_kept_needs_snapshots_none": {"text": "Folder {$name} would be kept on {$area}, {$kind}, which takes no instant snapshot of a running folder, while every release of its app snapshots its kept folders, and server '{$server}' has no area that takes snapshots. Make it not kept (kept false) when its files are disposable. Nothing was made or changed.", "scope": "violations"},
   "volume_read_not_kept": {"text": "{$read}; not kept: in no snapshot, release snapshot or backup, and a roll back leaves it as it is", "scope": "instance_volume"},
   "backup_not_kept": {"text": "left out, not kept: {$names}; a restore makes these folders again, empty", "scope": "instance_backup"},
-  "backup_not_kept_fact": {"text": "Not kept", "scope": "instance_backup"}
+  "backup_not_kept_fact": {"text": "Not kept", "scope": "instance_backup"},
+  "artifact": {"text": "App file on a runtime image", "scope": "builder_kind"},
+  "image_sweep_runtime_images": {"text": "{$name} {$removed :integer} old runtime images removed ({$bytes :bytes}) with {$left :integer} left for now", "scope": "stack"},
+  "build_runtime_image": [
+    { "text": "Build runtime image", "scope": "hohenheim" },
+    { "text": "{$actor} built the runtime image {$subject}", "scope": "hohenheim", "target": "happened" }
+  ],
+  "build_runtime_image_description": {"text": "Builds the runtime image from its recipe on one server, as a run of its own: its first build there, or a refresh that takes the packages' current versions for security updates. A release finds it built and only adds its app's file, with no package downloads.", "scope": "hohenheim"},
+  "runtime_image_build_server": [
+    { "text": "Server", "scope": "hohenheim_field" },
+    { "text": "The server to build the runtime image on, by its name as the servers list shows it; it must run Docker.", "scope": "help" }
+  ],
+  "runtime_image_build_step": {"text": "Build the runtime image from its recipe", "scope": "runtime_image"},
+  "runtime_image_built": {"text": "Runtime image {$name} is built on {$server} as {$reference} (build {$build}); releases on it now only add their app's file.", "scope": "runtime_image"},
+  "runtime_image_not_built": {"text": "Runtime image {$name} was not built on {$server}: {$reason}. Releases already on it keep running.", "scope": "runtime_image"},
+  "runtime_image_no_recipe": {"text": "Runtime image {$name} has no recipe Hohenheim builds: it names an image the servers must already hold.", "scope": "runtime_image"},
+  "runtime_image_build_server_unknown": {"text": "No server named {$server} runs Docker here, so no runtime image is built there. A runtime image is built on one of: {$servers}.", "scope": "runtime_image"},
+  "mcp_runtime_image_build": {"text": "True builds the runtime image (code) from its recipe on server, as a run of its own to follow with run_read: its first build there or a refresh for security updates. Releases on it then only add their app's file.", "scope": "hohenheim"}
 }

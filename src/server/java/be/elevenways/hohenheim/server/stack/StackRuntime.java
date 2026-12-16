@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.stack;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
@@ -492,9 +493,12 @@ public class StackRuntime {
      * skipped, and the sweep re-checks before every removal (a deploy claims its
      * status before it pulls, so a mid-pull image can never be swept).
      *
-     * AIDEV-NOTE: a host running no stack is left alone ({@link SweepSkip#NO_STACK}): the attribution set is what
-     * stacks declare, and an app's superseded images include the release images its rollback deploys again, which no
-     * sweep may remove. Sweeping app hosts is a decision of its own, not a widening of this set.
+     * AIDEV-NOTE: a host running no stack is left alone by the stack pass ({@link SweepSkip#NO_STACK}): the attribution
+     * set is what stacks declare, and an app's superseded images include the release images its rollback deploys again,
+     * which no sweep may remove. Sweeping app hosts is a decision of its own, not a widening of this set. The second
+     * pass is that decision for ONE repository: every Docker host's built runtime images
+     * (RuntimeImageBuilds.REPOSITORY), of which it keeps every runtime image's current one and every one a release
+     * there records it stands on, so an old recipe's image goes once no release uses it.
      *
      * @param minimumAge images younger than this are kept
      * @param includeUnattributed also remove images carrying no reference at all
@@ -515,36 +519,62 @@ public class StackRuntime {
         Instant now = Now.instant();
 
         for (String serverName : servers) {
+            DockerReclaim.Outcome runtime = this.reclaimRuntimeImages(serverName, minimumAge, now);
             Set<String> references = referencesByServer.get(serverName);
             if (references == null) {
-                sweeps.add(new Sweep(serverName, null, SweepSkip.NO_STACK));
+                sweeps.add(new Sweep(serverName, null, SweepSkip.NO_STACK, runtime));
                 continue;
             }
             if (deployInFlightOn(serverName)) {
                 Blast.log("STACK: image reclaim skipped on server", serverName, "- deploy in flight");
-                sweeps.add(new Sweep(serverName, null, SweepSkip.DEPLOYING));
+                sweeps.add(new Sweep(serverName, null, SweepSkip.DEPLOYING, runtime));
                 continue;
             }
             try {
                 DockerReclaim reclaim = new DockerReclaim(
                     this.clientFor.apply(serverName), minimumAge, includeUnattributed,
                     () -> deployInFlightOn(serverName));
-                sweeps.add(new Sweep(serverName, reclaim.reclaimImages(references, now), null));
+                sweeps.add(new Sweep(serverName, reclaim.reclaimImages(references, now), null, runtime));
             } catch (IOException e) {
                 Blast.log("STACK: image reclaim failed on server", serverName, "-", e.getMessage());
-                sweeps.add(new Sweep(serverName, null, SweepSkip.UNREACHABLE));
+                sweeps.add(new Sweep(serverName, null, SweepSkip.UNREACHABLE, runtime));
             }
         }
         return sweeps;
     }
 
     /**
+     * The second pass on one host: its built runtime images that no runtime image's recipe and no release there keep.
+     *
+     * @return what it removed; null on a host that runs no Docker, or whose daemon did not answer (logged)
+     */
+    private DockerReclaim.@Nullable Outcome reclaimRuntimeImages(@NonNull String serverName,
+                                                                 @NonNull Duration minimumAge, @NonNull Instant now) {
+        RuntimeImageBuilds.Kept kept = scoped(() -> {
+            Row server = Models.get(HostModel.class).findByName(serverName);
+            return server == null || !HostModel.runsDocker(server) ? null : RuntimeImageBuilds.keptOn(serverName);
+        });
+        if (kept == null) {
+            return null;
+        }
+        try {
+            return new DockerReclaim(this.clientFor.apply(serverName), minimumAge, false, null)
+                .reclaimRepositories(RuntimeImageBuilds.REPOSITORY, kept.references(), kept.imageIds(), now);
+        } catch (IOException e) {
+            Blast.log("STACK: runtime image reclaim failed on server", serverName, "-", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * What the image cleanup did on one host.
      *
-     * @param outcome what it removed, null when the host was left alone
-     * @param skipped why it was left alone, null when it was swept
+     * @param outcome what the stack pass removed, null when the host was left alone
+     * @param skipped why the stack pass left it alone, null when it was swept
+     * @param runtime what the runtime image pass removed, null when it did not run there
      */
-    public record Sweep(@NonNull String server, DockerReclaim.@Nullable Outcome outcome, @Nullable SweepSkip skipped) {
+    public record Sweep(@NonNull String server, DockerReclaim.@Nullable Outcome outcome, @Nullable SweepSkip skipped,
+                        DockerReclaim.@Nullable Outcome runtime) {
 
         /** @return the sweep in words: what it removed and reclaimed (none said as 0), or why the host was left */
         public @NonNull Microcopy words() {
@@ -556,7 +586,7 @@ public class StackRuntime {
                 .withArg("removed", done.removed()).withArg("bytes", done.bytes()).withArg("left", done.skipped());
         }
 
-        /** @return every sweep in words: the totals, then each host's own clause */
+        /** @return every sweep in words: the totals, then each host's own clauses */
         public static @NonNull Microcopy said(@NonNull List<Sweep> sweeps) {
             DockerReclaim.Outcome total = DockerReclaim.Outcome.EMPTY;
             List<Microcopy> hosts = new ArrayList<>(sweeps.size());
@@ -565,6 +595,12 @@ public class StackRuntime {
                     total = total.plus(sweep.outcome());
                 }
                 hosts.add(sweep.words());
+                if (sweep.runtime() != null) {
+                    total = total.plus(sweep.runtime());
+                    hosts.add(HohenheimMicrocopy.STACK.of("image_sweep_runtime_images").withArg("name", sweep.server())
+                        .withArg("removed", sweep.runtime().removed()).withArg("bytes", sweep.runtime().bytes())
+                        .withArg("left", sweep.runtime().skipped()));
+                }
             }
             return HohenheimMicrocopy.STACK.of("image_sweep_done").withArg("removed", total.removed())
                 .withArg("bytes", total.bytes()).withArg("hosts", List.copyOf(hosts));

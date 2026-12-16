@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BuildOperationModel;
+import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.ConsoleRedaction;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
@@ -121,9 +122,12 @@ public final class SandboxedBuilds {
                 request.tag(), outcome.artifactBytes());
             log.line("[hohenheim] artifact loaded as " + loaded.imageId());
             // Before the record names the new artifact: the predecessors this owner's
-            // history still names, minus anything a container holds.
-            BuildArtifacts.pruneSuperseded(this.docker, request.forModel().toString(),
-                request.forId(), loaded.imageId());
+            // history still names, minus anything a container holds. A runtime image's own builds are left to the
+            // image cleanup, which keeps an older recipe's image while a release records it stands on it.
+            if (!RuntimeImageModel.MODEL_ID.equals(request.forModel())) {
+                BuildArtifacts.pruneSuperseded(this.docker, request.forModel().toString(),
+                    request.forId(), loaded.imageId());
+            }
             return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED),
                 loaded.imageId(), 0, null, log, outcome.peakDiskBytes(), loaded.bytes(),
                 startedAt);
@@ -147,6 +151,58 @@ public final class SandboxedBuilds {
             // to prevent, and every failure path above runs through here.
             BuildCredentials.revokeAll(buildId);
             BuildSandbox.deleteQuietly(artifact);
+            live.unsubscribe();
+        }
+    }
+
+    /** Work a build does on the daemon itself, with no sandbox: it runs nothing the build's owner wrote. */
+    @FunctionalInterface
+    public interface DaemonWork {
+
+        /**
+         * @param buildId the build's record
+         * @return the content-addressed id of the image it made or found
+         * @throws IOException naming why the daemon refused it
+         */
+        @NonNull String imageId(int buildId, @NonNull BuildLog log) throws IOException;
+    }
+
+    /**
+     * Record one build the daemon does itself ({@link BuildOperationModel#KIND_ARTIFACT}) through the same record, log,
+     * live log and prune as {@link #run}, so a release made this way reads, follows and is reclaimed like any other.
+     *
+     * @return the outcome; a refusal is a RESULT, as {@link #run}'s is
+     */
+    public @NonNull Result runOnDaemon(@NonNull BuildRequest request, @NonNull DaemonWork work) {
+        BuildQuota quota = request.quota();
+        BuildLog log = new BuildLog(quota.logBytes(),
+            ConsoleRedaction.secretsOfOwner(request.forModel(), request.forId()));
+        Subscription live = LiveBuildLogs.register(request.forModel(), request.forId(), log);
+        int buildId;
+        try {
+            buildId = start(request, quota);
+        } catch (RuntimeException unstarted) {
+            live.unsubscribe();
+            throw unstarted;
+        }
+        long startedAt = Now.millis();
+        try {
+            String imageId = work.imageId(buildId, log);
+            BuildArtifacts.pruneSuperseded(this.docker, request.forModel().toString(), request.forId(), imageId);
+            return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), imageId,
+                0, null, log, 0, 0, startedAt);
+        } catch (IOException refused) {
+            String reason = HohenheimViolations.reasonOf(refused);
+            log.line("[hohenheim] " + reason);
+            return finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.REFUSED), null, -1,
+                reason, log, 0, 0, startedAt);
+        } catch (RuntimeException unexpected) {
+            String reason = HohenheimViolations.reasonOf(unexpected);
+            log.line("[hohenheim] build aborted: " + reason);
+            finish(buildId, request, BuildOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), null, -1, reason,
+                log, 0, 0, startedAt);
+            throw unexpected;
+        } finally {
             live.unsubscribe();
         }
     }

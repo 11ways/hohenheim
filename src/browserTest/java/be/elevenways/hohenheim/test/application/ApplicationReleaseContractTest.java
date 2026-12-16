@@ -10,12 +10,16 @@ import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.docker.DockerClient;
+import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.hohenheim.server.orm.GeneratedRows;
 import be.elevenways.hohenheim.server.project.Projects;
+import be.elevenways.hohenheim.server.stack.StackRuntime;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -43,8 +47,12 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -251,6 +259,120 @@ class ApplicationReleaseContractTest {
                 assertThat(overriddenSpec.publication().containerPort()).isEqualTo(7070);
                 await("explicit overrides settled", () -> ReleaseOperationModel.LIFECYCLE.is(
                     latestOp(applicationId).get(ReleaseOperationModel.STATUS), OperationStatus.SUCCEEDED));
+            } finally {
+                ApplicationReleases.destroyFor(applicationId);
+            }
+        });
+    }
+
+    /**
+     * An uploaded file is released on the runtime image its server built once: the release lays the file over that
+     * image and records which built image it stands on, a variable change and a restart make no image, a restart
+     * whose release is refused leaves the live release serving, and the image cleanup keeps an older recipe's image
+     * while a release records it and removes it once none does.
+     */
+    @Test
+    void anUploadedFileStandsOnTheRuntimeImageItsServerBuiltOnce() throws Exception {
+        Path artifact = Files.createTempFile("ri1-app", ".jar");
+        Files.writeString(artifact, "release-one", StandardCharsets.UTF_8);
+        Db.run(datasource, () -> {
+            int applicationId = application("runtime-file-app");
+            Row runtime = Models.get(RuntimeImageModel.class).createEmptyRow();
+            runtime.set(RuntimeImageModel.NAME, "ri1-runtime");
+            runtime.set(RuntimeImageModel.ENABLED, true);
+            runtime.set(RuntimeImageModel.DOCKER_IMAGE, "fake/ri1-runtime:1");
+            runtime.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+            runtime.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+            runtime.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+            runtime.set(RuntimeImageModel.WORKDIR, "/home/site");
+            Models.get(RuntimeImageModel.class).save(runtime);
+            Row app = Models.get(InstanceModel.class).findById(applicationId);
+            app.set(InstanceModel.RUNTIME_IMAGE_ID, runtime.get(RuntimeImageModel.ID));
+            Models.get(InstanceModel.class).save(app);
+            Map<String, Object> source = new LinkedHashMap<>(Map.of("artifact_path", artifact.toString(),
+                "commit_sha", "c".repeat(64), "builder", "dockerfile", "dockerfile", "Dockerfile"));
+            InstanceVariables variables = new InstanceVariables();
+            DockerClient docker = new HostService().clientFor(HostModel.localHostId());
+            String oldBase = RuntimeImageBuilds.reference(runtime);
+            try {
+                // 1. The server holds the runtime image built from its recipe (the build act's work, or an earlier
+                //    release's): the release lays the file over it and builds nothing in a sandbox.
+                pull(docker, oldBase);
+                int loadsBefore = daemon.callCount("api:POST /images/load");
+                converge(applicationId, source);
+                Map<String, Object> first = settingsOf(servingOf(applicationId));
+                String releaseImage = String.valueOf(first.get("image"));
+                assertThat(first.get(RuntimeImageBuilds.RELEASE_BASE))
+                    .as("step 1: THE ASSERTION, the release records the built runtime image it stands on")
+                    .isEqualTo(FakeDockerDaemon.digestOf(oldBase));
+                assertThat(daemon.callCount("api:POST /images/load"))
+                    .as("step 1: no sandbox build loaded an image").isEqualTo(loadsBefore);
+                assertThat(daemon.callCount("api:POST /commit")).as("step 1: one image made, by a commit").isEqualTo(1);
+                Row build = Models.get(BuildOperationModel.class)
+                    .findById(latestOp(applicationId).get(ReleaseOperationModel.BUILD_OPERATION_ID));
+                assertThat(List.of(String.valueOf((Object) build.get(BuildOperationModel.BUILDER_KIND)),
+                        String.valueOf((Object) build.get(BuildOperationModel.IMAGE_ID))))
+                    .as("step 1: its build is the file on the runtime image, naming the release's image")
+                    .containsExactly(BuildOperationModel.KIND_ARTIFACT, releaseImage);
+                assertThat(String.valueOf((Object) build.get(BuildOperationModel.LOG)))
+                    .as("step 1: and its log says nothing was installed or downloaded")
+                    .contains("nothing is installed and nothing is downloaded");
+                assertThat(daemon.committedApp(build.get(BuildOperationModel.TAG)))
+                    .as("step 1: the release image holds the uploaded file").isEqualTo("release-one");
+                await("step 1: the first release settled", () -> ReleaseSettling.settled(applicationId));
+
+                // 2. A variable changes: a new release of the SAME image, nothing made again.
+                int firstId = servingOf(applicationId).get(InstanceModel.ID);
+                variables.setValue(applicationId, null, "GREETING", InstanceVariableModel.KIND_PLAIN, "two");
+                ApplicationReleases.converge(applicationId, Map.of());
+                Row second = servingOf(applicationId);
+                assertThat(List.of(second.get(InstanceModel.ID) != firstId, settingsOf(second).get("image")))
+                    .as("step 2: THE ASSERTION, a new release on the same image").containsExactly(true, releaseImage);
+                assertThat(new InstanceService().resolve(second.get(InstanceModel.ID)).spec().env())
+                    .as("step 2: with the new environment").containsEntry("GREETING", "two");
+                assertThat(daemon.callCount("api:POST /commit")).as("step 2: no image was made").isEqualTo(1);
+                await("step 2: the variable release settled", () -> ReleaseSettling.settled(applicationId));
+
+                // 3. A restart after another variable change releases FIRST, the live release serving: its candidate
+                //    refused, the restart is refused and the live release still runs, never stopped.
+                int secondId = second.get(InstanceModel.ID);
+                variables.setValue(applicationId, null, "GREETING", InstanceVariableModel.KIND_PLAIN, "three");
+                daemon.answerWithForNextWorkload(404);
+                assertThatThrownBy(() -> new InstanceService().restart(applicationId, DeployTrigger.MANUAL))
+                    .as("step 3: the restart is refused with its release").isInstanceOf(Violations.class);
+                assertThat(List.of(servingOf(applicationId).get(InstanceModel.ID),
+                        new InstanceService().liveStatus(secondId).running()))
+                    .as("step 3: THE ASSERTION, the live release still serves and runs")
+                    .containsExactly(secondId, true);
+                assertThat(latestOp(applicationId).get(ReleaseOperationModel.STATUS))
+                    .as("step 3: its release is recorded refused")
+                    .isEqualTo(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED));
+
+                // 4. The recipe changes and the server holds the new build: the next release stands on it, and the
+                //    image cleanup keeps the older recipe's image, which the retained release still records.
+                runtime.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-21");
+                Models.get(RuntimeImageModel.class).save(runtime);
+                String newBase = RuntimeImageBuilds.reference(runtime);
+                pull(docker, newBase);
+                ApplicationReleases.converge(applicationId, Map.of());
+                assertThat(settingsOf(servingOf(applicationId)).get(RuntimeImageBuilds.RELEASE_BASE))
+                    .as("step 4: the release stands on the new recipe's image")
+                    .isEqualTo(FakeDockerDaemon.digestOf(newBase));
+                await("step 4: the recipe release settled", () -> ReleaseSettling.settled(applicationId));
+                StackRuntime.get().reclaimImages(Duration.ZERO, false);
+                assertThat(List.of(daemon.hasImage(oldBase), daemon.hasImage(newBase)))
+                    .as("step 4: THE ASSERTION, both kept while a release records the old one")
+                    .containsExactly(true, true);
+
+                // 5. One more release retires the last release on the old image: the cleanup removes it, never the
+                //    current recipe's.
+                variables.setValue(applicationId, null, "GREETING", InstanceVariableModel.KIND_PLAIN, "four");
+                ApplicationReleases.converge(applicationId, Map.of());
+                await("step 5: the release settled", () -> ReleaseSettling.settled(applicationId));
+                StackRuntime.get().reclaimImages(Duration.ZERO, false);
+                assertThat(List.of(daemon.hasImage(oldBase), daemon.hasImage(newBase)))
+                    .as("step 5: THE ASSERTION, the old recipe's image goes once no release records it")
+                    .containsExactly(false, true);
             } finally {
                 ApplicationReleases.destroyFor(applicationId);
             }
@@ -1201,6 +1323,15 @@ class ApplicationReleaseContractTest {
     private static Row reload(Row op) {
         return Models.get(ReleaseOperationModel.class)
             .findById(op.get(ReleaseOperationModel.ID));
+    }
+
+    /** The daemon holds {@code reference}, as the build of the runtime image it names left it. */
+    private static void pull(DockerClient docker, String reference) {
+        try {
+            docker.ensureImage(reference, null);
+        } catch (IOException unreachable) {
+            throw new UncheckedIOException(unreachable);
+        }
     }
 
     /** Bounded wait: the drain completes on a virtual thread, not inline. */

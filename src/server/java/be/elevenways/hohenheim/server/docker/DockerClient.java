@@ -417,6 +417,22 @@ public class DockerClient {
     }
 
     /**
+     * Commit a container's filesystem as a new image tagged {@code repo:tag} ({@code POST /commit}), its config the
+     * one given rather than the container's own: what lays a file over an image without a build, a package manager
+     * or a network.
+     *
+     * @param config the image config the new image carries (Cmd, Entrypoint, Env, WorkingDir, Labels, ...)
+     * @return the new image's content-addressed id
+     */
+    @SuppressWarnings("unchecked")
+    public String commitContainer(String containerId, String repo, String tag, Map<String, Object> config)
+            throws IOException {
+        Map<String, Object> result = (Map<String, Object>) parseJson(request("POST", "/commit?container="
+            + enc(containerId) + "&repo=" + enc(repo) + "&tag=" + enc(tag) + "&pause=false", toJson(config)).body());
+        return (String) result.get("Id");
+    }
+
+    /**
      * Pull {@code image:tag} only if it is not already present locally. {@code image} may
      * embed the tag (e.g. {@code "postgres:17-alpine"}); a colon that is part of a
      * registry host:port (followed by {@code /}) is not treated as a tag separator.

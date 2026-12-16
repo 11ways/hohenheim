@@ -108,9 +108,46 @@ public final class DockerReclaim {
     public @NonNull Outcome reclaimImages(@NonNull Set<String> declaredReferences,
                                           @NonNull Instant now) throws IOException {
         List<Map<String, Object>> images = imageSummaries();
+        return this.sweep(images, repositoriesOf(declaredReferences), declaredImageIds(images, declaredReferences),
+            this.includeUnattributed, true, now);
+    }
+
+    /**
+     * Remove the images of the repositories under one prefix that nothing keeps: the same rules as
+     * {@link #reclaimImages}, its managed repositories every one under {@code prefix} the daemon holds, never an
+     * image carrying no reference, and no age guard.
+     *
+     * AIDEV-NOTE: no age guard, because these images are BUILT with kaniko's {@code --reproducible}, which stamps
+     * them made at the epoch, and the guard reads that as made just now (never removed); an image being built now is
+     * its recipe's current one, which {@code declaredReferences} keeps.
+     *
+     * @param prefix             the repositories this sweep owns ({@code hohenheim-runtime/})
+     * @param declaredReferences the references whose images are kept
+     * @param keptIds            the image ids kept whatever references they carry
+     * @throws IOException when the daemon cannot be listed at all
+     */
+    public @NonNull Outcome reclaimRepositories(@NonNull String prefix, @NonNull Set<String> declaredReferences,
+                                                @NonNull Set<String> keptIds, @NonNull Instant now)
+            throws IOException {
+        List<Map<String, Object>> images = imageSummaries();
+        Set<String> managed = new LinkedHashSet<>();
+        for (Map<String, Object> image : images) {
+            for (String reference : references(image)) {
+                if (reference.startsWith(prefix)) {
+                    managed.add(DockerClient.normalizeRepo(repositoryOf(reference)));
+                }
+            }
+        }
+        Set<String> current = new HashSet<>(declaredImageIds(images, declaredReferences));
+        current.addAll(keptIds);
+        return this.sweep(images, managed, current, false, false, now);
+    }
+
+    /** Removes every image the rules let go, the in-use, age (when {@code guardAge}) and in-flight guards first. */
+    private @NonNull Outcome sweep(@NonNull List<Map<String, Object>> images, @NonNull Set<String> managedRepositories,
+                                   @NonNull Set<String> current, boolean includeUnattributed, boolean guardAge,
+                                   @NonNull Instant now) throws IOException {
         Set<String> inUse = imageIdsInUse();
-        Set<String> managedRepositories = repositoriesOf(declaredReferences);
-        Set<String> current = declaredImageIds(images, declaredReferences);
 
         int removed = 0;
         int skipped = 0;
@@ -121,10 +158,10 @@ public final class DockerReclaim {
             if (id == null || inUse.contains(id)) {
                 continue;
             }
-            if (!isReclaimable(image, id, managedRepositories, current, this.includeUnattributed)) {
+            if (!isReclaimable(image, id, managedRepositories, current, includeUnattributed)) {
                 continue;
             }
-            if (isTooYoung(image, now)) {
+            if (guardAge && isTooYoung(image, now)) {
                 Blast.log("DOCKER RECLAIM: keeping", shortId(id), "- younger than the age guard");
                 skipped++;
                 continue;

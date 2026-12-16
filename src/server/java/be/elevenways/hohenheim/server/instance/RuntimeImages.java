@@ -30,12 +30,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -185,9 +185,10 @@ public final class RuntimeImages {
     }
 
     /**
-     * The quota this runtime image builds under on a host: the build settings', with at least the memory a built-in
-     * declares its build needs ({@link RuntimeImageSeeder#buildMemoryMbOf}), judged by the host's memory capacity
-     * check before anything starts.
+     * The quota this runtime image builds under on a host: the build settings', with at least the memory and wall
+     * clock a built-in declares its build needs ({@link RuntimeImageSeeder#buildMemoryMbOf},
+     * {@link RuntimeImageSeeder#buildTimeoutSecondsOf}), judged by the host's memory capacity check before anything
+     * starts.
      *
      * AIDEV-NOTE: a build given less than it needs is killed for memory minutes in (node-24-chrome under the default
      * 2048 MiB, live 2026-12-04); a host that cannot give the figure refuses it here, in words naming the figure and
@@ -200,11 +201,14 @@ public final class RuntimeImages {
 
         BuildQuota quota = BuildQuota.fromSettings();
         Integer declared = RuntimeImageSeeder.buildMemoryMbOf(image);
+        Integer seconds = RuntimeImageSeeder.buildTimeoutSecondsOf(image);
 
         if (declared != null) {
             quota = quota.withMemoryAtLeast(declared);
         }
-
+        if (seconds != null) {
+            quota = quota.withTimeoutAtLeast(seconds);
+        }
         Row server = Models.get(HostModel.class).findByName(serverName);
         Long free = server == null ? null : InstanceCapacity.freeMbShortOf(server.get(HostModel.ID), quota.memoryMb());
 
@@ -242,9 +246,14 @@ public final class RuntimeImages {
         }
     }
 
-    /** Build the Docker variant on the host from its packaged context. */
-    private static void buildDockerImage(@NonNull Row image, @NonNull String serverName,
-                                         @NonNull String reference, @NonNull DockerClient docker) {
+    /**
+     * Build the Docker variant on the host from its packaged context, tagged {@code reference}.
+     *
+     * @return the finished build: its record and the image it loaded
+     * @throws Violations {@code runtime_image_build_failed} naming why it did not build
+     */
+    static SandboxedBuilds.@NonNull Result buildDockerImage(@NonNull Row image, @NonNull String serverName,
+                                                            @NonNull String reference, @NonNull DockerClient docker) {
 
         Blast.log("RUNTIME IMAGE:", reference, "is not on", serverName,
             "- building it from its packaged context");
@@ -256,13 +265,14 @@ public final class RuntimeImages {
             SandboxedBuilds.Result result = new SandboxedBuilds(docker, serverName)
                 .run(new BuildRequest(RuntimeImageModel.MODEL_ID, idOf(image),
                     BuildOperationModel.KIND_DOCKERFILE, context, null, reference,
-                    java.util.Map.of(), null, null, quota));
+                    Map.of(), contextFingerprint(image), null, quota));
 
-            if (!result.succeeded()) {
+            if (!result.succeeded() || result.imageId() == null) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_build_failed")
                     .withArg("name", String.valueOf((Object) image.get(RuntimeImageModel.NAME)))
                     .withArg("reason", String.valueOf(result.failureReason())));
             }
+            return result;
         } finally {
             deleteTree(context);
         }
@@ -422,32 +432,6 @@ public final class RuntimeImages {
                 deleteTree(context);
             }
         });
-    }
-
-    /** Compose an uploaded artifact with the exact packaged managed runtime context. */
-    public static @NonNull Path materializeArtifactContext(@NonNull Row image,
-                                                           @NonNull Path artifact) {
-        if (!Boolean.TRUE.equals(image.get(RuntimeImageModel.ENABLED))) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("runtime_image_unknown")
-                .withArg("id", String.valueOf(idOf(image))));
-        }
-        referenceFor(image, HostModel.RUNTIME_DOCKER);
-        Path context = materializeContext(image);
-        try {
-            Files.copy(artifact, context.resolve("app.jar"));
-            Files.writeString(context.resolve("Dockerfile"),
-                "\nCOPY app.jar /home/site/app.jar\n", StandardCharsets.UTF_8,
-                StandardOpenOption.APPEND);
-            pinStagedTimes(context);
-            return context;
-        } catch (IOException | RuntimeException failed) {
-            deleteTree(context);
-            throw Violations.ofForm(contextMissing(image, "artifact context could not be composed"));
-        }
-    }
-
-    public static void deleteArtifactContext(@NonNull Path context) {
-        deleteTree(context);
     }
 
     private static void pinStagedTimes(@NonNull Path directory) throws IOException {

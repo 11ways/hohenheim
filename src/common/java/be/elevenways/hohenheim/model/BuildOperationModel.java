@@ -106,6 +106,13 @@ public class BuildOperationModel extends Model {
     public static final String KIND_WORKSPACE = "workspace";
 
     /**
+     * An application's file laid over the runtime image its server built once (RuntimeImageBuilds): the daemon
+     * commits a container made from that image with the file in it, so nothing runs, installs or reaches a network.
+     * Like {@link #KIND_WORKSPACE} it has no sandbox plan, and {@code Builders.forKind} refuses it as an unknown kind.
+     */
+    public static final String KIND_ARTIFACT = "artifact";
+
+    /**
      * The builder kind a site's stored {@code builder} setting names, defaulting to
      * {@link #KIND_DOCKERFILE} for the blank/legacy value. An unknown kind passes
      * through unmapped so {@code Builders.forKind} refuses it by name.
@@ -132,6 +139,8 @@ public class BuildOperationModel extends Model {
             .label(HohenheimMicrocopy.BUILDER_KIND.of(KIND_STATIC)).icon("file-lines").color(ColorHue.TEAL))
         .value(KIND_WORKSPACE, v -> v.displayName("Workspace")
             .label(HohenheimMicrocopy.BUILDER_KIND.of(KIND_WORKSPACE)).icon("code").color(ColorHue.VIOLET))
+        .value(KIND_ARTIFACT, v -> v.displayName("App file on a runtime image")
+            .label(HohenheimMicrocopy.BUILDER_KIND.of(KIND_ARTIFACT)).icon("layer-group").color(BadgeVariant.SECONDARY))
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("builder"))
         .build());
 

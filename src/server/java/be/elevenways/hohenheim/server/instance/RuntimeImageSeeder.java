@@ -52,13 +52,32 @@ public final class RuntimeImageSeeder implements Seeder {
     /**
      * One built-in runtime image as this code declares it.
      *
-     * @param buildMemoryMb the memory its build needs at least, above the build settings' own; null when those suffice
+     * AIDEV-NOTE: the memory and time its build needs are facts of the IMAGE's build, never of the app on it: the
+     * build runs once per server and recipe (RuntimeImageBuilds), while an app's release only lays its file over it.
+     * On Gobelijn (2026-12-16) java-25-media built in 8.4 and 12.1 minutes and was killed at the 900 s default while
+     * its package downloads were still running; 1800 s is what that server was raised to by hand.
+     *
+     * @param buildMemoryMb       the memory its build needs at least, above the build settings' own; null when those
+     *                            suffice
+     * @param buildTimeoutSeconds the wall clock its build needs at least, above the build settings' own; null when
+     *                            those suffice
      */
     record Builtin(@NonNull String name, @NonNull String description, @NonNull String icon,
                    @NonNull String dockerImage, @NonNull String buildContext, @Nullable String defaultCommand,
                    @Nullable Integer defaultPort, @Nullable String defaultBuildCommand,
-                   @Nullable Integer buildMemoryMb) {
+                   @Nullable Integer buildMemoryMb, @Nullable Integer buildTimeoutSeconds) {
+
+        /** A built-in whose build the build settings' wall clock suffices for. */
+        Builtin(@NonNull String name, @NonNull String description, @NonNull String icon,
+                @NonNull String dockerImage, @NonNull String buildContext, @Nullable String defaultCommand,
+                @Nullable Integer defaultPort, @Nullable String defaultBuildCommand, @Nullable Integer buildMemoryMb) {
+            this(name, description, icon, dockerImage, buildContext, defaultCommand, defaultPort, defaultBuildCommand,
+                buildMemoryMb, null);
+        }
     }
+
+    /** The wall clock the builds of the large built-ins need: an apt layer of several hundred MB and a browser. */
+    private static final int LARGE_BUILD_SECONDS = 1800;
 
     /** Every built-in, in the order they were added: an empty database numbers them as every server has them. */
     static final List<Builtin> BUILTINS = List.of(
@@ -144,7 +163,7 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("node-24-chrome",
             "Node.js 24 on Ubuntu 22.04 with Chrome and Ghostscript, for an app that prints its own PDFs.",
             "code", "hohenheim/node-24-chrome:3", "images/node-24-chrome",
-            "npm start", 3000, "npm ci && npm run build --if-present", 4096),
+            "npm start", 3000, "npm ci && npm run build --if-present", 4096, LARGE_BUILD_SECONDS),
 
         // AIDEV-NOTE: kerberos-kdc is the image of the "Kerberos KDC" starter template's container app (KerberosKdc),
         // a built-in so every server builds it from its packaged context as a workspace's runtime is built
@@ -163,7 +182,7 @@ public final class RuntimeImageSeeder implements Seeder {
         new Builtin("java-25-browsing",
             "Temurin JDK 25 with Sketerm's headless browser, for a Zenit app that prints PDFs or drives web pages.",
             "flask", "hohenheim/java-25-browsing:1", "images/java-25-browsing",
-            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096),
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS),
 
         // AIDEV-NOTE: java-25-media is java-25-browsing plus ffmpeg, fpcalc and Python with venv, for a Zenit app that
         // reads, fingerprints and converts audio (Ampcove, RULINGS 2026-12-16 01:20). Its own image for the reason
@@ -173,7 +192,7 @@ public final class RuntimeImageSeeder implements Seeder {
             "Temurin JDK 25 with Sketerm's headless browser, ffmpeg, fpcalc and Python, for a Zenit app that works"
                 + " with audio and video.",
             "flask", "hohenheim/java-25-media:1", "images/java-25-media",
-            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096));
+            "java -jar app.jar", 8080, "./gradlew --no-daemon build", 4096, LARGE_BUILD_SECONDS));
 
     public RuntimeImageSeeder() {
     }
@@ -199,12 +218,27 @@ public final class RuntimeImageSeeder implements Seeder {
      *         image of the server's own, and for a built-in whose build the build settings suffice for
      */
     public static @Nullable Integer buildMemoryMbOf(@NonNull Row image) {
+        Builtin declared = declaredOf(image);
+        return declared == null ? null : declared.buildMemoryMb();
+    }
+
+    /**
+     * @return the wall clock the build of a built-in runtime image needs at least, as this code declares it; null for
+     *         an image of the server's own, and for a built-in whose build the build settings suffice for
+     */
+    public static @Nullable Integer buildTimeoutSecondsOf(@NonNull Row image) {
+        Builtin declared = declaredOf(image);
+        return declared == null ? null : declared.buildTimeoutSeconds();
+    }
+
+    /** @return the built-in this code declares under the image's name, null for an image of the server's own */
+    private static @Nullable Builtin declaredOf(@NonNull Row image) {
         if (!Boolean.TRUE.equals(image.get(RuntimeImageModel.BUILTIN))) {
             return null;
         }
         for (Builtin declared : BUILTINS) {
             if (declared.name().equals(image.get(RuntimeImageModel.NAME))) {
-                return declared.buildMemoryMb();
+                return declared;
             }
         }
         return null;

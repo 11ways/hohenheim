@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.PreviewDeploymentModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.server.cms.CatalogRecordWrites;
 import be.elevenways.hohenheim.server.cms.PreviewParts;
+import be.elevenways.hohenheim.server.cms.RuntimeImageParts;
 import be.elevenways.hohenheim.server.instance.TemplateDocuments;
 import be.elevenways.hohenheim.server.instance.TemplatePortability;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
@@ -36,6 +37,7 @@ final class HohenheimCatalogTools {
     private static final String APPROVED = "approved";
     private static final String FROM_APP = "from_app";
     private static final String DEVICE = "device";
+    private static final String BUILD = "build";
 
     private HohenheimCatalogTools() {
     }
@@ -63,12 +65,16 @@ final class HohenheimCatalogTools {
             .build();
         McpHostTool previewRun = McpCodeTool.single("preview_run", HohenheimTools.words("mcp_tool_preview_run"),
             HohenheimTools.writes(), PreviewParts.RUN, HohenheimCatalogTools::previewQueued);
+        // With build true and a server, the runtime image is built there from its recipe as a run of its own (its
+        // first build, or a refresh for security updates); a release finding it built adds only its file.
         McpHostTool runtimeImageSet = McpCodeTool.builder("runtime_image_set",
                 HohenheimTools.words("mcp_tool_runtime_image_set"), HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_runtime_image_set"))
+            .optionalFlag(BUILD, HohenheimTools.words("mcp_runtime_image_build"))
             .creates(CatalogRecordWrites.RUNTIME_IMAGES.create(), null, RuntimeImageModel.NAME.getInputName(),
                 HohenheimTools.words("runtime_image_thing"))
             .route(CatalogRecordWrites.RUNTIME_IMAGES.change(), HohenheimMcpAnswers::changed)
+            .route(RuntimeImageParts.BUILD, null, BUILD, "true")
             .build();
         // A template's code (TP3) changes it, or with approved approves or withdraws it; from_app (AP12) captures a
         // stopped machine as a new one.

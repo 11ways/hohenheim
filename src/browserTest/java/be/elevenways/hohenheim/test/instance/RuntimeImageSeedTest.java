@@ -48,42 +48,6 @@ class RuntimeImageSeedTest {
     static final ServedApp APP = HohenheimServedApp.app();
 
     @Test
-    void artifactCompositionPreservesPackagedRuntimeAndPinsStagingMetadata() throws Exception {
-        Seeds.run(Datasources.getDefault(), new RuntimeImageSeeder());
-        Row image = Models.get(RuntimeImageModel.class).findByName("java-25");
-        Path artifact = Files.createTempFile("artifact-context-test-", ".jar");
-        Path first = null;
-        Path second = null;
-        try {
-            Files.write(artifact, new byte[] {1, 2, 3, 4});
-            first = RuntimeImages.materializeArtifactContext(image, artifact);
-            Files.setLastModifiedTime(artifact, java.nio.file.attribute.FileTime.fromMillis(123456));
-            second = RuntimeImages.materializeArtifactContext(image, artifact);
-            assertThat(Files.mismatch(first.resolve("app.jar"), artifact)).isEqualTo(-1);
-            assertThat(Files.readString(first.resolve("Dockerfile")))
-                .contains("COPY hohenheim-init /sbin/hohenheim-init")
-                .contains("COPY hohenheim-dhcp /sbin/hohenheim-dhcp")
-                .endsWith("COPY app.jar /home/site/app.jar\n");
-            try (var entries = Files.walk(first)) {
-                for (Path entry : entries.toList()) {
-                    Path counterpart = second.resolve(first.relativize(entry));
-                    assertThat(Files.getLastModifiedTime(counterpart))
-                        .isEqualTo(Files.getLastModifiedTime(entry));
-                    if (Files.isRegularFile(entry)) {
-                        assertThat(Files.mismatch(entry, counterpart)).isEqualTo(-1);
-                    }
-                }
-            }
-        } finally {
-            if (first != null) RuntimeImages.deleteArtifactContext(first);
-            if (second != null) RuntimeImages.deleteArtifactContext(second);
-            Files.deleteIfExists(artifact);
-        }
-        assertThat(Files.exists(first)).isFalse();
-        assertThat(Files.exists(second)).isFalse();
-    }
-
-    @Test
     @DisplayName("every built-in runtime image is seeded, complete and buildable from this repo")
     void theBuiltInsAreSeededAndBuildable() {
 

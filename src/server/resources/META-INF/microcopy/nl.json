@@ -5882,7 +5882,7 @@
     "scope": "stack"
   },
   "image_sweep_done": {
-    "text": ".match {$removed :integer}\none {{De image-opruiming verwijderde 1 image en won {$bytes :bytes} terug; per host: {$hosts}. Alleen de images die stacks gebruiken worden opgeruimd.}}\n* {{De image-opruiming verwijderde {$removed :integer} images en won {$bytes :bytes} terug; per host: {$hosts}. Alleen de images die stacks gebruiken worden opgeruimd.}}",
+    "text": ".match {$removed :integer}\none {{De image-opruiming verwijderde 1 image en won {$bytes :bytes} terug; per host: {$hosts}. Alleen de images die stacks gebruiken, en gebouwde runtime-images die geen runtime-image of release bewaart, worden opgeruimd.}}\n* {{De image-opruiming verwijderde {$removed :integer} images en won {$bytes :bytes} terug; per host: {$hosts}. Alleen de images die stacks gebruiken, en gebouwde runtime-images die geen runtime-image of release bewaart, worden opgeruimd.}}",
     "scope": "stack"
   },
   "image_sweep_host": {
@@ -21094,7 +21094,7 @@
   "runtime_image_workdir": {"text": "De map waarin het proces van een app start.", "scope": "help"},
   "runtime_image_shell": {"text": "De shell die de console en app_exec erin gebruiken.", "scope": "help"},
   "runtime_image_enabled": {"text": "False verbergt ze voor nieuwe apps en weigert apps die ze gebruiken bij hun volgende deploy.", "scope": "help"},
-  "mcp_tool_runtime_image_set": {"text": "Maakt een runtime-image aan of wijzigt ze: waarin werkruimtes en applicaties draaien (zoals Node 22), met het commando, de poort en het buildcommando dat ze gebruiken tenzij ze een eigen zetten. Ingebouwde images kunnen niet gewijzigd worden; maak een nieuwe met hun waarden voor een variant. Alleen beheerders. Hohenheim bouwt een hier gemaakte image nooit: docker_image en incus_image moeten al op de servers staan, anders weigert de deploy. Antwoordt de code van de runtime-image (RI5) en wat er veranderde.", "scope": "hohenheim"},
+  "mcp_tool_runtime_image_set": {"text": "Maakt een runtime-image aan of wijzigt ze: waarin werkruimtes en applicaties draaien (zoals Node 22), met het commando, de poort en het buildcommando dat ze gebruiken tenzij ze een eigen zetten. Ingebouwde images kunnen niet gewijzigd worden; maak een nieuwe met hun waarden voor een variant. Alleen beheerders. Hohenheim bouwt een hier gemaakte image nooit: docker_image en incus_image moeten al op de servers staan, anders weigert de deploy. Een ingebouwde image heeft een recept: build true met server bouwt ze daar nu (ook een verversing voor beveiligingsupdates), en een release die ze niet gebouwd vindt, bouwt ze eerst; een release op een gebouwde image voegt alleen het bestand van zijn app toe. Antwoordt de code van de runtime-image (RI5) en wat er veranderde.", "scope": "hohenheim"},
   "mcp_code_runtime_image_set": {"text": "De code van de runtime-image (RI5); laat weg om er een aan te maken.", "scope": "hohenheim"},
   "create_template": {"text": "Een sjabloon aanmaken", "scope": "hohenheim"},
   "create_template_description": {"text": "Maakt een app-sjabloon aan via het eigen aanmaken van de catalogus; het is niet goedgekeurd.", "scope": "hohenheim"},
@@ -21485,7 +21485,7 @@
   "mcp_client_key_kind": {"text": "ssh maakt een nieuwe SSH-clientsleutel; incus maakt een nieuw Incus-clientcertificaat. Een soort die de server niet heeft, wordt geweigerd.", "scope": "hohenheim"},
   "mcp_tool_host_leftover_cleanup": {"text": "Verwijdert van een Incus-server de gedeelde objecten (isolatie-ACL, brug voor extra netwerkkaarten, aanwezigheidsmerk) die ANDERE Hohenheims achterlieten, ook die zonder aanwezigheidsstempel, die de geplande opruiming nooit aanraakt. Objecten van deze Hohenheim worden nooit verwijderd, en de daemon weigert er een te verwijderen dat nog gebruikt wordt. Dit kan niet ongedaan worden; oude images zijn image_cleanup. Antwoordt hoeveel objecten verwijderd en hoeveel geweigerd werden.", "scope": "hohenheim"},
   "mcp_code_incus_host": {"text": "De Incus-server, met zijn code (SR1).", "scope": "hohenheim"},
-  "mcp_tool_image_cleanup": {"text": "Start de opruiming van images op elke server die een stack draait, nu in plaats van bij de nachtelijke run: losse images en vervangen versies van de images die stacks gebruiken, worden verwijderd. Images in gebruik, en images jonger dan de minimumleeftijd die de app-instellingen bewaren, blijven; een verwijderd image wordt opnieuw opgehaald bij de volgende deploy die het nodig heeft. Alleen beheerders. Wat andere Hohenheims op een Incus-server achterlieten, is server_leftover_cleanup. Antwoordt wat ze op elke server verwijderde en terugwon, en waarom een server ongemoeid bleef.", "scope": "hohenheim"},
+  "mcp_tool_image_cleanup": {"text": "Start de opruiming van images op elke server, nu in plaats van bij de nachtelijke run: losse images en vervangen versies van de images die stacks gebruiken, worden verwijderd op een server die een stack draait, en gebouwde runtime-images van een ouder recept waar geen release meer op staat op elke server. Images in gebruik, en images jonger dan de minimumleeftijd die de app-instellingen bewaren, blijven; een verwijderd image wordt opnieuw opgehaald bij de volgende deploy die het nodig heeft. Alleen beheerders. Wat andere Hohenheims op een Incus-server achterlieten, is server_leftover_cleanup. Antwoordt wat ze op elke server verwijderde en terugwon, en waarom een server ongemoeid bleef.", "scope": "hohenheim"},
   "mcp_tool_host_media_set": {"text": "Zet een installatiemedium (een ISO waarvan een nieuwe virtuele machine opstart) op een Incus-server door het van een publieke URL op te halen, of verwijdert er een. Het vraagt het recht om installatiemedia te beheren. Een ophaling wordt meteen gecontroleerd en downloadt dan op de achtergrond; ze volgt tot vijf doorverwijzingen, elk opnieuw gecontroleerd, maar nooit van HTTPS naar gewoon HTTP. De lezing van de server (read SR1) noemt haar media: klaar met hun grootte, een lopende ophaling met hoe ver, een mislukte met waarom; het tabblad Installatiemedia toont hetzelfde. Een virtuele machine kan het medium gebruiken zodra het er is. Een bestaand medium wordt nooit vervangen: verwijder het eerst. Een medium dat aan een app hangt, kan niet verwijderd worden; verwijderen kan niet ongedaan worden. Een ISO uploaden kan alleen in het paneel. Antwoordt dat de ophaling startte of het medium verwijderd werd.", "scope": "hohenheim"},
   "mcp_code_media_host": {"text": "De Incus-server die het medium bewaart, met zijn code (SR1).", "scope": "hohenheim"},
   "mcp_remove_media": {"text": "Waar verwijdert het medium met de naam name van de server; neemt geen url.", "scope": "hohenheim"},
@@ -27130,5 +27130,22 @@
   "volume_kept_needs_snapshots_none": {"text": "Map {$name} zou bewaard worden op {$area}, {$kind}, dat geen directe snapshot van een draaiende map neemt, terwijl elke release van haar app een snapshot neemt van haar bewaarde mappen, en server '{$server}' heeft geen gebied dat snapshots neemt. Laat ze niet bewaren (kept false) als haar bestanden wegwerpbaar zijn. Er is niets gemaakt of gewijzigd.", "scope": "violations"},
   "volume_read_not_kept": {"text": "{$read}; niet bewaard: in geen snapshot, releasesnapshot of back-up, en een terugrol laat ze zoals ze is", "scope": "instance_volume"},
   "backup_not_kept": {"text": "weggelaten, niet bewaard: {$names}; een herstel maakt deze mappen opnieuw, leeg", "scope": "instance_backup"},
-  "backup_not_kept_fact": {"text": "Niet bewaard", "scope": "instance_backup"}
+  "backup_not_kept_fact": {"text": "Niet bewaard", "scope": "instance_backup"},
+  "artifact": {"text": "App-bestand op een runtime-image", "scope": "builder_kind"},
+  "image_sweep_runtime_images": {"text": "{$name} {$removed :integer} oude runtime-images verwijderd ({$bytes :bytes}) en {$left :integer} voorlopig behouden", "scope": "stack"},
+  "build_runtime_image": [
+    { "text": "Runtime-image bouwen", "scope": "hohenheim" },
+    { "text": "{$actor} bouwde het runtime-image {$subject}", "scope": "hohenheim", "target": "happened" }
+  ],
+  "build_runtime_image_description": {"text": "Bouwt het runtime-image volgens zijn recept op een server, als een eigen run: de eerste build daar, of een verversing die de huidige versies van de pakketten neemt voor beveiligingsupdates. Een release vindt het gebouwd en voegt alleen het bestand van zijn app toe, zonder pakketten te downloaden.", "scope": "hohenheim"},
+  "runtime_image_build_server": [
+    { "text": "Server", "scope": "hohenheim_field" },
+    { "text": "De server waarop het runtime-image gebouwd wordt, bij zijn naam zoals de serverlijst die toont; hij moet Docker draaien.", "scope": "help" }
+  ],
+  "runtime_image_build_step": {"text": "Het runtime-image volgens zijn recept bouwen", "scope": "runtime_image"},
+  "runtime_image_built": {"text": "Runtime-image {$name} is gebouwd op {$server} als {$reference} (build {$build}); releases erop voegen nu alleen het bestand van hun app toe.", "scope": "runtime_image"},
+  "runtime_image_not_built": {"text": "Runtime-image {$name} werd niet gebouwd op {$server}: {$reason}. Releases die er al op staan, blijven draaien.", "scope": "runtime_image"},
+  "runtime_image_no_recipe": {"text": "Runtime-image {$name} heeft geen recept dat Hohenheim bouwt: het noemt een image dat de servers al moeten hebben.", "scope": "runtime_image"},
+  "runtime_image_build_server_unknown": {"text": "Geen server met de naam {$server} draait hier Docker, dus daar wordt geen runtime-image gebouwd. Een runtime-image wordt gebouwd op een van: {$servers}.", "scope": "runtime_image"},
+  "mcp_runtime_image_build": {"text": "True bouwt het runtime-image (code) volgens zijn recept op server, als een eigen run om te volgen met run_read: de eerste build daar of een verversing voor beveiligingsupdates. Releases erop voegen dan alleen het bestand van hun app toe.", "scope": "hohenheim"}
 }

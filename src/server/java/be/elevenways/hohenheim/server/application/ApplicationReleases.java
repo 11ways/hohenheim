@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.RuntimeImages;
+import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.instance.SourceBuildDetail;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
@@ -733,7 +734,8 @@ public final class ApplicationReleases {
     /**
      * Map the APPLICATION settings onto the release kind settings. Git-sourced applications
      * (a {@code build_context} staged by {@link ApplicationDeploys}) build the image in a
-     * SANDBOX here and pin the release to the artifact's DIGEST.
+     * SANDBOX here and pin the release to the artifact's DIGEST; an uploaded file is laid over the runtime image its
+     * server built once ({@link RuntimeImageBuilds#release}), which the release records it stands on.
      *
      * AIDEV-NOTE: {@code image} is set to the digest, not to the tag. A tag is a mutable
      * pointer: anything that retags at the daemon would change what a tag-pinned release
@@ -752,34 +754,33 @@ public final class ApplicationReleases {
 
         String buildContext = trimmed(settings.get("build_context"));
         String artifactPath = trimmed(settings.get("artifact_path"));
-        if (!buildContext.isEmpty() || !artifactPath.isEmpty()) {
+        String serverName = HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID));
+        if (!artifactPath.isEmpty()) {
+            RuntimeImageBuilds.Composed composed = RuntimeImageBuilds.release(application,
+                RuntimeImages.requireFor(application), serverName, docker, Path.of(artifactPath),
+                trimmed(settings.get("commit_sha")));
+            desired.put(InstanceKindFields.IMAGE, composed.imageId());
+            buildOperationId = composed.buildId();
+            desired.put("built_image_id", composed.imageId());
+            desired.put(RuntimeImageBuilds.RELEASE_BASE, composed.base().imageId());
+            desired.put("commit_sha", trimmed(settings.get("commit_sha")));
+            desired.put("artifact_path", artifactPath);
+        } else if (!buildContext.isEmpty()) {
             String tag = ControllerScope.handle(ControllerScope.KIND_INSTANCE, applicationId)
                 + ":latest";
-            Path artifactContext = artifactPath.isEmpty() ? null
-                : RuntimeImages.materializeArtifactContext(RuntimeImages.requireFor(application),
-                    Path.of(artifactPath));
-            String serverName = HostModel.canonicalNameOf(application.get(InstanceModel.HOST_ID));
-            SandboxedBuilds.Result build;
-            try {
-                build = new SandboxedBuilds(docker, serverName).run(new BuildRequest(
-                    InstanceModel.MODEL_ID, applicationId,
-                    BuildOperationModel.kindOrDefault(settings.get("builder")),
-                    artifactContext != null ? artifactContext
-                        : SourceBuildDetail.buildContext(settings, Path.of(buildContext)),
-                    trimmed(settings.get("dockerfile")), tag,
-                    // The build sees build arguments, never the workload's secret environment.
-                    EnvVars.toMap(settings.get("build_arguments")),
-                    trimmed(settings.get("commit_sha")), null, buildQuotaFor(settings),
-                    new BuildRequest.StaticSite(trimmed(settings.get(StaticSiteKind.BUILD_IMAGE.getName())),
-                        trimmed(settings.get(GitSourceSchema.BUILD_COMMAND)),
-                        trimmed(settings.get(GitSourceSchema.BUILD_DIRECTORY)),
-                        trimmed(settings.get(StaticSiteKind.OUTPUT_DIRECTORY.getName())),
-                        trimmed(settings.get(StaticSiteKind.NOT_FOUND_PAGE.getName())))));
-            } finally {
-                if (artifactContext != null) {
-                    RuntimeImages.deleteArtifactContext(artifactContext);
-                }
-            }
+            SandboxedBuilds.Result build = new SandboxedBuilds(docker, serverName).run(new BuildRequest(
+                InstanceModel.MODEL_ID, applicationId,
+                BuildOperationModel.kindOrDefault(settings.get("builder")),
+                SourceBuildDetail.buildContext(settings, Path.of(buildContext)),
+                trimmed(settings.get("dockerfile")), tag,
+                // The build sees build arguments, never the workload's secret environment.
+                EnvVars.toMap(settings.get("build_arguments")),
+                trimmed(settings.get("commit_sha")), null, buildQuotaFor(settings),
+                new BuildRequest.StaticSite(trimmed(settings.get(StaticSiteKind.BUILD_IMAGE.getName())),
+                    trimmed(settings.get(GitSourceSchema.BUILD_COMMAND)),
+                    trimmed(settings.get(GitSourceSchema.BUILD_DIRECTORY)),
+                    trimmed(settings.get(StaticSiteKind.OUTPUT_DIRECTORY.getName())),
+                    trimmed(settings.get(StaticSiteKind.NOT_FOUND_PAGE.getName())))));
             if (!build.succeeded() || build.imageId() == null) {
                 throw Violations.ofField("settings.image", tag,
                     HohenheimMicrocopy.VIOLATIONS.of("application_image_build_failed")
@@ -790,9 +791,6 @@ public final class ApplicationReleases {
             buildOperationId = build.buildId();
             desired.put("built_image_id", build.imageId());
             desired.put("commit_sha", trimmed(settings.get("commit_sha")));
-            if (!artifactPath.isEmpty()) {
-                desired.put("artifact_path", artifactPath);
-            }
         } else {
             String image = trimmed(settings.get(InstanceKindFields.IMAGE));
             String tag = trimmed(settings.get("tag"));
