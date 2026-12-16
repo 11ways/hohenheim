@@ -52,8 +52,10 @@ import be.elevenways.zenit.common.refusal.ZenitRefusalReason;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.Secret;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.http.ExternalUrls;
 import be.elevenways.zenit.server.http.ReturnTarget;
 import be.elevenways.zenit.server.operation.OperationHandlers;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -139,6 +141,12 @@ public final class ServedFolderScreens {
                     return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "a file password is made by someone who "
                         + "may open folder " + folderId);
                 }
+                // AIDEV-NOTE: zenit-auth's rule stands: a key never makes a key carrying access to records, and a
+                // file password carries the maker's folder capabilities. So a key is told where its person makes one.
+                if (!access.actsAsPerson() || !access.principal().isInteractive()) {
+                    return new DomainRefusal(ZenitRefusalReason.INTERACTIVE_LOGIN_REQUIRED, "a key asked a file "
+                        + "password on folder " + folderId, whereMade(folder, access));
+                }
                 // Never a weaker password than asked: one made to write is made by someone who writes the folder.
                 return input != null && WRITE.equals(input.may())
                     && !HohenheimAccess.hasFolderCapability(access, folderId, HohenheimCapabilities.FILES_WRITE)
@@ -177,6 +185,19 @@ public final class ServedFolderScreens {
                         HohenheimCapabilities.FILES_WRITE));
                 }
             });
+    }
+
+    /** @return where its person makes a file password on {@code folder}: its page, by its code and address */
+    private static @NonNull Microcopy whereMade(@NonNull Row folder, @NonNull AccessContext access) {
+        Integer folderId = folder.get(SharedFolderModel.ID);
+        String page = CmsRoutes.subpage(HohenheimAccess.isAdmin(access) ? HohenheimSlugs.ADMIN : HohenheimSlugs.MANAGE,
+            HohenheimSlugs.SHARED_FOLDERS, folderId, HohenheimSlugs.Tab.SUMMARY).toUrl();
+        String absolute = ExternalUrls.absoluteOrNull(page);
+        return HohenheimMicrocopy.SHARED_FOLDER.of("fp_make_by_person")
+            .withArg("folder", String.valueOf((Object) folder.get(SharedFolderModel.NAME)))
+            .withArg("code", Objects.toString(RecordCodes.code(SharedFolderModel.MODEL_ID, String.valueOf(folderId),
+                access), ""))
+            .withArg("page", absolute != null ? absolute : page);
     }
 
     /** Make a file password on a folder's page: its form opens on what the reader may do there. */

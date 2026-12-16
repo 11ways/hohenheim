@@ -18,7 +18,8 @@ import java.util.Objects;
  *
  * AIDEV-NOTE: a declaration only: the operation is the folder page's Make a file password, which parks the password
  * for the maker's account as zenit-auth parks a key a tool made, so the answer names the SMB sign-in and where the
- * password waits, never the password.
+ * password waits, never the password. Called through a key it makes none (a key never makes a key carrying access to
+ * records): the operation refuses, naming the folder's page where its person makes one.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

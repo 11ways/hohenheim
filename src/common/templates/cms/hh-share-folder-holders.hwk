@@ -1,11 +1,23 @@
 {% tag HhShareFolderHolders {
     /* Who may open a shared folder, in its Share dialog (board FO183 screen 4): the options of the `to` entry of the
        unshare its rows post (ServedFolderScreens.UNSHARE_PLACED), as the dialog's answer carries them
-       (cms.action_input.also), headed by their group; whoever manages the server first with no Take away, each other
-       one with a Take away, a named submit of that entry posting through the dialog's lane.
-       AIDEV-NOTE: read reactively ({:}): after a share the dialog's reopened form equals the one shown, so the view is
-       not drawn again and only this list follows the answer's new holders. */
+       (cms.action_input.also), headed by their group; one row each, the name, then what it may and, for all but
+       whoever manages the server, a Take away: a named submit of that entry posting through the dialog's lane.
+       AIDEV-NOTE: read reactively ({:}): the list follows each answer's holders, whether or not the dialog draws its
+       reopened form afresh. */
     public state cms.action_input.also as alsoForms: List<ActionInputAlso> = null
+
+    style {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-md);
+
+        > .hh-share-folder-who {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-sm);
+        }
+    }
 
     template {
         {% if alsoForms{:} != null %}
@@ -14,12 +26,17 @@
         {% match entry %}
         {% when SelectState openers %}
         {% each ZenitForms.optionRuns(openers.options) as run %}
-        <pl-property-list data-hh-share-folder-who>
+        <div class="hh-share-folder-who" data-hh-share-folder-who>
             {% if run.heading != null %}<pl-label>{{ run.heading }}</pl-label>{% /if %}
-            {% each run.options as option %}
-            <pl-property label={% option.label %} data-hh-share-folder-opener>{% if option.description != null %}{{ option.description }}{% /if %}{% if !option.disabled %} <pl-button type="submit" name={% openers.path %} value="{% option.value %}" variant={% ButtonVariant.GHOST %} size="sm" data-hh-share-folder-take-away>{{ t("sf_take_away", scope: "shared_folder") }}</pl-button>{% /if %}</pl-property>
-            {% /each %}
-        </pl-property-list>
+            <pl-list variant="card">
+                {% each run.options as option %}
+                <pl-list-item leading="none" data-hh-share-folder-opener>
+                    <pl-list-item-title>{{ option.label }}</pl-list-item-title>
+                    <pl-list-item-trailing>{% if option.description != null %}<span>{{ option.description }}</span>{% /if %}{% if !option.disabled %}<pl-button type="submit" name={% openers.path %} value="{% option.value %}" variant={% ButtonVariant.GHOST %} size="sm" data-hh-share-folder-take-away>{{ t("sf_take_away", scope: "shared_folder") }}</pl-button>{% /if %}</pl-list-item-trailing>
+                </pl-list-item>
+                {% /each %}
+            </pl-list>
+        </div>
         {% /each %}
         <zf-field-errors path={% openers.path %} violations={% openers.violations %}></zf-field-errors>
         {% /match %}

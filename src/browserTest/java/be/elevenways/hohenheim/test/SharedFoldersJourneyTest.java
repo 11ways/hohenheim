@@ -2077,6 +2077,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             page.locator(dialog + " [data-hh-share-folder-person] input").fill(roelEmail);
             page.locator(dialog + " [data-hh-share-folder-share]").click();
             page.waitForCondition(() -> page.locator(openers).count() == 2);
+            page.waitForCondition(() -> page.locator(dialog + " [data-hh-share-folder-person] input").inputValue()
+                .isEmpty());
+            assertThat(page.locator(openers).count()).as("step 5: Person drawn empty again, Roel's row there")
+                .isEqualTo(2);
             assertThat(page.locator(openers).allTextContents()).as("step 5: Roel may read, and may be taken away")
                 .satisfiesExactly(
                     manager -> assertThat(manager).contains("Whoever manages " + serverName).contains("Read and write")
@@ -2143,32 +2147,19 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                     .filter(line -> line.startsWith("share " + music + " ")).toList())
                 .as("step 7: Music opened by his account").singleElement().asString().contains(" " + name);
 
-            // 7b. Whoever manages the server makes a file password through the assistant's tool, the same operation as
-            //     the dialog: the answer names its SMB name and never the password, which his folder page shows once;
-            //     made to read, it reads Music and writes nothing (ruling 3).
-            McpHttpSession.Answer desk = admin.call("file_password_make", Map.of("folder",
-                McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator), "computer", "desk", "may", "read"));
-            assertThat(desk.error()).as("step 7b: " + desk.text()).isFalse();
-            Row deskKey = Models.get(ApiKeyModel.class).find()
+            // 7b. Through the assistant's tool, with a key, whoever manages the server is told where he makes one
+            //     himself (a key never makes a key carrying access to records): Music's page by its code and address,
+            //     and no key is written.
+            String musicCode = McpCalls.code(SharedFolderModel.MODEL_ID, musicId, operator);
+            McpHttpSession.Answer desk = admin.call("file_password_make", Map.of("folder", musicCode,
+                "computer", "desk", "may", "read"));
+            assertRefused(desk, "step 7b", "A key never makes a file password: only someone signed in themselves"
+                + " gives one access to folders. Make it on " + music + "'s page (" + musicCode
+                + ") with Make a file password: ");
+            assertThat(desk.text()).as("step 7b: its page's address").contains(operatorsPage);
+            assertThat(Models.get(ApiKeyModel.class).find()
                 .where(ApiKeyModel.USER_ID.eq(TenantConduits.operatorUser().get(UserModel.ID)))
-                .and(ApiKeyModel.LABEL.eq("desk")).first();
-            assertThat(deskKey).as("step 7b: his key").isNotNull();
-            cleanUp.push(() -> HardDeletes.row(Models.get(ApiKeyModel.class), Objects.requireNonNull(deskKey)));
-            String deskName = FilePasswords.accountName(String.valueOf((Object) Objects.requireNonNull(deskKey)
-                .get(ApiKeyModel.PREFIX)));
-            assertThat(desk.text()).as("step 7b: the answer").contains("over SMB as " + deskName)
-                .doesNotContain("znit_");
-            ServedFolders.settleAll();
-            List<String> musicShare = Arrays.asList(Arrays.stream(serving.written.getLast().split("\n"))
-                .filter(line -> line.startsWith("share " + music + " ")).findFirst().orElseThrow().split(" "));
-            assertThat(List.of(musicShare.get(4).contains(deskName), musicShare.get(5).contains(deskName)))
-                .as("step 7b: among Music's readers, never its writers").containsExactly(true, false);
-            navigateToApp(operatorsPage);
-            waitForHydration();
-            assertThat(page.locator("[data-hh-file-password-name]").getAttribute("value")).as("step 7b: shown once")
-                .isEqualTo(deskName);
-            assertThat(page.locator("[data-hh-file-password-value]").getAttribute("value"))
-                .as("step 7b: its password").startsWith("znit_");
+                .and(ApiKeyModel.LABEL.eq("desk")).count()).as("step 7b: no key written").isZero();
 
             // 8. After a reload the password is never shown again; its name is, under Sign in.
             navigateToAppAs(roelsPage, roelSession);
