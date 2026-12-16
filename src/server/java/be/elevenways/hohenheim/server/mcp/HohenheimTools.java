@@ -95,6 +95,7 @@ public final class HohenheimTools extends McpToolCollection {
     private static final String DROP = "drop";
     private static final String ACTION = "action";
     private static final String CONSOLE = "console";
+    private static final String BACKGROUND = "background";
     private static final String OWNER = "owner";
     private static final String TEMPLATE = "template";
 
@@ -250,11 +251,14 @@ public final class HohenheimTools extends McpToolCollection {
             .route(InstanceOperations.BACK_UP_NOW, null)
             .route(DatabaseParts.BACK_UP_NOW, null)
             .build();
+        // A command that outlasts a call runs in the background: its run's code answers at once (an import of hours).
         McpHostTool exec = McpCodeTool.builder("app_exec", words("mcp_tool_app_exec"), writes())
             .code(words("mcp_code_exec"))
             .flag(CONSOLE, words("mcp_console"))
-            .route(InstanceOperations.EXEC, HohenheimMcpAnswers::exec, CONSOLE, "false")
-            .route(InstanceOperations.CONSOLE_COMMAND, HohenheimMcpAnswers::sent, CONSOLE, "true")
+            .flag(BACKGROUND, words("mcp_exec_background"))
+            .route(InstanceOperations.EXEC, HohenheimMcpAnswers::exec, CONSOLE, "false", BACKGROUND, "false")
+            .route(InstanceOperations.EXEC_IN_BACKGROUND, null, CONSOLE, "false", BACKGROUND, "true")
+            .route(InstanceOperations.CONSOLE_COMMAND, HohenheimMcpAnswers::sent, CONSOLE, "true", BACKGROUND, "false")
             .build();
         // A game's actions are its package's data: a read of the app names each with what it asks, and the figures it
         // last read. Some destroy (a ban), so the one tool is marked as destroying.

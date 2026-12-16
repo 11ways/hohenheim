@@ -1,6 +1,7 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.ai.server.mcp.host.McpToolSurface;
 import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
@@ -18,15 +19,20 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.ApiSupport;
+import be.elevenways.hohenheim.test.RunWaits;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.hohenheim.test.docker.TestImages;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.hohenheim.test.network.PrivateNetns;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -40,6 +46,10 @@ import be.elevenways.zenit.common.task.record.RecordScheduleStepRunModel;
 import be.elevenways.zenit.common.task.record.RunStatus;
 import be.elevenways.zenit.common.task.record.StepFailurePolicy;
 import be.elevenways.zenit.common.task.record.StepStatus;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.task.record.RecordSchedules;
@@ -53,6 +63,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -63,7 +74,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Record schedules against a REAL daemon: the Pterodactyl-parity chain ("warn the
- * players, then restart"), live grant revocation stopping a stored schedule, the
+ * players, then restart"), an exec step completing on exit code 0 and failing on any other, the same command as a
+ * followed background run and a stop letting go of it, live grant revocation stopping a stored schedule, the
  * migrated backup schedule producing a real artifact, and schedules dying with their
  * record through the SOFT-delete destroy path. Every record assertion reads the
  * database; every workload assertion reads the daemon.
@@ -295,6 +307,77 @@ class InstanceScheduleLiveTest {
                 assertThat(marker)
                     .as("step 3: the console warning was really delivered before the restart")
                     .isEqualTo("warned");
+
+                // 3a. (MB1) An exec step, the weekly reindex's shape: a new program in the app, under the system's
+                //     authority as a per-record schedule is, whose exit code 0 completes its step with that code as
+                //     its outcome and whose work is the workload's.
+                int execScheduleId = schedule(id, "Weekly reindex", null);
+                step(execScheduleId, 1, InstanceOperations.EXEC.id().toString(), 0,
+                    Map.of("command", "sh -c 'echo indexed >> /data/reindexed'"));
+                Row execRun = recordSchedules.runNow(execScheduleId);
+                assertThat(execRun.get(RecordScheduleRunModel.STATUS)).as("step 3a: the exec chain completed")
+                    .isEqualTo(RunStatus.COMPLETED.storageKey());
+                assertThat(Models.get(RecordScheduleStepRunModel.class).find().noCache()
+                        .where(RecordScheduleStepRunModel.RUN_ID.eq((Integer) execRun.get(RecordScheduleRunModel.ID)))
+                        .first().get(RecordScheduleStepRunModel.OUTCOME))
+                    .as("step 3a: its step's outcome is the exit code").isEqualTo("exit code 0");
+                assertThat(execRead(docker, handle, "cat /data/reindexed")).as("step 3a: the program really ran")
+                    .isEqualTo("indexed");
+
+                // 3b. An exec step whose program exits 3 FAILS its step in words carrying the code, and its chain
+                //     aborts: a reindex that failed never reads as done.
+                int failingScheduleId = schedule(id, "Failing reindex", null);
+                step(failingScheduleId, 1, InstanceOperations.EXEC.id().toString(), 0,
+                    Map.of("command", "sh -c 'echo no index here; exit 3'"));
+                Row failedRun = recordSchedules.runNow(failingScheduleId);
+                assertThat(failedRun.get(RecordScheduleRunModel.STATUS)).as("step 3b: the chain aborted")
+                    .isEqualTo(RunStatus.ABORTED.storageKey());
+                assertThat(stepsOf(failedRun).getFirst().get(RecordScheduleRunModel.KEY_STATUS))
+                    .as("step 3b: the exec step FAILED").isEqualTo(StepStatus.FAILED.storageKey());
+                assertThat(String.valueOf(stepsOf(failedRun).getFirst().get(RecordScheduleRunModel.KEY_ERROR)))
+                    .as("step 3b: its error names the exit code").contains("exit code 3");
+
+                // 3c. The same program as a BACKGROUND run, the hours-long import's shape: its run answers at once,
+                //     shows the program's last line while it runs, and ends with the exit code and the end of its
+                //     output in words.
+                long followedId = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(
+                        InstanceOperations.EXEC_IN_BACKGROUND, McpToolSurface.MCP_TOOL)
+                    .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(id)))
+                    .invocation(Uuids.v7()).form(Map.of("command", "sh -c 'echo importing; sleep 4; echo imported'"))));
+                OperationRun importing = Poll.value("step 3c: the run shows the program's line while it runs",
+                    Duration.ofSeconds(15), POLL_INTERVAL, () -> {
+                        OperationRun now = OperationRuns.of(followedId, TenantConduits.operator());
+                        return now != null && "importing".equals(now.progressMessage()) ? now : null;
+                    });
+                assertThat(importing.status().isTerminal()).as("step 3c: while it still runs").isFalse();
+                OperationRun imported = RunWaits.ended(followedId, TenantConduits.operator(), "step 3c",
+                    Duration.ofSeconds(15));
+                assertThat(imported.status()).as("step 3c: it succeeded").isEqualTo(OperationRunStatus.SUCCEEDED);
+                assertThat(Objects.requireNonNull(imported.outcome()).resolve(LocaleChain.ofTags("en"),
+                        Zenit.getMessageResolver())).as("step 3c: its words, the end of its output included")
+                    .isEqualTo("sh -c 'echo importing; sleep 4; echo imported' finished with exit code 0."
+                        + " Its last output: importing\nimported");
+
+                // 3d. A stop LETS GO of the program, which Docker cannot kill: the run ends with its step undone in
+                //     words saying it may still be running, and the program still runs in the workload.
+                long stoppedId = RunWaits.runOf(OperationPipeline.invoke(OperationRequest.of(
+                        InstanceOperations.EXEC_IN_BACKGROUND, McpToolSurface.MCP_TOOL)
+                    .caller(TenantConduits.operator()).subjectKeys(List.of(String.valueOf(id)))
+                    .invocation(Uuids.v7()).form(Map.of("command", "sh -c 'echo waiting; sleep 29'"))));
+                Poll.until("step 3d: the long program runs", Duration.ofSeconds(15), POLL_INTERVAL, () -> {
+                    OperationRun now = OperationRuns.of(stoppedId, TenantConduits.operator());
+                    return now != null && "waiting".equals(now.progressMessage());
+                });
+                assertThat(OperationRuns.requestStop(stoppedId, TenantConduits.operator()))
+                    .as("step 3d: the stop is taken").isTrue();
+                OperationRun letGo = RunWaits.ended(stoppedId, TenantConduits.operator(), "step 3d",
+                    Duration.ofSeconds(15));
+                assertThat(letGo.leftAnyUndone()).as("step 3d: its step is left undone").isTrue();
+                assertThat(Objects.requireNonNull(letGo.stepDetail(0)).resolve(LocaleChain.ofTags("en"),
+                        Zenit.getMessageResolver())).as("step 3d: in words saying so")
+                    .startsWith("sh -c 'echo waiting; sleep 29' was let go of on request and may still be running.");
+                assertThat(execRead(docker, handle, "ps -o args | grep -c '^sleep 29$'"))
+                    .as("step 3d: the program still runs in the workload").isEqualTo("1");
 
                 // 4. REVOKE the manage grant. The stored schedule must stop working:
                 //    no console line, no restart -- host state, not a log line.

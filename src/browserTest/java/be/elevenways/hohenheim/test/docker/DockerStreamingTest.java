@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.docker.DockerStreamTransport;
 import be.elevenways.hohenheim.server.docker.DockerTransport;
 import be.elevenways.hohenheim.server.docker.ProcessDockerTransport;
 import be.elevenways.hohenheim.server.runtime.ConsoleStream;
+import be.elevenways.hohenheim.server.runtime.FramedExec;
 import be.elevenways.hohenheim.test.live.LiveLane;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
@@ -417,6 +418,58 @@ class DockerStreamingTest {
             } finally {
                 stream.close();
             }
+        } finally {
+            try {
+                docker.removeContainer(id, true);
+            } catch (IOException ignored) {
+                // best-effort cleanup
+            }
+        }
+    }
+
+    /**
+     * (MB1) A FOLLOWED exec, the one a long command of an app runs on: its output arrives as it is printed with its own
+     * variables, its exit code is the daemon's, and letting go of it (a stop's closer, or its deadline) leaves the
+     * command running in the container, since the Engine API has no exec kill.
+     */
+    @Test
+    void aFollowedExecHandsOutputOverAndLettingGoLeavesTheCommandRunning() throws IOException {
+        LiveLane.require(LiveLane.Need.DOCKER_SOCKET, Files.exists(SOCKET),
+            "Docker socket not present");
+        DockerClient docker = new DockerClient();
+        LiveLane.requireImage(docker, TEST_IMAGE);
+
+        String id = docker.createContainer("hohenheim-followtest-" + System.nanoTime(), Map.of(
+            "Image", TEST_IMAGE,
+            "Cmd", List.of("sleep", "120")
+        ), ContainerHardening.STRICT);
+        try {
+            docker.startContainer(id);
+
+            // 1. Run to its end: both streams in order, the run's own variable set, the daemon's exit code.
+            StringBuilder printed = new StringBuilder();
+            FramedExec ended = docker.execFramed(id, List.of("sh", "-c", "echo \"$FOLLOW\"; echo done >&2; exit 4"),
+                List.of("FOLLOW=followed"), null, null, 15_000,
+                (stderr, data) -> printed.append(new String(data, StandardCharsets.UTF_8)), closer -> { });
+            assertThat(printed.toString()).as("step 1: what it printed").isEqualTo("followed\ndone\n");
+            assertThat(List.of(ended.exitCode(), ended.timedOut())).as("step 1: its exit code").isEqualTo(
+                List.of(4, false));
+
+            // 2. A stop's closer, run as the first line arrives, lets go of a command that still runs: the answer
+            //    says so (no exit code), and the daemon still runs the command.
+            List<Runnable> closers = new ArrayList<>();
+            FramedExec letGo = docker.execFramed(id, List.of("sh", "-c", "echo waiting; sleep 31"), List.of(), null,
+                null, 15_000, (stderr, data) -> closers.getFirst().run(), closers::add);
+            assertThat(List.of(letGo.exitCode(), letGo.timedOut())).as("step 2: let go of, still running")
+                .isEqualTo(List.of(-1, true));
+            assertThat(docker.exec(id, List.of("sh", "-c", "ps -o args | grep -c '^sleep 31$'")).stdout().strip())
+                .as("step 2: the command runs on in the container").isEqualTo("1");
+
+            // 3. The deadline lets go of it the same way.
+            FramedExec late = docker.execFramed(id, List.of("sleep", "32"), List.of(), null, null, 1_000,
+                (stderr, data) -> { }, closer -> { });
+            assertThat(List.of(late.exitCode(), late.timedOut())).as("step 3: past its deadline")
+                .isEqualTo(List.of(-1, true));
         } finally {
             try {
                 docker.removeContainer(id, true);

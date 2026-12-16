@@ -53,6 +53,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -88,8 +89,8 @@ public final class DockerInstanceRuntime
         implements InstanceRuntime, VolumeSnapshotSupport, WorkloadAttribution,
                    FileStagingSupport, InstallSupport, PreDeploySupport,
                    ConsoleStreamSupport, LinkNetworkSupport, InstanceFileSupport,
-                   StatsStreamSupport, ExecSupport, PtySupport, FolderFirstUseSupport, CreatedBindingSupport,
-                   LandingCreateSupport, SignalSupport {
+                   StatsStreamSupport, ExecSupport, ExecFollowSupport, PtySupport, FolderFirstUseSupport,
+                   CreatedBindingSupport, LandingCreateSupport, SignalSupport {
 
     private final @NonNull DockerClient docker;
     private final @NonNull WorkloadNetworkPolicy policy;
@@ -2258,24 +2259,55 @@ public final class DockerInstanceRuntime
                                                     ExecSupport.@NonNull ExecOptions options,
                                                     long timeoutMs) throws IOException {
         DockerClient.ExecResult result;
-        List<String> env = new ArrayList<>();
-        options.env().forEach((name, value) -> env.add(name + "=" + value));
         try {
             // The identity is the WORKLOAD's, never the caller's: an exec into a workspace
             // lands as the same uid its files are owned by, which is what makes a shell
             // there usable at all.
-            result = this.docker.exec(spec.handle(), command, env,
-                spec.runUser() == null ? null : String.valueOf(spec.runUser()),
+            result = this.docker.exec(spec.handle(), command, execEnv(options), runUserOf(spec),
                 options.workdir(), timeoutMs);
         } catch (DockerClient.ApiException e) {
-            // 409 = not running; 404 on the exec create = no such container. Named, so an
-            // operator can tell "the workload refused" from "the daemon is gone".
-            throw new IOException("Exec inside '" + spec.handle() + "' was refused: "
-                + e.getMessage());
+            throw execRefused(spec, e);
         }
         String combined = result.stdout()
             + (result.stderr().isEmpty() ? "" : result.stderr());
         return new ExecSupport.ExecOutcome(result.exitCode(), combined);
+    }
+
+    // -- ExecFollowSupport ----------------------------------------------------
+
+    @Override
+    public @NonNull FramedExec followExec(@NonNull InstanceSpec spec, @NonNull List<String> command,
+                                          ExecSupport.@NonNull ExecOptions options, long deadlineMs,
+                                          @NonNull ExecFrames frames, @NonNull Consumer<Runnable> stopWith)
+            throws IOException {
+        try {
+            // The workload's identity, exactly as runExec decides it.
+            return this.docker.execFramed(spec.handle(), command, execEnv(options), runUserOf(spec),
+                options.workdir(), deadlineMs, frames, stopWith);
+        } catch (DockerClient.ApiException e) {
+            throw execRefused(spec, e);
+        }
+    }
+
+    /** @return the run's own variables as the Engine API takes them */
+    private static @NonNull List<String> execEnv(ExecSupport.@NonNull ExecOptions options) {
+        List<String> env = new ArrayList<>();
+        options.env().forEach((name, value) -> env.add(name + "=" + value));
+        return env;
+    }
+
+    /** @return the uid an exec into the workload runs as, null for its image's own */
+    private static @Nullable String runUserOf(@NonNull InstanceSpec spec) {
+        return spec.runUser() == null ? null : String.valueOf(spec.runUser());
+    }
+
+    /**
+     * @return the refusal of an exec the daemon would not start, named so an operator can tell "the workload refused"
+     *         (409: not running; 404 on the exec create: no such container) from "the daemon is gone"
+     */
+    private static @NonNull IOException execRefused(@NonNull InstanceSpec spec,
+                                                    DockerClient.@NonNull ApiException e) {
+        return new IOException("Exec inside '" + spec.handle() + "' was refused: " + e.getMessage());
     }
 
     // -- PtySupport -----------------------------------------------------------

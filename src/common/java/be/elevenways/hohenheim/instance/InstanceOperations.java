@@ -411,6 +411,34 @@ public final class InstanceOperations {
             .register();
 
     /**
+     * {@link #EXEC} as a background run whose code answers at once, for a command that outlasts any call.
+     *
+     * AIDEV-NOTE: built for a database import of hours: the run's read shows the command's last line while it runs and
+     * how it ended with the end of its output, and a stop lets go of it (the command may run on).
+     *
+     * AIDEV-NOTE: a twin of EXEC, not EXEC made background, for the reason {@link #BACK_UP_NOW} is one: EXEC is a
+     * schedule step, whose outcome is its handler's answer. Its command is keyed per verb and app, never on the app's
+     * own key, so a restart or a deploy during an import of hours is the operator's to make (InstanceExec.follow says
+     * what such a run then saw); both run the one funnel, InstanceExec.
+     */
+    public static final Operation<Row, ExecInput, ExecRun> EXEC_IN_BACKGROUND =
+        Operation.declare(HohenheimIds.id("exec_instance_in_background"))
+            .happened(OperationSentences.of("exec_instance"))
+            .label(HohenheimMicrocopy.INSTANCE_EXEC.of("run_in_background"))
+            .description(HohenheimMicrocopy.HOHENHEIM.of("exec_instance_in_background_description"))
+            .icon(Icon.of("code"))
+            .one(INSTANCE)
+            .gate(gate(HohenheimCapabilities.EXEC))
+            .input(OperationInput.of(FormSpec.builder().add(EXEC_COMMAND).build(), ExecInput.class,
+                values -> new ExecInput(values.get(EXEC_COMMAND))))
+            .result(ExecRun.class)
+            .command(OperationCommand.perVerbAndSubject().execution(CommandExecution.OUTSIDE_TRANSACTION))
+            .facts(OperationFact.REACHES_OUTSIDE)
+            .background(OperationSteps.of(
+                OperationSteps.step("run", HohenheimMicrocopy.INSTANCE_EXEC.of("run_in_background_step"))))
+            .register();
+
+    /**
      * Roll a release-managed instance back to its retained release, from the panel or an assistant's tool; POWER on
      * the record.
      *
@@ -846,6 +874,12 @@ public final class InstanceOperations {
      */
     @HawkeyeClass
     public record ExecRun(int exitCode, @NonNull String output) {
+
+        /** @return the schedule step's recorded outcome: the exit code, never its output */
+        @Override
+        public @NonNull String toString() {
+            return "exit code " + this.exitCode;
+        }
     }
 
     /**

@@ -164,7 +164,8 @@ public final class ApiConduits {
                 // No pre-existing wire: core's edge answers its own status and names the certificate it is about; a
                 // move between servers runs on its app's server and answers its refusal in its run; the sandbox
                 // routes answer their own refusals (SandboxApi) and never come here; a shared folder's files have no
-                // route of this API (SFTP answers their refusal itself).
+                // route of this API (SFTP answers their refusal itself); a followed command's ending is its run's or
+                // its schedule step's words, never an answer of this API.
                 case CERTIFICATE_NAMES_HELD, APP_MOVE_REFUSED, FOLDER_FILES_NOT_PERMITTED, SANDBOXES_NOT_ALLOWED,
                      SANDBOX_BUDGET_REACHED,
                      SANDBOX_IMAGE_NOT_ALLOWED, SANDBOX_BUSY, SANDBOX_INPUT_REFUSED, SANDBOX_PATH_REFUSED,
@@ -172,7 +173,7 @@ public final class ApiConduits {
                      SANDBOX_IN_FLIGHT, SANDBOX_KEY_REFUSED, SANDBOX_TIER_NOT_ALLOWED, SANDBOX_NETWORK_NOT_ALLOWED,
                      SANDBOX_DISK_BUDGET_REACHED, SANDBOX_NO_INCUS_HERE, SANDBOX_TIER_KEEPS_NOTHING,
                      SANDBOX_STOPPED, SANDBOX_FOLDER_BUDGET_REACHED, SANDBOX_FOLDER_IN_USE, SANDBOX_FOLDER_NOT_FOUND,
-                     SANDBOX_FOLDER_QUOTA_UNENFORCED -> throw refusal;
+                     SANDBOX_FOLDER_QUOTA_UNENFORCED, COMMAND_UNFINISHED -> throw refusal;
             };
         }
         if (reason instanceof ZenitRefusalReason zenit) {

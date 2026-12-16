@@ -338,6 +338,9 @@ public final class InstanceOperationHandlers {
         OperationHandlers.attach(InstanceOperations.EXEC).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::exec);
+        OperationHandlers.attach(InstanceOperations.EXEC_IN_BACKGROUND).source(SUBJECTS)
+            .applies(InstanceOperationHandlers::authored)
+            .handle(InstanceOperationHandlers::execInBackground);
         // Only an app whose template declares an update script is offered it: a fact of the operation, so a master
         // is told it as this server's offer of its app (CarriedOperations.OFFERS), never a guess of its own.
         OperationHandlers.attach(InstanceOperations.APP_UPDATE).source(SUBJECTS)
@@ -476,6 +479,7 @@ public final class InstanceOperationHandlers {
         SchedulePlacements.place(InstanceOperations.SNAPSHOT);
         SchedulePlacements.place(InstanceOperations.CONSOLE_COMMAND);
         SchedulePlacements.place(InstanceOperations.APP_UPDATE);
+        SchedulePlacements.place(InstanceOperations.EXEC);
     }
 
     private InstanceOperationHandlers() {
@@ -880,12 +884,44 @@ public final class InstanceOperationHandlers {
         return target;
     }
 
-    /** Runs the program through InstanceExec, which asks the exec capability once more on its funnel. */
+    /**
+     * Runs the program through InstanceExec, which asks the exec capability once more on its funnel.
+     *
+     * AIDEV-NOTE: as a schedule step (a weekly reindex) the command is FOLLOWED for up to InstanceExec.FOLLOW_LIMIT
+     * instead of the call's two minutes, and only an exit code of zero is the step's success: a step's outcome is its
+     * handler's answer, and a reindex that failed must fail its step. The step holds the app's own key while it runs,
+     * as every step of the app's chain does.
+     */
     private static @NonNull ExecRun exec(@NonNull OperationCall<Row, ExecInput> call) {
-        ExecInput input = call.input();
-        String command = input == null || input.command() == null ? "" : input.command().strip();
+        String command = execCommand(call);
+        if (call.surface() == ZenitPlacementSurface.SCHEDULE_STEP) {
+            return new InstanceExec().follow(instanceId(call), command, InstanceExec.FOLLOW_LIMIT, null,
+                closer -> { }).finished();
+        }
         InstanceExec.Run run = new InstanceExec().run(instanceId(call), command);
         return new ExecRun(run.exitCode(), run.output());
+    }
+
+    /**
+     * Follows the program in the background: its last line is the run's progress while it runs, a stop lets go of it,
+     * and an exit code other than zero fails the run in words carrying the end of its output.
+     */
+    private static @NonNull ExecRun execInBackground(@NonNull OperationCall<Row, ExecInput> call) {
+        InstanceExec.Followed run = new InstanceExec().follow(instanceId(call), execCommand(call),
+            InstanceExec.FOLLOW_LIMIT, line -> call.progress().reportProgressMessage(line), call::onStopRequested);
+        if (run.ending() == InstanceExec.Ending.STOPPED) {
+            call.reportStepUndone(run.words());
+            return run.result();
+        }
+        ExecRun finished = run.finished();
+        call.reportStepDone(run.words());
+        call.reportOutcome(run.words());
+        return finished;
+    }
+
+    private static @NonNull String execCommand(@NonNull OperationCall<Row, ExecInput> call) {
+        ExecInput input = call.input();
+        return input == null || input.command() == null ? "" : input.command().strip();
     }
 
     /**

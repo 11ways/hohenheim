@@ -36,6 +36,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -1176,10 +1178,14 @@ public class DockerClient {
     }
 
     /** @return the exit code a finished exec recorded, -1 when the daemon names none */
-    @SuppressWarnings("unchecked")
     private int execExitCode(String execId) throws IOException {
-        Map<String, Object> info = (Map<String, Object>) parseJson(get(DockerPaths.exec(execId) + "/json").body());
-        return RawValues.intOr(info.get("ExitCode"), -1);
+        return RawValues.intOr(this.execInfo(execId).get("ExitCode"), -1);
+    }
+
+    /** @return the daemon's reading of an exec: whether it still runs, and its exit code once it ended */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> execInfo(String execId) throws IOException {
+        return (Map<String, Object>) parseJson(get(DockerPaths.exec(execId) + "/json").body());
     }
 
     /** Result of a {@link #execStreamed} run: stdout went to the caller's stream, not the heap. */
@@ -1255,28 +1261,53 @@ public class DockerClient {
      */
     public FramedExec execFramed(String containerId, List<String> command, @Nullable String user,
                                  @Nullable String workdir, long deadlineMs, ExecFrames frames) throws IOException {
-        String execId = this.createExec(containerId, command, List.of(), false, user, workdir);
+        return this.execFramed(containerId, command, List.of(), user, workdir, deadlineMs, frames, closer -> { });
+    }
+
+    /**
+     * {@link #execFramed(String, List, String, String, long, ExecFrames)} with {@code env} set for the command, and
+     * a closer handed to {@code stopWith} that ends the read early from any thread, as its deadline does.
+     *
+     * @param env      {@code "KEY=value"} entries set for the command
+     * @param stopWith takes the closer once the stream is open; running it ends the read, the command may run on
+     * @return the exit code, or {@link FramedExec#timedOut} when the deadline or the closer ended the read first
+     */
+    public FramedExec execFramed(String containerId, List<String> command, List<String> env, @Nullable String user,
+                                 @Nullable String workdir, long deadlineMs, ExecFrames frames,
+                                 Consumer<Runnable> stopWith) throws IOException {
+        String execId = this.createExec(containerId, command, env, false, user, workdir);
         byte[] request = execStartRequest(execId);
-        boolean timedOut;
+        boolean letGo;
         try (ContainerStream stream = ContainerStream.open(streamTransport(), request, timeoutMillis, false, false)) {
             Watchdog.Deadline deadline = Watchdog.schedule(stream::close, deadlineMs);
+            AtomicBoolean stopped = new AtomicBoolean();
+            stopWith.accept(() -> {
+                stopped.set(true);
+                stream.close();
+            });
             try {
                 ConsoleStream.Chunk chunk;
                 while ((chunk = stream.next()) != null) {
                     frames.accept(chunk.stderr(), chunk.data());
                 }
             } catch (IOException closed) {
-                // The deadline's close surfaces as a failed read: that is the command's time running out, not a
-                // failure; a sink's own failure, or a read failing before the deadline, is one.
-                if (!deadline.expired()) {
+                // The deadline's or the closer's close surfaces as a failed read: that is letting go of the command,
+                // not a failure; a sink's own failure, or a read failing before either, is one.
+                if (!deadline.expired() && !stopped.get()) {
                     throw closed;
                 }
             } finally {
                 deadline.cancel();
             }
-            timedOut = deadline.expired();
+            letGo = deadline.expired() || stopped.get();
         }
-        return new FramedExec(timedOut ? -1 : this.execExitCode(execId), timedOut);
+        if (!letGo) {
+            return new FramedExec(this.execExitCode(execId), false);
+        }
+        // A close that came as the command ended lets go of nothing: the daemon's own reading says which it was.
+        Map<String, Object> info = this.execInfo(execId);
+        return Boolean.TRUE.equals(info.get("Running")) ? new FramedExec(-1, true)
+            : new FramedExec(RawValues.intOr(info.get("ExitCode"), -1), false);
     }
 
     /**

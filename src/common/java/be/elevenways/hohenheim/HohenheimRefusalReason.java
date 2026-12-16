@@ -238,7 +238,14 @@ public enum HohenheimRefusalReason implements DomainRefusal.Explained {
 
     /** The storage of the app's machine cannot keep a folder within a size limit, so it makes none for an app. */
     SANDBOX_FOLDER_QUOTA_UNENFORCED("sandbox_folder_quota_unenforced", 422, DomainRefusal.Recovery.NEVER,
-        "This app's server cannot keep a folder within a size limit");
+        "This app's server cannot keep a folder within a size limit"),
+
+    /**
+     * A command followed inside an app (a background run, an exec schedule step) did not exit with code 0: the words
+     * say how it ended, its exit code and the end of its output.
+     */
+    COMMAND_UNFINISHED("command_unfinished", DomainRefusal.Recovery.NEVER,
+        "The command did not finish with exit code 0");
 
     static {
         DomainRefusals.declare(values());
