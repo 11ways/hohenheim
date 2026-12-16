@@ -13,6 +13,7 @@ import be.elevenways.hohenheim.server.runtime.FramedExec;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.host.LiveRemoteHost;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.test.support.ServedApp;
 import org.junit.jupiter.api.Tag;
@@ -108,9 +109,12 @@ class DockerAppRuntimeLiveTest {
         RemoteDocker.live(APP, remote, SERVER, () -> {
             DockerClient docker = remote.docker();
             DockerInstanceRuntime runtime = RemoteDocker.runtime(docker, SERVER);
-            InstanceSpec sized = postgres("mb2-shm-999402", 999_402, ResourceLimits.fromSettings(Map.of(
+            // PostgreSQL's image declares a VOLUME, which an app keeps by its handle over every remake: a handle of
+            // this run's own, its kept volumes removed after it, so no earlier run's database is found again.
+            String run = Long.toString(Now.instant().toEpochMilli(), 36);
+            InstanceSpec sized = postgres("mb2-shm-" + run, 999_402, ResourceLimits.fromSettings(Map.of(
                 InstanceKindFields.MEMORY_LIMIT_MB, 1024, InstanceKindFields.SHM_SIZE_MB, 256)));
-            InstanceSpec plain = postgres("mb2-noshm-999403", 999_403, ResourceLimits.fromSettings(Map.of(
+            InstanceSpec plain = postgres("mb2-noshm-" + run, 999_403, ResourceLimits.fromSettings(Map.of(
                 InstanceKindFields.MEMORY_LIMIT_MB, 1024)));
             try {
                 // 1. The setting reaches the app: its /dev/shm is the size set, the other keeps Docker's 64 MB.
@@ -127,6 +131,8 @@ class DockerAppRuntimeLiveTest {
             } finally {
                 runtime.destroy(sized.handle());
                 runtime.destroy(plain.handle());
+                runtime.removeImageVolumes(sized);
+                runtime.removeImageVolumes(plain);
             }
         });
     }
