@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=53
+HELPER_VERSION=54
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2872,6 +2872,12 @@ FAN_WORD=/run/hohenheim-fans.word
 FAN_WORD_SECONDS=180
 FAN_UNIT=hohenheim-fans
 FAN_MODULES=/etc/modules-load.d/hohenheim-fans.conf
+# The highest each temperature input of the machine read since Hohenheim last set its fans, one "<input>
+# <millidegrees>" line each (ServerCooling.PEAK_FILE, which the minute's reading reads): the guard reads them every
+# FAN_PEAK_SECONDS while Hohenheim speaks, so a processor that swings in seconds is followed at its peak.
+FAN_PEAK=/run/hohenheim-fans.peak
+FAN_PEAK_READS=10
+FAN_PEAK_SECONDS=2
 
 # Sets FAN_MODULE to the kernel module of fan chip $1; refuses a chip that is none of FAN_CHIPS.
 fan_chip() {
@@ -2971,6 +2977,45 @@ fan_units() {
         || refuse "the unit that keeps the fans safe could not be enabled; nothing was set"
     systemctl is-active --quiet "$FAN_UNIT.timer" || systemctl start "$FAN_UNIT.timer" \
         || refuse "the timer that keeps the fans safe did not start; nothing was set"
+}
+
+# Reads every temperature input of the machine FAN_PEAK_READS times, FAN_PEAK_SECONDS apart, keeping in FAN_PEAK the
+# highest each read since set emptied it; under the fans' lock, so a set never loses its emptying to a read in flight.
+fan_peak() {
+    local round=0 input value
+    local -A peak
+    exec 8>/run/hohenheim-fans.lock || return 0
+    while [ "$round" -lt "$FAN_PEAK_READS" ]; do
+        if [ "$round" -gt 0 ]; then
+            sleep "$FAN_PEAK_SECONDS"
+        fi
+        round=$((round + 1))
+        flock -w 5 8 || continue
+        peak=()
+        if [ -f "$FAN_PEAK" ]; then
+            while read -r input value; do
+                if [[ "$value" =~ ^-?[0-9]+$ ]]; then
+                    peak["$input"]="$value"
+                fi
+            done < "$FAN_PEAK"
+        fi
+        set +f
+        for input in "$FAN_HWMON"/hwmon*/temp*_input; do
+            value=""
+            if [ -e "$input" ] && read -r value < "$input" 2>/dev/null && [[ "$value" =~ ^-?[0-9]+$ ]]; then
+                if [ -z "${peak[$input]-}" ] || [ "$value" -gt "${peak[$input]}" ]; then
+                    peak["$input"]="$value"
+                fi
+            fi
+        done
+        set -f
+        for input in "${!peak[@]}"; do
+            printf '%s %s\n' "$input" "${peak[$input]}"
+        done > "$FAN_PEAK.new"
+        chmod 0644 "$FAN_PEAK.new"
+        mv -f -- "$FAN_PEAK.new" "$FAN_PEAK"
+        flock -u 8
+    done
 }
 
 usage() {
@@ -8356,7 +8401,9 @@ case "$verb" in
         # written and started, so no connector is taken without it; each set is Hohenheim's last word (FAN_WORD).
         # release gives each connector back in the mode found, and the last one takes the unit away. guard, run by
         # that unit at the machine's start and every 30 seconds, loads the chips' modules and sets every connector
-        # taken to full while Hohenheim's last word is missing or older than FAN_WORD_SECONDS: never slower.
+        # taken to full while Hohenheim's last word is missing or older than FAN_WORD_SECONDS: never slower. While
+        # Hohenheim speaks, guard keeps the machine's highest temperatures since the last set (fan_peak, since 54);
+        # each set empties them.
         [ $# -ge 1 ] || usage
         action="$1"
         shift
@@ -8425,6 +8472,7 @@ case "$verb" in
                         printf 'set %s %s %s\n' "$connector" "$value" "$(cat -- "$FAN_DIR/fan${connector}_input" 2>/dev/null || echo -)"
                     done
                     : > "$FAN_WORD" || refuse "Hohenheim's word could not be kept; the fans turn at full within $FAN_WORD_SECONDS seconds"
+                    rm -f -- "$FAN_PEAK"
                 else
                     for connector in "${connectors[@]}"; do
                         mode="$(fan_found "$chip" "$connector")"
@@ -8441,7 +8489,7 @@ case "$verb" in
                     if [ -f "$FAN_STATE" ] && [ -z "$(tr -d '[:space:]' < "$FAN_STATE")" ]; then
                         systemctl disable --now --quiet "$FAN_UNIT.timer" "$FAN_UNIT.service" >/dev/null 2>&1 || true
                         rm -f -- "/etc/systemd/system/$FAN_UNIT.service" "/etc/systemd/system/$FAN_UNIT.timer" \
-                            "$FAN_MODULES" "$FAN_STATE" "$FAN_WORD"
+                            "$FAN_MODULES" "$FAN_STATE" "$FAN_WORD" "$FAN_PEAK"
                         systemctl daemon-reload >/dev/null 2>&1 || true
                     fi
                 fi
@@ -8454,6 +8502,7 @@ case "$verb" in
                     word="$(stat -c %Y -- "$FAN_WORD" 2>/dev/null || echo 0)"
                 fi
                 if [ $(( $(date +%s) - word )) -le "$FAN_WORD_SECONDS" ]; then
+                    fan_peak
                     echo 'spoken'
                     exit 0
                 fi

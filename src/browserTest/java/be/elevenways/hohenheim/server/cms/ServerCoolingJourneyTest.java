@@ -105,8 +105,9 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(read(gobelijn, operator)).as("step 1: the read says it all, AUXTIN5 not at all")
                 .contains("temperatures: Nothing is close to its limit, all 3 fans turn. Processor 62 of 95 degrees")
                 .contains("fans: connector 2 at 994 rpm, The mainboard decides (2=mainboard)")
-                .contains("A fan that cools the drives or the processor turns at full whenever Hohenheim does not know a"
-                    + " temperature, is not running, or " + name + " is starting.")
+                .contains("A fan that cools the drives or the processor never turns slower than the processor asks,"
+                    + " by the highest temperature it read since the last minute, and turns at full whenever Hohenheim"
+                    + " does not know a temperature, is not running, or " + name + " is starting.")
                 .doesNotContain("92");
             assertThat(helper.calls).as("step 1: ships off: nothing written").isEmpty();
 
@@ -141,8 +142,9 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                     + " limit, 55.");
             assertThat(say(ServerCooling.of(server(gobelijn)).sentence(ServerCooling.PROCESSOR)))
                 .as("step 3: the processor's sentence names its limit")
-                .isEqualTo("It will turn slowly while the processor is well under its own limit of 95 degrees, and at"
-                    + " full from 5 degrees under it.");
+                .isEqualTo("It will turn slowly while the processor is well under its own limit of 95 degrees, faster"
+                    + " as it comes closer, and at full from 5 degrees under it, by the highest temperature it read"
+                    + " since the last minute.");
 
             // 4. argon at 50 of 55, within 5: full. At 40, 15 under: 60%, pwm 153.
             drives(gobelijn, Now.instant(), gobelijnHeat(60, 50, 49));
@@ -156,15 +158,34 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             minutes.read(gobelijn, 6, 91, "nct6799 2 1400 200 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
             assertThat(helper.take()).as("step 5: full for the processor").containsExactly("set nct6799 5:255 7:255");
 
+            // 5a. (LE4) The processor's part is the same line, not a step: at 85 of 95, 10 under, the drives' fans
+            //     (60% for argon, 15 under its 55) turn at the processor's 80%, pwm 204; at 73, 22 under, the drives
+            //     ask more again: 60%, pwm 153.
+            minutes.read(gobelijn, 7, 85, "nct6799 2 1400 200 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(helper.take()).as("step 5a: the processor's line").containsExactly("set nct6799 5:204 7:204");
+            minutes.read(gobelijn, 8, 73, "nct6799 2 1200 180 5\nnct6799 5 1100 204 1\nnct6799 7 1090 204 1\n");
+            assertThat(helper.take()).as("step 5a: the drives' again").containsExactly("set nct6799 5:153 7:153");
+
+            // 5b. A processor that swings in seconds is followed at its peak since the last setting, never at the
+            //     minute's one instant: read at 73 after peaking at 93 within the minute, the fans stay full, and at
+            //     74 after 88 they turn at 92%, pwm 235, where the instant alone would have dropped them to 60%. The
+            //     temperatures still say the processor as it is now.
+            minutes.read(gobelijn, 9, 73, 93, "nct6799 2 1400 200 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            assertThat(helper.take()).as("step 5b: full by the peak").containsExactly("set nct6799 5:255 7:255");
+            assertThat(read(gobelijn, operator)).as("step 5b: the temperature now, not the peak")
+                .contains("Processor 73 of 95 degrees");
+            minutes.read(gobelijn, 10, 74, 88, "nct6799 2 1400 200 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(helper.take()).as("step 5b: the line at the peak").containsExactly("set nct6799 5:235 7:235");
+
             // 6. The drives last read two hours ago: their temperature is not known, so full.
             drives(gobelijn, Now.instant().minus(Duration.ofHours(2)), gobelijnHeat(45, 40, 40));
-            minutes.read(gobelijn, 7, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            minutes.read(gobelijn, 11, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
             assertThat(helper.take()).as("step 6: not known is full").containsExactly("set nct6799 5:255 7:255");
             drives(gobelijn, Now.instant(), gobelijnHeat(45, 40, 40));
 
             // 7. The fan on 7 stands still: an error with its connector, speed and since when, one latch entered;
             //    turning again clears it.
-            minutes.read(gobelijn, 8, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 0 153 1\n");
+            minutes.read(gobelijn, 12, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 0 153 1\n");
             assertThat(lines(UsageTrouble.Rule.FAN_STILL, gobelijn)).as("step 7: one error line").singleElement()
                 .asString().startsWith("error A fan of " + name + " stands still | The fan on connector 7 turned at"
                     + " 880 rpm until ").endsWith("and has not turned since. It cools the drives. Check that it is"
@@ -173,7 +194,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(say(ServerCooling.of(server(gobelijn)).summary())).as("step 7: the quiet line says it")
                 .isEqualTo("Nothing is close to its limit, 1 fan stands still");
             helper.take();
-            minutes.read(gobelijn, 9, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            minutes.read(gobelijn, 13, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
             assertThat(lines(UsageTrouble.Rule.FAN_STILL, gobelijn)).as("step 7: cleared").isEmpty();
             assertThat(HostAlerts.of(server(gobelijn)).judged("fan_still")).as("step 7: latch left").isEqualTo("clear");
 
@@ -181,7 +202,7 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             //    full (the machine's unit took them). Set again, it leaves.
             helper.take();
             helper.refusal = "connector 5 of nct6799 did not take the speed 153";
-            minutes.read(gobelijn, 10, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            minutes.read(gobelijn, 14, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
             assertThat(lines(UsageTrouble.Rule.FANS_UNSET, gobelijn)).as("step 8: one warning").singleElement()
                 .asString().startsWith("warning Hohenheim cannot set the speed of the fans of " + name
                     + " | The fans on connectors 5 and 7 cool the drives, but since ")
@@ -190,16 +211,16 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                     + " 1,221 rpm. The reason: the privileged helper said: connector 5 of nct6799 did not take the"
                     + " speed 153. Hohenheim keeps trying.");
             helper.refusal = null;
-            minutes.read(gobelijn, 11, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            minutes.read(gobelijn, 15, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
             assertThat(lines(UsageTrouble.Rule.FANS_UNSET, gobelijn)).as("step 8: set again, gone").isEmpty();
 
             // 9. Both given back to the mainboard: released in the mode found, never set again.
             helper.take();
             assertThat(admin.call("server_set", Map.of("code", code, "fans", "5=mainboard,7=mainboard")).error())
                 .as("step 9: given back").isFalse();
-            minutes.read(gobelijn, 12, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            minutes.read(gobelijn, 16, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
             assertThat(helper.take()).as("step 9: released").containsExactly("release nct6799 5 7");
-            minutes.read(gobelijn, 13, 62, "nct6799 2 994 125 5\nnct6799 5 640 90 5\nnct6799 7 631 88 5\n");
+            minutes.read(gobelijn, 17, 62, "nct6799 2 994 125 5\nnct6799 5 640 90 5\nnct6799 7 631 88 5\n");
             assertThat(helper.take()).as("step 9: nothing written after").isEmpty();
 
             // 9a. A helper too old for fan-control: the view says why the drives or the processor cannot be given a

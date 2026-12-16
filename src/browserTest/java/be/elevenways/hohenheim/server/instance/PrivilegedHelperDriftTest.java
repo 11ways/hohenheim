@@ -108,7 +108,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("53 4776929e97a4e00b7847817a3ebc5e8197adbff310b12fda5b685cc85aeb11dd");
+            .isEqualTo("54 178b4992cba36ea15a6e98f5fa0eec955833eff6d18bfabce61ba37151497799");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -630,5 +630,16 @@ class PrivilegedHelperDriftTest {
             .as("step 32: it takes and prints ProcessorBoost's words")
             .contains("\n            " + ProcessorBoost.ON + "|" + ProcessorBoost.OFF + ") ;;\n")
             .contains("printf 'boost %s %s\\n' \"$2\" \"$3\"");
+
+        // 33. (LE4, 2026-12-16) Helper 54: while Hohenheim speaks, fan-control's guard keeps the machine's highest
+        //     temperatures since the last set where the minute's reading reads them, and each set empties them; a
+        //     helper older than it keeps none, so the fans follow the minute's instant as before.
+        assertThat(body).as("step 33: the peaks are kept where ServerCooling reads them")
+            .contains("\nFAN_PEAK=" + ServerCooling.PEAK_FILE + "\n")
+            .as("step 33: kept by the guard only while Hohenheim speaks")
+            .contains("                    fan_peak\n                    echo 'spoken'\n")
+            .as("step 33: emptied by each set, after its word")
+            .contains("Hohenheim's word could not be kept; the fans turn at full within $FAN_WORD_SECONDS seconds\"\n"
+                + "                    rm -f -- \"$FAN_PEAK\"\n");
     }
 }

@@ -28,9 +28,13 @@ import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.task.record.RecordScheduleKind;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.task.record.RecordScheduleRunModel;
+import be.elevenways.zenit.common.task.record.RecordScheduleRuns;
 import be.elevenways.zenit.common.task.record.RecordScheduleStepModel;
+import be.elevenways.zenit.common.task.record.RunStatus;
+import be.elevenways.zenit.common.task.record.StepStatus;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import org.junit.jupiter.api.Test;
 
@@ -300,6 +304,37 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                     codeIn(background.text(), "RUN")))))).first();
             assertThat((String) backgroundRun.get(OperationRunModel.OPERATION)).as("step 3a: the background operation")
                 .isEqualTo(InstanceOperations.EXEC_IN_BACKGROUND.id().toString());
+
+            // 3b. (LE4) A one-off "download, then load": a run_at instead of a cron makes the schedule run once then,
+            //     its two exec steps in order, the first aborting the chain; a schedule needs one of the two, never
+            //     both. Run, the first cannot run on the stopped app, so the load never starts.
+            assertThat(admin.call("schedule_set", Map.of("app", appCode, "name", PREFIX + "never-" + tag)).text())
+                .as("step 3b: no time").contains("Say when the schedule runs");
+            assertThat(admin.call("schedule_set", Map.of("app", appCode, "name", PREFIX + "both-" + tag,
+                "cron", "0 3 * * *", "run_at", "2030-01-01T03:00:00+01:00")).text()).as("step 3b: both")
+                .contains("never both");
+            McpHttpSession.Answer oneOff = admin.call("schedule_set", Map.of("app", appCode,
+                "name", PREFIX + "load-" + tag, "run_at", "2030-01-01T03:00:00+01:00", "steps", List.of(
+                    Map.of("action", "exec", "command", "fetch-backup-archives", "on_failure", "abort"),
+                    Map.of("action", "exec", "command", "load-backup-archives", "on_failure", "abort"))));
+            assertThat(oneOff.error()).as("step 3b: " + oneOff.text()).isFalse();
+            int oneOffId = Integer.parseInt(Objects.requireNonNull(RecordCodes.keyOfCode(RecordScheduleModel.MODEL_ID,
+                codeIn(oneOff.text(), "SC"))));
+            cleanUp.push(() -> HardDeletes.byId(Models.get(RecordScheduleModel.class), oneOffId));
+            Row oneOffRow = row(RecordScheduleModel.MODEL_ID, oneOffId);
+            assertThat(List.of(String.valueOf((Object) oneOffRow.get(RecordScheduleModel.KIND)),
+                    String.valueOf((Object) oneOffRow.get(RecordScheduleModel.RUN_AT))))
+                .as("step 3b: it runs once, at that moment")
+                .isEqualTo(List.of(RecordScheduleKind.ONCE.storageKey(), "2030-01-01T02:00:00Z"));
+            long loadRunId = Long.parseLong(Objects.requireNonNull(RecordCodes.keyOfCode(OperationRunModel.MODEL_ID,
+                codeIn(admin.call("schedule_run", Map.of("code", codeIn(oneOff.text(), "SC"))).text(), "RUN"))));
+            RunWaits.ended(loadRunId, TenantConduits.operator(), "step 3b");
+            Row loadRun = Models.get(RecordScheduleRunModel.class).find().noCache()
+                .where(RecordScheduleRunModel.SCHEDULE_ID.eq(oneOffId)).first();
+            assertThat(List.of(String.valueOf((Object) loadRun.get(RecordScheduleRunModel.STATUS)),
+                    RecordScheduleRuns.steps(loadRun).getLast().status()))
+                .as("step 3b: THE ASSERTION, the chain aborted and the load never started")
+                .isEqualTo(List.of(RunStatus.ABORTED.storageKey(), StepStatus.SKIPPED));
             McpHttpSession.Answer rechained = admin.call("schedule_set", Map.of("code", scheduleCode,
                 "cron", "30 4 * * *", "steps", List.of(Map.of("action", "stop"))));
             assertThat(rechained.error()).as("step 3: " + rechained.text()).isFalse();

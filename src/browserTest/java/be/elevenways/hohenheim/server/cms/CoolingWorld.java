@@ -138,7 +138,16 @@ final class CoolingWorld {
 
         /** Reads Gobelijn's minute {@code k}: its sensors with its processor at {@code processor}, then its fans. */
         void read(int serverId, int k, int processor, String fans) {
+            this.read(serverId, k, processor, null, fans);
+        }
+
+        /**
+         * Reads Gobelijn's minute {@code k} as {@link #read(int, int, int, String)} does, the helper's guard having
+         * seen the processor at {@code peak} since the fans were last set; null for no guard reading.
+         */
+        void read(int serverId, int k, int processor, Integer peak, String fans) {
             this.settle(serverId, k, GOBELIJN_SENSORS + "k10temp " + processor * 1000 + " - - Tccd1\n"
+                + (peak == null ? "" : "@@hh temp_peak\nk10temp " + peak * 1000 + " - - Tccd1\n")
                 + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans);
         }
 

@@ -165,13 +165,15 @@ public final class HostReadings {
      * @param uptimeSeconds  the seconds since boot, null when not read
      * @param fans           every fan connector of every hwmon chip, whatever is plugged in (ServerCooling judges them)
      * @param boost          the processor's boost as its files say it (ProcessorBoost), null where it was not read
+     * @param peaks          the highest each sensor read since the machine's fans were last set, where the helper's
+     *                       guard keeps them (ServerCooling.PEAK_FILE); empty where no fan is driven
      */
     public record Reading(@NonNull Memory memory, long freeBytes, long zfsCacheBytes, @Nullable Counters processor,
                           int cores, @Nullable Double load, @Nullable Double waitingDisk,
                           @Nullable Double waitingMemory, @Nullable Long uptimeSeconds, @NonNull List<Card> cards,
                           @NonNull List<Sensor> sensors, @NonNull List<Filesystem> filesystems,
                           @NonNull List<BtrfsFilesystem> btrfs, @NonNull List<Fan> fans,
-                          ProcessorBoost.@Nullable Found boost) {
+                          ProcessorBoost.@Nullable Found boost, @NonNull List<Sensor> peaks) {
 
         public Reading {
             cards = List.copyOf(cards);
@@ -179,6 +181,7 @@ public final class HostReadings {
             filesystems = List.copyOf(filesystems);
             btrfs = List.copyOf(btrfs);
             fans = List.copyOf(fans);
+            peaks = List.copyOf(peaks);
         }
 
         /** @return memory in use: the total less what is available, the ZFS cache counted as cache, never below 0 */
@@ -376,10 +379,12 @@ public final class HostReadings {
             + "'$2 == \"00000000\" { print $1 }' /proc/net/route 2>/dev/null | sort -u); do "
             + "[ -d \"/sys/class/net/$i\" ] && card \"/sys/class/net/$i\"; done; "
             + "echo '" + MARK + "uptime'; cat /proc/uptime; "
-            + "echo '" + MARK + "temp'; for f in /sys/class/hwmon/hwmon*/temp*_input; do [ -e \"$f\" ] || continue; "
-            + "b=${f%_input}; echo \"$(cat \"${f%/*}/name\" 2>/dev/null || echo -) $(cat \"$f\") "
+            + "echo '" + MARK + "temp'; t() { b=${1%_input}; echo \"$(cat \"${1%/*}/name\" 2>/dev/null || echo -) $2 "
             + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -) "
-            + "$(cat \"${b}_label\" 2>/dev/null || echo -)\"; done; "
+            + "$(cat \"${b}_label\" 2>/dev/null || echo -)\"; }; for f in /sys/class/hwmon/hwmon*/temp*_input; do "
+            + "[ -e \"$f\" ] || continue; t \"$f\" \"$(cat \"$f\")\"; done; "
+            + "echo '" + MARK + "temp_peak'; [ -r " + ServerCooling.PEAK_FILE + " ] && while read -r f v; do "
+            + "[ -e \"$f\" ] && t \"$f\" \"$v\"; done < " + ServerCooling.PEAK_FILE + "; "
             + "echo '" + MARK + "fan'; for d in /sys/class/hwmon/hwmon*; do [ -e \"$d/name\" ] || continue; "
             + "n=$(cat \"$d/name\"); i=1; while [ $i -le " + MOST_CONNECTORS + " ]; do "
             + "if [ -e \"$d/fan${i}_input\" ] || [ -e \"$d/pwm$i\" ]; then echo \"$n $i "
@@ -490,19 +495,8 @@ public final class HostReadings {
             uptime = seconds == null ? null : (long) Math.floor(seconds);
         }
 
-        List<Sensor> sensors = new ArrayList<>();
-        for (String line : parts.getOrDefault("temp", List.of())) {
-            // The label is last and taken whole ("SMBUSMASTER 0"); a line of four fields has none.
-            String[] fields = line.split("\\s+", 5);
-            Long milli = fields.length >= 4 ? number(fields[1]) : null;
-            if (milli != null) {
-                Long highest = number(fields[2]);
-                Long critical = number(fields[3]);
-                String label = fields.length == 5 && !"-".equals(fields[4]) ? fields[4] : null;
-                sensors.add(new Sensor(fields[0], milli / 1000.0, highest == null ? null : highest / 1000.0,
-                    critical == null ? null : critical / 1000.0, label));
-            }
-        }
+        List<Sensor> sensors = sensors(parts.getOrDefault("temp", List.of()));
+        List<Sensor> peaks = sensors(parts.getOrDefault("temp_peak", List.of()));
 
         List<Fan> fans = new ArrayList<>();
         for (String line : parts.getOrDefault("fan", List.of())) {
@@ -532,7 +526,25 @@ public final class HostReadings {
         return new Reading(memory, free, zfsCache, processor, cores, load,
             pressure(parts.get("pressure_io")), pressure(parts.get("pressure_memory")), uptime, cards, sensors,
             filesystems, btrfs(parts.getOrDefault("btrfs", List.of())), fans,
-            parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null);
+            parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks);
+    }
+
+    /** @return the sensors of a temp part's lines: chip, millidegrees, its limit and critical or -, then its label */
+    private static @NonNull List<Sensor> sensors(@NonNull List<String> lines) {
+        List<Sensor> sensors = new ArrayList<>();
+        for (String line : lines) {
+            // The label is last and taken whole ("SMBUSMASTER 0"); a line of four fields has none.
+            String[] fields = line.split("\\s+", 5);
+            Long milli = fields.length >= 4 ? number(fields[1]) : null;
+            if (milli != null) {
+                Long highest = number(fields[2]);
+                Long critical = number(fields[3]);
+                String label = fields.length == 5 && !"-".equals(fields[4]) ? fields[4] : null;
+                sensors.add(new Sensor(fields[0], milli / 1000.0, highest == null ? null : highest / 1000.0,
+                    critical == null ? null : critical / 1000.0, label));
+            }
+        }
+        return sensors;
     }
 
     /**

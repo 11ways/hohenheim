@@ -67,8 +67,9 @@ final class HohenheimAppPartTools {
         McpHostTool scheduleSet = McpCodeTool.builder("schedule_set", HohenheimTools.words("mcp_tool_schedule_set"),
                 HohenheimTools.writes())
             .code(HohenheimTools.words("mcp_code_schedule_set"))
-            .creates(ScheduleWrites.SCHEDULES.create(), null, List.of(ScheduleWrites.APP,
-                RecordScheduleModel.CRON.getInputName()), HohenheimTools.words("schedule_thing"))
+            // A schedule needs its app and when it fires, a cron or a run_at: the schedule's own save asks for either.
+            .creates(ScheduleWrites.SCHEDULES.create(), null, List.of(ScheduleWrites.APP),
+                HohenheimTools.words("schedule_thing"))
             .route(ScheduleWrites.SCHEDULES.change(), HohenheimMcpAnswers::changed)
             .build();
         // A chain with a long exec step outlasts a call: its run's code answers at once, followed with run_read.

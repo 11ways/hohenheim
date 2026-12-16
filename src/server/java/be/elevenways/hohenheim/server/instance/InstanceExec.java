@@ -95,7 +95,10 @@ public final class InstanceExec {
         /** A stop was asked and the command is established gone. */
         STOPPED("ended_on_request"),
 
-        /** Followed again after a restart, its end could not be established: its runtime no longer knows it. */
+        /**
+         * Followed again after a restart, its end could not be established: its runtime no longer knows it, or did not
+         * establish the command's own exit code.
+         */
         UNKNOWN("unknown"),
 
         /** Its output ended before its runtime said how it exited, within its limit and unasked: its end is unknown. */
@@ -226,22 +229,38 @@ public final class InstanceExec {
             recordEnding(instanceId, command, Ending.FAILED);
             throw e;
         }
-        Integer exitCode = framed.timedOut() ? null : framed.exitCode();
-        Ending ending = exitCode != null ? exitCode == 0 ? Ending.OK : Ending.FAILED
-            : !asked.get() ? framed.timedOut() ? Ending.TIMED_OUT : Ending.LOST
-            : ended(support, prepared.resolved(), execId.get()) ? Ending.STOPPED : Ending.LET_GO;
+        Ending ending;
+        Integer exitCode = null;
+        String outputTail = tail.text();
+        if (framed.timedOut()) {
+            ending = !asked.get() ? Ending.TIMED_OUT
+                : ended(support, prepared.resolved(), execId.get()) ? Ending.STOPPED : Ending.LET_GO;
+        } else if (execId.get() == null) {
+            // Ended before its runtime named it: no reading but the stream's.
+            exitCode = framed.exitCode();
+            ending = exitCode == 0 ? Ending.OK : Ending.FAILED;
+        } else {
+            // The stream's end is not the command's: its runtime says whether and how the command ended.
+            End end = awaitEnd(support, prepared.resolved(), execId.get(), startedAt.plus(limit), asked);
+            exitCode = end.exitCode();
+            ending = end.ending() == Ending.UNKNOWN ? Ending.LOST : end.ending();
+            if (end.waited()) {
+                outputTail = end.output();
+            }
+        }
         recordEnding(instanceId, command, ending);
-        return new Followed(command, exitCode, tail.text(), ending, limit);
+        return new Followed(command, exitCode, outputTail, ending, limit);
     }
 
     /**
-     * Follows a command a run started before its process ended (a restart) again, from what the run kept: its runtime
+     * Follows a command a run started before its process ended (a restart) again, from what its run kept: its runtime
      * is read every {@link #FOLLOW_AGAIN_PACE} until it ended, its limit counted from its start passed, or a stop ended
-     * it; its output since the restart is not read, its exit code is the runtime's.
+     * it; its exit code and the end of its output are what its runtime kept of them.
      *
      * AIDEV-NOTE: the system follows it, not its caller (no request survives a restart), so nothing is checked or
      * started here: the command was the caller's, admitted when it started. A command its runtime no longer knows (a
-     * daemon restart, the app made anew, the app gone) ends {@link Ending#UNKNOWN}, never as success or failure.
+     * daemon restart, the app made anew, the app gone), or whose own end its runtime did not establish (Docker's 126
+     * for a stream it lost), ends {@link Ending#UNKNOWN}, never as success or failure.
      *
      * @param stopWith takes the closer that stops the command, from any thread
      */
@@ -249,45 +268,64 @@ public final class InstanceExec {
                                          @NonNull Consumer<Runnable> stopWith) {
         AtomicBoolean asked = new AtomicBoolean();
         stopWith.accept(() -> asked.set(true));
-        Integer exitCode = null;
-        Ending ending;
+        Resolved resolved;
         try {
-            Resolved resolved = this.instances.resolve(ApplicationReleases.requireWorkloadIdOf(kept.instance()));
-            if (!(resolved.runtime() instanceof ExecFollowSupport support)) {
-                ending = Ending.UNKNOWN;
-            } else {
-                Instant deadline = kept.started().plus(limit);
-                while (true) {
-                    ExecFollowSupport.ExecReading reading = support.readExec(resolved.spec(), kept.exec());
-                    if (!reading.known()) {
-                        ending = Ending.UNKNOWN;
-                        break;
-                    }
-                    if (!reading.running()) {
-                        exitCode = reading.exitCode();
-                        ending = exitCode == null ? Ending.UNKNOWN : exitCode == 0 ? Ending.OK : Ending.FAILED;
-                        break;
-                    }
-                    if (asked.get()) {
-                        ending = ended(support, resolved, kept.exec()) ? Ending.STOPPED : Ending.LET_GO;
-                        break;
-                    }
-                    if (!Now.instant().isBefore(deadline)) {
-                        ending = Ending.TIMED_OUT;
-                        break;
-                    }
-                    Pace.sleep(FOLLOW_AGAIN_PACE, asked::get);
+            resolved = this.instances.resolve(ApplicationReleases.requireWorkloadIdOf(kept.instance()));
+        } catch (RuntimeException unread) {
+            // The app or its workload could not be read: where the command stands is not established.
+            resolved = null;
+        }
+        End end = resolved != null && resolved.runtime() instanceof ExecFollowSupport support
+            ? awaitEnd(support, resolved, kept.exec(), kept.started().plus(limit), asked)
+            : new End(null, Ending.UNKNOWN, "", false);
+        recordEnding(kept.instance(), kept.command(), end.ending());
+        return new Followed(kept.command(), end.exitCode(), end.output(), end.ending(), limit);
+    }
+
+    /**
+     * How a followed command ended as its runtime established it.
+     *
+     * @param output its output's end as the runtime kept it
+     * @param waited whether it was read running first: its stream ended before it did
+     */
+    private record End(@Nullable Integer exitCode, @NonNull Ending ending, @NonNull String output, boolean waited) {
+    }
+
+    /**
+     * @return the command's end, read from its runtime every {@link #FOLLOW_AGAIN_PACE} until it ended, the deadline
+     *         passed or a stop ended it; {@link Ending#UNKNOWN} where its runtime cannot say
+     */
+    private static @NonNull End awaitEnd(@NonNull ExecFollowSupport support, @NonNull Resolved resolved,
+                                         @NonNull String exec, @NonNull Instant deadline,
+                                         @NonNull AtomicBoolean asked) {
+        boolean waited = false;
+        try {
+            while (true) {
+                ExecFollowSupport.ExecReading reading = support.readExec(resolved.spec(), exec);
+                if (!reading.known()) {
+                    return new End(null, Ending.UNKNOWN, "", waited);
                 }
+                if (!reading.running()) {
+                    Integer exitCode = reading.exitCode();
+                    return new End(exitCode, exitCode == null ? Ending.UNKNOWN : exitCode == 0 ? Ending.OK
+                        : Ending.FAILED, reading.output(), waited);
+                }
+                waited = true;
+                if (asked.get()) {
+                    return new End(null, ended(support, resolved, exec) ? Ending.STOPPED : Ending.LET_GO, "", true);
+                }
+                if (!Now.instant().isBefore(deadline)) {
+                    return new End(null, Ending.TIMED_OUT, "", true);
+                }
+                Pace.sleep(FOLLOW_AGAIN_PACE, asked::get);
             }
         } catch (IOException | RuntimeException unread) {
-            // The app, its workload or its daemon could not be read: where the command stands is not established.
-            ending = Ending.UNKNOWN;
+            // Its daemon could not be asked: where the command stands is not established.
+            return new End(null, Ending.UNKNOWN, "", waited);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Following " + kept.command() + " again was interrupted", interrupted);
+            throw new IllegalStateException("Following " + exec + " was interrupted", interrupted);
         }
-        recordEnding(kept.instance(), kept.command(), ending);
-        return new Followed(kept.command(), exitCode, "", ending, limit);
     }
 
     /** @return whether the command was ended and established gone, within the grace its app stops with */
@@ -384,8 +422,8 @@ public final class InstanceExec {
      * One followed run as it ended.
      *
      * @param exitCode   the command's exit code; null when it was not established (let go of, stopped, unknown)
-     * @param outputTail the end of what it printed, both streams in the order they arrived; empty for a command
-     *                   followed again, whose output stream did not survive the restart
+     * @param outputTail the end of what it printed, both streams in the order they arrived; for a command followed
+     *                   again, the end its runtime kept, empty where it kept none
      * @param limit      how long it was followed at most
      */
     public record Followed(@NonNull String command, @Nullable Integer exitCode, @NonNull String outputTail,

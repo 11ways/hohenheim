@@ -98,7 +98,7 @@ class ServerUsageJourneyTest extends HohenheimHttpTestBase {
                         "zstd:1", false),
                     new HostReadings.BtrfsFilesystem("/dev/sdc", List.of("/srv/forced"), "lzo", true),
                     new HostReadings.BtrfsFilesystem("/dev/loop0", List.of("/srv/plain"), null, false)), List.of(),
-                null));
+                null, List.of()));
             assertThat(List.of(before.usedBytes(), before.cacheBytes(), before.memory().swapUsedBytes()))
                 .as("step 1: in use, cache (the kernel's and the ZFS cache's), swap in use")
                 .containsExactly(6_388_608_000L, 8_291_456_000L, 524_288_000L);

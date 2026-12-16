@@ -71,8 +71,8 @@ public final class ScheduleWrites {
         // The app is chosen once: a schedule never moves to another app.
         .parent(APP, HohenheimMicrocopy.HELP.of("schedule_app"), RecordScheduleModel.RECORD_ID,
             InstanceModel.MODEL_ID)
-        .settings(List.of(RecordScheduleModel.NAME, RecordScheduleModel.CRON, RecordScheduleModel.TIMEZONE,
-            RecordScheduleModel.ENABLED))
+        .settings(List.of(RecordScheduleModel.NAME, RecordScheduleModel.CRON, RecordScheduleModel.RUN_AT,
+            RecordScheduleModel.TIMEZONE, RecordScheduleModel.ENABLED))
         .also(List.of(CHAIN), ScheduleWrites::chainChanged)
         .alsoOnCreate(ScheduleWrites::chainCreated)
         .build();

@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 53;
+    public static final int VERSION = 54;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -664,8 +664,9 @@ public final class PrivilegedHelper {
          * the mode found; only {@code pwm<n>} and {@code pwm<n>_enable} of the one hwmon folder of that chip are
          * written. Each set is Hohenheim's last word: the machine's own unit, which set installs, sets every connector
          * taken to full at its start and while that word is older than ServerCooling.LAST_WORD_SECONDS ({@code guard}).
-         * Asked only once an operator gave a fan to the drives or the processor, so an older helper refuses that in
-         * words (since 47).
+         * While that word is young, guard keeps the machine's highest temperatures since the last set in
+         * ServerCooling.PEAK_FILE, which each set empties (since 54). Asked only once an operator gave a fan to the
+         * drives or the processor, so an older helper refuses that in words (since 47).
          */
         FAN_CONTROL("fan-control", 47, false, true),
 

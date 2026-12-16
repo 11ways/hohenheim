@@ -44,15 +44,17 @@ import java.util.function.Function;
  * minute reading of that record settles it, every other record of the machine reads it there. Ships OFF: a fan nobody
  * chose for is the mainboard's, and Hohenheim writes nothing to the machine for it.
  *
- * AIDEV-NOTE: THE RULE (board FO187, approved 2026-12-16). A fan that cools the drives follows the drive CLOSEST TO ITS
- * OWN LIMIT, not the hottest; one that cools the processor follows the processor. It turns at full from
- * {@link DriveTemperature#NEAR} degrees under the followed limit, at {@link #SLOWEST_PERCENT} from {@link #SLOWEST_UNDER}
- * degrees under it, on a straight line between. Every fan Hohenheim drives turns at full while the processor is within
- * {@link DriveTemperature#NEAR} of its limit, and whenever a temperature it follows is not known: a processor without a
- * known limit, a machine whose drives were not read within {@link #DRIVE_FOLLOW_AGE}. A drive asleep or reporting no
- * temperature is not followed (it makes no heat); a machine none of whose drives reports one has no drive to follow. A
- * drive out of use (DrivesOutOfUse) is never followed and its last temperature is no temperature not known: it is said
- * as out of use beside the temperatures.
+ * AIDEV-NOTE: THE RULE (board FO187, approved 2026-12-16; the processor's part a line since LE4). A fan that cools the
+ * drives follows the drive CLOSEST TO ITS OWN LIMIT, not the hottest; one that cools the processor follows the
+ * processor. It turns at full from {@link DriveTemperature#NEAR} degrees under the followed limit, at
+ * {@link #SLOWEST_PERCENT} from {@link #SLOWEST_UNDER} degrees under it, on a straight line between. Every fan Hohenheim
+ * drives turns at the HIGHER of that and the same line drawn for the processor against its own limit, and at full
+ * whenever a temperature it follows is not known: a processor without a known limit, a machine whose drives were not
+ * read within {@link #DRIVE_FOLLOW_AGE}. The processor is followed at the highest it read since the fans were last set
+ * ({@link #PEAK_FILE}), never at one instant a minute: under load it swings by twenty degrees within seconds. A drive
+ * asleep or reporting no temperature is not followed (it makes no heat); a machine none of whose drives reports one
+ * has no drive to follow. A drive out of use (DrivesOutOfUse) is never followed and its last temperature is no
+ * temperature not known: it is said as out of use beside the temperatures.
  *
  * AIDEV-NOTE: SAFE WHEN IN DOUBT is the helper's part: each successful {@code fan-control set} is Hohenheim's last word,
  * and a unit of the machine sets every connector Hohenheim drives to full at its start and whenever that word is older
@@ -94,6 +96,12 @@ public final class ServerCooling {
 
     /** How old a drive reading may be for a fan to follow it; an older one is no temperature known. */
     public static final Duration DRIVE_FOLLOW_AGE = Duration.ofMinutes(75);
+
+    /**
+     * Where the helper's guard keeps the machine's highest temperatures since the fans were last set (its
+     * {@code FAN_PEAK}), read by the minute's reading (HostReadings.Reading#peaks); absent where no fan is driven.
+     */
+    public static final String PEAK_FILE = "/run/hohenheim-fans.peak";
 
     /** The read lines this says. */
     public static final String READ_TEMPERATURES = "temperatures";
@@ -263,10 +271,13 @@ public final class ServerCooling {
             * (100 - SLOWEST_PERCENT) / (SLOWEST_UNDER - DriveTemperature.NEAR));
     }
 
-    /** @return the pwm a fan that cools {@code cools} gets: its own rule, full while the processor is near its limit */
+    /**
+     * @return the pwm a fan that cools {@code cools} gets: the higher of its own rule and the processor's line, so
+     *         full while the processor is near its limit or its limit is not known
+     */
     public static int pwmFor(@NonNull FanCools cools, @NonNull Heat heat) {
         Function<Heat, Followed> follows = Objects.requireNonNull(cools.follows(), "the mainboard's fan is not set");
-        int percent = percentFor(heat.processor()) == 100 ? 100 : percentFor(follows.apply(heat));
+        int percent = Math.max(percentFor(heat.processor()), percentFor(follows.apply(heat)));
         return (int) Math.round(percent * FULL_PWM / 100.0);
     }
 
@@ -383,9 +394,14 @@ public final class ServerCooling {
 
     /** @return each thing's hottest reading, in the things' order; an input no source claims is not there */
     static @NonNull List<ThingHeat> thingsOf(HostReadings.@NonNull Reading reading) {
+        return thingsOf(reading.sensors());
+    }
+
+    /** @return each thing's hottest reading among {@code sensors}, in the things' order */
+    private static @NonNull List<ThingHeat> thingsOf(@NonNull List<HostReadings.Sensor> sensors) {
         Map<ThermalSources.Thing, ThingHeat> hottest = new TreeMap<>(Comparator.comparingInt(
             ThermalSources.Thing::order));
-        for (HostReadings.Sensor sensor : reading.sensors()) {
+        for (HostReadings.Sensor sensor : sensors) {
             ThermalSources.Source source = ThermalSources.sourceOf(sensor);
             // A chip that reads 0 for an input it has (nct6799's PCH temperatures) says nothing.
             if (source == null || sensor.celsius() <= 0) {
@@ -401,10 +417,15 @@ public final class ServerCooling {
         return List.copyOf(hottest.values());
     }
 
-    /** @return what the machine's fans follow now: its processor by the reading, its drives by the freshest reading */
+    /**
+     * @return what the machine's fans follow now: its processor at the highest it read since the fans were last set
+     *         (the reading's peaks beside its own instant), its drives by the freshest reading
+     */
     static @NonNull Heat heatOf(HostReadings.@NonNull Reading reading, @NonNull List<Row> records) {
         Followed processor = null;
-        for (ThingHeat thing : thingsOf(reading)) {
+        List<HostReadings.Sensor> read = new ArrayList<>(reading.sensors());
+        read.addAll(reading.peaks());
+        for (ThingHeat thing : thingsOf(read)) {
             if (thing.thing() == ThermalSources.PROCESSOR && thing.limit() != null) {
                 processor = new Followed(null, thing.celsius(), thing.limit());
             }

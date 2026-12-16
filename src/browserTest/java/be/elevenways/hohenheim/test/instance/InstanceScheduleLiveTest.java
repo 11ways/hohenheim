@@ -20,6 +20,8 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.instance.InstanceExec;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.runtime.ExecFollowSupport;
+import be.elevenways.hohenheim.server.runtime.ExecSupport;
 import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.RunWaits;
 import be.elevenways.hohenheim.test.TenantConduits;
@@ -227,10 +229,11 @@ class InstanceScheduleLiveTest {
         return Objects.requireNonNull(started.get(), "the exec started");
     }
 
-    /** @return whether Docker still runs the exec */
+    /** @return whether Docker still runs the exec a run kept, by Docker's id, its record's token after a colon */
     private static boolean runsInDocker(DockerClient docker, String exec) {
         try {
-            DockerClient.ExecState state = docker.execState(exec);
+            DockerClient.ExecState state = docker.execState(exec.contains(":") ? exec.substring(0, exec.indexOf(':'))
+                : exec);
             return state != null && state.running();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -460,6 +463,32 @@ class InstanceScheduleLiveTest {
                         Zenit.getMessageResolver())).as("step 3e: in words saying so")
                     .startsWith("sh -c 'sleep 600' was running when Hohenheim restarted, and how it ended could not"
                         + " be established");
+
+                // 3f. (LE4) A follower that dies while its program still prints, as a restart of Hohenheim leaves it:
+                //     Docker loses the program's stream and reads it ended with 126, its own word, while the program
+                //     runs on. Followed again, the run ends with the program's own exit code and the end of its
+                //     output, kept by the program's record in the app, never with Docker's 126.
+                InstanceService.Resolved resolved = service.resolve(id);
+                AtomicReference<String> printing = new AtomicReference<>();
+                String program = "echo fetched; sleep 2; echo checked >&2; exit 5";
+                try {
+                    ((ExecFollowSupport) resolved.runtime()).followExec(resolved.spec(), List.of("sh", "-c", program),
+                        ExecSupport.ExecOptions.inHome(null), 15_000, (stderr, data) -> { }, (exec, letGo) -> {
+                            printing.set(exec);
+                            letGo.run();
+                        });
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                long printedId = leftBehind(id, printing.get(), "sh -c '" + program + "'");
+                OperationRuns.sweepAbandoned();
+                OperationRun printed = RunWaits.ended(printedId, TenantConduits.operator(), "step 3f",
+                    Duration.ofSeconds(20));
+                assertThat(List.of(printed.status(), Objects.requireNonNull(printed.outcome()).resolve(
+                        LocaleChain.ofTags("en"), Zenit.getMessageResolver())))
+                    .as("step 3f: THE ASSERTION, the program's own end and output after its stream was lost")
+                    .isEqualTo(List.of(OperationRunStatus.FAILED, "sh -c 'echo fetched; sleep 2; echo checked >&2;"
+                        + " exit 5' failed with exit code 5. Its last output: fetched\nchecked"));
 
                 // 4. REVOKE the manage grant. The stored schedule must stop working:
                 //    no console line, no restart -- host state, not a log line.

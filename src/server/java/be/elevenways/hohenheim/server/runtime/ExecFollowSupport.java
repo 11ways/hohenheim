@@ -38,8 +38,9 @@ public interface ExecFollowSupport {
             throws IOException;
 
     /**
-     * @return how the command this runtime started under {@code execId} stands now; {@link ExecReading#UNKNOWN} when
-     *         the runtime no longer knows it (its daemon restarted, its container was made anew)
+     * @return how the command this runtime started under {@code execId} stands now, by the command's own end, never by
+     *         the runtime's word for a stream it lost; {@link ExecReading#UNKNOWN} when the runtime no longer knows
+     *         it (its daemon restarted, its container was made anew)
      * @throws IOException when the daemon could not be asked
      */
     @NonNull ExecReading readExec(@NonNull InstanceSpec spec, @NonNull String execId) throws IOException;
@@ -70,11 +71,12 @@ public interface ExecFollowSupport {
      *
      * @param known    whether the runtime still knows the command
      * @param running  whether it still runs
-     * @param exitCode its exit code once it ended, null while it runs or where the runtime names none
+     * @param exitCode its own exit code once it ended, null while it runs or where its end was not established
+     * @param output   the end of what it printed, as the runtime kept it once it ended; empty where it kept none
      */
-    record ExecReading(boolean known, boolean running, @Nullable Integer exitCode) {
+    record ExecReading(boolean known, boolean running, @Nullable Integer exitCode, @NonNull String output) {
 
         /** A command its runtime no longer knows. */
-        public static final ExecReading UNKNOWN = new ExecReading(false, false, null);
+        public static final ExecReading UNKNOWN = new ExecReading(false, false, null, "");
     }
 }

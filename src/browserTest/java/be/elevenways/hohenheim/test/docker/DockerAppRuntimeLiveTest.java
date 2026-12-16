@@ -26,14 +26,16 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A Docker app's runtime on the live remote host's real daemon (Daystrom): a long command found again by its id
- * after its follower let go of it, as a restart of Hohenheim leaves it, and a stop ending it with every program it
- * started, signalled inside the app; and the app's shared memory, set as its setting says, which PostgreSQL's
- * parallel queries need beyond Docker's 64 MB.
+ * after its follower let go of it, as a restart of Hohenheim leaves it, with its own exit code and output's end even
+ * once Docker lost its stream, and a stop ending it with every program it started, signalled inside the app; and the
+ * app's shared memory, set as its setting says, which PostgreSQL's parallel queries need beyond Docker's 64 MB.
  *
  * AIDEV-NOTE: every Daystrom name this class makes starts with {@code mb2-}, its server row included; the host is
  * shared, its own Hohenheim is never touched.
@@ -77,12 +79,12 @@ class DockerAppRuntimeLiveTest {
                 //    finds it again: running, then ended with the exit code the daemon established.
                 String exited = followAndLetGo(runtime, spec, "sleep 4; exit 7");
                 assertThat(runtime.readExec(spec, exited)).as("step 1: found again, still running")
-                    .isEqualTo(new ExecFollowSupport.ExecReading(true, true, null));
+                    .isEqualTo(new ExecFollowSupport.ExecReading(true, true, null, ""));
                 assertThat(Poll.value("step 1: it ends", Duration.ofSeconds(20), Duration.ofMillis(250), () -> {
                     ExecFollowSupport.ExecReading reading = read(runtime, spec, exited);
                     return reading.running() ? null : reading;
                 })).as("step 1: THE ASSERTION, its own exit code after its follower was gone")
-                    .isEqualTo(new ExecFollowSupport.ExecReading(true, false, 7));
+                    .isEqualTo(new ExecFollowSupport.ExecReading(true, false, 7, ""));
 
                 // 2. A stop ends a command and the program its shell started, signalled inside the app by their
                 //    numbers there: established gone, and nothing of it runs in the app any more.
@@ -97,6 +99,36 @@ class DockerAppRuntimeLiveTest {
                 // 3. An id the daemon does not know reads as unknown, never as ended.
                 assertThat(runtime.readExec(spec, "mb2-no-such-exec")).as("step 3: unknown")
                     .isEqualTo(ExecFollowSupport.ExecReading.UNKNOWN);
+
+                // 4. (LE4) A command that prints after its follower is gone, as one followed across a restart of
+                //    Hohenheim does, runs on to its own end; its record in the app says that end: its exit code 5 and
+                //    the end of its output, whatever Docker made of the stream it lost.
+                String printing = followAndLetGo(runtime, spec, "echo before; sleep 2; echo after >&2; echo done;"
+                    + " exit 5");
+                assertThat(Poll.value("step 4: it ends", Duration.ofSeconds(20), Duration.ofMillis(250), () -> {
+                    ExecFollowSupport.ExecReading reading = read(runtime, spec, printing);
+                    return reading.running() ? null : reading;
+                })).as("step 4: THE ASSERTION, the command's own end and output")
+                    .isEqualTo(new ExecFollowSupport.ExecReading(true, false, 5, "before\nafter\ndone\n"));
+
+                // 5. The cause, measured on Daystrom 2026-12-16: a command run bare (as in an app without a shell)
+                //    that prints on both streams after its follower is gone loses its stream, and Docker reads it
+                //    ended with 126, its own word, while it runs on; read, that is no exit code at all.
+                AtomicReference<String> bare = new AtomicReference<>();
+                docker.execFramed(spec.handle(), List.of("sh", "-c",
+                        "sleep 1; echo out; echo err >&2; sleep 1; exit 5"),
+                    List.of(), null, null, 15_000, (stderr, data) -> { }, (exec, letGo) -> {
+                        bare.set(exec);
+                        letGo.run();
+                    });
+                assertThat(Poll.value("step 5: Docker reads it ended", Duration.ofSeconds(20), Duration.ofMillis(250),
+                    () -> {
+                        ExecFollowSupport.ExecReading reading = read(runtime, spec, bare.get());
+                        return reading.running() ? null : reading;
+                    })).as("step 5: no exit code established").isEqualTo(new ExecFollowSupport.ExecReading(true,
+                    false, null, ""));
+                assertThat(Objects.requireNonNull(docker.execState(bare.get())).exitCode())
+                    .as("step 5: Docker's own word for the stream it lost").isEqualTo(126);
             } finally {
                 runtime.destroy(spec.handle());
             }

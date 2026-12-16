@@ -34,6 +34,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.task.record.RecordScheduleKind;
 import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.ui.Icon;
 import be.elevenways.zenit.common.validation.Violations;
@@ -97,6 +98,7 @@ public final class InstanceScheduleParts {
                 .clearable(false).creatable(false).build())
             .add(RecordScheduleModel.NAME)
             .add(RecordScheduleModel.CRON)
+            .add(RecordScheduleModel.RUN_AT)
             .add(RecordScheduleModel.TIMEZONE)
             .add(RecordScheduleModel.ENABLED)
             .build();
@@ -171,10 +173,12 @@ public final class InstanceScheduleParts {
     }
 
     /**
-     * Validates the target, demands CONFIG on it, and hands the chain to its editor through core's schedule API.
+     * Validates the target, demands CONFIG on it, derives how the schedule fires from its timing, and hands the chain to
+     * its editor through core's schedule API.
      *
      * AIDEV-NOTE: the row already holds the stored values under the submitted ones, so a partial write is judged on
-     * what the row will hold. The target MODEL is a column no form entry backs; it is staged here.
+     * what the row will hold. The target MODEL is a column no form entry backs; it is staged here, and so is the KIND:
+     * a schedule with a cron repeats (RecordScheduleKind.CRON), one with a run_at runs once then (ONCE), never both.
      *
      * @throws Violations anchored on the field that cannot be scheduled
      */
@@ -188,6 +192,14 @@ public final class InstanceScheduleParts {
         }
         requireManage(save.access(), instanceId);
         schedule.set(RecordScheduleModel.MODEL, InstanceModel.MODEL_ID.toString());
+        String cron = schedule.get(RecordScheduleModel.CRON);
+        boolean repeats = cron != null && !cron.isBlank();
+        boolean once = schedule.get(RecordScheduleModel.RUN_AT) != null;
+        if (repeats == once) {
+            throw Violations.ofField(RecordScheduleModel.RUN_AT.getName(), schedule.get(RecordScheduleModel.RUN_AT),
+                HohenheimMicrocopy.VIOLATIONS.of(once ? "schedule_cron_and_run_at" : "schedule_no_time"));
+        }
+        schedule.set(RecordScheduleModel.KIND, (once ? RecordScheduleKind.ONCE : RecordScheduleKind.CRON).storageKey());
         try {
             RecordSchedules.editedBy(schedule, save.access());
         } catch (DateTimeException unknownZone) {

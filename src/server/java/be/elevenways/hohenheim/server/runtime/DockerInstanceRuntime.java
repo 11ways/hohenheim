@@ -32,6 +32,7 @@ import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.thread.JobRunner;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.common.time.Pace;
+import be.elevenways.protoblast.common.util.Uuids;
 import java.time.Duration;
 
 import java.io.BufferedInputStream;
@@ -2278,15 +2279,72 @@ public final class DockerInstanceRuntime
 
     // -- ExecFollowSupport ----------------------------------------------------
 
+    /**
+     * Docker's own exit code of an exec whose output stream it lost (its follower's end of the stream closed, then
+     * the command printed once more) or that it could not run: never the command's. Measured on Daystrom 2026-12-16
+     * (LE4): dockerd logs "exec attach failed ... broken pipe", reads the exec ended with 126 at once, and the command
+     * runs on to its own end, which Docker never records.
+     */
+    static final int DOCKER_LOST_EXEC = 126;
+
+    /** Where in the app a followed command's record lies: its token appended, then .pid, .code and .end. */
+    static final String EXEC_RECORD = "/tmp/.hohenheim-exec-";
+
+    /** The most of a followed command's output its record keeps: the end its words carry. */
+    static final int EXEC_RECORD_TAIL = 2048;
+
+    /** What separates Docker's id of a recorded command from its record's token in the id a run keeps. */
+    static final char EXEC_RECORDED = ':';
+
+    /**
+     * The shell a followed command runs under in an app that has one ({@link #EXEC_PROBE}): its own exit code and the
+     * end of its output kept in the app's {@link #EXEC_RECORD}, written once its output's end is, so a follower that
+     * died with Hohenheim reads its real end afterwards ({@link #EXEC_READ}). Its output reaches the follower as it
+     * did, both streams on one. $1 is the record's token, the rest the command's own words.
+     */
+    static final String EXEC_WRAPPER = "f=" + EXEC_RECORD + "$1; shift; echo $$ > \"$f.pid\"; "
+        + "{ \"$@\" 2>&1; echo $? > \"$f.rc\"; } | tee /dev/stderr | tail -c " + EXEC_RECORD_TAIL + " > \"$f.end\"; "
+        + "c=$(cat \"$f.rc\" 2>/dev/null); [ -n \"$c\" ] && mv -f \"$f.rc\" \"$f.code\"; exit ${c:-" + DOCKER_LOST_EXEC
+        + "}";
+
+    /** Whether the app can carry {@link #EXEC_WRAPPER} as the command's user: tee, tail and a /tmp it may write. */
+    static final String EXEC_PROBE = "command -v tee >/dev/null && command -v tail >/dev/null"
+        + " && : > " + EXEC_RECORD + "probe-$$ && rm -f " + EXEC_RECORD + "probe-$$";
+
+    /**
+     * Reads a record: {@code code <n>} once the command ended, {@code running} while its shell lives, {@code gone}
+     * for neither; then an empty line and the end of its output.
+     */
+    static final String EXEC_READ = "f=" + EXEC_RECORD + "$1; if [ -f \"$f.code\" ]; then"
+        + " echo \"code $(cat \"$f.code\")\"; elif [ -f \"$f.pid\" ] && kill -0 \"$(cat \"$f.pid\")\" 2>/dev/null; then"
+        + " echo running; else echo gone; fi; echo; cat \"$f.end\" 2>/dev/null; true";
+
+    /** How long the probe and the read of a record may take. */
+    private static final long EXEC_RECORD_MS = 30_000;
+
+    /**
+     * AIDEV-NOTE: a command is followed over Docker's attached stream, which dies with Hohenheim: once it printed
+     * after a restart Docker reads it ended with {@link #DOCKER_LOST_EXEC} while it runs on. So in an app that can
+     * carry it, the command runs under {@link #EXEC_WRAPPER}, and the id handed to {@code started} names its record
+     * too ({@link #EXEC_RECORDED}); an app without a shell, tee, tail or a writable /tmp runs it bare, and a 126
+     * read for it after a restart is no exit code at all.
+     */
     @Override
     public @NonNull FramedExec followExec(@NonNull InstanceSpec spec, @NonNull List<String> command,
                                           ExecSupport.@NonNull ExecOptions options, long deadlineMs,
                                           @NonNull ExecFrames frames, ExecFollowSupport.@NonNull Started started)
             throws IOException {
+        String token = this.recordable(spec, options) ? Uuids.v7().toString() : null;
+        List<String> argv = command;
+        if (token != null) {
+            argv = new ArrayList<>(List.of("/bin/sh", "-c", EXEC_WRAPPER, "hohenheim-exec", token));
+            argv.addAll(command);
+        }
         try {
             // The workload's identity, exactly as runExec decides it.
-            return this.docker.execFramed(spec.handle(), command, execEnv(options), runUserOf(spec),
-                options.workdir(), deadlineMs, frames, started::started);
+            return this.docker.execFramed(spec.handle(), argv, execEnv(options), runUserOf(spec),
+                options.workdir(), deadlineMs, frames, (id, letGo) -> started.started(
+                    token == null ? id : id + EXEC_RECORDED + token, letGo));
         } catch (DockerClient.ApiException e) {
             throw execRefused(spec, e);
         }
@@ -2294,8 +2352,49 @@ public final class DockerInstanceRuntime
 
     @Override
     public @NonNull ExecReading readExec(@NonNull InstanceSpec spec, @NonNull String execId) throws IOException {
-        DockerClient.ExecState state = this.docker.execState(execId);
-        return state == null ? ExecReading.UNKNOWN : new ExecReading(true, state.running(), state.exitCode());
+        int at = execId.indexOf(EXEC_RECORDED);
+        DockerClient.ExecState state = this.docker.execState(at < 0 ? execId : execId.substring(0, at));
+        if (state == null) {
+            return ExecReading.UNKNOWN;
+        }
+        if (state.running()) {
+            return new ExecReading(true, true, null, "");
+        }
+        if (at < 0) {
+            Integer code = state.exitCode();
+            return new ExecReading(true, false, code == null || code == DOCKER_LOST_EXEC ? null : code, "");
+        }
+        // Docker says it ended; its record says whether the command did, and how.
+        DockerClient.ExecResult read;
+        try {
+            read = this.docker.exec(spec.handle(), List.of("/bin/sh", "-c", EXEC_READ, "hohenheim-exec",
+                execId.substring(at + 1)), List.of(), runUserOf(spec), null, EXEC_RECORD_MS);
+        } catch (DockerClient.ApiException e) {
+            throw execRefused(spec, e);
+        }
+        String said = read.stdout();
+        int line = said.indexOf('\n');
+        String first = (line < 0 ? said : said.substring(0, line)).strip();
+        String output = line < 0 ? "" : said.substring(line + 1).replaceFirst("^\n", "");
+        if (read.exitCode() != 0 || first.equals("gone")) {
+            return new ExecReading(true, false, null, output);
+        }
+        if (first.equals("running")) {
+            return new ExecReading(true, true, null, "");
+        }
+        Integer code = first.startsWith("code ") ? RawValues.parsedInt(first.substring(5).strip()) : null;
+        return new ExecReading(true, false, code, output);
+    }
+
+    /** @return whether the app can carry {@link #EXEC_WRAPPER} for a command run as {@code options} say */
+    private boolean recordable(@NonNull InstanceSpec spec, ExecSupport.@NonNull ExecOptions options) {
+        try {
+            return this.docker.exec(spec.handle(), List.of("/bin/sh", "-c", EXEC_PROBE), execEnv(options),
+                runUserOf(spec), options.workdir(), EXEC_RECORD_MS).exitCode() == 0;
+        } catch (IOException none) {
+            // No shell, or no answer: the command runs bare, as it always could.
+            return false;
+        }
     }
 
     /**
@@ -2309,11 +2408,14 @@ public final class DockerInstanceRuntime
     @Override
     public boolean endExec(@NonNull InstanceSpec spec, @NonNull String execId, @NonNull Duration grace)
             throws IOException {
-        DockerClient.ExecState state = this.docker.execState(execId);
+        int at = execId.indexOf(EXEC_RECORDED);
+        String dockerId = at < 0 ? execId : execId.substring(0, at);
+        DockerClient.ExecState state = this.docker.execState(dockerId);
         if (state == null) {
             return false;
         }
-        if (!state.running()) {
+        // A recorded command Docker reads ended may run on (its stream was lost): its processes say.
+        if (!state.running() && at < 0) {
             return true;
         }
         HostShell host = this.daemonHost();
@@ -2322,7 +2424,7 @@ public final class DockerInstanceRuntime
         }
         List<HostProcesses.Process> tree = new ArrayList<>(HostProcesses.treeOf(host, state.pid()));
         if (tree.isEmpty()) {
-            DockerClient.ExecState now = this.docker.execState(execId);
+            DockerClient.ExecState now = this.docker.execState(dockerId);
             return now != null && !now.running();
         }
         for (String signal : List.of("TERM", "KILL")) {

@@ -51,7 +51,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
     private static final String MAINBOARD_SAYS = "Hohenheim leaves this fan alone: the mainboard sets its speed, and"
         + " it does not know how hot the drives are.";
     private static final String DRIVES_SAY = "It will turn slowly while every drive is well under its own limit, and"
-        + " at full as soon as one is within 5 degrees of it, as botany is now.";
+        + " at full as soon as one is within 5 degrees of it, as botany is now; never slower than the processor asks.";
 
     @Test
     void theFivePartsOfGobelijnsAndLambiksPages() throws Exception {
@@ -126,8 +126,9 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(text(five + " [data-hh-fan-sentence]")).as("step 3: as it stands").isEqualTo(MAINBOARD_SAYS);
             chooseOptionOf(five + " pl-select", "processor");
             assertThat(text(five + " [data-hh-fan-sentence]")).as("step 3: the processor's, before saving")
-                .isEqualTo("It will turn slowly while the processor is well under its own limit of 95 degrees, and"
-                    + " at full from 5 degrees under it.");
+                .isEqualTo("It will turn slowly while the processor is well under its own limit of 95 degrees, faster"
+                    + " as it comes closer, and at full from 5 degrees under it, by the highest temperature it read"
+                    + " since the last minute.");
             chooseOptionOf(five + " pl-select", "drives");
             assertThat(text(five + " [data-hh-fan-sentence]")).as("step 3: the drives', before saving")
                 .isEqualTo(DRIVES_SAY);
@@ -163,9 +164,10 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("The fans that cool the drives follow argon now: at 48 degrees it is the closest to its"
                     + " own limit, 55.");
             assertThat(text("[data-hh-cooling-note]")).as("step 4: safe when in doubt, said once")
-                .isEqualTo("A fan that cools the drives or the processor turns at full whenever Hohenheim does not"
-                    + " know a temperature, is not running, or " + name + " is starting. A fan's row opens to what"
-                    + " it cools.");
+                .isEqualTo("A fan that cools the drives or the processor never turns slower than the processor asks,"
+                    + " by the highest temperature it read since the last minute, and turns at full whenever Hohenheim"
+                    + " does not know a temperature, is not running, or " + name + " is starting. A fan's row opens to"
+                    + " what it cools.");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-quiet.png")).setFullPage(true));
 
             // 5. A helper too old for fan-control: the opened row says why in the operation's own words.
