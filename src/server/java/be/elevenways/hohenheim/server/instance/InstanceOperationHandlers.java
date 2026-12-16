@@ -312,7 +312,7 @@ public final class InstanceOperationHandlers {
                 // to the trash" alone (R10 Q9).
                 OperationTold.tell(HohenheimMicrocopy.INSTANCE.of("deleted_data_gone"));
                 tellBackupsKept(backups, call.access());
-                return null;
+                return 1;
             });
         // The teardown funnel owns the accountability (the release engine, preview expiry and database teardown
         // record the same verb); generated rows are destroyed by their owning tier, never from an instance list. This

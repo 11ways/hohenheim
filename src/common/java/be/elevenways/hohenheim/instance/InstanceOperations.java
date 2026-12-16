@@ -538,8 +538,12 @@ public final class InstanceOperations {
     /**
      * The one irreversible verb: destroy the workload AND the volumes it owns; OPERATOR-ONLY. A separate verb beside
      * delete, which keeps the data by design.
+     *
+     * AIDEV-NOTE: it answers the count of apps it took, as DELETE does: an assistant's answer confirms a write by the
+     * count its result states beside the record's move to the trash it reads, so with no count "moved to the trash" was
+     * never established and the answer said "could not be confirmed" (R2 defect 5, 2026-12-15).
      */
-    public static final Operation<Row, Void, Void> DESTROY_WITH_DATA =
+    public static final Operation<Row, Void, Integer> DESTROY_WITH_DATA =
         Operation.declare(HohenheimIds.id("destroy_instance_data"))
             .happened(OperationSentences.of("destroy_instance_data"))
             .label(HohenheimMicrocopy.INSTANCE.of("delete_with_data").withFallback("Delete with data"))
@@ -548,6 +552,7 @@ public final class InstanceOperations {
             .one(INSTANCE)
             .verb(HohenheimVerbs.DELETE_WITH_DATA)
             .gate(HohenheimSources.OPERATOR)
+            .result(Integer.class)
             .command(COMMAND_FACET)
             .facts(OperationFact.REACHES_OUTSIDE, OperationFact.DESTRUCTIVE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .register();

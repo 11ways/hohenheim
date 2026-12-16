@@ -591,7 +591,7 @@ final class InstanceActions {
      * the same guard the reinstall-that-clears and the host-retire actions use.
      */
     private static @NonNull PanelAction<Row> destroyWithDataAction() {
-        return PanelAction.<Row, Void>places(InstanceOperations.DESTROY_WITH_DATA, ActionPlacement.ROW,
+        return PanelAction.<Row, Integer>places(InstanceOperations.DESTROY_WITH_DATA, ActionPlacement.ROW,
                 (request, result) -> {
                     // The record is soft-deleted now, so a Refresh would soft-redirect back to a detail page that no
                     // longer resolves and the toast would never show (F5: "the page just sits there"). Stash the
