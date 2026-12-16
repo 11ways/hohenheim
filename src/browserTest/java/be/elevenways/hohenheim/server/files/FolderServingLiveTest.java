@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.pool.DiskPools;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -61,7 +62,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * range is the lower half of the network (10.231.0.0/25): the computer at .10 is inside it, the container at .200
  * outside, on the same bridge, so the door alone decides (the test server's own forwarding has no say). Steps 1 to 6
  * build the states by hand; from step 7 Hohenheim computes them from its records (a grant, a minted file password, a
- * pool of drives as they are made by Hohenheim) through the machine's record, whose shell is the machine's.
+ * pool of drives as they are made by Hohenheim) through the machine's records, shaped as Gobelijn's: the pool and the
+ * folder on its Docker record, its local network on its Incus record; both records' shells are the machine's.
  * Walked by hand first (2026-12-15):
  * an import with the time of the last change 0 is refused as a password to change first, so the helper writes now.
  *
@@ -277,8 +279,8 @@ class FolderServingLiveTest {
             // its real one; its firewall is the machine's own nft.
             HostShell.Shells before = HostShell.SHELLS.installed();
             HostShell.Shells real = HostShell.SHELLS.require();
-            HostShell.SHELLS.install(row -> row != null && server.equals(row.get(HostModel.NAME)) ? SHELL
-                : real.of(row));
+            HostShell.SHELLS.install(row -> row != null && String.valueOf((Object) row.get(HostModel.NAME))
+                .startsWith(server) ? SHELL : real.of(row));
             WorkloadNetworkPolicy.overrideForTest(door);
             try {
                 Db.run(APP.database(), () -> {
@@ -302,9 +304,11 @@ class FolderServingLiveTest {
      * applied by the helper and signed in to with that very token; then the folder of a pool of drives as they are.
      */
     private static void fromRecords(@NonNull Row host) {
-        // 7. A pool of the two drives as they are, made by Hohenheim: one shared folder, tardis, in the group 8602. The
-        //    server's local network is the lower half of the network; switched on, it asks its helper for Samba
-        //    (there already) in the background, then serves tardis and nobody signs in yet.
+        // 7. Gobelijn's shape (S3f): the pool of the two drives as they are, made by Hohenheim, on the machine's Docker
+        //    record, its one shared folder tardis in the group 8602; the machine's local network (the lower half of
+        //    the network) on its Incus record alone. The Docker record switched on asks its helper for Samba (there
+        //    already) in the background, then serves tardis to the Incus record's range, nobody signing in yet; the
+        //    folder is offered by the address read back in force, and only then.
         DiskPools pools = new DiskPools();
         DiskPools.Made made = pools.make(host, new DiskPools.Request("tardis", List.of("incus_p1", "incus_p2"),
             List.of(), JoinedPoolType.ID.getPath()), SHELL, DiskPools.Progress.NONE);
@@ -315,9 +319,19 @@ class FolderServingLiveTest {
         int group = folder.get(SharedFolderModel.GROUP_ID);
         assertThat(group).as("step 7: the folder's group, from its drives").isEqualTo(8602);
         String place = SharedFolders.hostPathOf(folder);
-        host.set(HostModel.LAN_PARENT, "enp5s0");
-        Models.get(HostModel.class).save(host);
-        Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(host.get(HostModel.ID)))
+        Row incus = Models.get(HostModel.class).createEmptyRow();
+        incus.set(HostModel.NAME, server + "-incus");
+        incus.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+        incus.set(HostModel.MODE, HostModel.MODE_LOCAL);
+        incus.set(HostModel.INCUS_URL, "unix://");
+        incus.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
+        incus.set(HostModel.LAN_PARENT, "enp5s0");
+        Models.get(HostModel.class).save(incus);
+        assertThat(List.of(HostModel.runsDocker(host), ServerMachines.sameMachine(host, incus),
+                Models.get(LocalNetworkModel.class).findOfServer(host.get(HostModel.ID)) == null))
+            .as("step 7: one machine, a Docker record without a network of its own beside the Incus record")
+            .containsExactly(true, true, true);
+        Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(incus.get(HostModel.ID)))
             .assign(LocalNetworkModel.RANGE, "10.231.0.0/25").assign(LocalNetworkModel.ADDRESS, "10.231.0.2")
             .assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
         Row serving = Objects.requireNonNull(Models.get(HostModel.class).findById(host.get(HostModel.ID)));
@@ -330,6 +344,17 @@ class FolderServingLiveTest {
         assertThat(inForce.shares().stream().map(share -> share.name() + " " + share.path() + " " + share.group()
             + " " + share.accounts()).toList()).as("step 7: tardis served, nobody signs in")
             .containsExactly("tardis " + place + " 8602 []");
+        boolean door;
+        try {
+            door = WorkloadNetworkPolicy.forMachineOf(serving).isEnforcedServerDoor(WorkloadNetworkPolicy
+                .serverDoorRules(RemoteFolderKinds.SMB.servedPort(), List.of("10.231.0.0/25")));
+        } catch (IOException unread) {
+            throw new IllegalStateException(unread);
+        }
+        assertThat(List.of(inForce.addresses(), door, String.valueOf(ServedFolders.folderServed(serving, "tardis")
+                .address())))
+            .as("step 7: bound to the machine's address, the door the Incus record's range, the folder offered there")
+            .isEqualTo(List.of(List.of("10.231.0.2"), true, "10.231.0.2"));
         lap("from records");
 
         // 8. Roel is given tardis to read and write and makes a file password: at once the helper holds its account,
@@ -350,6 +375,8 @@ class FolderServingLiveTest {
             + " && echo from-laptop > /mnt/t/music/laptop.txt", 60);
         assertThat(in(server, "stat -c '%A %g' " + place + "/music/laptop.txt", 30).trim())
             .as("step 8: rw-rw-r-- in the folder's group").isEqualTo("-rw-rw-r-- 8602");
+        assertThat(said(prefix + "-out", "timeout 20 smbclient -N //10.231.0.2/tardis -m SMB3 -c ls"))
+            .as("step 8: outside the Incus record's range, no answer").contains("NT_STATUS_IO_TIMEOUT");
         lap("signed in with the token");
 
         // 9. The file password revoked: its account is gone and tardis closed, so the open session ends; its next

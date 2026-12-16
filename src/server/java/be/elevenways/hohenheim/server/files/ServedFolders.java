@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.host.FolderServing;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.ProgramUses;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerProgram;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.pool.DiskPoolUnmountHook;
@@ -71,6 +72,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * force as it is and says why: refusing to write is an action too. A firewall that is off withdraws what is served:
  * the door is what keeps the folders to the local network.
  *
+ * AIDEV-NOTE: serving is the MACHINE's (ServerMachines): one Samba and one door per machine, so its state is computed
+ * whole from every record of the machine that is switched on, to the machine's local network
+ * (LocalNetworks#ofMachine: a Docker row serves to the network its Incus row holds), and what was written is kept per
+ * machine. Each switched-on record settles that one state, one machine at a time; each record keeps its own latch.
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -85,11 +90,11 @@ public final class ServedFolders {
 
     private static final String TOGGLED = "hohenheim.served-folders.toggled";
 
-    /** One server's settles go one at a time. */
-    private static final KeyedLocks<Integer> LOCKS = new KeyedLocks<>();
+    /** One machine's settles go one at a time. */
+    private static final KeyedLocks<String> LOCKS = new KeyedLocks<>();
 
-    /** Per server, the state this process last wrote and read back in force, NT hashes included. */
-    private static final Map<Integer, ServedState> WRITTEN = new ConcurrentHashMap<>();
+    /** Per machine (ServerMachines#keyOf), the state this process last wrote and read back in force, hashes included. */
+    private static final Map<String, ServedState> WRITTEN = new ConcurrentHashMap<>();
 
     /** Per server whose serving is not as set, since when and why. */
     private static final Map<Integer, Unsettled> UNSETTLED = new ConcurrentHashMap<>();
@@ -113,7 +118,10 @@ public final class ServedFolders {
 
             @Override
             public void afterMount(@NonNull Row server, @NonNull Row pool, @NonNull String mount) {
-                settle(server);
+                // The pool's place may hold folders of any record of its machine: each record serving them settles.
+                for (Row record : machineOf(server)) {
+                    settle(record);
+                }
             }
         });
     }
@@ -226,7 +234,7 @@ public final class ServedFolders {
         context.setAttribute(TOGGLED, Boolean.TRUE);
     }
 
-    /** Settles one server once the write in progress committed, at once where none is. */
+    /** Settles every record of one server's machine once the write in progress committed, at once where none is. */
     private static void afterCommit(@Nullable Integer serverId) {
         if (serverId == null) {
             return;
@@ -234,7 +242,9 @@ public final class ServedFolders {
         afterCommit(() -> {
             Row server = Models.get(HostModel.class).findById(serverId);
             if (server != null) {
-                settle(server);
+                for (Row record : ServerMachines.recordsOf(server)) {
+                    settle(record);
+                }
             }
         });
     }
@@ -323,9 +333,9 @@ public final class ServedFolders {
         });
     }
 
-    /** @return whether the server's state as set now is the one this process last wrote and read back */
+    /** @return whether the state of the server's machine as set now is the one this process last wrote and read back */
     private static boolean computedAsWritten(@NonNull Row server) {
-        ServedState written = WRITTEN.get((Integer) server.get(HostModel.ID));
+        ServedState written = WRITTEN.get(ServerMachines.keyOf(server));
         if (written == null) {
             return false;
         }
@@ -371,45 +381,87 @@ public final class ServedFolders {
     }
 
     /**
-     * Withdraws the shares of a place about to be unmounted, or of folders about to be deleted, before that happens.
+     * Withdraws the shares of a place about to be unmounted, or of folders about to be deleted, before that happens,
+     * through the first record of the server's machine that is looked at: the state is the machine's, whichever
+     * record holds the pool or the folder.
      *
      * @throws RuntimeException when a share of them is still in force after it ({@link IllegalStateException}), or
      *                          what is in force cannot be read (the helper's refusal): the unmount or delete waits
      */
     private static void withdraw(@NonNull Row server, @Nullable String place, @NonNull Set<Integer> folders) {
-        if (!touched(server)) {
-            return;
-        }
-        settle(server, place, folders, true);
-        Set<String> withdrawn = new HashSet<>();
-        for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
-            if (folders.contains((Integer) folder.get(SharedFolderModel.ID))) {
-                withdrawn.add(folder.get(SharedFolderModel.NAME));
+        Row through = null;
+        for (Row record : machineOf(server)) {
+            if (touched(record)) {
+                through = record;
+                break;
             }
         }
-        for (ServedState.Share share : FolderServing.forHost(server).read().shares()) {
+        if (through == null) {
+            return;
+        }
+        settle(through, place, folders, true);
+        Set<String> withdrawn = namesOf(folders);
+        for (ServedState.Share share : FolderServing.forHost(through).read().shares()) {
             if (place != null && share.path().startsWith(place + "/") || withdrawn.contains(share.name())) {
-                throw new IllegalStateException("the share " + share.name() + " of " + server.get(HostModel.NAME)
+                throw new IllegalStateException("the share " + share.name() + " of " + through.get(HostModel.NAME)
                     + " is still served; it was not withdrawn");
             }
         }
     }
 
-    /** @return whether the server is ever looked at: switched on, written by this process, or latched not as set */
+    /** @return the names of those shared folders, by id; one query */
+    private static @NonNull Set<String> namesOf(@NonNull Set<Integer> folders) {
+        Set<String> names = new HashSet<>();
+        if (!folders.isEmpty()) {
+            for (Row folder : Models.get(SharedFolderModel.class).find()
+                    .where(SharedFolderModel.ID.in(List.copyOf(folders))).all()) {
+                names.add(folder.get(SharedFolderModel.NAME));
+            }
+        }
+        return names;
+    }
+
+    /** @return every record of the server's machine, the server first, the others by id */
+    private static @NonNull List<Row> machineOf(@NonNull Row server) {
+        List<Row> records = new ArrayList<>();
+        records.add(server);
+        for (Row record : ServerMachines.recordsOf(server)) {
+            if (!Objects.equals(record.get(HostModel.ID), server.get(HostModel.ID))) {
+                records.add(record);
+            }
+        }
+        return records;
+    }
+
+    /** @return whether the server is switched to serve its shared folders, as stored */
+    private static boolean on(@NonNull Row server) {
+        return Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS));
+    }
+
+    /**
+     * @return whether the server is ever looked at: switched on, latched not as set, or judged before while its
+     *         machine serves what this process wrote (a record switched off withdraws its folders so)
+     */
     private static boolean touched(@NonNull Row server) {
-        return Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))
-            || WRITTEN.containsKey((Integer) server.get(HostModel.ID))
-            || Serving.UNSETTLED.token().equals(HostAlerts.of(server).judged(LATCH));
+        if (on(server)) {
+            return true;
+        }
+        String latched = HostAlerts.of(server).judged(LATCH);
+        return Serving.UNSETTLED.token().equals(latched)
+            || latched != null && WRITTEN.containsKey(ServerMachines.keyOf(server));
     }
 
     private static boolean settle(@NonNull Row given, @Nullable String place, @NonNull Set<Integer> folders,
                                   boolean withdrawing) {
         int id = given.get(HostModel.ID);
-        try (KeyedLocks.Held ignored = LOCKS.hold(id)) {
-            Row server = Objects.requireNonNullElse(Models.get(HostModel.class).findById(id), given);
+        // The machine is the stored record's: a record whose lane changed since the caller read it locks its new one.
+        Row stored = Objects.requireNonNullElse(Models.get(HostModel.class).findById(id), given);
+        try (KeyedLocks.Held ignored = LOCKS.hold(ServerMachines.keyOf(stored))) {
+            Row server = Objects.requireNonNullElse(Models.get(HostModel.class).findById(id), stored);
             if (!touched(server)) {
                 return true;
             }
+            String machine = ServerMachines.keyOf(server);
             WorkloadNetworkPolicy door = WorkloadNetworkPolicy.forMachineOf(server);
             Microcopy why = null;
             ServedState want;
@@ -425,7 +477,7 @@ public final class ServedFolders {
                 // server, not only those of the place: serving less is the safe side, and the hashes the rest needs
                 // cannot be read back. The next settle that can compute the state serves the rest again.
                 why = uncomputed.why;
-                want = narrowed(WRITTEN.getOrDefault(id, ServedState.NOTHING), server, place, folders);
+                want = narrowed(WRITTEN.getOrDefault(machine, ServedState.NOTHING), place, folders);
             }
             if (want.serves() && !door.isEnabled()) {
                 why = firewallOff(server);
@@ -451,7 +503,7 @@ public final class ServedFolders {
      */
     private static void converge(@NonNull Row server, @NonNull ServedState want, @NonNull WorkloadNetworkPolicy door)
             throws IOException {
-        int id = server.get(HostModel.ID);
+        String machine = ServerMachines.keyOf(server);
         FolderServing serving = FolderServing.forHost(server);
         ServedState inForce = serving.read();
         List<String> rules = want.port() == null ? List.of()
@@ -459,7 +511,7 @@ public final class ServedFolders {
         if (want.serves() && !door.isEnforcedServerDoor(rules)) {
             door.applyServerDoor(rules);
         }
-        if (!want.inForce(inForce) || !want.accounts().isEmpty() && !want.equals(WRITTEN.get(id))) {
+        if (!want.inForce(inForce) || !want.accounts().isEmpty() && !want.equals(WRITTEN.get(machine))) {
             List<String> shrunk = inForce.shrunkIn(want);
             List<String> closed = serving.write(want);
             for (String share : shrunk) {
@@ -479,63 +531,69 @@ public final class ServedFolders {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_door_not_in_force"));
         }
         if (want.serves() || !want.accounts().isEmpty()) {
-            WRITTEN.put(id, want);
+            WRITTEN.put(machine, want);
         } else {
-            WRITTEN.remove(id);
+            WRITTEN.remove(machine);
         }
     }
 
     /**
-     * The server's state as set: nothing while it is switched off; else one share per shared folder on its own
-     * storage that has its group, less those on a pool that is not open (or whose place is about to be unmounted) and
-     * those about to be deleted, each with the accounts the sources give it, served on its local network address to
-     * its local network range.
+     * The state of the server's machine as set: nothing while none of its records is switched on; else one share per
+     * shared folder on the own storage of a record switched on that has its group, less those on a pool of the machine
+     * that is not open (or whose place is about to be unmounted) and those about to be deleted, each with the accounts
+     * the sources give it, served on the machine's local network address to its range.
      *
-     * @throws Uncomputed when the local network is not read yet, or two sources name one account
+     * @throws Uncomputed when the machine's local network is not known, or two sources name one account
      */
     static @NonNull ServedState compute(@NonNull Row server, @Nullable String place, @NonNull Set<Integer> folders)
             throws Uncomputed {
-        if (!Boolean.TRUE.equals(server.get(HostModel.SERVES_FOLDERS))) {
+        List<Row> records = machineOf(server);
+        List<Row> serving = records.stream().filter(ServedFolders::on).toList();
+        if (serving.isEmpty()) {
             return ServedState.NOTHING;
         }
-        String name = String.valueOf((Object) server.get(HostModel.NAME));
-        Row network = Models.get(LocalNetworkModel.class).findOfServer(server.get(HostModel.ID));
-        if (network != null) {
-            network = LocalNetworks.readOnDemand(network, LocalNetworks.READ_STANDS);
-        }
-        String range = network == null ? null : network.get(LocalNetworkModel.RANGE);
-        String address = network == null ? null : network.get(LocalNetworkModel.ADDRESS);
-        if (range == null || address == null) {
-            throw new Uncomputed(HohenheimMicrocopy.VIOLATIONS.of("served_folders_no_local_network")
-                .withArg("server", name));
-        }
+        Reach reach = reach(server, records, true);
         Map<String, ServedAccounts.Account> accounts = new LinkedHashMap<>();
         for (ServedAccounts source : ServedAccounts.REGISTRY) {
-            for (ServedAccounts.Account account : source.of(server)) {
+            Map<String, ServedAccounts.Account> given = new LinkedHashMap<>();
+            for (Row record : serving) {
+                for (ServedAccounts.Account account : source.of(record)) {
+                    // One source's account reaching folders of two records of the machine is one account.
+                    given.merge(account.name(), account, (one, other) -> new ServedAccounts.Account(one.name(),
+                        one.ntHash(), union(one.reads(), other.reads()), union(one.writes(), other.writes())));
+                }
+            }
+            for (ServedAccounts.Account account : given.values()) {
                 if (accounts.putIfAbsent(account.name(), account) != null) {
                     throw new Uncomputed(HohenheimMicrocopy.VIOLATIONS.of("served_folders_account_twice")
                         .withArg("account", account.name()));
                 }
             }
         }
+        List<Row> pools = new ArrayList<>();
+        for (Row record : records) {
+            pools.addAll(Models.get(DiskPoolModel.class).findByServerId(record.get(HostModel.ID)));
+        }
         List<ServedState.Share> shares = new ArrayList<>();
         Map<String, List<Integer>> groups = new LinkedHashMap<>();
-        for (Row folder : served(server, place, folders)) {
-            int folderId = folder.get(SharedFolderModel.ID);
-            int group = folder.get(SharedFolderModel.GROUP_ID);
-            Set<String> readers = new HashSet<>();
-            Set<String> writers = new HashSet<>();
-            for (ServedAccounts.Account account : accounts.values()) {
-                if (account.writes().contains(folderId)) {
-                    writers.add(account.name());
-                    groups.computeIfAbsent(account.name(), ignored -> new ArrayList<>()).add(group);
-                } else if (account.reads().contains(folderId)) {
-                    readers.add(account.name());
-                    groups.computeIfAbsent(account.name(), ignored -> new ArrayList<>());
+        for (Row record : serving) {
+            for (Row folder : served(record, pools, place, folders)) {
+                int folderId = folder.get(SharedFolderModel.ID);
+                int group = folder.get(SharedFolderModel.GROUP_ID);
+                Set<String> readers = new HashSet<>();
+                Set<String> writers = new HashSet<>();
+                for (ServedAccounts.Account account : accounts.values()) {
+                    if (account.writes().contains(folderId)) {
+                        writers.add(account.name());
+                        groups.computeIfAbsent(account.name(), ignored -> new ArrayList<>()).add(group);
+                    } else if (account.reads().contains(folderId)) {
+                        readers.add(account.name());
+                        groups.computeIfAbsent(account.name(), ignored -> new ArrayList<>());
+                    }
                 }
+                shares.add(new ServedState.Share(folder.get(SharedFolderModel.NAME), SharedFolders.hostPathOf(folder),
+                    group, readers, writers));
             }
-            shares.add(new ServedState.Share(folder.get(SharedFolderModel.NAME), SharedFolders.hostPathOf(folder),
-                group, readers, writers));
         }
         if (shares.isEmpty()) {
             // No folder to serve (none made, or every one on a pool that is closed): Samba serves nothing.
@@ -544,16 +602,66 @@ public final class ServedFolders {
         List<ServedState.Account> served = new ArrayList<>();
         groups.forEach((account, written) -> served.add(new ServedState.Account(account, null,
             accounts.get(account).ntHash(), written)));
-        return new ServedState(RemoteFolderKinds.SMB.servedPort(), List.of(address), List.of(range), shares, served);
+        return new ServedState(RemoteFolderKinds.SMB.servedPort(), List.of(reach.address()), List.of(reach.range()),
+            shares, served);
+    }
+
+    private static @NonNull Set<Integer> union(@NonNull Set<Integer> one, @NonNull Set<Integer> other) {
+        Set<Integer> both = new HashSet<>(one);
+        both.addAll(other);
+        return both;
     }
 
     /**
+     * Where a machine's folders are served: its local network's range, and its own address there.
+     *
+     * @param range   the block the door lets in, {@code 192.168.188.0/24}
+     * @param address the address Samba binds to
+     */
+    private record Reach(@NonNull String range, @NonNull String address) {
+    }
+
+    /**
+     * @param records every record of the server's machine, the server first ({@link #machineOf})
+     * @param read    whether a stored read older than LocalNetworks#READ_STANDS is read from the host first
+     * @return the machine's local network as read
+     * @throws Uncomputed when no record of the machine has a local network (naming the record that takes one, or that
+     *                    the machine has none that does), or its network is not read yet
+     */
+    private static @NonNull Reach reach(@NonNull Row server, @NonNull List<Row> records, boolean read)
+            throws Uncomputed {
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        Row network = LocalNetworks.ofMachine(records);
+        if (network == null) {
+            Row incus = records.stream().filter(HostModel::isIncus).findFirst().orElse(null);
+            throw new Uncomputed(incus == null
+                ? HohenheimMicrocopy.VIOLATIONS.of("served_folders_no_incus").withArg("server", name)
+                : HohenheimMicrocopy.VIOLATIONS.of("served_folders_no_local_network").withArg("server", name)
+                    .withArg("incus", String.valueOf((Object) incus.get(HostModel.NAME))));
+        }
+        if (read) {
+            network = LocalNetworks.readOnDemand(network, LocalNetworks.READ_STANDS);
+        }
+        String range = network.get(LocalNetworkModel.RANGE);
+        String address = network.get(LocalNetworkModel.ADDRESS);
+        if (range == null || address == null) {
+            Object holderId = network.get(LocalNetworkModel.SERVER_ID);
+            Row holder = records.stream().filter(record -> Objects.equals(record.get(HostModel.ID), holderId))
+                .findFirst().orElse(server);
+            throw new Uncomputed(HohenheimMicrocopy.VIOLATIONS.of("served_folders_local_network_unread")
+                .withArg("server", name).withArg("holder", String.valueOf((Object) holder.get(HostModel.NAME)))
+                .withArg("parent", String.valueOf((Object) holder.get(HostModel.LAN_PARENT))));
+        }
+        return new Reach(range, address);
+    }
+
+    /**
+     * @param pools every pool of the server's machine
      * @return the server's shared folders on its own storage that hold their group, less those on a pool that is not
      *         open or whose place is {@code place}, and those of {@code folders}
      */
-    private static @NonNull List<Row> served(@NonNull Row server, @Nullable String place,
+    private static @NonNull List<Row> served(@NonNull Row server, @NonNull List<Row> pools, @Nullable String place,
                                              @NonNull Set<Integer> folders) {
-        List<Row> pools = Models.get(DiskPoolModel.class).findByServerId(server.get(HostModel.ID));
         List<Row> served = new ArrayList<>();
         for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
             if (RemoteFolders.isRemote(folder) || folder.get(SharedFolderModel.GROUP_ID) == null
@@ -576,14 +684,9 @@ public final class ServedFolders {
     }
 
     /** @return {@code state} without the shares under {@code place} or of {@code folders}, nor accounts left without */
-    private static @NonNull ServedState narrowed(@NonNull ServedState state, @NonNull Row server,
-                                                 @Nullable String place, @NonNull Set<Integer> folders) {
-        Set<String> gone = new HashSet<>();
-        for (Row folder : Models.get(SharedFolderModel.class).findOnServer(server.get(HostModel.ID))) {
-            if (folders.contains((Integer) folder.get(SharedFolderModel.ID))) {
-                gone.add(folder.get(SharedFolderModel.NAME));
-            }
-        }
+    private static @NonNull ServedState narrowed(@NonNull ServedState state, @Nullable String place,
+                                                 @NonNull Set<Integer> folders) {
+        Set<String> gone = namesOf(folders);
         List<ServedState.Share> shares = new ArrayList<>();
         Set<String> kept = new HashSet<>();
         for (ServedState.Share share : state.shares()) {
@@ -608,6 +711,66 @@ public final class ServedFolders {
             }
         }
         return new ServedState(state.port(), state.addresses(), state.ranges(), shares, accounts);
+    }
+
+    /**
+     * How one of a server's folders is served now, as its read and its page say it: the address Samba answers it on,
+     * or why none is claimed.
+     *
+     * @param address the machine's address Samba is bound to, read back in force; null when none is claimed
+     * @param why     why it is not served now, null with an address
+     */
+    public record FolderServed(@Nullable String address, @Nullable Microcopy why) {
+    }
+
+    /**
+     * THE answer of whether a folder of a server switched on is served now: an address only once this process wrote
+     * a state of the server's machine serving it and read it back, and no record of the machine is latched not as
+     * set; else installing, the server list's why, or that it is not served at the moment.
+     *
+     * AIDEV-NOTE: an operation claims only what it established: after a start nothing is claimed until the first
+     * look wrote and read back, and a folder on a closed pool is never offered by an address.
+     */
+    public static @NonNull FolderServed folderServed(@NonNull Row server, @NonNull String folder) {
+        String name = String.valueOf((Object) server.get(HostModel.NAME));
+        if (installing(server.get(HostModel.ID))) {
+            return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing")
+                .withArg("server", name));
+        }
+        for (Row record : machineOf(server)) {
+            Unsettled unsettled = UNSETTLED.get((Integer) record.get(HostModel.ID));
+            if (unsettled != null) {
+                return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unsettled")
+                    .withArg("server", String.valueOf((Object) record.get(HostModel.NAME)))
+                    .withArg("why", unsettled.why()));
+            }
+        }
+        ServedState written = WRITTEN.get(ServerMachines.keyOf(server));
+        if (written != null && written.share(folder) != null && !written.addresses().isEmpty()) {
+            return new FolderServed(written.addresses().getFirst(), null);
+        }
+        return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unserved")
+            .withArg("server", name).withArg("folder", folder));
+    }
+
+    /**
+     * What a change that switched the server on answers beside it: never that anything is served, since Samba is
+     * installed and the state written after it in the background; why nothing can be served where that is known now
+     * (the machine's local network), else what follows and where it is said.
+     *
+     * @return null for a server switched off
+     */
+    public static @Nullable Microcopy switchedOn(@NonNull Row server) {
+        if (!on(server)) {
+            return null;
+        }
+        try {
+            reach(server, machineOf(server), false);
+        } catch (Uncomputed uncomputed) {
+            return HohenheimMicrocopy.SHARED_FOLDER.of("sf_switched_unserved").withArg("why", uncomputed.why);
+        }
+        return HohenheimMicrocopy.SHARED_FOLDER.of("sf_switched_pending")
+            .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)));
     }
 
     /** Latches the server's serving settled, or not as set with why; the latch's won move sends the one alert. */

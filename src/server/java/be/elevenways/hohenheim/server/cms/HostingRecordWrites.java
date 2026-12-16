@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.ProjectModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
+import be.elevenways.hohenheim.server.files.ServedFolders;
 import be.elevenways.hohenheim.server.host.HostPostureAcknowledgement;
 import be.elevenways.hohenheim.server.host.IncusStores;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
@@ -60,6 +61,9 @@ public final class HostingRecordWrites {
             HostModel.LAN_PARENT, HostModel.SERVES_FOLDERS, HostModel.SERVES_SFTP))
         .also(List.of(Plain.of(ACCEPT), ServerScreenActions.SCREEN_ENTRY, IncusStores.Kind.IMAGES.entry(),
             IncusStores.Kind.BACKUPS.entry()), HostingRecordWrites::alsoWritten)
+        // Switched on, the answer never claims what the background has not served yet (ServedFolders#switchedOn).
+        .sayingOnChange((host, changed) -> changed.contains(HostModel.SERVES_FOLDERS.getName())
+            ? ServedFolders.switchedOn(host) : null)
         .preflightChange((host, input) -> ScreenShowsKinds.checkScreenText(input.get(ServerScreenActions.SCREEN)))
         // Enrolling spends a trust token on the daemon, outside the receipt's transaction, as the panel's save does.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)

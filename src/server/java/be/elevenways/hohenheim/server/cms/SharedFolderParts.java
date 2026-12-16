@@ -7,10 +7,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
-import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
 import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.server.host.RemoteMounts;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
@@ -170,7 +170,6 @@ public final class SharedFolderParts {
         Map<Integer, Row> servers = servers(folders);
         Map<Integer, String> serverNames = new HashMap<>();
         servers.forEach((id, server) -> serverNames.put(id, String.valueOf((Object) server.get(HostModel.NAME))));
-        Map<Integer, String> addresses = localAddresses(servers.keySet());
         List<ApiKeyForms.Applying> ownPasswords = FilePasswords.ofReader(access);
         Map<Integer, Set<String>> reaching = ownPasswords.stream().noneMatch(ApiKeyForms.Applying::holds) ? Map.of()
             : FilePasswords.namesByFolder(ids);
@@ -208,7 +207,7 @@ public final class SharedFolderParts {
                 if (way != null) {
                     said.add(new RecordReadLines.Line(anywhereLabel, access.text(way)));
                 }
-                said.add(smbLine(folder, servers, addresses, access));
+                said.add(smbLine(folder, servers, access));
                 Set<String> opening = reaching.getOrDefault(folderId, Set.of());
                 said.addAll(signInLines(access, ownPasswords, opening));
                 said.add(new RecordReadLines.Line(mayOpenLabel, access.text(HohenheimMicrocopy.SHARED_FOLDER
@@ -263,26 +262,13 @@ public final class SharedFolderParts {
         return servers;
     }
 
-    /** @return each server's own address on its local network as last read, by server id, in one query */
-    private static @NonNull Map<Integer, String> localAddresses(@NonNull Set<Integer> serverIds) {
-        Map<Integer, String> addresses = new HashMap<>();
-        if (serverIds.isEmpty()) return addresses;
-        for (Row network : Models.get(LocalNetworkModel.class).find()
-                .where(LocalNetworkModel.SERVER_ID.in(List.copyOf(serverIds))).all()) {
-            String address = network.get(LocalNetworkModel.ADDRESS);
-            if (address != null) addresses.put(network.get(LocalNetworkModel.SERVER_ID), address);
-        }
-        return addresses;
-    }
-
     /**
      * @return how the folder is opened as a network folder (FO183 screen 2): its SMB address on the local network
-     *         while its server serves its folders to computers, by the server's machine name and its address there;
-     *         while the switch just turned on still installs Samba, that it does; else that the server does not serve
-     *         yet and where it is switched on
+     *         once its server's machine serves it, read back in force (ServedFolders#folderServed), by the machine's
+     *         name and its address there; else why not, as its server says it; while its server is switched off, that
+     *         it does not serve yet and where it is switched on
      */
     private static RecordReadLines.@NonNull Line smbLine(@NonNull Row folder, @NonNull Map<Integer, Row> servers,
-                                                         @NonNull Map<Integer, String> addresses,
                                                          @NonNull AccessContext access) {
         Integer serverId = folder.get(SharedFolderModel.SERVER_ID);
         Row server = servers.get(serverId);
@@ -291,13 +277,13 @@ public final class SharedFolderParts {
             return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_network_folder")),
                 access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_not_served").withArg("server", name)));
         }
-        if (ServedFolders.installing(serverId)) {
-            // The switch answered before Samba was installed and the shares written: no address is claimed yet.
-            return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network")),
-                access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_serve_installing").withArg("server", name)));
-        }
-        SmbHost host = smbHost(server, addresses.get(serverId));
         String folderName = String.valueOf((Object) folder.get(SharedFolderModel.NAME));
+        ServedFolders.FolderServed served = ServedFolders.folderServed(server, folderName);
+        String label = access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network"));
+        if (served.why() != null) {
+            return new RecordReadLines.Line(label, access.text(served.why()));
+        }
+        SmbHost host = smbHost(server, served.address());
         Microcopy said = host.name() != null && host.address() != null
             ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb").withArg("name", host.name())
                 .withArg("folder", folderName).withArg("address", host.address())
@@ -306,15 +292,14 @@ public final class SharedFolderParts {
             : host.address() != null ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_address")
                 .withArg("address", host.address()).withArg("folder", folderName)
             : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unknown");
-        return new RecordReadLines.Line(access.text(HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_local_network")),
-            access.text(said));
+        return new RecordReadLines.Line(label, access.text(said));
     }
 
     /**
      * How a computer on a server's local network reaches it in an SMB address.
      *
      * @param name    the machine's own host name in lower case, null where it is not established
-     * @param address its address on its local network as last read, null where none was read
+     * @param address the machine's address Samba answers on, read back in force; null where none is claimed
      */
     record SmbHost(@Nullable String name, @Nullable String address) {
     }
@@ -323,20 +308,15 @@ public final class SharedFolderParts {
      * THE name and address a folder's SMB address is said by, on its page and in its read alike.
      *
      * AIDEV-NOTE: never the server row's label ("local" on a controller): only the machine Hohenheim runs on names
-     * itself (MachineName), so a linked server's folders are said by its address alone.
+     * itself (MachineName), whichever of its records holds the folder, so a linked machine's folders are said by
+     * their address alone.
      *
-     * @param address the server's address on its local network as last read, null for none
+     * @param address the address Samba answers on, read back in force (ServedFolders#folderServed)
      */
     static @NonNull SmbHost smbHost(@NonNull Row server, @Nullable String address) {
-        String machine = Objects.equals(server.get(HostModel.ID), HostModel.localHostId())
+        String machine = ServerMachines.LOCAL.equals(ServerMachines.keyOf(server))
             ? MachineName.reportedFirstLabel() : null;
         return new SmbHost(machine == null ? null : machine.toLowerCase(Locale.ROOT), address);
-    }
-
-    /** @return {@link #smbHost(Row, String)} with the server's address read here */
-    static @NonNull SmbHost smbHost(@NonNull Row server) {
-        Integer serverId = server.get(HostModel.ID);
-        return smbHost(server, localAddresses(Set.of(serverId)).get(serverId));
     }
 
     /**

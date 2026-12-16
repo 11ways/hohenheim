@@ -69,6 +69,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -365,6 +366,7 @@ public final class PanelRecordWrites {
     private final @Nullable Also also;
     private final @Nullable AlsoCreated alsoCreated;
     private final @Nullable Function<Row, @Nullable Microcopy> sayingOnCreate;
+    private final @Nullable BiFunction<Row, Set<String>, @Nullable Microcopy> sayingOnChange;
     private final List<FormEntry> fillEntries;
     private final @Nullable Fill fill;
     private final @Nullable Operation<Void, OperationInput.Values, Integer> create;
@@ -389,6 +391,7 @@ public final class PanelRecordWrites {
         this.also = builder.also;
         this.alsoCreated = builder.alsoCreated;
         this.sayingOnCreate = builder.sayingOnCreate;
+        this.sayingOnChange = builder.sayingOnChange;
         this.fillEntries = List.copyOf(builder.fillEntries);
         this.fill = builder.fill;
         this.keyedUnder = builder.keyedUnder;
@@ -747,12 +750,17 @@ public final class PanelRecordWrites {
     /** @return what the writer says of a record it just created, after a space; nothing for none */
     private @NonNull String saidOnCreate(@Nullable Object key, @NonNull AccessContext caller) {
         if (this.sayingOnCreate == null || key == null) return "";
+        Row record = this.stored(key);
+        Microcopy words = record == null ? null : this.sayingOnCreate.apply(record);
+        return words == null ? "" : ": " + caller.text(words);
+    }
+
+    /** @return the record of that key as stored now, null for none */
+    private @Nullable Row stored(@NonNull Object key) {
         Model own = Objects.requireNonNull(Models.get(this.model), "a keyed record's model is registered");
         @SuppressWarnings("unchecked")
         Field<Object, ?> id = (Field<Object, ?>) this.idField;
-        Row record = own.find().where(id.eq(key)).first();
-        Microcopy words = record == null ? null : this.sayingOnCreate.apply(record);
-        return words == null ? "" : ": " + caller.text(words);
+        return own.find().noCache().where(id.eq(key)).first();
     }
 
     private @NonNull FormSpec form(boolean creating) {
@@ -1076,7 +1084,18 @@ public final class PanelRecordWrites {
         if (after != null) after.run();
         Set<String> unchanged = held;
         List<String> changedNames = sent.stream().filter(name -> !unchanged.contains(name)).toList();
-        return KindSettingsWrites.changedLine(code, String.join(", ", changedNames));
+        return KindSettingsWrites.changedLine(code, String.join(", ", changedNames))
+            + this.saidOnChange(record, Set.copyOf(changedNames), caller);
+    }
+
+    /** @return what the writer says of a record it just changed, as stored now, after a period; nothing for none */
+    private @NonNull String saidOnChange(@NonNull Row record, @NonNull Set<String> changed,
+                                         @NonNull AccessContext caller) {
+        if (this.sayingOnChange == null || changed.isEmpty()) return "";
+        Object key = record.get(this.idField.getName());
+        Row stored = key == null ? null : this.stored(key);
+        Microcopy words = stored == null ? null : this.sayingOnChange.apply(stored, changed);
+        return words == null ? "" : ". " + caller.text(words);
     }
 
     /**
@@ -1232,6 +1251,7 @@ public final class PanelRecordWrites {
         private @Nullable Also also;
         private @Nullable AlsoCreated alsoCreated;
         private @Nullable Function<Row, @Nullable Microcopy> sayingOnCreate;
+        private @Nullable BiFunction<Row, Set<String>, @Nullable Microcopy> sayingOnChange;
         private final List<FormEntry> fillEntries = new ArrayList<>();
         private @Nullable Fill fill;
         private @Nullable Field<?, ?> container;
@@ -1455,6 +1475,15 @@ public final class PanelRecordWrites {
         /** Declares what a create answers beyond the record's code: the record's own words, null for none. */
         public @NonNull Builder sayingOnCreate(@NonNull Function<Row, @Nullable Microcopy> words) {
             this.sayingOnCreate = words;
+            return this;
+        }
+
+        /**
+         * Declares what a change answers beyond the names it wrote: the record's own words as stored after it, given
+         * those names, null for none.
+         */
+        public @NonNull Builder sayingOnChange(@NonNull BiFunction<Row, Set<String>, @Nullable Microcopy> words) {
+            this.sayingOnChange = words;
             return this;
         }
 

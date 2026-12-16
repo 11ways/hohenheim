@@ -275,6 +275,36 @@ public final class LocalNetworks {
         return network;
     }
 
+    /**
+     * THE local network of a machine: the one a server's own {@code lan_parent} joins, else the one another record of
+     * its machine holds (the first by id), so a Docker row serves to the network its machine's Incus row holds.
+     *
+     * AIDEV-NOTE: only an Incus row takes a {@code lan_parent} (SpecFeature), so on a machine of two rows the network
+     * is the Incus row's; a fact of the machine, never typed twice.
+     *
+     * @param records every record of one machine (ServerMachines#recordsOf), the asking server first
+     * @return its row, null when no record of the machine has one
+     */
+    public static @Nullable Row ofMachine(@NonNull List<Row> records) {
+        List<Integer> ids = new ArrayList<>();
+        records.forEach(record -> ids.add(record.get(HostModel.ID)));
+        if (ids.isEmpty()) {
+            return null;
+        }
+        Map<Integer, Row> byServer = new HashMap<>();
+        for (Row network : Models.get(LocalNetworkModel.class).find().noCache()
+                .where(LocalNetworkModel.SERVER_ID.in(ids)).all()) {
+            byServer.put(network.get(LocalNetworkModel.SERVER_ID), network);
+        }
+        for (Integer id : ids) {
+            Row network = byServer.get(id);
+            if (network != null) {
+                return network;
+            }
+        }
+        return null;
+    }
+
     /** @return whether the server runs on the machine this process runs on, where its listener can bind */
     public static boolean onLocalMachine(@NonNull Row server) {
         return OwnNetworkMachine.LOCAL.equals(OwnNetworkMachine.keyOf(server));

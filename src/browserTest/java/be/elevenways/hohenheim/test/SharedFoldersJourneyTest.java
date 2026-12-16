@@ -1823,8 +1823,13 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(serving.calls).as("step 2: nothing touched").isEmpty();
 
             // 3. With the firewall on it switches on and asks the helper for Samba (present, nothing installed), but
-            //    its local network is not known yet: nothing is computed, nothing written, and one attention item says
-            //    since when and why.
+            //    no record of its machine has a local network, nor runs Incus (as Gobelijn's Docker row "local" would
+            //    stand alone): nothing is computed, nothing written, and one attention item says since when and why,
+            //    in the words naming what can be done. The switch's answer claims nothing served and says why at once;
+            //    the folder's read says what the item says, never an address.
+            assertThat(ServerMachines.recordsOf(Objects.requireNonNull(Models.get(HostModel.class).findById(serverId)))
+                .stream().filter(HostModel::isIncus).toList()).as("step 3: the world, no Incus record on this machine")
+                .isEmpty();
             firewall[0] = true;
             McpHttpSession.Answer on = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
             assertThat(on.error()).as("step 3: " + on.text()).isFalse();
@@ -1834,8 +1839,16 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             assertThat(unsettledWords(serverName)).as("step 3: one item, why")
                 .containsExactly(serverName + " does not serve its shared folders as set | What");
             // The reason ends its own sentence, said last in both texts: never a doubled or a missing period.
-            String reason = serverName + "'s local network is not known yet, so it is not known which computers may"
-                + " open its folders: give the server its local network interface, or wait until it is read.";
+            String reason = serverName + "'s machine has no Incus server in Hohenheim, and only an Incus server is given"
+                + " the machine's local network interface (lan_parent), so it is not known which computers may open its"
+                + " folders: add the machine's Incus as a server and give it that interface.";
+            assertThat(on.text()).as("step 3: the switch's answer").contains(" changed: serves_folders. Nothing is"
+                + " served: " + reason);
+            assertThat(saidIn("nl", ServedFolders.unsettled().get(serverId).why())).as("step 3: the reason in Dutch")
+                .isEqualTo("De machine van " + serverName + " heeft geen Incus-server in Hohenheim, en alleen een"
+                    + " Incus-server krijgt de interface naar het lokale netwerk van de machine (lan_parent), dus het is"
+                    + " niet bekend welke computers zijn mappen mogen openen: voeg de Incus van de machine toe als"
+                    + " server en geef hem die interface.");
             List<AttentionItem> items = new ArrayList<>();
             HostAttention.servedFoldersUnsettled(items);
             assertThat(items.stream().map(item -> said(Objects.requireNonNull(item.detail())))
@@ -1847,16 +1860,59 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                 .isEqualTo("What changed since may not be in force: someone a folder was taken away from may still"
                     + " open it, and a folder shared or opened since may not answer yet. No file is touched. Hohenheim"
                     + " tries again every minute. Why: " + reason);
-            assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 3: the reason")
-                .startsWith(serverName + "'s local network is not known yet");
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "On the local network"))
+                .as("step 3: the folder's read, no address claimed").containsExactly("Not now: " + serverName
+                    + " does not serve its shared folders as set. Why: " + reason);
 
-            // 4. Its local network known (192.0.2.0/24, its address 192.0.2.10): the minute's look writes exactly the
-            //    two shares, Music with the writer and the reader, Films nobody's yet, bound to that address, the door
-            //    applied first and read back, the item gone.
+            // 3b. (S3f, Gobelijn) The machine's Incus record beside it, no local network interface given yet: the
+            //     look names that record as the one to give it, in both languages; then given one that is not read
+            //     yet, it says so, naming where.
+            Row twin = Models.get(HostModel.class).createEmptyRow();
+            twin.set(HostModel.NAME, "incus-" + tag);
+            twin.set(HostModel.RUNTIME, HostModel.RUNTIME_INCUS);
+            twin.set(HostModel.MODE, HostModel.MODE_LOCAL);
+            twin.set(HostModel.INCUS_URL, "unix://");
+            twin.set(HostModel.ADMISSION, HostModel.ADMISSION_ADMITTED);
+            Models.get(HostModel.class).save(twin);
+            int twinId = twin.get(HostModel.ID);
+            cleanUp.push(() -> {
+                Row gone = Models.get(HostModel.class).findById(twinId);
+                if (gone != null) {
+                    gone.set(HostModel.LAN_PARENT, null);
+                    Models.get(HostModel.class).save(gone);
+                    HardDeletes.byId(Models.get(HostModel.class), twinId);
+                }
+            });
             Row host = Objects.requireNonNull(Models.get(HostModel.class).findById(serverId));
-            host.set(HostModel.LAN_PARENT, "br-" + tag.substring(0, 4));
-            Models.get(HostModel.class).save(host);
-            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(serverId))
+            assertThat(ServerMachines.sameMachine(twin, host)).as("step 3b: one machine, two records").isTrue();
+            ServedFolders.settleAll();
+            assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 3b: the record to give it")
+                .isEqualTo("No server of " + serverName + "'s machine has the machine's local network interface, so it"
+                    + " is not known which computers may open its folders: give incus-" + tag + ", the machine's Incus"
+                    + " server, its local network interface (lan_parent) on its page.");
+            assertThat(saidIn("nl", ServedFolders.unsettled().get(serverId).why())).as("step 3b: in Dutch")
+                .isEqualTo("Geen server van de machine van " + serverName + " heeft de interface naar het lokale netwerk"
+                    + " van de machine, dus het is niet bekend welke computers zijn mappen mogen openen: geef incus-"
+                    + tag + ", de Incus-server van de machine, zijn interface naar het lokale netwerk (lan_parent) op"
+                    + " zijn pagina.");
+            String parent = "br-" + tag.substring(0, 4);
+            twin.set(HostModel.LAN_PARENT, parent);
+            Models.get(HostModel.class).save(twin);
+            // The save's own look tried to read this test machine's br-xxxx and found no such interface; read just
+            // now and answering nothing, no read is due, so the words are the stored read's.
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(twinId))
+                .assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
+            ServedFolders.settleAll();
+            assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 3b: not read yet")
+                .isEqualTo(serverName + "'s local network, on " + parent + " of incus-" + tag + ", is not read yet, so"
+                    + " it is not known which computers may open its folders. Hohenheim keeps trying to read it.");
+            assertThat(serving.calls).as("step 3b: still nothing written").containsExactly("install");
+
+            // 4. Its MACHINE's local network known, on the Incus record (192.0.2.0/24, the machine's address
+            //    192.0.2.10): the minute's look of the Docker record writes exactly the two shares, Music with the
+            //    writer and the reader, Films nobody's yet, bound to that address, the door applied first to that
+            //    range and read back, the item gone.
+            Models.get(LocalNetworkModel.class).find().where(LocalNetworkModel.SERVER_ID.eq(twinId))
                 .assign(LocalNetworkModel.RANGE, "192.0.2.0/24").assign(LocalNetworkModel.ADDRESS, "192.0.2.10")
                 .assign(LocalNetworkModel.READ_AT, Now.instant()).updateAll();
             ServedFolders.settleAll();
@@ -1942,6 +1998,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             serving.hold = new CountDownLatch(1);
             McpHttpSession.Answer again = admin.call("server_set", Map.of("code", serverCode, "serves_folders", true));
             assertThat(again.error()).as("step 10: " + again.text()).isFalse();
+            assertThat(again.text()).as("step 10: the answer claims nothing served yet").contains(" changed:"
+                + " serves_folders. Nothing is served yet: Samba is installed on " + serverName + " where it lacks it,"
+                + " then its folders are written and read back. The server's page says when they are served, or why"
+                + " not.");
             assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "On the local network"))
                 .as("step 10: installing, no address yet").containsExactly("Installing Samba on " + serverName
                     + ". Its folders answer when that is done.");
@@ -2606,7 +2666,11 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
     }
 
     private static String said(Microcopy words) {
-        return words.resolve(LocaleChain.ofTags("en"), Zenit.getMessageResolver());
+        return saidIn("en", words);
+    }
+
+    private static String saidIn(String language, Microcopy words) {
+        return words.resolve(LocaleChain.ofTags(language), Zenit.getMessageResolver());
     }
 
     /**
