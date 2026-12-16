@@ -43,7 +43,7 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         // make impossible. Only an absent path or an existing subvolume is acceptable.
         return runCreate("[ -e " + quoted + " ]", privileged(PrivilegedHelper.Verb.VOLUME_CREATE,
             this.sudo + "mkdir -p " + HostShell.quote(PosixPaths.parentOf(hostPath))
-                + " && { " + this.sudo + "btrfs subvolume show " + quoted + " >/dev/null 2>&1"
+                + " && { " + isSubvolume(quoted)
                 + " || " + this.sudo + "btrfs subvolume create " + quoted + "; }", hostPath), hostPath);
     }
 
@@ -254,9 +254,9 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         String volume = HostShell.quote(hostPath);
         String snapshot = HostShell.quote(snapshotPath);
         run(privileged(PrivilegedHelper.Verb.VOLUME_REVERT,
-            "{ " + this.sudo + "btrfs subvolume show " + snapshot + " >/dev/null 2>&1 || { echo "
-                + HostShell.quote(snapshotPath + " is gone") + " >&2; false; }; } && { if " + this.sudo
-                + "btrfs subvolume show " + volume + " >/dev/null 2>&1; then " + this.sudo + "btrfs subvolume delete "
+            "{ " + isSubvolume(snapshot) + " || { echo "
+                + HostShell.quote(snapshotPath + " is gone") + " >&2; false; }; } && { if "
+                + isSubvolume(volume) + "; then " + this.sudo + "btrfs subvolume delete "
                 + volume + "; else " + this.sudo + "rm -rf " + volume + "; fi; } && " + this.sudo
                 + "btrfs subvolume snapshot " + snapshot + " " + volume, hostPath, snapshotPath),
             "volume_revert_failed", hostPath);
@@ -287,16 +287,33 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
      *
      * AIDEV-NOTE: a read-only copy is made writable first: its owner may delete only a writable subvolume (measured on
      * archdev 2026-12-16: "Read-only file system" until then), which the legacy commands run as on a server without
-     * sudo; root deletes either, so the flip changes nothing there.
+     * sudo; root deletes either, so the flip changes nothing there. A delete that fails after the flip makes the copy
+     * read-only again, so a failure leaves it as it was unless that flip fails too (the delete's failure is reported
+     * either way); a subvolume whose flag could not be read is not flipped.
      */
     private void deleteSubvolume(@NonNull String hostPath) {
         String quoted = HostShell.quote(hostPath);
+        String delete = this.sudo + "btrfs subvolume delete " + quoted;
         run(privileged(PrivilegedHelper.Verb.VOLUME_DESTROY,
-            "if " + this.sudo + "btrfs subvolume show " + quoted + " >/dev/null 2>&1; then"
-                + " " + this.sudo + "btrfs property set -ts " + quoted + " ro false && " + this.sudo
-                + "btrfs subvolume delete " + quoted + "; else " + this.sudo + "rm -rf " + quoted + "; fi",
+            "if " + isSubvolume(quoted) + "; then"
+                + " if [ \"$(" + this.sudo + "btrfs property get -ts " + quoted + " ro)\" = ro=true ]; then "
+                + this.sudo + "btrfs property set -ts " + quoted + " ro false && { " + delete
+                + " || { hohenheim_d=$?; " + this.sudo + "btrfs property set -ts " + quoted + " ro true;"
+                + " (exit $hohenheim_d); }; }; else " + delete + "; fi; else " + this.sudo + "rm -rf " + quoted
+                + "; fi",
             hostPath),
             "volume_destroy_failed", hostPath);
+    }
+
+    /**
+     * The shell test that a path is a subvolume: its inode is 256, the number btrfs gives every subvolume's root.
+     *
+     * AIDEV-NOTE: never {@code btrfs subvolume show}, which needs root ("Could not search B-tree: Operation not
+     * permitted", measured on archdev 2026-12-16): the legacy commands a server without sudo runs as itself took every
+     * subvolume for a plain folder, recreating one that existed and removing a read-only copy with rm.
+     */
+    private static @NonNull String isSubvolume(@NonNull String quoted) {
+        return "[ \"$(stat -c %i " + quoted + " 2>/dev/null)\" = 256 ]";
     }
 
     @Override

@@ -131,13 +131,13 @@ class VolumeOperationsTest {
         VolumeOperations btrfs = VolumeOperations.forBackend(HostFixtures.btrfs(), shell);
         String volume = "/srv/data/volumes/42/home";
 
-        // 1. CREATE is idempotent by construction: it makes the parent, then creates the
-        //    subvolume only when `subvolume show` does not already answer for it.
+        // 1. CREATE is idempotent by construction: it makes the parent, then creates the subvolume only when the path
+        //    is not one already (its inode is 256), a test that needs no root where `subvolume show` does.
         btrfs.create(volume);
         assertThat(shell.acted())
             .as("step 1: create makes the parent, probes, and creates a SUBVOLUME")
             .contains("mkdir -p '/srv/data/volumes/42'")
-            .contains("btrfs subvolume show '" + volume + "'")
+            .contains("[ \"$(stat -c %i '" + volume + "' 2>/dev/null)\" = 256 ] ||")
             .contains("btrfs subvolume create '" + volume + "'");
         assertThat(shell.acted())
             .as("step 1: and never falls back to a plain directory, which would take no"
@@ -363,7 +363,8 @@ class VolumeOperationsTest {
             .contains("hohenheim_elevate chmod 0700 '" + volume + "'");
 
         // 2. create, quota, snapshot, destroy: every btrfs verb, mkdir and rm alike; a read-only copy is made
-        //    writable before its delete, which is all its owner may delete without root.
+        //    writable before its delete, which is all its owner may delete without root, and read-only again when
+        //    the delete fails, so a failure leaves it as it was.
         btrfs.create(volume);
         assertThat(shell.acted()).as("step 2: create")
             .contains("hohenheim_elevate mkdir -p").contains("hohenheim_elevate btrfs subvolume create");
@@ -375,8 +376,10 @@ class VolumeOperationsTest {
             .contains("hohenheim_elevate btrfs subvolume snapshot -r");
         btrfs.destroy(volume);
         assertThat(shell.acted()).as("step 2: destroy")
-            .contains("hohenheim_elevate btrfs property set -ts '" + volume + "' ro false && hohenheim_elevate btrfs"
-                + " subvolume delete").contains("hohenheim_elevate rm -rf");
+            .contains("= ro=true ]; then hohenheim_elevate btrfs property set -ts '" + volume + "' ro false && {"
+                + " hohenheim_elevate btrfs subvolume delete '" + volume + "' || { hohenheim_d=$?; hohenheim_elevate"
+                + " btrfs property set -ts '" + volume + "' ro true; (exit $hohenheim_d); }; }")
+            .contains("hohenheim_elevate rm -rf");
         assertThat(shell.all())
             .as("step 2: no privileged binary is ever spelled without the prefix")
             .doesNotContainPattern("(^|[^e] )(btrfs|chown|chmod|mkdir|rm) ");
