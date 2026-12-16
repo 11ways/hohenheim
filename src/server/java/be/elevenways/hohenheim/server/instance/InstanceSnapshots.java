@@ -37,6 +37,7 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.refusal.RefusalReports;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.OperationTold;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -1147,12 +1148,17 @@ public final class InstanceSnapshots {
      * Holds the app in error after its put back failed, in words naming every way back, which stays with the
      * restore's record, marked to put back, so nothing starts it and the next boot tries again.
      *
+     * AIDEV-NOTE: the restore changed the app's data and could not put it back, so its refusal is an outcome nobody
+     * established (a run ends ABANDONED), never an answer about its input. Until zenit 31b3fa2b8 (2026-12-13) the
+     * command layer turned these Violations into that outcome itself; since, a Violations is an answer (DeployFailure
+     * says the same of a deploy).
+     *
      * @return the refusal the restore answers with
      */
-    private static @NonNull Violations held(@NonNull InstanceService instances, @NonNull Resolved resolved,
-                                            InstanceVolumes.@Nullable RollbackPoint point,
-                                            @Nullable ReplacedContent content, @Nullable Integer backupBefore,
-                                            @NonNull Throwable failed) {
+    private static @NonNull DomainRefusal held(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                                               InstanceVolumes.@Nullable RollbackPoint point,
+                                               @Nullable ReplacedContent content, @Nullable Integer backupBefore,
+                                               @NonNull Throwable failed) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         Map<String, String> folders = point == null ? Map.of() : point.snapshots();
         String words = wayBackWords(content == null ? null : content.wayBack(), content instanceof MachineContent,
@@ -1171,8 +1177,8 @@ public final class InstanceSnapshots {
         } catch (RuntimeException fenced) {
             failed.addSuppressed(fenced);
         }
-        return HohenheimViolations.instanceRefusal("instance_restore_stranded", resolved.row(),
-            new IOException(words + " - " + HohenheimViolations.reasonOf(failed), failed));
+        return RefusalReports.interrupted("restore", HohenheimViolations.instanceRefusal("instance_restore_stranded",
+            resolved.row(), new IOException(words + " - " + HohenheimViolations.reasonOf(failed), failed)));
     }
 
     /** Starts an app that ran again after a failed restore, as every start is; a refusal rides on the failure. */
