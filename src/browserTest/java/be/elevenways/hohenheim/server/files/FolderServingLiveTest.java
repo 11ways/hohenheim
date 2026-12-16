@@ -86,6 +86,19 @@ class FolderServingLiveTest {
     private static String server;
     private static final List<String> SECONDS = new ArrayList<>();
 
+    /** Samba's own smb.conf as the helper writes it: the include of its settings and nothing else. */
+    private static final String SMB_CONF = "# Written whole by hohenheim-helper files-serve, Samba's settings all in"
+        + " /etc/samba/hohenheim.conf; do not edit.\ninclude = /etc/samba/hohenheim.conf";
+
+    /** The names of the sections testparm reads in force, one a line. */
+    private static final String SECTIONS = "testparm -s 2>/dev/null | sed -n 's/^\\[\\(.*\\)\\]$/\\1/p'";
+
+    /** Every TCP and UDP port listened on for SMB or NetBIOS, by its address. */
+    private static final String LISTENING = "ss -ltunH | awk '{ print $5 }' | grep -E ':(137|138|139|445)$' || true";
+
+    /** Debian's packaged smb.conf, kept beside Samba's own at the first write: its count of [homes] and its hash. */
+    private static String packaged;
+
     @Test
     void aServerServesItsFoldersOverSmbBehindItsDoorOnRealKernelCode() throws Exception {
         long started = System.nanoTime();
@@ -197,6 +210,21 @@ class FolderServingLiveTest {
                 .as("step 1: numbered from the helper's window").containsExactly("kalice 9001", "kbob 9002");
             assertThat(in(server, "ss -ltnH | awk '{ print $4 }' | grep -E ':(445|139)$'", 30).trim())
                 .as("step 1: 445 on the served address alone").isEqualTo("10.231.0.2:445");
+
+            // 1b. (LE2) Samba runs Hohenheim's settings alone: its own smb.conf is the include and nothing else, and
+            //     Debian's packaged file, with its [homes], is kept beside it; testparm reads the global part and the
+            //     two shares, no [homes], [printers] or [print$]; a computer lists exactly the served folders it may
+            //     open (Films, which nobody may open yet, is off and not listed); nothing listens for NetBIOS, nmbd
+            //     included.
+            assertThat(in(server, "cat /etc/samba/smb.conf; " + SECTIONS + "; systemctl is-active nmbd || true; "
+                + LISTENING, 30).trim()).as("step 1b: Hohenheim's settings alone in force, 445 alone")
+                .isEqualTo(SMB_CONF + "\nglobal\nFilms\nMusic\ninactive\n10.231.0.2:445");
+            packaged = in(server, "grep -c '^\\[homes\\]$' /etc/samba/smb.conf.packaged;"
+                + " sha256sum < /etc/samba/smb.conf.packaged", 30).trim();
+            assertThat(packaged).as("step 1b: Debian's file kept beside it").startsWith("1\n");
+            assertThat(in(prefix + "-cli", "smbclient -L //10.231.0.2 -U kalice%alice-secret-1 -m SMB3 -g"
+                + " 2>/dev/null | awk -F'|' '$1 == \"Disk\" { print $2 }' | sort", 60).trim())
+                .as("step 1b: a computer lists exactly the served folders it may open").isEqualTo("Music");
             lap("written");
 
             // 2. The computer signs in over SMB 3 as each account (the reader too); the writer's new file lands
@@ -378,6 +406,29 @@ class FolderServingLiveTest {
         assertThat(said(prefix + "-out", "timeout 20 smbclient -N //10.231.0.2/tardis -m SMB3 -c ls"))
             .as("step 8: outside the Incus record's range, no answer").contains("NT_STATUS_IO_TIMEOUT");
         lap("signed in with the token");
+
+        // 8b. (LE2) A server that served on a helper before 46, as Gobelijn did: Debian's file with the include
+        //     appended, as that helper wrote it, and no packaged file beside it, in force by a reload while the
+        //     computer holds tardis open. The minute's look after the helper's level reads it as foreign and writes
+        //     the state again: smb.conf is the include alone, testparm reads Hohenheim's settings alone, 445 alone
+        //     listens, smbd was reloaded and not restarted, the open session carries on, and the file kept beside it
+        //     is Debian's own, byte for byte the one step 1b kept.
+        String pid = "systemctl show -p MainPID --value smbd";
+        in(server, "{ cat /etc/samba/smb.conf.packaged; echo \"# Hohenheim's served shared folders (hohenheim-helper"
+            + " files-serve)\"; echo 'include = /etc/samba/hohenheim.conf'; } > /etc/samba/smb.conf"
+            + " && rm /etc/samba/smb.conf.packaged && smbcontrol smbd reload-config", 30);
+        String running = in(server, pid, 30).trim();
+        assertThat(helper.read().foreign()).as("step 8b: Debian's file and its sections read as foreign")
+            .containsExactly("/etc/samba/smb.conf", "[homes]", "[printers]", "[print$]");
+        ServedFolders.settleAll();
+        assertThat(ServedFolders.unsettled()).as("step 8b: settled").isEmpty();
+        assertThat(in(server, "cat /etc/samba/smb.conf; " + SECTIONS + "; " + LISTENING + "; " + pid
+            + "; grep -c '^\\[homes\\]$' /etc/samba/smb.conf.packaged; sha256sum < /etc/samba/smb.conf.packaged", 30)
+            .trim()).as("step 8b: Hohenheim's settings alone, by a reload, the packaged file as it was")
+            .isEqualTo(SMB_CONF + "\nglobal\ntardis\n10.231.0.2:445\n" + running + "\n" + packaged);
+        assertThat(in(prefix + "-cli", "ls /mnt/t/music", 30)).as("step 8b: the open session carries on")
+            .contains("laptop.txt");
+        lap("levelled");
 
         // 9. The file password revoked: its account is gone and tardis closed, so the open session ends; its next
         //    sign-in fails.

@@ -500,6 +500,10 @@ public final class ServedFolders {
      * Makes the server serve {@code want}: the door applied first while it serves, Samba written where what is in
      * force differs (or the hashes this process wrote do), the door removed once Samba serves nothing, then both read
      * back.
+     *
+     * AIDEV-NOTE: what is in force that the helper did not write (ServedState#foreign: Debian's own smb.conf and its
+     * [homes], [printers] and [print$], as a server serving on a helper before 46 holds them) makes it differ, so the
+     * write replaces it whole by a reload; one still there after it is said by name, never served around.
      */
     private static void converge(@NonNull Row server, @NonNull ServedState want, @NonNull WorkloadNetworkPolicy door)
             throws IOException {
@@ -524,7 +528,12 @@ public final class ServedFolders {
         if (!want.serves()) {
             door.removeServerDoor();
         }
-        if (!want.inForce(serving.read())) {
+        ServedState after = serving.read();
+        if (!after.foreign().isEmpty()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_foreign")
+                .withArg("what", String.join(", ", after.foreign())));
+        }
+        if (!want.inForce(after)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_not_in_force"));
         }
         if (want.serves() && !door.isEnforcedServerDoor(rules)) {

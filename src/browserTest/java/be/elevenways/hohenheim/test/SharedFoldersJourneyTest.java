@@ -2123,6 +2123,32 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                         + " new file password for that computer.",
                     "nas: over SMB as " + managingName);
 
+            // 16b. (LE2) Samba's settings in force hold what Hohenheim did not write, as a server that served on a
+            //      helper before 46 holds Debian's smb.conf and its sections: the minute's look sees it, writes the
+            //      same state again (the helper replaces the file whole) and it is gone, settled. What a write does
+            //      not take away is said by name in both languages, and the folder claims no address until it is gone.
+            int written = serving.written.size();
+            serving.foreign = List.of("/etc/samba/smb.conf", "[homes]", "[printers]", "[print$]");
+            ServedFolders.settleAll();
+            assertThat(serving.written).as("step 16b: written again").hasSize(written + 1);
+            assertWritten(serving, "step 16b: the same state", managed);
+            assertThat(List.of(serving.foreign, HostAlerts.of(host).judged(ServedFolders.LATCH)))
+                .as("step 16b: nothing foreign left, settled").isEqualTo(List.of(List.of(), "settled"));
+            serving.stubborn = List.of("[homes]");
+            serving.foreign = List.of("[homes]");
+            ServedFolders.settleAll();
+            assertThat(said(ServedFolders.unsettled().get(serverId).why())).as("step 16b: said by name")
+                .isEqualTo("Writing it or reading it back failed: Samba's settings in force hold what Hohenheim did"
+                    + " not write ([homes]), and writing them whole again did not take it away.");
+            assertThat(saidIn("nl", ServedFolders.unsettled().get(serverId).why())).as("step 16b: in Dutch")
+                .isEqualTo("Het schrijven of teruglezen mislukte: De instellingen van Samba die gelden bevatten wat"
+                    + " Hohenheim niet schreef ([homes]), en ze opnieuw helemaal schrijven nam dat niet weg.");
+            assertThat(ServedFolders.folderServed(host, music).address()).as("step 16b: no address claimed").isNull();
+            serving.stubborn = List.of();
+            ServedFolders.settleAll();
+            assertThat(List.of(serving.foreign, HostAlerts.of(host).judged(ServedFolders.LATCH)))
+                .as("step 16b: gone at the next write, settled").isEqualTo(List.of(List.of(), "settled"));
+
             // 17. Computing the accounts costs the same statements as file passwords and folders grow: a person given
             //     a folder again (his laptop's password and a phone's) and whoever manages the server (one), then four
             //     more keys and two more folders shared with him.
@@ -2675,8 +2701,9 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
 
     /**
      * The helper's files-serve arm of a server, kept in memory: a write takes the whole state and closes every share
-     * whose accounts shrank or that went, by the rule the arm closes by; a read answers what is in force, the accounts
-     * numbered from the helper's window and without their hashes.
+     * whose accounts shrank or that went, by the rule the arm closes by, and takes away whatever was foreign but what
+     * is stubborn; a read answers what is in force, the accounts numbered from the helper's window and without their
+     * hashes, with what is foreign.
      */
     private static final class FakeServing implements FolderServing {
 
@@ -2690,6 +2717,10 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
          * where nothing changed since the last write.
          */
         volatile RuntimeException refuse;
+        /** What a read names in force that the helper did not write (Debian's smb.conf and its sections). */
+        volatile List<String> foreign = List.of();
+        /** What of it a write does not take away. */
+        volatile List<String> stubborn = List.of();
         private final Map<String, Integer> numbers = new LinkedHashMap<>();
         private ServedState inForce = ServedState.NOTHING;
 
@@ -2709,6 +2740,7 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             }
             this.inForce = state.serves() ? new ServedState(state.port(), state.addresses(), List.of(),
                 state.shares(), accounts) : new ServedState(null, List.of(), List.of(), List.of(), accounts);
+            this.foreign = this.stubborn;
             return shrunk;
         }
 
@@ -2718,7 +2750,8 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             if (this.refuse != null) {
                 throw this.refuse;
             }
-            return this.inForce;
+            return new ServedState(this.inForce.port(), this.inForce.addresses(), this.inForce.ranges(),
+                this.inForce.shares(), this.inForce.accounts(), this.foreign);
         }
 
         @Override

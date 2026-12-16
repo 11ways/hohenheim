@@ -26884,5 +26884,6 @@
   "guest_system": [{"scope": "hohenheim_field", "text": "Systeem van de gast"}, {"scope": "help", "text": "Het systeem dat de machine draait, zoals het OS-type van Proxmox het zegt. Windows houdt zijn klok in lokale tijd bij, dus wordt dat voor een Windows-machine aan haar server gezegd; een geimporteerde schijf of een installatiemedium zegt het niet, dus vermeldt u het hier. Niet vermeld laat wat de machine al heeft. Wijzigt u het terwijl de machine draait, dan herstart ze."}],
   "guest_system_unstated": {"scope": "hohenheim_field", "text": "Niet vermeld (Linux of een ander)"},
   "guest_system_windows": {"scope": "hohenheim_field", "text": "Windows"},
-  "network_guest_silent": {"scope": "instance_overview", "text": "Haar systeem meldt niets aan haar server (er antwoordt geen gastagent), dus er is geen adres gemeld en of het opstartte is niet bekend; het scherm van haar console toont wat het doet"}
+  "network_guest_silent": {"scope": "instance_overview", "text": "Haar systeem meldt niets aan haar server (er antwoordt geen gastagent), dus er is geen adres gemeld en of het opstartte is niet bekend; het scherm van haar console toont wat het doet"},
+  "served_folders_foreign": {"scope": "violations", "text": "De instellingen van Samba die gelden bevatten wat Hohenheim niet schreef ({$what}), en ze opnieuw helemaal schrijven nam dat niet weg."}
 }

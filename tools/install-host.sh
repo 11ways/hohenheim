@@ -1998,7 +1998,7 @@ SCREEN_TTY=tty7
 STAGING_FOLDER=.hohenheim-staging
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=45
+HELPER_VERSION=46
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -2131,7 +2131,7 @@ RPCBIND_CLOSED=/etc/hohenheim/rpcbind-closed
 # controller says each of in words (PrivilegedHelperDriftTest binds them to its microcopy).
 RPCBIND_KEPT_WHY="not-installed masked-by-other unreadable not-ours nfs3-mount nfs3-listed autofs nis exports programs not-closed"
 # A server serving its shared folders to computers over SMB (files-serve): the one file of Samba's settings this helper
-# writes, which smb.conf includes by the one line SERVE_INCLUDE (nothing else of smb.conf is Hohenheim's); the window of
+# writes, which smb.conf includes by the one line SERVE_INCLUDE (and nothing else, SERVE_SMB_TEXT); the window of
 # numbers its accounts are given, the mark in each account's comment by which it removes no account it did not make, the
 # prefix of the name it gives a shared folder's group so an account can be its member, the rule of an account's name
 # (ServedState.ACCOUNT_RULE: PrivilegedHelperDriftTest binds the two), its lock, and the folder, root's alone, an import
@@ -2148,6 +2148,12 @@ SERVE_LOCK=/run/hohenheim-serve.lock
 SERVE_IMPORTS=/run/hohenheim-serve
 # The import pdbedit reads, while it lies there, so the helper's end removes it whatever ended it.
 SERVE_IMPORT=""
+# Samba's own settings file as files-serve writes it whole (since 46): nothing but the one line including SERVE_CONF,
+# so no section or setting Hohenheim did not write (Debian's [homes], [printers], [print$]) is ever in force; and where
+# the file it first replaced, the packaged one, is kept beside it once, never overwritten again.
+SERVE_SMB_TEXT="# Written whole by hohenheim-helper files-serve, Samba's settings all in $SERVE_CONF; do not edit.
+$SERVE_INCLUDE"
+SERVE_PACKAGED=/etc/samba/smb.conf.packaged
 
 # Sets REMOTE_POINT to the mount point of the shared folder of another machine named $1: sf, then its record's number.
 remote_point() {
@@ -4980,7 +4986,6 @@ serve_write() {
         command -v "$program" >/dev/null 2>&1 \
             || refuse "$program is missing (packages samba and samba-common-bin: Install what is missing); nothing was changed"
     done
-    [ -f "$SERVE_SMB_CONF" ] || refuse "$SERVE_SMB_CONF is missing, which samba installs; nothing was changed"
     exec 4>"$SERVE_LOCK" || refuse "the lock of serving shared folders cannot be opened; nothing was changed"
     flock -w 60 4 || refuse "another change of the served shared folders works on this machine now; nothing was changed"
     if [ -f "$SERVE_CONF" ]; then
@@ -5034,8 +5039,17 @@ serve_write() {
     fi
     rm -f -- "$SERVE_IMPORT"
     replace_file "$SERVE_CONF" "$(serve_conf)"$'\n' 0644
-    if ! grep -qxF -- "$SERVE_INCLUDE" "$SERVE_SMB_CONF"; then
-        replace_file "$SERVE_SMB_CONF" "$(cat -- "$SERVE_SMB_CONF")"$'\n'"# Hohenheim's served shared folders (hohenheim-helper files-serve)"$'\n'"$SERVE_INCLUDE"$'\n' 0644
+    # Samba's own file holds the include alone (since 46): Debian's, or one a helper before 46 appended the include to,
+    # is replaced whole, the first one replaced kept beside it once, less the two lines such a helper appended, so what
+    # is kept is the packaged file. smbd takes it by the reload or restart below, so a server serving on an older
+    # helper is put right by its first write without a restart of its own.
+    if [ "$(cat -- "$SERVE_SMB_CONF" 2>/dev/null)" != "$SERVE_SMB_TEXT" ]; then
+        if [ -f "$SERVE_SMB_CONF" ] && [ ! -e "$SERVE_PACKAGED" ]; then
+            replace_file "$SERVE_PACKAGED" "$(grep -vxF -e "$SERVE_INCLUDE" \
+                -e "# Hohenheim's served shared folders (hohenheim-helper files-serve)" -- "$SERVE_SMB_CONF" \
+                || true)"$'\n' 0644
+        fi
+        replace_file "$SERVE_SMB_CONF" "$SERVE_SMB_TEXT"$'\n' 0644
     fi
     for entry in ${SERVE_SHARES[@]+"${SERVE_SHARES[@]}"}; do
         read -r name path group readers writers <<< "$entry"
@@ -5093,14 +5107,17 @@ serve_write() {
 # Prints what is in force: whether smbd runs, every account files-serve made that Samba knows ("account <name> <uid>
 # <groups>"), and while smbd runs the port, the addresses it is bound to and every share of SERVE_CONF as Samba's own
 # testparm reads its settings ("share <name> <folder> <group> <readers> <writers>", a share that is off with neither).
-# Never an NT hash.
+# Whether smbd runs or not, what is in force that files-serve did not write is named (since 46): Samba's own file when
+# it is not SERVE_SMB_TEXT ("foreign <file>"), and every section testparm reads that SERVE_CONF does not hold
+# ("foreign [<section>]"). Never an NT hash.
 serve_read() {
-    local name uid listed groups line ours known
+    local name uid listed groups line ours=" " known running=no
     if ! command -v smbd >/dev/null 2>&1; then
         printf 'smbd absent\n'
         return 0
     fi
-    if systemctl is-active --quiet smbd; then printf 'smbd running\n'; else printf 'smbd stopped\n'; fi
+    systemctl is-active --quiet smbd && running=yes
+    if [ "$running" = yes ]; then printf 'smbd running\n'; else printf 'smbd stopped\n'; fi
     known=" $(pdbedit -L 2>/dev/null | cut -d: -f1 | tr '\n' ' ') "
     while IFS=: read -r name _ uid _ listed _; do
         [ -n "$name" ] && [ "$listed" = "$SERVE_MARK" ] && [ "$uid" -ge "$SERVE_UID_FIRST" ] \
@@ -5111,17 +5128,18 @@ serve_read() {
         groups="${groups%,}"
         printf 'account %s %s %s\n' "$name" "$uid" "${groups:--}"
     done <<< "$(getent passwd)"
-    systemctl is-active --quiet smbd && [ -f "$SERVE_CONF" ] || return 0
-    ours=" $(sed -n 's/^\[\(.*\)\]$/\1/p' "$SERVE_CONF" | tr '\n' ' ') "
+    [ "$(cat -- "$SERVE_SMB_CONF" 2>/dev/null)" = "$SERVE_SMB_TEXT" ] || printf 'foreign %s\n' "$SERVE_SMB_CONF"
+    [ ! -f "$SERVE_CONF" ] || ours=" $(sed -n 's/^\[\(.*\)\]$/\1/p' "$SERVE_CONF" | tr '\n' ' ') "
     while IFS='|' read -r kind name path users writers available; do
         case "$kind" in
             G)
+                [ "$running" = yes ] && [ -f "$SERVE_CONF" ] || continue
                 printf 'port %s\n' "$name"
                 [ "$users" != Yes ] || for line in $path; do printf 'address %s\n' "$line"; done
                 ;;
             S)
-                case "$ours" in *" $name "*) ;; *) continue ;; esac
-                [ "$name" != global ] || continue
+                case "$ours" in *" $name "*) ;; *) printf 'foreign [%s]\n' "$name"; continue ;; esac
+                [ "$running" = yes ] || continue
                 groups="$(stat -c %g -- "$path" 2>/dev/null || printf '%s' -)"
                 if [ "$available" = No ]; then
                     printf 'share %s %s %s - -\n' "$name" "$path" "$groups"

@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 45;
+    public static final int VERSION = 46;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -611,9 +611,12 @@ public final class PrivilegedHelper {
          * {@code write}, the served state on stdin, {@code | read}: what a server serves its computers over SMB
          * (FolderServing), its accounts, shares and Samba's settings written whole, the shares whose accounts shrank
          * closed, and what is in force read back. Asked only of a server switched to serve its shared folders, so an
-         * older helper refuses that in words (since 36).
+         * older helper refuses that in words (since 36). Since 46 Samba's own smb.conf is written whole too (Debian's
+         * file kept beside it once) and the read names what is in force that the arm did not write
+         * (ServedState#foreign), so a server that served on an older helper is put right by its first look after the
+         * level.
          */
-        FILES_SERVE("files-serve", 36, false, true),
+        FILES_SERVE("files-serve", 46, false, true),
 
         /**
          * {@code <path> preview|repair <top folder>|- <cursor>|- <most entries> <most seconds>}: Repair access of a

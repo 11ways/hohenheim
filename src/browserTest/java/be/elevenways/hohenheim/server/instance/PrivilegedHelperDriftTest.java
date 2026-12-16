@@ -103,7 +103,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("45 10d118e9257c701bec5f6568dd752ab447c022bc6d9fec695589bd20009a08e3");
+            .isEqualTo("46 f0d3814491b71d4df6dc1bdf552c0cdd1199cf1c8d03ef2badae51d09c5180b5");
 
         // 7. The SMART read is one text: the helper's smart-health arm runs exactly the lines a root controller runs
         //    itself, so the two cannot drift apart (one waking sleeping drives, one dropping smartctl's status).
@@ -498,7 +498,6 @@ class PrivilegedHelperDriftTest {
         //     name by ServedState's own rule, never names an NT hash in an argument (pdbedit imports it from a file of
         //     root's) and gives a served folder's group a name its accounts can be members of, which the shared
         //     window's own check takes as the folder's; asked only of a server switched on, so no server is asked for 36.
-        assertThat(PrivilegedHelper.Verb.FILES_SERVE.since()).as("step 25: files-serve is since 36").isEqualTo(36);
         assertThat(PrivilegedHelper.Verb.FILES_SERVE.optional()).as("step 25: and optional").isTrue();
         assertThat(PrivilegedHelper.needed()).as("step 25: no server is asked for 36").isLessThan(36);
         assertThat(body).as("step 25: the account rule is ServedState's")
@@ -536,5 +535,24 @@ class PrivilegedHelperDriftTest {
             .contains("            chown \"$2:$3\" .\n            chmod 0770 .\n")
             .as("step 27: the numbers a claim passes by (step 17) are read off the top folders of the place")
             .contains("find \"$VOLUME_ROOT/shared\" -mindepth 2 -maxdepth 2 -type d -printf '%U\\n%G\\n'");
+
+        // 28. (LE2, 2026-12-16) Helper 46: files-serve writes Samba's own smb.conf whole, the include alone, so no
+        //     section of Debian's (homes, printers, print$) is ever in force; the packaged file it first replaces is
+        //     kept beside it once and never overwritten; the read names, smbd running or not, what is in force that it
+        //     did not write, so the controller writes again (a reload) or says it. Asked only of a server switched on.
+        assertThat(PrivilegedHelper.Verb.FILES_SERVE.since()).as("step 28: files-serve is since 46").isEqualTo(46);
+        assertThat(PrivilegedHelper.needed()).as("step 28: no server is asked for 46").isLessThan(46);
+        assertThat(body).as("step 28: smb.conf is the include alone")
+            .contains("\nSERVE_SMB_TEXT=\"# Written whole by hohenheim-helper files-serve, Samba's settings all in"
+                + " $SERVE_CONF; do not edit.\n$SERVE_INCLUDE\"\n")
+            .contains("        replace_file \"$SERVE_SMB_CONF\" \"$SERVE_SMB_TEXT\"$'\\n' 0644\n")
+            .as("step 28: the packaged file kept once, never over a kept one, less what a helper before 46 appended")
+            .contains("        if [ -f \"$SERVE_SMB_CONF\" ] && [ ! -e \"$SERVE_PACKAGED\" ]; then\n"
+                + "            replace_file \"$SERVE_PACKAGED\" \"$(grep -vxF -e \"$SERVE_INCLUDE\" \\\n")
+            .as("step 28: never an include appended to a file of someone else's")
+            .doesNotContain("$(cat -- \"$SERVE_SMB_CONF\")\"$'\\n'")
+            .as("step 28: the read names the file and every section it did not write")
+            .contains("|| printf 'foreign %s\\n' \"$SERVE_SMB_CONF\"")
+            .contains("*) printf 'foreign [%s]\\n' \"$name\"; continue ;;");
     }
 }

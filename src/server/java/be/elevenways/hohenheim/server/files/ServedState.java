@@ -23,17 +23,19 @@ import java.util.stream.Collectors;
  * account's NT hash is as good as its password: it is written to the helper's stdin alone ({@link #text}), never read
  * back, never in {@link #toString}. A computed account carries no number: the helper gives it one from its window and
  * keeps it, and its read says it ({@link Account#uid}).
- *
  * @param port      the port Samba serves on and the door opens, null for a state serving nothing
  * @param addresses the server's own addresses Samba is bound to
  * @param ranges    the ranges the server door lets reach {@link #port}
  * @param shares    one per served shared folder, by name
  * @param accounts  the accounts that may open any of them, by name
+ * @param foreign   what a read found in force that the helper did not write: Samba's own file, or a section of
+ *                  Samba's settings by {@code [name]}; none in a computed state
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 public record ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
-                          @NonNull List<Share> shares, @NonNull List<Account> accounts) {
+                          @NonNull List<Share> shares, @NonNull List<Account> accounts,
+                          @NonNull List<String> foreign) {
 
     /** What an account may be called, as the helper's {@code SERVE_ACCOUNT_RULE} takes it: a Unix account's name. */
     public static final String ACCOUNT_RULE = "^[a-z][a-z0-9_-]{0,30}$";
@@ -53,6 +55,13 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         ranges = List.copyOf(ranges);
         shares = shares.stream().sorted(Comparator.comparing(Share::name)).toList();
         accounts = accounts.stream().sorted(Comparator.comparing(Account::name)).toList();
+        foreign = List.copyOf(foreign);
+    }
+
+    /** A state as computed, or as in force with nothing foreign. */
+    public ServedState(@Nullable Integer port, @NonNull List<String> addresses, @NonNull List<String> ranges,
+                       @NonNull List<Share> shares, @NonNull List<Account> accounts) {
+        this(port, addresses, ranges, shares, accounts, List.of());
     }
 
     /**
@@ -121,12 +130,13 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
 
     /**
      * @return whether what a server's read says is in force serves exactly this: the port, the addresses, every share
-     *         with its folder, group and accounts, and every account with its groups; numbers and hashes, which a read
-     *         and a computed state each lack, are not compared
+     *         with its folder, group and accounts, every account with its groups, and nothing foreign beside them;
+     *         numbers and hashes, which a read and a computed state each lack, are not compared
      */
     public boolean inForce(@NonNull ServedState read) {
         return Objects.equals(this.port, read.port) && Set.copyOf(this.addresses).equals(Set.copyOf(read.addresses))
-            && this.shares.equals(read.shares) && unnumbered(this.accounts).equals(unnumbered(read.accounts));
+            && this.shares.equals(read.shares) && unnumbered(this.accounts).equals(unnumbered(read.accounts))
+            && read.foreign.isEmpty();
     }
 
     private static @NonNull Map<String, List<Integer>> unnumbered(@NonNull List<Account> accounts) {
@@ -176,7 +186,8 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
 
     /**
      * @return what a helper's {@code files-serve read} printed: a share only while smbd runs, an account without its
-     *         hash; lines it does not know (a refusal merged in) are skipped
+     *         hash, and what it names foreign whether smbd runs or not; lines it does not know (a refusal merged in)
+     *         are skipped
      */
     public static @NonNull ServedState read(@NonNull String text) {
         boolean running = false;
@@ -184,6 +195,7 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
         List<String> addresses = new ArrayList<>();
         List<Share> shares = new ArrayList<>();
         List<Account> accounts = new ArrayList<>();
+        List<String> foreign = new ArrayList<>();
         for (String line : text.split("\n")) {
             String[] words = line.trim().split("\\s+");
             switch (words[0]) {
@@ -206,13 +218,19 @@ public record ServedState(@Nullable Integer port, @NonNull List<String> addresse
                             namesOf(words[5])));
                     }
                 }
+                case "foreign" -> {
+                    // A section's name may hold spaces: the rest of the line is what is named.
+                    if (words.length > 1) {
+                        foreign.add(line.trim().substring("foreign".length()).trim());
+                    }
+                }
                 default -> {
                     // another line of the helper's, or its refusal merged in: no fact of the state
                 }
             }
         }
-        return running && !shares.isEmpty() ? new ServedState(port, addresses, List.of(), shares, accounts)
-            : new ServedState(null, List.of(), List.of(), List.of(), accounts);
+        return running && !shares.isEmpty() ? new ServedState(port, addresses, List.of(), shares, accounts, foreign)
+            : new ServedState(null, List.of(), List.of(), List.of(), accounts, foreign);
     }
 
     private static @NonNull String names(@NonNull Set<String> names) {
