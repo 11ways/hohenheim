@@ -10,7 +10,6 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
-import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.hohenheim.server.cms.AddressWrites;
 import be.elevenways.hohenheim.server.cms.BackupTargetParts;
@@ -239,12 +238,10 @@ final class HohenheimMcpAnswers {
         McpResponse response = made(context, SiteDomainModel.MODEL_ID, key);
         Row address = key == null ? null : Models.get(SiteDomainModel.class).findById(key);
         if (address == null) return response;
-        String code = RecordCodes.code(SiteDomainModel.MODEL_ID, String.valueOf(key), context.access());
-        response.line(context.text().words(AddressWrites.httpsSaid(address,
-            Objects.requireNonNullElse(code, String.valueOf(key)), context.access())));
-        // An administrator's hostname_set places the address's order: what is left of the hour is said after it.
-        return HohenheimAccess.isAdmin(context.access())
-            ? response.line(context.text().words(CertificateOrderBudget.standing(context.access()))) : response;
+        for (Microcopy line : AddressWrites.httpsAnswered(address, context.access())) {
+            response.line(context.text().words(line));
+        }
+        return response;
     }
 
     /**

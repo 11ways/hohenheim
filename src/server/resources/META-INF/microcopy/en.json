@@ -1498,7 +1498,7 @@
     }
   ],
   "create_hostname": {
-    "text": "Optional. The first hostname this site answers on; more addresses and their TLS can follow later.",
+    "text": "Optional. The first hostname this site answers on; an administrator's site orders its Let's Encrypt certificate at once, as a hostname added later does, when its own nameservers say it points to this server. More addresses can follow later.",
     "scope": "help"
   },
   "instance_project": {

@@ -135,10 +135,12 @@ public final class SiteOperationHandlers {
                 && InstanceUpstreamKind.ID.toString().equals(site.get(SiteModel.UPSTREAM_KIND)))
             .availability(Availability.batch((sites, access) -> rollbackRefusals(sites)))
             .handle(SiteOperationHandlers::rollback);
+        // The panel's create and every site kind's tool (SiteKindWrites) post this one operation: a first address it
+        // makes gets its certificate by itself, as an address the Domains list adds does (AddressWrites).
         OperationHandlers.attach(SiteWrites.CREATE)
             .authorize((none, input, access) -> HohenheimAccess.isAdmin(access) ? null
                 : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "creating a site is installation administration"))
-            .handle(call -> createSite(Objects.requireNonNull(call.input(), "a create has its input"),
+            .handle(call -> createdWithCertificate(Objects.requireNonNull(call.input(), "a create has its input"),
                 Objects.requireNonNull(call.access(), "a create has its caller")));
         OperationHandlers.attach(SiteWrites.UPDATE)
             .applies(SiteOperationHandlers::live)
@@ -577,6 +579,28 @@ public final class SiteOperationHandlers {
             createFirstDomain(siteId, hostname);
         }
         SiteRegistrationTokens.saved(caller, siteId, null, settings, minted);
+        return siteId;
+    }
+
+    /**
+     * The operator's create of a site ({@link #createSite}), its first address's certificate then ordered as the
+     * wizard's default once the create is committed ({@link AddressWrites#orderOnceCommitted}), as an address the
+     * Domains list adds gets one.
+     *
+     * AIDEV-NOTE: until 2026-12-16 only the Domains list's create, hostname_set and the wizard ordered one, so the
+     * fourteen names an assistant gave Gobelijn's sites by address_proxy_set and address_app_set each needed a
+     * certificate_order by hand. The wizard and a project's address make their site through {@link #createSite}
+     * itself and order as their own step chose.
+     *
+     * @return the new site's id
+     */
+    private static @NonNull Integer createdWithCertificate(SiteWrites.@NonNull CreateInput input,
+                                                           @NonNull AccessContext caller) {
+        int siteId = createSite(input, caller);
+        Row first = Models.get(SiteDomainModel.class).find().where(SiteDomainModel.SITE_ID.eq(siteId)).first();
+        if (first != null) {
+            AddressWrites.orderOnceCommitted(first.get(SiteDomainModel.ID), null, caller);
+        }
         return siteId;
     }
 

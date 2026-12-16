@@ -1498,7 +1498,7 @@
     }
   ],
   "create_hostname": {
-    "text": "Optioneel. De eerste hostnaam waarop deze site antwoordt; meer adressen en hun TLS kunnen later volgen.",
+    "text": "Optioneel. De eerste hostnaam waarop deze site antwoordt; de site van een beheerder bestelt meteen haar Let's Encrypt-certificaat, zoals een later toegevoegde hostnaam, als de eigen naamservers van de naam zeggen dat die naar deze server wijst. Meer adressen kunnen later volgen.",
     "scope": "help"
   },
   "instance_project": {

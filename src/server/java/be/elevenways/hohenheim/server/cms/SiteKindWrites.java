@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.model.AccessListModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.SiteAuthProviderModel;
+import be.elevenways.hohenheim.model.SiteDomainModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -35,6 +36,7 @@ import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationCommand;
 import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
+import be.elevenways.zenit.common.orm.command.CommandExecution;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -103,8 +105,13 @@ public final class SiteKindWrites {
     private static final Set<String> DELEGATED = Set.of(SiteModel.NAME.getName(), SiteModel.ENABLED.getName(),
         SiteModel.DESCRIPTION.getName());
 
-    /** A create has no subject to key its command by: the request id alone answers the first result. */
-    private static final OperationCommand CREATES = OperationCommand.perVerb().onDatasource("default");
+    /**
+     * A create has no subject to key its command by: the request id alone answers the first result. It runs outside a
+     * transaction, as an address's create does (AddressWrites), so the panel's create it posts commits on its own and
+     * the first address's certificate is ordered (SiteOperationHandlers) before its answer says what HTTPS gives it.
+     */
+    private static final OperationCommand CREATES = OperationCommand.perVerb().onDatasource("default")
+        .execution(CommandExecution.OUTSIDE_TRANSACTION);
 
     /** The site kinds: a site's name, switch, note and upstream trust besides its kind's settings. */
     private static final KindSettingsWrites.Family SITES = KindSettingsWrites.family("site", SiteModel.MODEL_ID,
@@ -167,7 +174,10 @@ public final class SiteKindWrites {
         return info != null && info.putOnlineReach() == PutOnlineReach.PORTS;
     }
 
-    /** Creates the site, with its first address when the call gives one, through the panel's own create. */
+    /**
+     * Creates the site, with its first address when the call gives one, through the panel's own create, and tells
+     * what HTTPS gives that address once its order was placed.
+     */
     private static @NonNull Integer created(@NonNull Kind kind, OperationInput.@NonNull Values input,
                                             @NonNull AccessContext caller) {
         requireThisServer(input.get(SERVER), caller);
@@ -188,7 +198,12 @@ public final class SiteKindWrites {
         if (caller.principal() instanceof SpokenForPrincipal) {
             OperationTold.tell(Microcopy.literal(SERVER + ": " + LinkedServers.ownName()));
         }
-        return Integer.valueOf(String.valueOf(key));
+        int siteId = Integer.parseInt(String.valueOf(key));
+        Row first = Models.get(SiteDomainModel.class).find().where(SiteDomainModel.SITE_ID.eq(siteId)).first();
+        if (first != null) {
+            AddressWrites.httpsAnswered(first, caller).forEach(OperationTold::tell);
+        }
+        return siteId;
     }
 
     /**

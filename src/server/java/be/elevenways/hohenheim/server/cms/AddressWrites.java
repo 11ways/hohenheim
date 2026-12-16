@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.ServerMain;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.mcp.ToolArgumentWord;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
+import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.server.tls.OrderPreCheck;
 import be.elevenways.hohenheim.server.tls.RenewalFailure;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -184,6 +185,18 @@ public final class AddressWrites {
                                                @NonNull AccessContext access) {
         return httpsSaid(address, HohenheimAccess.isAdmin(access) ? HttpsReader.ASSISTANT : HttpsReader.DELEGATED,
             code, access);
+    }
+
+    /**
+     * What the answer of a create that made the address says of its HTTPS: what HTTPS gives it now ({@link #httpsSaid},
+     * the address by its code) and, to an administrator, whose create placed its order, what is left of the hour.
+     */
+    public static @NonNull List<Microcopy> httpsAnswered(@NonNull Row address, @NonNull AccessContext access) {
+        String key = String.valueOf((Object) address.get(SiteDomainModel.ID));
+        Microcopy said = httpsSaid(address, Objects.requireNonNullElse(RecordCodes.code(SiteDomainModel.MODEL_ID,
+            key, access), key), access);
+        return HohenheimAccess.isAdmin(access) ? List.of(said, CertificateOrderBudget.standing(access))
+            : List.of(said);
     }
 
     /** @return the toast of an address the panel's create form added: its name, then what HTTPS gives it */
