@@ -97,6 +97,23 @@ class InstanceVolumesTest {
             assertThat(InstanceVolumes.rootFor(7))
                 .as("step 2: and the owner's whole tree is one directory")
                 .isEqualTo("/srv/hoh-test/volumes/7");
+            // 2b. A relative data path (the setting's default is the relative "data") still yields an absolute root,
+            //     resolved against the working directory: Docker refuses a relative bind source ("mount path must be
+            //     absolute"), which is how a deploy on the test environment's "data" failed.
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, "data");
+            assertThat(VolumeBackends.volumeRoot())
+                .as("step 2b: a relative data path gives an absolute root under the working directory")
+                .isEqualTo(Path.of("").toAbsolutePath().resolve("data/volumes").toString());
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, "/srv/hoh-test");
+
+            // 2c. An explicit volume root is a place on a host, where nothing could resolve a relative one: refused
+            //     in words, and the root in force is unchanged.
+            assertThatThrownBy(() -> Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, "vols"))
+                .as("step 2c: a relative volume root is refused")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(HohenheimSettings.Storage.VOLUME_ROOT_ABSOLUTE.getName());
+            assertThat(VolumeBackends.volumeRoot())
+                .as("step 2c: the root in force is unchanged").isEqualTo("/srv/hoh-test/volumes");
 
             // 3. THE containment guarantee. A name is a single path segment; anything that
             //    could climb out of the root is refused HERE, because the hardening rule

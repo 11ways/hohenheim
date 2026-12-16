@@ -12,7 +12,8 @@ import java.nio.file.Path;
  *
  * AIDEV-NOTE: a blank stored path reads as the setting's own default and nothing else; the copies this replaced each
  * kept a fallback of their own and disagreed ("data" in some, "/opt/hohenheim/data" in others). The volume root is a
- * different question (a path on every host, {@code VolumeBackends.volumeRoot}) and keeps its own reading.
+ * different question (a path on every host, {@code VolumeBackends.volumeRoot}): only its derived form, for no explicit
+ * root, reads this directory, made absolute.
  *
  * @author Jelle De Loecker
  * @since  0.10.0

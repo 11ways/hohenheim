@@ -26800,5 +26800,6 @@
     {"scope": "help", "text": "The size in MB of the container's /dev/shm, which a database's parallel work needs: PostgreSQL's parallel queries fail with \"could not resize shared memory segment\" when it is too small. Empty keeps Docker's 64 MB. What /dev/shm holds counts inside the maximum memory, as Docker counts it, so it can be at most that. A running container is made anew and is briefly down."}
   ],
   "shm_size_below_one": {"text": "Shared memory is at least 1 MB; leave it empty for Docker's 64 MB", "scope": "violations"},
-  "shm_size_above_memory": {"text": "Shared memory of {$shm} MB is more than this app's maximum memory of {$memory} MB: Docker counts what /dev/shm holds inside that memory, so it can never hold more. Lower it, or raise the maximum memory", "scope": "violations"}
+  "shm_size_above_memory": {"text": "Shared memory of {$shm} MB is more than this app's maximum memory of {$memory} MB: Docker counts what /dev/shm holds inside that memory, so it can never hold more. Lower it, or raise the maximum memory", "scope": "violations"},
+  "setting_volume_root": {"text": "The volume root is an absolute path on the host, such as /srv/hohenheim/volumes; leave it empty to keep volumes in the data path", "scope": "violations"}
 }

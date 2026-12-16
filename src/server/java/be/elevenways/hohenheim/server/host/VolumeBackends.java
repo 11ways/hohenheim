@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.host.VolumeBackendRegistry;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.DataDirectory;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -97,8 +98,13 @@ public final class VolumeBackends {
     }
 
     /**
-     * THE volume root: the explicit {@code storage.volume_root} when one is configured,
-     * otherwise {@code <data_path>/volumes}.
+     * THE volume root: the explicit {@code storage.volume_root} when one is configured, otherwise
+     * {@code <data_path>/volumes}; always an absolute path.
+     *
+     * AIDEV-NOTE: the derived root resolves a relative data path (the setting's default is the relative "data")
+     * against the controller's working directory, as {@link DataDirectory} does for every other store: the root is
+     * handed to Docker as a bind source, which must be absolute. An explicit root is absolute by
+     * {@link HohenheimSettings.Storage#VOLUME_ROOT_ABSOLUTE}, judged at boot and on every write.
      */
     public static @NonNull String volumeRoot() {
         String declared = Zenit.SETTINGS_VALUES.getValue(
@@ -107,9 +113,7 @@ public final class VolumeBackends {
             String root = declared.trim();
             return root.endsWith("/") ? root.substring(0, root.length() - 1) : root;
         }
-        String dataPath = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
-        String base = dataPath == null || dataPath.isBlank() ? "/opt/hohenheim/data" : dataPath.trim();
-        return base.endsWith("/") ? base + "volumes" : base + "/volumes";
+        return DataDirectory.resolve("volumes").toAbsolutePath().normalize().toString();
     }
 
     /**

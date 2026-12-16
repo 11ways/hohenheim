@@ -657,6 +657,24 @@ public class HohenheimSettings {
             .restartRequired()
             .build();
 
+        private static final MicrocopyKey VOLUME_ROOT_WORDS = HohenheimMicrocopy.VIOLATIONS.copy()
+            .declareKey(Storage.class, "setting_volume_root");
+
+        /**
+         * Unset, or an absolute path: the root is a place on a workload host, where no working directory could
+         * resolve a relative one, and Docker refuses a relative bind source outright.
+         */
+        public static final SettingsRule VOLUME_ROOT_ABSOLUTE =
+            SettingsRule.named("hohenheim_storage_volume_root")
+                .reads(VOLUME_ROOT)
+                .check(proposed -> {
+                    String root = proposed.get(VOLUME_ROOT);
+                    return root == null || root.isBlank() || root.strip().startsWith("/") ? null
+                        : "storage.volume_root is " + root + "; it must be an absolute path";
+                })
+                .says(VOLUME_ROOT_WORDS.copy())
+                .addTo(Zenit.SETTINGS_VALUES);
+
         /**
          * First host uid a workspace maps to; the workspace's uid is this plus the
          * instance id.
