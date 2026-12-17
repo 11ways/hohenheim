@@ -1137,7 +1137,8 @@ public final class LiveIncusHost {
 
     /**
      * Makes a guest of the host stand in for the controller's own server: that record's shell is {@code shell}, and
-     * its Docker daemon and its apps' network policy are the guest's, so Hohenheim deploys real apps there.
+     * its Docker daemon and its apps' network policy are the guest's, so Hohenheim deploys real apps there; every
+     * call it makes there is recorded while a {@link TracedCalls} trace runs.
      *
      * @return what puts the controller's own server back
      */
@@ -1146,13 +1147,14 @@ public final class LiveIncusHost {
         this.sharing = SshMasters.options(List.of("hohenheim-live-operator", this.trustTarget));
         HostShell.Shells before = HostShell.SHELLS.installed();
         HostShell.Shells real = HostShell.SHELLS.require();
+        HostShell traced = TracedCalls.shell(shell);
         HostShell.SHELLS.install(row -> row == null || Objects.equals(row.get(HostModel.ID), HostModel.localHostId())
-            ? shell : real.of(row));
+            ? traced : real.of(row));
         List<String> dial = List.of("--", trustTarget(), "incus", "exec", guest, "-T", "--", "docker", "system",
             "dial-stdio");
-        DockerClient.overrideLocalTransportForTest(() -> new ProcessDockerTransport(concat(sshArgv(true), dial),
-            concat(sshArgv(false), dial)));
-        WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(guestNft(guest), () -> true));
+        DockerClient.overrideLocalTransportForTest(() -> TracedCalls.docker(new ProcessDockerTransport(
+            concat(sshArgv(true), dial), concat(sshArgv(false), dial))));
+        WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(TracedCalls.nft(guestNft(guest)), () -> true));
         return () -> {
             WorkloadNetworkPolicy.overrideForTest(null);
             DockerClient.overrideLocalTransportForTest(null);

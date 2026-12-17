@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.SnapshotPause;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
+import be.elevenways.hohenheim.test.host.TracedCalls;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -33,7 +35,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * machine ({@link BorgLiveMachine}): an app with a kept folder on XFS stands stopped for a copy, Gobelijn's shape (its
  * kept folder on Btrfs, the one on XFS not kept) only for its snapshot's instant; the daemon's own events split each
  * standstill into the stop and the time stopped until the start of the container it was stopped in, never one made
- * again (BG2d).
+ * again (BG2d); for Gobelijn's shape every call Hohenheim made of the machine from the stop to the start (TracedCalls).
+ *
+ * AIDEV-NOTE: measured on Daystrom 2026-12-17 (run 174): 7671 ms stopped, of which the Btrfs snapshot 327 ms and the
+ * start 1524 ms; between them 10 container reads, 7 nft calls, a network read and the console's attach, each about
+ * 250 ms through the fixture's ssh and incus exec. In the guest itself 10 such reads took 173 ms and 7 nft lists 19 ms.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -66,9 +72,14 @@ class BorgStandstillLiveTest extends HohenheimHttpTestBase {
             //    is stopped for its snapshot's instant and never for a copy, and the folder not kept is not in the
             //    archive.
             since = in("date +%s.%N", 30);
+            TracedCalls.start();
             Row snapshot = row(backups.backupNow(made.gobelijn()));
+            List<String> calls = TracedCalls.stop();
             split = standstill(made.gobelijn(), since, in("date +%s.%N", 30));
             fact("Gobelijn's shape: " + facts(snapshot) + "; " + split.said());
+            fact("Gobelijn's shape, what Hohenheim asked of the machine from its stop to its start: "
+                + String.join("; ", stopToStart(calls, ControllerScope.handle(ControllerScope.KIND_INSTANCE,
+                made.gobelijn()))));
             assertThat((String) snapshot.get(InstanceBackupModel.STATUS)).as("step 2").isEqualTo("complete");
             assertThat(RawValues.map(snapshot.get(InstanceBackupModel.SUMMARY)))
                 .as("step 2: THE ASSERTION, held still for the snapshot, not for a copy")
@@ -126,6 +137,20 @@ class BorgStandstillLiveTest extends HohenheimHttpTestBase {
         return new Standstill(first.keySet(), "stopping " + between(asked, ended) + " ms, stopped "
             + between(ended, started) + " ms, standing still " + between(asked, started) + " ms (events "
             + String.join(", ", first.keySet()) + ")");
+    }
+
+    /** @return the calls from the container's stop to its start, each as TracedCalls says it; none without its stop */
+    private static @NonNull List<String> stopToStart(@NonNull List<String> calls, @NonNull String container) {
+        int from = -1;
+        for (int index = 0; index < calls.size(); index++) {
+            String call = calls.get(index);
+            if (from < 0 && call.contains("/containers/" + container + "/stop")) {
+                from = index;
+            } else if (from >= 0 && call.contains("/containers/" + container + "/start")) {
+                return calls.subList(from, index + 1);
+            }
+        }
+        return from < 0 ? List.of() : calls.subList(from, calls.size());
     }
 
     /** @return the milliseconds between two of the daemon's nanosecond times, "?" when either is missing */
