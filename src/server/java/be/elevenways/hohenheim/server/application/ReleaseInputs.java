@@ -16,6 +16,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -150,18 +152,32 @@ public final class ReleaseInputs {
      */
     public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving,
                                                         @NonNull Supplier<Map<String, String>> devicesNow) {
+        return changedInRecords(serving, configFileDigests(applicationId),
+            InstanceVolumes.declaredMounts(applicationId), devicesNow.get());
+    }
+
+    /**
+     * {@link #changedInRecords(int, Row)} over what the application's records declare now, read by the caller: a page
+     * of apps reads its config files, folders and devices once for all of them
+     * (ApplicationReleases.configPendingAmong).
+     *
+     * @param configFiles its config files' digests ({@link #configFileDigests})
+     * @param mounts      its declared folders' mounts (InstanceVolumes.declaredMounts)
+     * @param devicesNow  what a container of it made now is given of its server's devices
+     */
+    public static @NonNull List<Input> changedInRecords(@NonNull Row serving, @NonNull Map<String, String> configFiles,
+                                                        @NonNull Map<String, String> mounts,
+                                                        @NonNull Map<String, String> devicesNow) {
         Map<String, Object> made = InstanceModel.settingsOf(serving);
         List<Input> changed = new ArrayList<>();
-        Map<String, String> configFiles = configFileDigests(applicationId);
         if (configFiles.containsValue(NOT_KNOWN)
                 || !EnvVars.toMap(made.get(ApplicationReleases.CONFIG_FILE_DIGESTS)).equals(configFiles)) {
             changed.add(CONFIG_FILES);
         }
-        if (!EnvVars.toMap(made.get(ApplicationReleases.VOLUME_MOUNTS))
-                .equals(InstanceVolumes.declaredMounts(applicationId))) {
+        if (!EnvVars.toMap(made.get(ApplicationReleases.VOLUME_MOUNTS)).equals(mounts)) {
             changed.add(FOLDERS);
         }
-        if (!sameDevices(EnvVars.toMap(made.get(ApplicationReleases.DEVICE_FILES)), devicesNow.get())) {
+        if (!sameDevices(EnvVars.toMap(made.get(ApplicationReleases.DEVICE_FILES)), devicesNow)) {
             changed.add(DEVICES);
         }
         return changed;
@@ -196,17 +212,33 @@ public final class ReleaseInputs {
      * @return sorted by path, empty when it holds none
      */
     public static @NonNull Map<String, String> configFileDigests(int applicationId) {
-        Map<String, String> digests = new TreeMap<>();
-        for (Row file : Models.get(InstanceFileModel.class).findByInstanceId(applicationId)) {
+        return configFileDigestsAmong(List.of(applicationId)).getOrDefault(applicationId, new TreeMap<>());
+    }
+
+    /**
+     * {@link #configFileDigests} of several applications at once, their files in one read.
+     *
+     * @return per application holding any, its digests sorted by path; one holding none is absent
+     */
+    public static @NonNull Map<Integer, Map<String, String>> configFileDigestsAmong(
+            @NonNull Collection<Integer> applicationIds) {
+        Map<Integer, Map<String, String>> digests = new HashMap<>();
+        if (applicationIds.isEmpty()) {
+            return digests;
+        }
+        for (Row file : Models.get(InstanceFileModel.class).find()
+                .where(InstanceFileModel.INSTANCE_ID.in(new ArrayList<>(applicationIds))).all()) {
+            Map<String, String> of = digests.computeIfAbsent(file.get(InstanceFileModel.INSTANCE_ID),
+                id -> new TreeMap<>());
             String path = String.valueOf((Object) file.get(InstanceFileModel.CONTAINER_PATH));
             String rendered;
             try {
                 rendered = GeneratedInstanceFiles.rendered(file);
             } catch (RuntimeException unreadable) {
-                digests.put(path, NOT_KNOWN);
+                of.put(path, NOT_KNOWN);
                 continue;
             }
-            digests.put(path, SpecSnapshots.fingerprint(Objects.requireNonNullElse(file.get(InstanceFileModel.MODE), "")
+            of.put(path, SpecSnapshots.fingerprint(Objects.requireNonNullElse(file.get(InstanceFileModel.MODE), "")
                 + "\n" + (rendered != null ? rendered : Objects.requireNonNullElse(file.get(InstanceFileModel.CONTENT),
                     ""))));
         }

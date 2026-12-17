@@ -674,7 +674,8 @@ final class AppHealth {
                     .fixedBy(InstanceOperations.RESTART.id());
         }
         if (ApplicationReleases.deploying(instance.get(InstanceModel.ID))
-                || !ApplicationReleases.configPending(instance, () -> facts.devicesMadeWithOf(instance))) {
+                || !ApplicationReleases.configPending(instance, facts.pendingReads().get(),
+                    facts.devicesMadeWithOf(instance))) {
             return foldersWaitingOr(instance, facts, running);
         }
         return RecordHealth.attention(Headline.CHANGES_NOT_LIVE.copy())
@@ -1277,6 +1278,7 @@ final class AppHealth {
                                  @NonNull Supplier<Map<Integer, List<String>>> foldersUnmounted,
                                  @NonNull Supplier<Map<Integer, List<String>>> devicesWaiting,
                                  @NonNull Supplier<Map<Integer, Map<String, String>>> devicesMadeWith,
+                                 @NonNull Supplier<ApplicationReleases.PendingReads> pendingReads,
                                  OwnedInstances.@NonNull Placements placements) {
 
         /** @return the host this instance's placement asks, read once for the page */
@@ -1305,6 +1307,7 @@ final class AppHealth {
             AtomicReference<Map<Integer, List<String>>> unmounted = new AtomicReference<>();
             AtomicReference<Map<Integer, List<String>>> devices = new AtomicReference<>();
             AtomicReference<Map<Integer, Map<String, String>>> madeWith = new AtomicReference<>();
+            AtomicReference<ApplicationReleases.PendingReads> pending = new AtomicReference<>();
             return new InstanceFacts(sitesByInstance, SiteFacts.of(serving, access), runtimes,
                 () -> deploys.updateAndGet(read -> read != null ? read : lastDeploys(instances)), staleRead,
                 database -> staleNames.updateAndGet(read -> read != null ? read
@@ -1315,6 +1318,8 @@ final class AppHealth {
                     : InstanceDevices.waitingAmong(asked(instances, runtimes))),
                 () -> madeWith.updateAndGet(read -> read != null ? read
                     : InstanceDevices.madeWithAmong(applicationsAmong(instances))),
+                () -> pending.updateAndGet(read -> read != null ? read
+                    : ApplicationReleases.PendingReads.among(applicationsAmong(instances))),
                 OwnedInstances.Placements.of(instances));
         }
 

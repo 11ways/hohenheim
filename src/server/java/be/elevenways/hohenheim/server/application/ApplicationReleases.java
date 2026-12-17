@@ -568,16 +568,65 @@ public final class ApplicationReleases {
      */
     public static boolean configPending(@NonNull Row application,
                                         @NonNull Supplier<Map<String, String>> devicesNow) {
-        Row serving = ownedServing(application.get(InstanceModel.ID));
+        return configPending(application, PendingReads.among(List.of(application)), devicesNow.get());
+    }
+
+    /**
+     * {@link #configPending(Row)} over the record reads a page made once for all its applications ({@link
+     * PendingReads#among}).
+     *
+     * @param devicesNow what a container of the application made now is given of its server's devices
+     */
+    public static boolean configPending(@NonNull Row application, @NonNull PendingReads reads,
+                                        @NonNull Map<String, String> devicesNow) {
+        Integer id = application.get(InstanceModel.ID);
+        Row serving = reads.serving().get(id);
         if (serving == null) {
             return false;
         }
-        if (!ReleaseInputs.changedInRecords(application.get(InstanceModel.ID), serving, devicesNow).isEmpty()) {
+        if (!ReleaseInputs.changedInRecords(serving, reads.configFiles().getOrDefault(id, Map.of()),
+                reads.mounts().getOrDefault(id, Map.of()), devicesNow).isEmpty()) {
             return true;
         }
         String built = trimmed(storedSettings(serving).get("source_fingerprint"));
-        return !built.isEmpty() && !ReleaseEngine.sourceIdentity(application.get(InstanceModel.ID),
-            configuredSettings(application, serving)).madeFrom(serving);
+        return !built.isEmpty() && !ReleaseEngine.sourceIdentity(id, configuredSettings(application, serving))
+            .madeFrom(serving);
+    }
+
+    /**
+     * What {@link #configPending} reads of the records of a page of applications, each in one read whatever their
+     * number: their serving releases, their config files' digests and their folders' mounts.
+     *
+     * AIDEV-NOTE: the source fingerprint (settings, variables, databases) is still resolved per application asked
+     * (ReleaseEngine.sourceIdentity): a resolution, never one of these reads (LE7).
+     *
+     * @param serving     per application, its serving release; one nothing serves is absent
+     * @param configFiles per served application holding any, its config files' digests (ReleaseInputs)
+     * @param mounts      per served application, its declared folders' mounts (InstanceVolumes.declaredMountsAmong)
+     */
+    public record PendingReads(@NonNull Map<Integer, Row> serving,
+                               @NonNull Map<Integer, Map<String, String>> configFiles,
+                               @NonNull Map<Integer, Map<String, String>> mounts) {
+
+        /** @return the reads of these applications: none at all for an empty page or one nothing serves */
+        public static @NonNull PendingReads among(@NonNull List<Row> applications) {
+            if (applications.isEmpty()) {
+                return new PendingReads(Map.of(), Map.of(), Map.of());
+            }
+            List<Integer> ids = new ArrayList<>();
+            for (Row application : applications) ids.add(application.get(InstanceModel.ID));
+            Map<Integer, Row> serving = servingByApplication(servingReleases()
+                .where(InstanceModel.GENERATED_FOR_ID.in(ids)));
+            List<Row> served = new ArrayList<>();
+            for (Row application : applications) {
+                if (serving.containsKey((Integer) application.get(InstanceModel.ID))) served.add(application);
+            }
+            if (served.isEmpty()) {
+                return new PendingReads(serving, Map.of(), Map.of());
+            }
+            return new PendingReads(serving, ReleaseInputs.configFileDigestsAmong(serving.keySet()),
+                InstanceVolumes.declaredMountsAmong(served));
+        }
     }
 
     /**

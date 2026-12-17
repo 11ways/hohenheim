@@ -62,6 +62,7 @@ import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.routing.UrlTarget;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.server.operation.OperationPipeline.Offer;
+import be.elevenways.zenit.server.operation.RecordReadLines;
 import be.elevenways.zenit.server.operation.SubjectReadPath;
 import be.elevenways.zenit.test.support.DatasourceProbe;
 import be.elevenways.zenit.test.support.EndpointConduit;
@@ -791,31 +792,64 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
     @Test
     void theChangesNotLiveVerdictReadsTheDevicesOncePerPage() {
         List<Runnable> cleanup = new ArrayList<>();
+        String[] tables = {"instance_devices", "instance_files", "instance_volumes", "instances"};
         try {
             HostFixtures.LocalHostState local = HostFixtures.captureLocal();
             cleanup.add(local::restore);
             HostFixtures.makeLocalPlaceable(16L * 1024);
             // 1. Two running applications holding no device, one's release made from another configuration: the Apps
             //    list says that one's changes are not live yet, which asked what each container is given of its
-            //    server's devices (ApplicationReleases.configPending).
+            //    server's devices, its serving release, its config files and its folders
+            //    (ApplicationReleases.PendingReads).
             List<Row> released = new ArrayList<>(List.of(released(cleanup, "live0", 0, true),
                 released(cleanup, "live-none", 0, false)));
-            Listed two = listed("instance_devices");
+            Listed two = listed(tables);
             assertThat(two.headlineOf(released.get(0))).as("step 1: its saved change waits for a deploy")
                 .isEqualTo("changes_not_live");
-            assertThat(two.statements()).as("step 1: their devices in one read, the waiting ones in one more")
-                .isEqualTo(Map.of("instance_devices", 2));
+            assertThat(two.statements().get("instance_devices"))
+                .as("step 1: their devices in one read, the waiting ones in one more").isEqualTo(2);
 
             // 2. Beside them one holding one card and one holding three, each made from its saved configuration: the
-            //    list reads the devices as many times as for the two, never once per app (LE6's check was one more
-            //    read per listed app), and only the stale one says a change waits.
+            //    list reads the devices, the serving releases, the config files and the folders as many times as for
+            //    the two, never once per app (LE6's check was one more device read per listed app, LE7's one more
+            //    serving release, config file and folder read), and only the stale one says a change waits.
             released.add(released(cleanup, "live1", 1, false));
             released.add(released(cleanup, "live3", 3, false));
-            Listed four = listed("instance_devices");
-            assertThat(four.statements()).as("step 2: THE ASSERTION, the devices read once for the list")
-                .isEqualTo(two.statements());
+            Listed four = listed(tables);
+            // AIDEV-NOTE: the instances table is measured, not asserted flat: beside the one serving-release read the
+            //    page reads it per app elsewhere (12 reads for two apps, 20 for four, measured 2026-12-17).
+            assertThat(four.statements()).as("step 2: THE ASSERTION, each read once for the list")
+                .containsAllEntriesOf(Map.of("instance_devices", two.statements().get("instance_devices"),
+                    "instance_files", two.statements().get("instance_files"),
+                    "instance_volumes", two.statements().get("instance_volumes")));
             assertThat(released.stream().map(app -> "changes_not_live".equals(four.headlineOf(app))).toList())
                 .as("step 2: only the stale one waits").containsExactly(true, false, false, false);
+
+            // 2b. (LE7) Each application's list row and read say the status of the release serving it, never its own
+            //     record's, which never runs ("created" beside a live release): the apps and their serving releases
+            //     read once for two rows as for four.
+            Map<Integer, Integer> readsAt = new LinkedHashMap<>();
+            for (int size : List.of(2, 4)) {
+                List<String> keys = released.subList(0, size).stream()
+                    .map(app -> String.valueOf((Object) app.get(InstanceModel.ID))).toList();
+                DatasourceProbe rowProbe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+                Map<String, List<RecordReadLines.Line>> rows;
+                try (DatasourceProbe.Armed ignored = rowProbe.recordStatements()) {
+                    rowProbe.reset();
+                    rows = RecordReadLines.listed(InstanceModel.MODEL_ID, keys, TenantConduits.operator());
+                    readsAt.put(size, tableCounts(rowProbe.preparedStatements(), "instances").get("instances"));
+                }
+                for (String key : keys) {
+                    assertThat(rows.get(key)).as("step 2b: THE ASSERTION (LE7), app " + key + " says it runs")
+                        .contains(new RecordReadLines.Line(InstanceModel.STATUS.getName(),
+                            InstanceModel.STATUS_RUNNING));
+                }
+            }
+            assertThat((String) Models.get(InstanceModel.class).findById(released.get(0).get(InstanceModel.ID))
+                .get(InstanceModel.STATUS)).as("step 2b: the application's own record never runs")
+                .isNotEqualTo(InstanceModel.STATUS_RUNNING);
+            assertThat(readsAt.get(4)).as("step 2b: the same reads for four rows as for two")
+                .isEqualTo(readsAt.get(2));
 
             // 3. One app at a time (its overview, a deploy's check), the same verdict reads them once for each app:
             //    what the list paid per row before it read them for the page.
@@ -829,8 +863,11 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 }
                 each = probe.preparedStatements();
             }
-            assertThat(tableCounts(each, "instance_devices")).as("step 3: one read per app on its own")
-                .isEqualTo(Map.of("instance_devices", 4));
+            assertThat(tableCounts(each, "instance_devices", "instance_files", "instance_volumes"))
+                .as("step 3: one read of each per app on its own")
+                .isEqualTo(Map.of("instance_devices", 4, "instance_files", 4, "instance_volumes", 4));
+            System.out.println("Changes not live reads, list of two: " + two.statements() + ", list of four: "
+                + four.statements() + ", four one at a time: " + tableCounts(each, tables));
         } finally {
             runAll(cleanup);
         }

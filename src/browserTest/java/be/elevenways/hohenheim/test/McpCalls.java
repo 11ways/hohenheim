@@ -67,6 +67,20 @@ public final class McpCalls {
         return McpHttpSession.open(endpoint, bearer(key));
     }
 
+    /**
+     * A session of a key an administrator issues a service account from the "Hohenheim assistant" preset its account
+     * is offered, as Gobelijn's "Host assistant" holds one.
+     */
+    public static McpHttpSession servicePresetSession(McpHostServer server, URI endpoint, UUID serviceId,
+                                                      String name) {
+        AccessContext account = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(serviceId, name)));
+        CredentialPresets.Preset preset = server.credentialPreset(account);
+        assertThat(preset).as(name + " is offered the preset").isNotNull();
+        String key = ApiKeyService.issueToService(serviceId, PREFIX + letters(),
+            ApiKeyService.presetScopes(account, preset), null).plaintext();
+        return McpHttpSession.open(endpoint, bearer(key));
+    }
+
     /** @return the header pair that presents an API key */
     public static String[] bearer(String key) {
         return new String[] {"Authorization", "Bearer " + key};

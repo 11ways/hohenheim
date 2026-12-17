@@ -21,6 +21,7 @@ import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.operation.RecordReadLines;
@@ -30,6 +31,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -948,6 +950,39 @@ public final class InstanceVolumes {
         Row server = serverOfOwner(ownerInstanceId);
         for (Row volume : declaredFor(ownerInstanceId)) {
             mountOf(mounts, volume, server);
+        }
+        return mounts;
+    }
+
+    /**
+     * {@link #declaredMounts} of several owners at once, for a page asking whether each one's changes are live: their
+     * folders in one read and their servers in one more, whatever their number.
+     *
+     * AIDEV-NOTE: a server its stored id no longer names reads as no server (the derived path), where the one-owner
+     * form refuses: a page says what it can, a deploy refuses.
+     *
+     * @return per owner's id, its mounts in declaration order; empty for an owner declaring none
+     */
+    public static @NonNull Map<Integer, Map<String, String>> declaredMountsAmong(@NonNull Collection<Row> owners) {
+        Map<Integer, Map<String, String>> mounts = new HashMap<>();
+        if (owners.isEmpty()) {
+            return mounts;
+        }
+        Map<Integer, Integer> hostOf = new HashMap<>();
+        List<Integer> storedHosts = new ArrayList<>();
+        for (Row owner : owners) {
+            Integer id = owner.get(InstanceModel.ID);
+            Integer host = owner.get(InstanceModel.HOST_ID);
+            hostOf.put(id, host);
+            storedHosts.add(host);
+            mounts.put(id, new LinkedHashMap<>());
+        }
+        Map<Integer, Row> servers = HostModel.hostsByStoredId(storedHosts);
+        for (Row volume : Models.get(InstanceVolumeModel.class).find()
+                .where(InstanceVolumeModel.INSTANCE_ID.in(new ArrayList<>(hostOf.keySet())))
+                .orderBy(InstanceVolumeModel.NAME, SortOrder.ASC).all()) {
+            Integer owner = volume.get(InstanceVolumeModel.INSTANCE_ID);
+            mountOf(mounts.get(owner), volume, servers.get(hostOf.get(owner)));
         }
         return mounts;
     }

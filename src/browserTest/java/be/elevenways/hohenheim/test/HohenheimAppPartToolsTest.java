@@ -23,6 +23,8 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.Accounts;
+import be.elevenways.zenit.auth.server.AdministratorRole;
 import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.common.operation.OperationRunModel;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -47,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static be.elevenways.hohenheim.test.ApiSupport.user;
 import static be.elevenways.hohenheim.test.FixtureRows.row;
@@ -281,6 +284,15 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .as("step 3: the console line reached its step").contains("say hi");
             assertThat((Integer) chain.get(1).get(RecordScheduleStepModel.OFFSET_SECONDS)).as("step 3: its delay")
                 .isEqualTo(5);
+            // (LE7) Its read says as whom it runs, its steps as schedule_set takes them and when it runs next, never
+            //     left to a read of the database.
+            McpHttpSession.Answer scheduleRead = admin.call("read", Map.of("codes", List.of(scheduleCode)));
+            assertThat(scheduleRead.error()).as("step 3: " + scheduleRead.text()).isFalse();
+            assertThat(scheduleRead.text()).as("step 3: THE ASSERTION (LE7), as whom, what and when")
+                .containsPattern("runs_as: U\\d+ " + Pattern.quote(UserModel.personName(
+                    TenantConduits.operatorUser())))
+                .contains("steps: stop").contains("console_command command=say hi delay_seconds=5")
+                .contains("next_run: ").doesNotContain("last_run: ");
 
             // 3a. (MB2) An exec step, the weekly reindex's shape, is saved with its command through the same tool; and
             //     app_exec's background flag runs the command as the background operation, answering its run's code.
@@ -381,6 +393,8 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
                 .where(OperationRunModel.ID.eq(followId)).first().get(OperationRunModel.OPERATION))
                 .as("step 3: the run is run-now's").isEqualTo(InstanceScheduleOperations.RUN_SCHEDULE.id().toString());
             RunWaits.ended(followId, TenantConduits.operator(), "step 3");
+            assertThat(admin.call("read", Map.of("codes", List.of(scheduleCode))).text())
+                .as("step 3: (LE7) once run, its read says when it last ran and how that ended").contains("last_run: ");
             McpHttpSession.Answer followed = admin.call("run_read", Map.of("code", followCode));
             assertThat(followed.error()).as("step 3: " + followed.text()).isFalse();
             String runCode = codeIn(followed.text(), "SCR");
@@ -448,6 +462,35 @@ public class HohenheimAppPartToolsTest extends HohenheimHttpTestBase {
             cleanUp.push(() -> HardDeletes.byId(Models.get(RecordScheduleModel.class), hisId));
             assertThat(customer.call("delete", Map.of("code", hisCode)).error()).as("step 5: he deletes it")
                 .isFalse();
+
+            // 6. (LE7) Gobelijn's shape: a service account seated as an administrator, its key from the assistant
+            //    preset. describe offers no call the key is then refused for want of the right; the exec right shared
+            //    with it says it gives it nothing; share_read says what each right of an app gives, never a ladder.
+            String serviceName = PREFIX + "service-" + tag;
+            UUID serviceAccount = Accounts.createService(serviceName);
+            cleanUp.push(() -> HardDeletes.byId(Models.get(UserModel.class), serviceAccount));
+            AdministratorRole.ROLE.seat(serviceAccount);
+            McpHttpSession service = McpCalls.servicePresetSession(server, endpoint, serviceAccount, serviceName);
+            String offered = service.call("describe", Map.of("code", appCode)).text();
+            McpHttpSession.Answer exec = service.call("app_exec", Map.of("code", appCode, "command", "true"));
+            boolean offersExec = offered.lines().anyMatch(line -> line.startsWith("app_exec code=" + appCode)
+                && !line.contains(": "));
+            assertThat(offersExec && exec.text().contains("instance_not_permitted"))
+                .as("step 6: THE ASSERTION (LE7), no offer refused for want of the right: " + offered + "\n---\n"
+                    + exec.text()).isFalse();
+            String accountCode = Objects.requireNonNull(RecordCodes.codes(UserModel.MODEL_ID,
+                List.of(serviceAccount.toString()), TenantConduits.operator()).get(serviceAccount.toString()));
+            McpHttpSession.Answer sharedExec = admin.call("share_set", Map.of("record", appCode, "to", accountCode,
+                "access", HohenheimCapabilities.EXEC));
+            assertThat(sharedExec.error()).as("step 6: " + sharedExec.text()).isFalse();
+            assertThat(sharedExec.text()).as("step 6: THE ASSERTION (LE7), the giver is told it gives nothing")
+                .contains(accountCode + " acts only through keys, and no key carries exec");
+            McpHttpSession.Answer rights = admin.call("share_read", Map.of("code", appCode));
+            assertThat(rights.error()).as("step 6: " + rights.text()).isFalse();
+            assertThat(rights.text()).as("step 6: THE ASSERTION (LE7), what each right gives, from the rules")
+                .contains("Rights of this kind, each given on its own, not a ladder: manage, view")
+                .contains("manage also gives view, console, power, config, destroy, and no other.")
+                .contains("Only an administrator gives exec").doesNotContain("Access levels");
         } finally {
             while (!cleanUp.isEmpty()) cleanUp.pop().run();
             local.restore();

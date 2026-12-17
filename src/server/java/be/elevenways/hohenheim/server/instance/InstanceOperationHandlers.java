@@ -86,6 +86,7 @@ import be.elevenways.zenit.widget.common.arrange.WidgetArrangement;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -126,6 +127,12 @@ public final class InstanceOperationHandlers {
 
     /** The read line saying whether an app's backups share drives with its data (AreaStorages#besideData). */
     public static final String BESIDE_DATA = "backups beside data";
+
+    /**
+     * What a list row and a read of an app say beside its columns: its status, then its links both ways
+     * (AppLinks.readLines); held so a replayed declaration registers the same reader.
+     */
+    private static final RecordReadLines.Reader LISTED = InstanceOperationHandlers::listedLines;
 
     /**
      * The deploy trigger per surface: the trigger decides {@link DeployStartPolicy}, so a surface missing here fails
@@ -365,10 +372,8 @@ public final class InstanceOperationHandlers {
         // An app's variables are rows of their own, never a field of its form: a read of the app names the call that
         // lists them (plain ones with their values, secret ones as set) to whoever may read them. A game app's read
         // says its package's actions and its server's figures too (GameReads), to whoever reads the app. Its status is
-        // said here, the stored one, unless this controller has not judged it since it started: then it is coming back
-        // (R12/R13 P11: a reboot left reads saying running for containers that were gone).
-        RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class,
-                Set.of(InstanceModel.STATUS.getName()), (keys, access) -> {
+        // said by its listed lines (LISTED), the read's and the list's alike.
+        RecordReadLines.register(InstanceModel.MODEL_ID, InstanceOperationHandlers.class, (keys, access) -> {
             Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
             if (InstanceVariableOperations.LIST_VARIABLES.gate().admits(access)) {
                 for (String key : keys) {
@@ -388,10 +393,6 @@ public final class InstanceOperationHandlers {
             List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
                 .stream().flatMap(List::stream).toList();
             boolean admin = HohenheimAccess.isAdmin(access);
-            for (Row app : apps) {
-                lines.computeIfAbsent(String.valueOf((Object) app.get(InstanceModel.ID)), nothing -> new ArrayList<>())
-                    .add(0, new RecordReadLines.Line(InstanceModel.STATUS.getName(), statusSaid(app, access, admin)));
-            }
             stopLines(apps, access).forEach((key, line) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             memoryLines(apps, access).forEach((key, line) ->
@@ -465,6 +466,8 @@ public final class InstanceOperationHandlers {
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             return lines;
         });
+        RecordReadLines.registerListed(InstanceModel.MODEL_ID, InstanceOperationHandlers.class,
+            Set.of(InstanceModel.STATUS.getName()), LISTED);
         OperationHandlers.attach(InstanceVariableOperations.SET_VARIABLE).source(SUBJECTS)
             .applies(InstanceOperationHandlers::authored)
             .handle(InstanceOperationHandlers::setVariable);
@@ -774,6 +777,31 @@ public final class InstanceOperationHandlers {
         WorkloadErrors.Reading reading = WorkloadErrors.readingOf(app, admin);
         return status + ": " + access.text(reading.worded())
             + (reading.technical() == null ? "" : " " + access.text(reading.technical()));
+    }
+
+    /**
+     * An app's status, said from the row whose status speaks for its runtime (ApplicationReleases.runtimeRows: an
+     * application's serving release, never its own record, which never runs), then its links: one read of the apps and
+     * one of their serving releases for a page, whatever its size.
+     *
+     * AIDEV-NOTE: the one home of the status a list row and a read say (LE7: a serving application read "created"
+     * and listed "Not started yet" beside its live release); the panel's list and overview read the same runtime row.
+     */
+    private static @NonNull Map<String, List<RecordReadLines.Line>> listedLines(@NonNull Collection<String> keys,
+                                                                                @NonNull AccessContext access) {
+        List<Row> apps = KeyedRows.byText(Models.get(InstanceModel.class).find(), InstanceModel.ID, keys).values()
+            .stream().flatMap(List::stream).toList();
+        Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(apps);
+        boolean admin = HohenheimAccess.isAdmin(access);
+        Map<String, List<RecordReadLines.Line>> lines = new HashMap<>();
+        for (Row app : apps) {
+            Integer id = app.get(InstanceModel.ID);
+            lines.computeIfAbsent(String.valueOf(id), nothing -> new ArrayList<>()).add(new RecordReadLines.Line(
+                InstanceModel.STATUS.getName(), statusSaid(runtimes.getOrDefault(id, app), access, admin)));
+        }
+        AppLinks.readLines(keys, access).forEach((key, more) ->
+            lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+        return lines;
     }
 
     /** @return per asked instance that cannot deploy right now, why: a database not ready, else a deploy under way */
