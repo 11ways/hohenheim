@@ -1507,6 +1507,18 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
                         + " 1000, and a process it started runs as ffmpeg as user 8005, group 8005, other groups -, in"
                         + " none of the folder's groups (" + group + "); it changes only what it owns and what anyone"
                         + " may.");
+                //  (LE6) Ampcove's image starts tini as its own user, which only starts java, which starts ffmpeg: the
+                //  init is no program of the app (its command line ends with all of java's), java is.
+                String folderGroups = "|" + group + " " + group + " " + group + " " + group + "|1000|";
+                proc[0] = pid + "|tini|S (sleeping)|8004 8004 8004 8004" + folderGroups + "1|tini -- java -jar"
+                    + " ampcove.jar\n" + (pid + 1) + "|java|S (sleeping)|8004 8004 8004 8004" + folderGroups + pid
+                    + "|java -jar ampcove.jar\n" + (pid + 2) + "|ffmpeg|R (running)|8004 8004 8004 8004"
+                    + folderGroups + (pid + 1) + "|ffmpeg -i song.flac\n";
+                assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())
+                    .as("step 13j: THE ASSERTION, the program its init started, never the init")
+                    .contains(mediaCode + ": its program runs as java as user 8004, group " + group + ", other groups"
+                        + " 1000, in every group of the folder (" + group + "); it changes all of it.")
+                    .doesNotContain("tini");
                 //  No process under its first any more (it ended meanwhile): not known, never "reaches".
                 proc[0] = "";
                 assertThat(admin.call("read", Map.of("codes", List.of(folderCode))).text())

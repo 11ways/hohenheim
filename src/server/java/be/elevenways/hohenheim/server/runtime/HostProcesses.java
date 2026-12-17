@@ -44,15 +44,22 @@ public final class HostProcesses {
 
     /**
      * Who one process of a workload runs as, as the kernel checks its file access: its filesystem user and group and
-     * its supplementary groups, numbers of the host.
+     * its supplementary groups, numbers of the host; and where it stands in the tree.
      *
-     * @param hostPid its number in the host's process namespace
-     * @param name    its command's name, as the kernel keeps it
-     * @param uid     its filesystem user
-     * @param gid     its filesystem group
-     * @param groups  its supplementary groups
+     * @param hostPid   its number in the host's process namespace
+     * @param name      its command's name, as the kernel keeps it
+     * @param uid       its filesystem user
+     * @param gid       its filesystem group
+     * @param groups    its supplementary groups
+     * @param parentPid its parent's number in the host's process namespace, -1 where the read named none
+     * @param arguments its command line, each argument as the kernel keeps it; empty where the read named none
      */
-    public record Program(long hostPid, @NonNull String name, long uid, long gid, @NonNull Set<Long> groups) {
+    public record Program(long hostPid, @NonNull String name, long uid, long gid, @NonNull Set<Long> groups,
+                          long parentPid, @NonNull List<String> arguments) {
+
+        public Program {
+            arguments = List.copyOf(arguments);
+        }
 
         /** @return its group and supplementary groups together */
         public @NonNull Set<Long> allGroups() {
@@ -61,6 +68,39 @@ public final class HostProcesses {
             all.addAll(this.groups);
             return all;
         }
+    }
+
+    /**
+     * The programs of a tree read breadth first ({@link #programsOf}) less the starters at its top: a first process
+     * whose one child runs exactly the command line its own ends with was started only to start that child (the
+     * init Docker or an image puts first, tini, dumb-init, docker-init), so it is no program of the app.
+     *
+     * AIDEV-NOTE: decided from the tree, never from a list of init names (Ampcove's tini on Gobelijn, 2026-12-17, read
+     * as its program): a process that starts a helper of its own (java and its ffmpeg) runs a command line of its own,
+     * which the helper's is not the end of, so it stays the app's program. A process whose command line is not known
+     * is never judged a starter.
+     *
+     * @return the programs from the first that is not a starter; the tree as it is when its top is none
+     */
+    public static @NonNull List<Program> beyondStarters(@NonNull List<Program> programs) {
+        List<Program> rest = programs;
+        while (rest.size() > 1) {
+            Program first = rest.getFirst();
+            List<Program> children = rest.stream().filter(program -> program.parentPid() == first.hostPid()).toList();
+            if (children.size() != 1 || !startsOnly(first, children.getFirst()) || rest.get(1) != children.getFirst()) {
+                break;
+            }
+            rest = rest.subList(1, rest.size());
+        }
+        return rest;
+    }
+
+    /** @return whether {@code parent}'s command line is longer than {@code child}'s and ends with all of it */
+    private static boolean startsOnly(@NonNull Program parent, @NonNull Program child) {
+        List<String> own = parent.arguments();
+        List<String> started = child.arguments();
+        return !started.isEmpty() && own.size() > started.size()
+            && own.subList(own.size() - started.size(), own.size()).equals(started);
     }
 
     /**
@@ -125,12 +165,14 @@ public final class HostProcesses {
 
     /**
      * Reads who every process of the tree under {@code hostPid} runs as, from the host's {@code /proc}, which anyone
-     * may read; a zombie, which has ended, is left out.
+     * may read, with its parent and its command line; a zombie, which has ended, is left out.
      *
      * AIDEV-NOTE: the filesystem ids (the fourth number of {@code Uid:} and {@code Gid:}) and {@code Groups:} are what
      * the kernel checks a file access against; an image that starts as root and switches to its own user (s6's
      * setuidgid, gosu, su-exec) sets that user's groups from its own group database, dropping the extra groups the
      * engine gave the first process, which is why this is read from the program and never from the workload's config.
+     * The command line's arguments are separated by NUL in {@code /proc/<pid>/cmdline}; they are read as spaces, so an
+     * argument holding a space reads as two, the same for a parent and its child.
      *
      * @return its processes, empty when it is gone; null when the host could not be read, which establishes nothing
      */
@@ -144,10 +186,12 @@ public final class HostProcesses {
         }
         StringBuilder script = new StringBuilder();
         for (Process process : tree) {
-            script.append("awk -v p=").append(process.hostPid()).append(" '/^(Name|State|Uid|Gid|Groups):/ {"
+            script.append("awk -v p=").append(process.hostPid()).append(" '/^PPid:/ { pp = $2 }"
+                + " /^(Name|State|Uid|Gid|Groups):/ {"
                 + " sub(/^[A-Za-z]+:[ \\t]*/, \"\"); gsub(/[ \\t]+/, \" \"); line = line \"|\" $0 }"
-                + " END { if (line != \"\") print p line }' /proc/").append(process.hostPid())
-                .append("/status 2>/dev/null; ");
+                + " END { if (line != \"\") printf \"%s%s|%s|\", p, line, pp }' /proc/").append(process.hostPid())
+                .append("/status 2>/dev/null && tr '\\000' ' ' < /proc/").append(process.hostPid())
+                .append("/cmdline 2>/dev/null; echo; ");
         }
         script.append("true");
         HostShell.Result result = shell.run(script.toString(), READ_SECONDS);
@@ -164,7 +208,10 @@ public final class HostProcesses {
         return programs;
     }
 
-    /** @return one line of {@link #programsOf}'s script ({@code pid|name|state|uids|gids|groups}), null for a zombie */
+    /**
+     * @return one line of {@link #programsOf}'s script ({@code pid|name|state|uids|gids|groups|ppid|arguments}), null
+     *         for a zombie; a line without its last two fields names no parent and no command line
+     */
     static @Nullable Program program(@NonNull String line) {
         String[] fields = line.split("\\|", -1);
         if (fields.length < 5 || !fields[0].matches("\\d+") || fields[2].startsWith("Z")) {
@@ -183,8 +230,18 @@ public final class HostProcesses {
                 }
             }
         }
+        long parent = fields.length > 6 && fields[6].trim().matches("\\d+") ? Long.parseLong(fields[6].trim()) : -1;
+        List<String> arguments = new ArrayList<>();
+        if (fields.length > 7) {
+            // A command line holding a "|" of its own was split with it: joined again.
+            for (String argument : String.join("|", List.of(fields).subList(7, fields.length)).trim().split(" ")) {
+                if (!argument.isEmpty()) {
+                    arguments.add(argument);
+                }
+            }
+        }
         return new Program(Long.parseLong(fields[0]), fields[1].trim(), Long.parseLong(uids[3]),
-            Long.parseLong(gids[3]), groups);
+            Long.parseLong(gids[3]), groups, parent, arguments);
     }
 
     /** @return one line of {@link #treeOf}'s script, null for anything else */

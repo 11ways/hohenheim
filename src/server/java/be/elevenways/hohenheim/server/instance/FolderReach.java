@@ -272,7 +272,9 @@ public final class FolderReach {
      * AIDEV-NOTE: its own program is the first process of the tree not run as root, else its first process: an image
      * that starts as root hands the app to its own user (s6, gosu), and a program the app starts itself (Ampcove's
      * ffmpeg, 2026-12-16) is no more the app than its first process is. The tree is read breadth first, so the first
-     * of them is the shallowest; until 2026-12-17 the LAST of a verdict was said, which named the helper.
+     * of them is the shallowest; until 2026-12-17 the LAST of a verdict was said, which named the helper. A starter at
+     * the top (an init started only to start the app, Ampcove's tini as its own user) is no process of it at all
+     * (HostProcesses.beyondStarters): until LE6 it was named as Ampcove's program.
      */
     private static @NonNull Reach reach(@NonNull String app, int runtimeId, @NonNull Set<Integer> groups,
                                         @NonNull BooleanSupplier named) {
@@ -291,6 +293,7 @@ public final class FolderReach {
         if (programs == null || programs.isEmpty()) {
             return new Reach(app, Verdict.STOPPED, null, Set.of(), null);
         }
+        programs = HostProcesses.beyondStarters(programs);
         HostProcesses.Program own = programs.stream().filter(program -> program.uid() != 0).findFirst()
             .orElse(programs.getFirst());
         Set<Integer> ownHeld = held(own, groups);
