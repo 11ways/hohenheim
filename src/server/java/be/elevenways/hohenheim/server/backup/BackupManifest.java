@@ -5,9 +5,11 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import be.elevenways.hohenheim.instance.ImageOrigin;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
@@ -715,9 +717,18 @@ public record BackupManifest(int version,
             ? profileFrom(root, instance) : null;
 
         ApplicationEntry application = applicationFrom(root, version.intValue());
-        if (application != null && !hostVolumes.isEmpty()) {
-            throw new IOException("Backup manifest carries host volumes beside an application's own declarations;"
-                + " one volume would be restored twice");
+        // An application's kept folders ride as host volumes since RB1 (held at one instant on its server), each one of
+        // its own declarations and never beside a daemon-read payload of the same folder: none is restored twice.
+        if (application != null) {
+            Set<String> declared = new HashSet<>();
+            application.declarations().forEach(volume -> declared.add(volume.name()));
+            for (HostVolumeEntry volume : hostVolumes) {
+                String folder = volume.declaration().name();
+                if (!declared.contains(folder) || volumes.stream().anyMatch(read -> read.name().equals(folder))) {
+                    throw new IOException("Backup manifest carries host volume '" + folder + "' that is no own"
+                        + " declaration of the application, or carries it twice");
+                }
+            }
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> typedSettings = (Map<String, Object>) settings;

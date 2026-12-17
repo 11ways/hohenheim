@@ -462,8 +462,10 @@ public final class InstanceBackups {
             instanceof NativeSnapshotSupport n ? n : null;
         VolumeSnapshotSupport support = nativeSupport == null
             ? InstanceSnapshots.requireSupport(resolved) : null;
-        Map<String, String> volumes = application ? applicationVolumes(instanceId)
-            : nativeSupport == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
+        // An application's kept folders are held at an instant and archived on its server as every host volume is
+        // (below): the daemon reads none of them, so its stop lasts the instant, not the copy.
+        Map<String, String> volumes = application || nativeSupport != null ? Map.of()
+            : InstanceSnapshots.logicalVolumes(resolved);
         // Usable BEFORE the capture: a dead storage must not cost the workload downtime. A move stores nothing there.
         if (attempt.move == null) {
             try {
@@ -483,8 +485,7 @@ public final class InstanceBackups {
         // A folder at its size limit cannot take the save its game's pause waits for: refused before anything pauses,
         // stops or is written, its words naming the folder (R10 Q1), never a wait that ran out.
         SnapshotInstant.requireSavable(owner, SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning,
-            nativeSupport == null && (application || !volumes.isEmpty()),
-            !application && InstanceVolumes.keepsAny(instanceId)));
+            nativeSupport == null && !volumes.isEmpty(), InstanceVolumes.keepsAny(instanceId)));
 
         // The folders the app owns ride its backup, read from snapshots while its computers run: this one indexed read
         // is all a backup of an app owning none pays (SharedFolderModel.findOwnedBy).
@@ -493,7 +494,7 @@ public final class InstanceBackups {
         Path staging = stagingRoot().resolve("backup-" + instanceId + "-" + stamp);
         // Judged BEFORE anything stops: a staging disk without room for the whole backup (its data counted while the
         // workload still runs) must not cost the workload downtime, nor leave a row for a backup that wrote nothing.
-        Long dataBytes = measuredData(instanceId, resolved, support, nativeSupport, volumes, application, ownedFolders);
+        Long dataBytes = measuredData(instanceId, resolved, support, nativeSupport, volumes, ownedFolders);
         long cap = captureCap(owner, dataBytes);
         // The storage's own room, judged as well before anything stops: a storage on a drive too small for the backup
         // (a storage area's, say) costs the workload no downtime and leaves no row. A move stores nothing there.
@@ -536,9 +537,9 @@ public final class InstanceBackups {
         List<List<VolumeSnapshotSupport.CapturedVolume>> capturedHolder = new ArrayList<>(1);
         List<ImageIdentity> imageHolder = new ArrayList<>(1);
         List<NativeSnapshotSupport.ExportedDisk> disks = new ArrayList<>();
-        // AIDEV-NOTE: the declared host-directory volumes ride every PLAIN backup, read on the host's volume
-        // storage inside the same capture window (decided round r2r); an application's own lane already carries
-        // its declarations and their contents, so it is not captured twice.
+        // AIDEV-NOTE: the declared host-directory volumes ride every backup, an application's kept folders among
+        // them (RB1, 2026-12-17: they were read through the daemon while the app stood stopped, a minute of 2.9 GB),
+        // read on the host's volume storage from the snapshots of one instant.
         List<InstanceVolumes.Archived> hostVolumes = new ArrayList<>();
         String serverName = HostModel.nameOf(resolved.serverId());
         // How the app was held still for its folders' snapshot, said by the backup's read; null when nothing was.
@@ -597,8 +598,8 @@ public final class InstanceBackups {
             // alone (SnapshotPause: the kind's or its game package's say, else a stop) and archived from the read-only
             // snapshots once the app runs again; never weaker than a stopped app's files (fork D, 2026-12-01).
             payload = BackupManifest.PAYLOAD_VOLUME_TARS;
-            boolean cold = application || !volumes.isEmpty();
-            boolean holds = !application && InstanceVolumes.keepsAny(instanceId);
+            boolean cold = !volumes.isEmpty();
+            boolean holds = InstanceVolumes.keepsAny(instanceId);
             SnapshotPause pause = SnapshotInstant.pauseFor(resolved.handler(), owner, wasRunning, cold, holds);
             boolean stops = pause == SnapshotPause.STOPPED;
             String prior = wasRunning ? InstanceModel.STATUS_RUNNING : InstanceModel.STATUS_STOPPED;
@@ -625,11 +626,6 @@ public final class InstanceBackups {
                         List<VolumeSnapshotSupport.CapturedVolume> volumeTars =
                             support.captureVolumes(resolved.spec(), volumes, staging,
                                 cap);
-                        if (application && !volumes.keySet().equals(volumeTars.stream()
-                                .map(VolumeSnapshotSupport.CapturedVolume::name)
-                                .collect(java.util.stream.Collectors.toSet()))) {
-                            throw new IOException("Application volume capture is incomplete");
-                        }
                         capturedHolder.add(volumeTars);
                         if (holds) {
                             held[0] = SnapshotInstant.take(owner, pause,
@@ -696,6 +692,11 @@ public final class InstanceBackups {
                 } catch (IOException | RuntimeException error) {
                     throw captureFailed(attempt, instanceId, targetId, started, owner, staging, error);
                 }
+            }
+            if (application && !applicationVolumes(instanceId).keySet().equals(hostVolumes.stream()
+                    .map(InstanceVolumes.Archived::name).collect(java.util.stream.Collectors.toSet()))) {
+                throw captureFailed(attempt, instanceId, targetId, started, owner, staging,
+                    new IOException("Application folder capture is incomplete"));
             }
         }
         // The app's own folders, each read from a snapshot of its own now: no computer and not the app stops for them.
@@ -1588,9 +1589,15 @@ public final class InstanceBackups {
         if (application) {
             try {
                 requireRematerialized(profile, newId);
+                // Its kept folders a backup of this build carries as host volumes are declared above already.
+                Set<String> declaredAbove = new HashSet<>();
+                manifest.hostVolumes().forEach(volume -> declaredAbove.add(volume.declaration().name()));
                 for (BackupManifest.VolumeDeclaration volume : manifest.application().declarations()) {
-                    InstanceVolumes.markManaged(InstanceVolumes.declare(newId, volume.name(), volume.containerPath(),
-                        volume.quotaBytes(), volume.exclusive(), volume.inPlace(), null), volume.managed());
+                    if (!declaredAbove.contains(volume.name())) {
+                        InstanceVolumes.markManaged(InstanceVolumes.declare(newId, volume.name(),
+                            volume.containerPath(), volume.quotaBytes(), volume.exclusive(), volume.inPlace(), null),
+                            volume.managed());
+                    }
                 }
                 Map<String, Path> applicationFiles = BackupArchive.extractApplication(opened,
                     staging.resolve("application"));
@@ -1603,15 +1610,23 @@ public final class InstanceBackups {
                 if (!manifest.imageId().equals(docker.inspectImage(manifest.imageId()).get("Id"))) {
                     throw new IOException("Imported runtime image identity does not match backup");
                 }
+                // Its kept folders land on its server with their owners, modes and ACLs before its first start, each
+                // a first use already (a backup of an older build carries them through the daemon instead, below).
+                Map<String, Path> folders = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
+                InstanceVolumes.restoreAll(newId, HostModel.nameOf(serverId), folders, null);
+                InstanceVolumes.markFilled(newId, folders.keySet());
                 Map<String, Path> tars = BackupArchive.extractVolumes(opened,
                     staging.resolve("volumes"));
                 ApplicationReleases.restore(newId, manifest.imageId(), candidate -> {
                     Map<String, String> declared = applicationVolumes(newId);
-                    if (!declared.keySet().equals(tars.keySet())) {
+                    Set<String> carried = new HashSet<>(tars.keySet());
+                    carried.addAll(folders.keySet());
+                    if (!declared.keySet().equals(carried)) {
                         throw new IOException("Restored application volume inventory differs from backup");
                     }
-                    InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(),
-                        declared, tars);
+                    if (!tars.isEmpty()) {
+                        InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(), declared, tars);
+                    }
                 });
                 Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
                     foldersLeft(manifest));
@@ -1801,9 +1816,10 @@ public final class InstanceBackups {
      * target ({@code checked} runs once it held), then a fresh backup of the instance taken, then its volumes replaced
      * with the archive's (InstanceSnapshots.replaceVolumes, or replaceMachine for a whole-machine export).
      * AIDEV-NOTE: DATA only, as a snapshot restore is: settings, variables and config files stay as they are now, and
-     * the confirmation says so. A backup of an application puts back only the folders the app owns
-     * ({@link #restoreFoldersInPlace}), and one carrying none is refused with BACKUP_RESTORE_IN_PLACE_UNSUPPORTED
-     * (restore-to-new is its way back), as it replaces more than volumes. A whole-machine export replaces the machine
+     * the confirmation says so. A backup of an application puts back its kept folders and the folders the app owns
+     * ({@link #restoreFoldersInPlace}), never its program or its databases, and one carrying none of them is refused
+     * with BACKUP_RESTORE_IN_PLACE_UNSUPPORTED (restore-to-new is its way back). A whole-machine export replaces the
+     * machine
      * and the data disks it carries, keeping its record, its handle and its definition, MAC and address included, its
      * way back a
      * daemon-side snapshot of each. The fresh backup is taken under the same claim of
@@ -1840,15 +1856,16 @@ public final class InstanceBackups {
 
     /**
      * Whether a backup can be restored in place, read from its non-sensitive summary as the offer asks it: a payload
-     * of a kind that is no application, a volume-lane one or a whole machine, or an application's that carries the
-     * folders it owns, which alone are put back. {@link #restoreInPlace} asks the same of the opened archive; the
-     * host volumes it carries are replaced where their declarations still mount them.
+     * of a kind that is no application, a volume-lane one or a whole machine, or an application's that carries its
+     * kept folders as host volumes or the folders it owns, which alone are put back. {@link #restoreInPlace} asks the
+     * same of the opened archive; the host volumes it carries are replaced where their declarations still mount them.
      */
     public static boolean restorableInPlace(@NonNull Row backup) {
         Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
         String kindId = Texts.stringOrNull(summary.get("kind"));
         return kindId != null && InstanceKinds.getHandler(kindId) != null
-            && (!InstanceKinds.isReleaseManaged(kindId) || !InstanceBackupModel.foldersOf(backup).isEmpty());
+            && (!InstanceKinds.isReleaseManaged(kindId) || !InstanceBackupModel.foldersOf(backup).isEmpty()
+                || !InstanceBackupModel.hostVolumesOf(backup).isEmpty());
     }
 
     /** @return the words naming the folders a backup carries that a restore as a new app does not make, null for none */
@@ -1858,6 +1875,79 @@ public final class InstanceBackups {
         }
         return HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_new_folders_left").withArg("folders",
             String.join(", ", manifest.folders().stream().map(BackupManifest.FolderEntry::name).toList()));
+    }
+
+    /**
+     * What a restore of an application's backup into a new app brings and what it does not, said before the choice:
+     * its confirmation's body and the backup's read.
+     *
+     * @return null for a backup of another kind
+     */
+    public static @Nullable Microcopy restoreToNewWords(@NonNull Row backup) {
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+        String kindId = Texts.stringOrNull(summary.get("kind"));
+        if (kindId == null || !InstanceKinds.isReleaseManaged(kindId)) {
+            return null;
+        }
+        String name = String.valueOf(summary.get("name"));
+        Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        Microcopy databases;
+        if (sourceId == null) {
+            databases = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_databases_unknown").withArg("name", name);
+        } else {
+            List<Microcopy> each = ApplicationFolderRestore.databaseWords(sourceId,
+                backup.get(InstanceBackupModel.STARTED_AT));
+            databases = each.isEmpty() ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_no_database")
+                : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_databases").withArg("name", name)
+                    .withArg("count", each.size()).withArg("each", Microcopy.list(each));
+        }
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_app").withArg("at", InstanceBackupModel.title(backup))
+            .withArg("name", name).withArg("kept", keptWords(backup, summary))
+            .withArg("not_kept", ApplicationFolderRestore.listOrNone(InstanceBackupModel.notKeptOf(backup)))
+            .withArg("shared", ApplicationFolderRestore.listOrNone(InstanceBackupModel.foldersOf(backup)))
+            .withArg("databases", databases);
+    }
+
+    /**
+     * What a restore in place of an application's backup carrying its kept folders puts back and what it does not,
+     * said before the choice: its confirmation's body and the backup's read.
+     *
+     * @return null for a backup of another kind, or one of an application carrying no kept folder it lays in place
+     */
+    public static @Nullable Microcopy restoreInPlaceWords(@NonNull Row backup) {
+        Map<String, Object> summary = RawValues.map((Object) backup.get(InstanceBackupModel.SUMMARY));
+        String kindId = Texts.stringOrNull(summary.get("kind"));
+        List<String> kept = InstanceBackupModel.hostVolumesOf(backup);
+        Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        if (kindId == null || !InstanceKinds.isReleaseManaged(kindId) || kept.isEmpty() || sourceId == null) {
+            return null;
+        }
+        List<String> owned = InstanceBackupModel.foldersOf(backup);
+        List<Microcopy> each = ApplicationFolderRestore.databaseWords(sourceId,
+            backup.get(InstanceBackupModel.STARTED_AT));
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_app")
+            .withArg("name", String.valueOf(summary.get("name"))).withArg("kept", String.join(", ", kept))
+            .withArg("at", InstanceBackupModel.title(backup))
+            .withArg("shared", owned.isEmpty() ? Microcopy.literal("")
+                : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_app_shared")
+                    .withArg("folders", String.join(", ", owned)))
+            .withArg("not_kept", ApplicationFolderRestore.listOrNone(InstanceBackupModel.notKeptOf(backup)))
+            .withArg("databases", each.isEmpty() ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_no_database")
+                : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_databases").withArg("count", each.size())
+                    .withArg("each", Microcopy.list(each)));
+    }
+
+    /**
+     * @return the kept folders a backup carries, by name; a backup of an older build, which names none in its
+     *         summary, by their number
+     */
+    private static @NonNull Microcopy keptWords(@NonNull Row backup, @NonNull Map<String, Object> summary) {
+        List<String> kept = InstanceBackupModel.hostVolumesOf(backup);
+        if (!kept.isEmpty()) {
+            return Microcopy.literal(String.join(", ", kept));
+        }
+        return HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_kept_count").withArg("count",
+            summary.get("volume_count") instanceof Number count ? count.intValue() : 0);
     }
 
     /** {@link #restoreInPlace}'s body; the caller holds the instance's operation lock. */
@@ -1883,7 +1973,7 @@ public final class InstanceBackups {
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
             // -- ONE check of the whole sum, before anything is read or stops ------
             requireRestoreInPlaceRoom(resolved.row(), backup,
-                measuredData(instanceId, resolved, support, machine, volumes, false, List.of()));
+                measuredData(instanceId, resolved, support, machine, volumes, List.of()));
 
             // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
             //    staged and unpacked, 5.35 GB, only to be emptied again) --
@@ -1970,7 +2060,7 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null);
+            return new InPlace(before, live.running(), null, List.of(), null);
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -1979,23 +2069,31 @@ public final class InstanceBackups {
     }
 
     /**
-     * Puts the folders an application owns back as its backup holds them; its release, volumes, settings and
-     * computers stay as they are: restore-to-new brings the app's own data back, each computer's own machine backup
-     * its computer. Checked as it streams, then a fresh backup of the app (its folders as they are now included: the
-     * way back, which stops the app for its own volumes as every app backup does), then each folder put back
-     * (SandboxFolders.restore), the whole judged doable before anything of the app changes.
+     * Puts an application's folders back as its backup holds them: its kept folders (a backup of this build carries
+     * them as host volumes) and the folders it owns; its release, settings, databases and computers stay as they are.
+     * Checked as it streams, every folder judged doable and the room for each unpack judged on its area; then a fresh
+     * backup of the app, the archive verified and each kept folder unpacked beside it BEFORE the app stops; then the
+     * kept folders put back as a whole (ApplicationFolderRestore.putBack: stopped, a rollback snapshot as the way
+     * back, put back, started again) and the owned ones after them (SandboxFolders.restore).
      *
-     * @throws DomainRefusal BACKUP_RESTORE_IN_PLACE_UNSUPPORTED for a backup that carries none of the app's folders
+     * AIDEV-NOTE: an older backup carried the kept folders through the daemon, rooted at each folder's own name
+     * (manifest volumes): only a restore into a new app lays those, so in place it puts back the owned folders alone,
+     * and one carrying none is refused.
+     *
+     * @throws DomainRefusal BACKUP_RESTORE_IN_PLACE_UNSUPPORTED for a backup that carries none of these
      */
     private @NonNull InPlace restoreFoldersInPlace(@NonNull Row backup, @NonNull Row app,
                                                    @NonNull StorageAdapter target, @NonNull Runnable checked) {
         int backupId = backup.get(InstanceBackupModel.ID);
         int instanceId = app.get(InstanceModel.ID);
         String kind = app.get(InstanceModel.KIND);
-        if (InstanceBackupModel.foldersOf(backup).isEmpty()) {
-            throw unsupportedInPlace(backupId, "its instance is a " + kind + " and it carries none of its folders");
+        if (InstanceBackupModel.foldersOf(backup).isEmpty() && InstanceBackupModel.hostVolumesOf(backup).isEmpty()) {
+            throw unsupportedInPlace(backupId, "its instance is a " + kind + " and it carries none of its folders as"
+                + " a restore in place lays them");
         }
+        String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
+        Map<String, String> copies = Map.of();
         try {
             BackupManifest manifest;
             try {
@@ -2003,8 +2101,24 @@ public final class InstanceBackups {
             } catch (IOException corrupt) {
                 throw this.prerequisite.apply(unreadableBackup(corrupt));
             }
-            if (!kind.equals(manifest.kind()) || manifest.folders().isEmpty()) {
+            if (!kind.equals(manifest.kind()) || (manifest.folders().isEmpty() && manifest.hostVolumes().isEmpty())) {
                 throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
+            }
+            // Each kept folder lands where its declaration still mounts it, or the restore refuses before anything.
+            Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
+            Map<String, Long> unpacked = new LinkedHashMap<>();
+            for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+                if (!volume.declaration().containerPath().equals(declared.get(volume.declaration().name()))) {
+                    throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
+                        "backup " + backupId + " carries folder " + volume.declaration().name() + " at "
+                            + volume.declaration().containerPath() + ", app " + instanceId + " declares "
+                            + declared).asFinalReport();
+                }
+                unpacked.put(volume.declaration().name(), volume.payload().size());
+            }
+            if (!unpacked.isEmpty()) {
+                // ZFS refused by name before anything stops (its revert destroys the later snapshots).
+                InstanceVolumes.requireRestorableInPlace(app, serverName);
             }
             List<Row> owned = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
             Row serving = ApplicationReleases.ownedServing(instanceId);
@@ -2016,32 +2130,59 @@ public final class InstanceBackups {
             ApplicationReleases.inScopeUnchecked(instanceId, () -> {
                 Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
                 measured[0] = measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved), null,
-                    applicationVolumes(instanceId), true, owned);
+                    Map.of(), owned);
             });
-            requireRestoreInPlaceRoom(app, backup, manifest.totalFolderBytes(), measured[0]);
-            SandboxFolders.requireRestorable(app, manifest.folders());
+            requireRestoreInPlaceRoom(app, backup, Math.addExact(manifest.totalFolderBytes(),
+                manifest.totalHostVolumeBytes()), measured[0]);
+            if (!manifest.folders().isEmpty()) {
+                SandboxFolders.requireRestorable(app, manifest.folders());
+            }
+            InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked,
+                DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
             checked.run();
 
             int before = backupNow(instanceId, false);
             BackupArchive.Opened opened = openVerified(backup, target, staging);
             Map<String, Path> tars;
+            Map<String, Path> keptTars;
             try {
                 tars = BackupArchive.extractFolders(opened, staging.resolve("folders"));
+                keptTars = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
             } finally {
                 // The staging folder's cleanup below covers what this leaves; its room is the folders' now.
                 FileTrees.deleteQuietly(opened.zip());
             }
-            SandboxFolders.PutBackFolders put = SandboxFolders.restore(instanceId, manifest.folders(), tars,
-                InstanceBackupModel.title(Objects.requireNonNull(Models.get(InstanceBackupModel.class)
-                    .findById(before), "the backup taken just before")));
+            // Unpacked beside the folders while the app still runs: the app stops for the swap alone.
+            copies = InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
+            Row beforeRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(before),
+                "the backup taken just before");
+            ApplicationFolderRestore.PutBack kept = null;
+            if (!copies.isEmpty()) {
+                kept = ApplicationFolderRestore.putBack(this.instances, new InstanceSnapshots(this.instances), app,
+                    copies);
+                ApplicationFolderRestore.tellRestored(app, backup.get(InstanceBackupModel.STARTED_AT),
+                    copies.keySet(), kept);
+            }
+            SandboxFolders.PutBackFolders put = manifest.folders().isEmpty() ? null
+                : SandboxFolders.restore(instanceId, manifest.folders(), tars, InstanceBackupModel.title(beforeRow));
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
-            Blast.log("BACKUP: restored the folders", put.folders(), "of backup", backupId, "onto app", instanceId,
-                "after backup", before);
-            return new InPlace(before, true, put);
+            Blast.log("BACKUP: restored the folders", copies.keySet(), put == null ? List.of() : put.folders(),
+                "of backup", backupId, "onto app", instanceId, "after backup", before);
+            // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
+            boolean proven = kept == null || kept.started() != null && kept.started().running();
+            return new InPlace(before, proven, put, List.copyOf(copies.keySet()),
+                kept == null ? null : kept.wayBack());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
+            // What was unpacked beside the folders is no way back: the rollback snapshot is, and the backup before.
+            try {
+                InstanceVolumes.deleteSnapshots(serverName, copies.values());
+            } catch (RuntimeException left) {
+                Blast.log("BACKUP: could not remove what was unpacked beside the folders of app", instanceId,
+                    copies.values(), "-", left.getMessage());
+            }
             FileTrees.deleteQuietly(staging);
         }
     }
@@ -2051,9 +2192,12 @@ public final class InstanceBackups {
      *
      * @param before  the id of the backup taken just before the restore
      * @param proven  whether the app ran and its start proved the restored data; a stopped app is handed back stopped
-     * @param folders what a restore of an application's folders put back, null for every other in-place restore
+     * @param folders what a restore of an application's owned folders put back, null for every other in-place restore
+     * @param kept    the kept folders of an application put back, none for every other in-place restore
+     * @param wayBack the snapshot holding what those kept folders held until then, null when none was put back
      */
-    public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders) {
+    public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders,
+                          @NonNull List<String> kept, @Nullable Integer wayBack) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
@@ -2372,6 +2516,10 @@ public final class InstanceBackups {
         Map<String, String> captured = new LinkedHashMap<>();
         for (BackupManifest.VolumeEntry volume : manifest.volumes()) {
             captured.put(volume.name(), volume.containerPath());
+        }
+        // A backup of this build carries them as host volumes, held at one instant on the app's server.
+        for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+            captured.put(volume.declaration().name(), volume.declaration().containerPath());
         }
         if (!declared.equals(captured)) {
             throw new IllegalStateException("Application backup volume declarations and payloads differ");
@@ -3151,7 +3299,8 @@ public final class InstanceBackups {
 
     /**
      * What a capture of the instance will write, counted while it still runs: its volumes (a whole machine's export
-     * and its data disks, as its daemon measures them), for a plain backup its host volumes, and the folders it owns.
+     * and its data disks, as its daemon measures them), its host volumes (an application's kept folders among them),
+     * and the folders it owns.
      *
      * @param machine the native lane of a whole machine, null for the volume lane ({@code support})
      * @param folders the folders the app owns, each counted as its storage counts it
@@ -3161,16 +3310,14 @@ public final class InstanceBackups {
     private static @Nullable Long measuredData(int instanceId, @NonNull Resolved resolved,
                                                @Nullable VolumeSnapshotSupport support,
                                                @Nullable NativeSnapshotSupport machine,
-                                               @NonNull Map<String, String> volumes, boolean application,
-                                               @NonNull List<Row> folders) {
+                                               @NonNull Map<String, String> volumes, @NonNull List<Row> folders) {
         if (support == null && machine == null) {
             return null;
         }
         try {
             Long data = machine != null ? machine.exportBytes(resolved.spec())
                 : support.volumeBytes(resolved.spec(), volumes);
-            Long host = application ? Long.valueOf(0L)
-                : InstanceVolumes.usedBytesAll(instanceId, HostModel.nameOf(resolved.serverId()));
+            Long host = InstanceVolumes.usedBytesAll(instanceId, HostModel.nameOf(resolved.serverId()));
             long owned = 0;
             for (Row folder : folders) {
                 Long used = SharedFolders.usedBytes(folder);

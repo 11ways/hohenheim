@@ -270,7 +270,7 @@ public interface VolumeOperations {
                                    @Nullable String cursor, int mostEntries, int mostSeconds, @Nullable Instant since);
 
     /**
-     * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners kept.
+     * Capture a snapshot's contents ({@link #snapshot}) as a tar at {@code target}, numeric owners and POSIX ACLs kept.
      *
      * AIDEV-NOTE: never the live volume: a snapshot is the one point in time the whole volume is read at, so the
      * caller decides how its owner was held still for it (SnapshotPause) and reads it after the owner runs again.

@@ -44,8 +44,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * An application's kept folders put back in place from one of its snapshots: a release's copy or a person's own
- * snapshot of it; the program, its databases and its shared folders stay as they are.
+ * An application's kept folders put back in place from copies of them: a release's copy, a person's own snapshot of
+ * it, or a backup's archive unpacked beside them as such copies (InstanceBackups); the program, its databases and its
+ * shared folders stay as they are.
  *
  * AIDEV-NOTE: THE ORDER IS THE SAFETY. Under the app's operation claim: every copy established there and whole on the
  * app's server (a missing or unreadable one refuses before anything stops); its running releases stopped and
@@ -84,9 +85,37 @@ public final class ApplicationFolderRestore {
                         @NonNull Row snapshot) {
         InstanceOperationGuard.requireOperable(app);
         int appId = app.get(InstanceModel.ID);
-        int serverId = HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID));
-        String serverName = HostModel.nameOf(serverId);
+        String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         Map<String, String> copies = requireCopies(app, snapshot, serverName);
+        PutBack done = putBack(instances, snapshots, app, copies);
+        History.event(Models.get(InstanceModel.class), appId, Change.fact(HohenheimActivityAction.RESTORED_SNAPSHOT,
+            Map.of(HohenheimActivityAction.SNAPSHOT_KEY, snapshot.get(InstanceSnapshotModel.ID))));
+        tellRestored(app, snapshot.get(InstanceSnapshotModel.CREATED_AT), copies.keySet(), done);
+        Blast.log("SNAPSHOT: put back the folders", copies.keySet(), "of application", appId, "from snapshot",
+            snapshot.get(InstanceSnapshotModel.ID), "- the way back is snapshot", done.wayBack());
+    }
+
+    /**
+     * What a put back left: the snapshot that is its way back, each folder as read back, whether the app ran and its
+     * status once started again (null when it did not run).
+     */
+    record PutBack(int wayBack, @NonNull List<InstanceVolumes.FolderRead> read, boolean wasRunning,
+                   @Nullable InstanceStatus started) {
+    }
+
+    /**
+     * Puts the app's kept folders back from copies of them in the snapshot tree of their server, in the order the
+     * class doc names; the caller holds the app's operation claim and keeps or deletes the copies after.
+     *
+     * @param copies folder name to the host path of the copy it goes back to
+     * @throws Violations naming why nothing changed, or that a failure halfway was undone
+     * @throws DomainRefusal the app held in error because a failure halfway could not be undone
+     */
+    static @NonNull PutBack putBack(@NonNull InstanceService instances, @NonNull InstanceSnapshots snapshots,
+                                    @NonNull Row app, @NonNull Map<String, String> copies) {
+        InstanceOperationGuard.requireOperable(app);
+        int appId = app.get(InstanceModel.ID);
+        String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         InstanceVolumes.requireRestorableInPlace(app, serverName);
         InstanceVolumes.requireCopiesThere(appId, serverName, copies, app);
 
@@ -143,11 +172,7 @@ public final class ApplicationFolderRestore {
         }
         // The rollback point is the way back's payload now: kept, never closed.
         InstanceSnapshots.endRestore(appId);
-        History.event(Models.get(InstanceModel.class), appId, Change.fact(HohenheimActivityAction.RESTORED_SNAPSHOT,
-            Map.of(HohenheimActivityAction.SNAPSHOT_KEY, snapshot.get(InstanceSnapshotModel.ID))));
-        tellRestored(app, snapshot, copies.keySet(), wayBack, read, wasRunning, started);
-        Blast.log("SNAPSHOT: put back the folders", copies.keySet(), "of application", appId, "from snapshot",
-            snapshot.get(InstanceSnapshotModel.ID), "- the way back is snapshot", wayBack);
+        return new PutBack(wayBack, read, wasRunning, started);
     }
 
     /**
@@ -196,15 +221,6 @@ public final class ApplicationFolderRestore {
         int appId = app.get(InstanceModel.ID);
         TenantWrites.inAuthorizedOperation(() -> ApplicationReleases.stopFor(appId));
         InstanceService instances = new InstanceService();
-        // AIDEV-NOTE: stopFor stops what its record says runs; a start that failed halfway (its probe refused) leaves
-        // a record that says otherwise over a container the daemon still runs, so the daemon's word decides here.
-        for (Row release : ApplicationReleases.ownedInstances(appId)) {
-            int releaseId = release.get(InstanceModel.ID);
-            if (instances.liveStatus(releaseId).running()) {
-                ApplicationReleases.inScopeUnchecked(appId,
-                    () -> TenantWrites.inAuthorizedOperation(() -> instances.stop(releaseId)));
-            }
-        }
         for (Row release : ApplicationReleases.ownedInstances(appId)) {
             ContainerState state = instances.liveStatus(release.get(InstanceModel.ID)).state();
             if (state != ContainerState.STOPPED && state != ContainerState.ABSENT) {
@@ -443,7 +459,7 @@ public final class ApplicationFolderRestore {
     }
 
     /** @return the names, or the word for none */
-    private static @NonNull Microcopy listOrNone(@NonNull List<String> names) {
+    static @NonNull Microcopy listOrNone(@NonNull List<String> names) {
         return names.isEmpty() ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_none")
             : Microcopy.literal(String.join(", ", names));
     }
@@ -472,7 +488,7 @@ public final class ApplicationFolderRestore {
      * @return per database the app uses, its name and the restorable dump of it nearest to {@code taken}, or that none
      *         is known
      */
-    private static @NonNull List<Microcopy> databaseWords(int appId, @Nullable Instant taken) {
+    static @NonNull List<Microcopy> databaseWords(int appId, @Nullable Instant taken) {
         List<Integer> ids = new ArrayList<>();
         for (Row link : Models.get(InstanceDatabaseModel.class).find()
                 .where(InstanceDatabaseModel.INSTANCE_ID.eq(appId)).all()) {
@@ -511,22 +527,20 @@ public final class ApplicationFolderRestore {
     }
 
     /** Says what the restore read back: the folders, the way back, each folder's bytes, and whether the app runs. */
-    private static void tellRestored(@NonNull Row app, @NonNull Row snapshot, @NonNull Set<String> folders,
-                                     int wayBack, @NonNull List<InstanceVolumes.FolderRead> read, boolean wasRunning,
-                                     @Nullable InstanceStatus started) {
+    static void tellRestored(@NonNull Row app, @Nullable Instant taken, @NonNull Set<String> folders,
+                             @NonNull PutBack done) {
         String name = String.valueOf((Object) app.get(InstanceModel.NAME));
-        String code = RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(wayBack));
-        Instant taken = snapshot.get(InstanceSnapshotModel.CREATED_AT);
+        String code = RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(done.wayBack()));
         OperationTold.tell(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restored")
             .withArg("folders", String.join(", ", folders)).withArg("name", name)
             .withArg("when", taken == null ? Instant.EPOCH : taken)
-            .withArg("way_back", code == null ? "#" + wayBack : code));
-        for (InstanceVolumes.FolderRead folder : read) {
+            .withArg("way_back", code == null ? "#" + done.wayBack() : code));
+        for (InstanceVolumes.FolderRead folder : done.read()) {
             OperationTold.tell(folder.words());
         }
-        OperationTold.tell(!wasRunning
+        OperationTold.tell(!done.wasRunning()
             ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restored_stopped").withArg("name", name)
-            : started != null && started.running()
+            : done.started() != null && done.started().running()
                 ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restored_running").withArg("name", name)
                 : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restored_not_running").withArg("name", name));
     }

@@ -206,7 +206,8 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     public long archive(@NonNull String snapshotPath, @NonNull Path target, long maxBytes) {
         try {
             HostShell.Result result = this.shell.runReading(privileged(PrivilegedHelper.Verb.VOLUME_READ,
-                this.sudo + "tar --numeric-owner -C " + HostShell.quote(snapshotPath) + " -cf - .", snapshotPath),
+                this.sudo + "tar --numeric-owner --acls -C " + HostShell.quote(snapshotPath) + " -cf - .",
+                snapshotPath),
                 target, maxBytes, HostShell.PAYLOAD_TIMEOUT_SECONDS);
             if (!result.ok()) {
                 throw failure("volume_archive_failed", snapshotPath, result.text());
@@ -242,7 +243,7 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
                 + ")\" || { printf '%s\\n' " + HostShell.quote("hohenheim: refused: '" + hostPath + "' could not be"
                 + " listed; nothing was changed") + " >&2; false; }; } && if [ -n \"$listed\" ]; then printf '%s\\n' "
                 + HostShell.quote("hohenheim: refused: '" + hostPath + "' is not empty: content is put back only into"
-                + " an empty folder") + " >&2; false; else " + this.sudo + "tar --numeric-owner -C " + quoted
+                + " an empty folder") + " >&2; false; else " + this.sudo + "tar --numeric-owner --acls -C " + quoted
                 + " -xf -" + chown + "; fi", hostPath, owner);
         }
         HostShell.Result result = this.shell.runFeeding(script, source, HostShell.PAYLOAD_TIMEOUT_SECONDS);

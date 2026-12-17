@@ -402,17 +402,22 @@ public final class ApplicationReleases {
      * AIDEV-NOTE: a refusal used to be logged and swallowed, so a Stop pressed while the app was still starting
      * answered as done and did nothing (rehearsal U1.16, 2026-11-30).
      *
+     * AIDEV-NOTE: the daemon is asked beside the record: a start that failed halfway (its health probe refused)
+     * leaves a record that says otherwise over a container the daemon still runs, which a Stop skipped (RS2).
+     *
      * @throws DomainRefusal a release's refusal of its stop
      * @throws Violations    a release's refusal of its stop, in its words
      */
     public static void stopFor(int applicationId) {
         try {
             inScope(applicationId, () -> {
+                InstanceService instances = new InstanceService();
                 for (Row instance : ownedInstances(applicationId)) {
+                    int releaseId = instance.get(InstanceModel.ID);
                     if (InstanceModel.STATUS_RUNNING.equals(instance.get(InstanceModel.STATUS))
-                            || InstanceModel.STATUS_STARTING.equals(
-                                instance.get(InstanceModel.STATUS))) {
-                        new InstanceService().stop(instance.get(InstanceModel.ID));
+                            || InstanceModel.STATUS_STARTING.equals(instance.get(InstanceModel.STATUS))
+                            || instances.liveStatus(releaseId).running()) {
+                        instances.stop(releaseId);
                     }
                 }
                 return null;

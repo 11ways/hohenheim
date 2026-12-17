@@ -1317,6 +1317,111 @@ public final class InstanceVolumes {
     }
 
     /**
+     * Refuses, before anything is unpacked or stops, archives the areas of their folders cannot hold beside them: per
+     * area, what is unpacked there and the reserve against its free room.
+     *
+     * @param bytes   folder name to the bytes its unpack writes at most (its archive's size)
+     * @param reserve what stays free on an area afterwards
+     * @throws Violations {@code volume_unpack_no_room} naming the folders, what they need and what is free, or
+     *                    {@code volume_unpack_room_unknown} when an area's free room could not be read
+     */
+    public static void requireRoomBeside(int ownerInstanceId, @NonNull String serverName,
+                                         @NonNull Map<String, Long> bytes, long reserve) {
+        if (bytes.isEmpty()) {
+            return;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        Map<String, List<String>> foldersByRoot = new LinkedHashMap<>();
+        Map<String, Long> neededByRoot = new LinkedHashMap<>();
+        Map<String, Located> anyByRoot = new LinkedHashMap<>();
+        for (Map.Entry<String, Long> folder : bytes.entrySet()) {
+            Located located = locate(requireDeclared(ownerInstanceId, folder.getKey()), server);
+            String root = PosixPaths.parentOf(PosixPaths.parentOf(located.hostPath()));
+            foldersByRoot.computeIfAbsent(root, key -> new ArrayList<>()).add(folder.getKey());
+            neededByRoot.merge(root, Math.max(0, folder.getValue()), Math::addExact);
+            anyByRoot.putIfAbsent(root, located);
+        }
+        for (Map.Entry<String, Long> root : neededByRoot.entrySet()) {
+            Located located = anyByRoot.get(root.getKey());
+            String folders = String.join(", ", foldersByRoot.get(root.getKey()));
+            long free = operations.of(located).availableBytes(located.hostPath());
+            if (free < 0) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_room_unknown")
+                    .withArg("folders", folders).withArg("root", root.getKey()));
+            }
+            long needed = Math.addExact(root.getValue(), reserve);
+            if (needed > free) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_no_room")
+                    .withArg("folders", folders).withArg("root", root.getKey()).withArg("needed", needed)
+                    .withArg("reserve", reserve).withArg("free", free));
+            }
+        }
+    }
+
+    /**
+     * Unpacks each named folder's archive beside it and keeps what it unpacked as a read-only copy where the folder's
+     * copies lie ({@link VolumeOperations#copies}), as a release's copy of it lies: what an in-place restore of a
+     * backup puts the folder back from (ApplicationFolderRestore.putBack). Nothing of the folder itself changes.
+     *
+     * AIDEV-NOTE: the unpack lands in a writable folder of its own beside the folder ({@code <name>@unpack-<stamp>}),
+     * on the same filesystem, so the copy taken of it and the folder's put back from that copy write no second copy
+     * of the files; the writable folder goes once its copy stands. One already standing under that name is refused,
+     * never removed: it is nothing this call made. A failure removes what this call made, and says why.
+     *
+     * @param tars folder name to the tar of its content, as a backup archives a held folder
+     * @return folder name to the host path of its copy; the caller deletes them ({@link #deleteSnapshots})
+     * @throws Violations {@code volume_unknown} for an undeclared folder, checked before anything is made,
+     *                    {@code volume_unpack_standing}, or naming the backend when the host could not make, fill or
+     *                    copy one
+     */
+    public static @NonNull Map<String, String> unpackBeside(int ownerInstanceId, @NonNull String serverName,
+                                                            @NonNull Map<String, Path> tars) {
+        Map<String, String> copies = new LinkedHashMap<>();
+        if (tars.isEmpty()) {
+            return copies;
+        }
+        Row server = requireHost(serverName);
+        Map<String, Located> located = new LinkedHashMap<>();
+        for (String name : tars.keySet()) {
+            located.put(name, locate(requireDeclared(ownerInstanceId, name), server));
+        }
+        AreaOperations operations = new AreaOperations(server);
+        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
+        try {
+            for (Map.Entry<String, Path> tar : tars.entrySet()) {
+                Located folder = located.get(tar.getKey());
+                VolumeOperations onArea = operations.of(folder);
+                String unpacked = folder.hostPath() + "@unpack-" + stamp;
+                if (!onArea.create(unpacked)) {
+                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_standing")
+                        .withArg("folder", tar.getKey()).withArg("path", unpacked));
+                }
+                try {
+                    onArea.restore(unpacked, tar.getValue(), null, false);
+                    copies.put(tar.getKey(), onArea.snapshot(unpacked, "unpacked"));
+                } finally {
+                    try {
+                        onArea.destroy(unpacked);
+                    } catch (RuntimeException left) {
+                        Blast.log("VOLUMES: could not remove the unpacked folder", unpacked, "-", left.getMessage());
+                    }
+                }
+            }
+        } catch (RuntimeException failed) {
+            for (String copy : copies.values()) {
+                try {
+                    operations.ofPath(copy).deleteSnapshot(copy);
+                } catch (RuntimeException kept) {
+                    failed.addSuppressed(kept);
+                }
+            }
+            throw failed;
+        }
+        return copies;
+    }
+
+    /**
      * Refuses, before anything changes, a running owner's snapshot of kept folders on an area whose kind takes none
      * ({@link VolumeBackend#supportsSnapshot}): a deploy's pre-snapshot or an app's kept snapshot.
      *

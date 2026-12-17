@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.instance.InstanceBackupOperations.Restored;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.common.data.DataItem;
 import be.elevenways.zenit.common.data.RecordSource;
@@ -314,14 +315,20 @@ public final class InstanceBackupParts {
      */
     private static @NonNull PanelAction<Row> restoreToNew() {
         Microcopy verb = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new");
+        ConfirmationSpec confirm = ConfirmationSpec.verb(verb, HohenheimMicrocopy.INSTANCE_BACKUP.of(
+            "restore_new_confirm"), ActionStyle.DEFAULT);
         return PanelAction.<Row, Restored>placesRun(InstanceBackupOperations.RESTORE_BACKUP, ActionPlacement.ROW)
             .label(verb)
             .icon(Icon.of("clone"))
             // A rare verb in a list read by when and how each backup went: in the row's menu, so a phone keeps the
             // created and status columns beside a narrow actions column; the record's band still draws it inline.
             .inlineInRow(false)
-            .confirmation(ConfirmationSpec.verb(verb, HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_confirm"),
-                ActionStyle.DEFAULT))
+            .confirmation(confirm)
+            // An application's backup says what the new app gets and what it does not, its databases above all.
+            .dynamicConfirmation(backup -> {
+                Microcopy words = InstanceBackups.restoreToNewWords(backup);
+                return words == null ? confirm : confirm.withBody(words);
+            })
             .build();
     }
 
@@ -340,10 +347,13 @@ public final class InstanceBackupParts {
             .style(ActionStyle.DESTRUCTIVE)
             .inlineInRow(false)
             .confirmation(confirm)
-            .dynamicConfirmation(backup -> confirm.withBody(HohenheimMicrocopy.INSTANCE_BACKUP.of(
-                    InstanceBackupModel.foldersOf(backup).isEmpty() ? "restore_in_place_confirm"
-                        : "restore_in_place_confirm_folders")
-                .withArg("at", InstanceBackupModel.title(backup))))
+            .dynamicConfirmation(backup -> {
+                Microcopy app = InstanceBackups.restoreInPlaceWords(backup);
+                return confirm.withBody(app != null ? app : HohenheimMicrocopy.INSTANCE_BACKUP.of(
+                        InstanceBackupModel.foldersOf(backup).isEmpty() ? "restore_in_place_confirm"
+                            : "restore_in_place_confirm_folders")
+                    .withArg("at", InstanceBackupModel.title(backup)));
+            })
             .build();
     }
 }

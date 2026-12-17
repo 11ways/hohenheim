@@ -12,6 +12,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.runtime.WorkloadLane;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -95,7 +96,8 @@ public final class InstanceBackupOperationHandlers {
     /**
      * @return per backup, the line saying how long it took and the one saying how its app was held still for its
      *     snapshot; no took line for one still uploading or settled at boot, whose end is unknown, yet keyed so its
-     *     raw stamps stay out of the read too
+     *     raw stamps stay out of the read too; an application's restorable backup says what each restore brings back
+     *     and what it does not, as their confirmations do
      */
     private static @NonNull Map<String, List<RecordReadLines.Line>> tookLines(@NonNull Collection<String> keys,
                                                                               @NonNull AccessContext reader) {
@@ -119,6 +121,16 @@ public final class InstanceBackupOperationHandlers {
                 said.add(new RecordReadLines.Line(InstanceBackupModel.SUMMARY_NOT_KEPT, reader.text(
                     HohenheimMicrocopy.INSTANCE_BACKUP.of("backup_not_kept").withArg("names", String.join(", ",
                         notKept)))));
+            }
+            if (InstanceBackupModel.isRestorable(backup)) {
+                Microcopy toNew = InstanceBackups.restoreToNewWords(backup);
+                if (toNew != null) {
+                    said.add(new RecordReadLines.Line("restore_new", reader.text(toNew)));
+                }
+                Microcopy inPlace = InstanceBackups.restoreInPlaceWords(backup);
+                if (inPlace != null) {
+                    said.add(new RecordReadLines.Line("restore_in_place", reader.text(inPlace)));
+                }
             }
             lines.put(String.valueOf((Object) backup.get(InstanceBackupModel.ID)), said);
         }
@@ -255,7 +267,19 @@ public final class InstanceBackupOperationHandlers {
         int before = restored.before();
         Row taken = Models.get(InstanceBackupModel.class).findById(before);
         Microcopy beforeTitle = taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before);
+        if (!restored.kept().isEmpty()) {
+            Integer wayBack = restored.wayBack();
+            String code = wayBack == null ? null
+                : RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(wayBack));
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_kept")
+                .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle)
+                .withArg("folders", String.join(", ", restored.kept()))
+                .withArg("way_back", code != null ? code : "#" + wayBack));
+        }
         SandboxFolders.PutBackFolders folders = restored.folders();
+        if (folders == null && !restored.kept().isEmpty()) {
+            return before;
+        }
         if (folders != null) {
             call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_folders")
                 .withArg("at", InstanceBackupModel.title(backup)).withArg("before", beforeTitle)

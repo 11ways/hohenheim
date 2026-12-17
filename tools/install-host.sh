@@ -2000,7 +2000,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=60
+HELPER_VERSION=61
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -6061,18 +6061,19 @@ case "$verb" in
         chmod 0700 .
         ;;
     volume-read)
+        # A copy's content with each entry's owner, mode and POSIX ACL (access and default, since 61).
         [ $# -eq 1 ] || usage
         if on_zfs; then
             zfs_snapshot_path "$1"
             volume "$SNAP_VOLUME"
             enter "$VOLUME_ROOT" "$BELOW"
             cd -P -- ".zfs/snapshot/$SNAP_NAME" || refuse "no snapshot '$SNAP_NAME'"
-            tar --numeric-owner -cf - .
+            tar --numeric-owner --acls -cf - .
             exit 0
         fi
         below "$VOLUME_ROOT/.snapshots" "$1" 2 2
         enter "$VOLUME_ROOT" ".snapshots/$BELOW"
-        tar --numeric-owner -cf - .
+        tar --numeric-owner --acls -cf - .
         ;;
     volume-write)
         # A volume's or a shared folder's content put back from its archive: only into an empty folder, as GNU tar
@@ -6081,7 +6082,8 @@ case "$verb" in
         # runs without CAP_MKNOD and one in the archive fails the write in tar's words, and no file keeps a set-user or
         # set-group bit, a directory keeping its set-group bit (how a shared folder's group carries); the links the
         # archive itself carries tar makes only once every member is out, so a member through one fails. A declared
-        # volume's content keeps its device nodes and set-id bits, as the volume it was read from held them.
+        # volume's content keeps its device nodes, set-id bits and POSIX ACLs (since 61), as the volume it was read
+        # from held them.
         [ $# -eq 2 ] || { [ $# -eq 3 ] && [ "$3" = confined ]; } || usage
         volume "$1"
         rel="$BELOW"
@@ -6108,7 +6110,7 @@ case "$verb" in
             find . -xdev ! -type d ! -type l -perm /6000 -exec chmod ug-s -- {} +
             [ "$status" -eq 0 ] || exit "$status"
         else
-            tar --numeric-owner -xf -
+            tar --numeric-owner --acls -xf -
         fi
         [ "$2" = keep ] || chown -R -h "$2:$2" .
         ;;

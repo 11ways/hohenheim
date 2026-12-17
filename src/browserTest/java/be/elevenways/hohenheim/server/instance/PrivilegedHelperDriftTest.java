@@ -109,7 +109,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("60 1b96e40f6f926dc7c9400011bb31f62c32189b874c12fe979fa03c792489ea00");
+            .isEqualTo("61 b9107919cbd963b54b194b6e8599c007e763ab03ef83b8a8cf17b5fba2196235");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -740,5 +740,17 @@ class PrivilegedHelperDriftTest {
         assertThat(body.indexOf("        below \"$VOLUME_ROOT/.snapshots\" \"$1\" 2 2\n", counted))
             .as("step 38: the copy lies in the snapshot tree").isPositive()
             .isLessThan(body.indexOf("        btrfs qgroup show --raw -f \"./$leaf\"\n", counted));
+
+        // 39. (RB1, 2026-12-17) Helper 61: a copy is read with each entry's POSIX ACLs and a declared volume's content
+        //     is put back with them (an app's kept folders ride its backup so); a shared folder's confined write keeps
+        //     what it was. Nothing asks for 61: an older helper's archive carries no ACL, as every archive did.
+        int reads = body.indexOf("    volume-read)\n");
+        int write = body.indexOf("    volume-write)\n");
+        assertThat(List.of(body.indexOf("        tar --numeric-owner --acls -cf - .\n", reads) > reads,
+                body.indexOf("            tar --numeric-owner --acls -xf -\n", write) > write,
+                body.contains("setpriv --bounding-set=-mknod -- tar --numeric-owner -xf -"),
+                PrivilegedHelper.needed() < 61))
+            .as("step 39: read and written with ACLs, the confined write as it was, and no server asked for 61")
+            .containsExactly(true, true, true, true);
     }
 }

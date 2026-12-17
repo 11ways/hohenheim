@@ -29,9 +29,19 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -44,12 +54,16 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * Hohenheim reaching it as its service account. Two folders with an owner, a mode, an ACL and a size limit, copied as a
  * release copies them, then changed in all four; a controller killed between the two folders' put back, the next
  * boot putting both back as they stood; then the restore, after which each folder's content, owner, mode, ACL and
- * limit are what the copy held, and what it held is the way back.
+ * limit are what the copy held, and what it held is the way back. Then (RB1) the folders as a backup captures them,
+ * held at one instant and read through the helper with their ACLs; laid into a new app's folders; and put back in place
+ * from that archive, unpacked beside them first: each time content, owner, mode, ACL and limit as held.
  *
- * AIDEV-NOTE: no release runs here (the machine has no container engine), so no release stops or starts; that order
- * is ExclusiveVolumeReleaseDrainTest's. The death is a HostShell that throws at the second folder's revert, past every
- * catch of the restore, as a killed process runs none. The machine is named {@code rs2-<random>} and deleted at the
- * end, also when a step fails.
+ * AIDEV-NOTE: no release runs here, so no release stops or starts; that order is ExclusiveVolumeReleaseDrainTest's and
+ * ApplicationBackupRecoveryTest's. A guest with a container engine standing in for the controller's own server
+ * (LiveIncusHost.controllerIn) runs a container, but an application's release is gated on its health probed on the
+ * controller's own loopback there, so no application starts in it. The death is a HostShell that throws at the second
+ * folder's revert, past every catch of the restore, as a killed process runs none. The machine is named
+ * {@code rb1-<random>} and deleted at the end, also when a step fails.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -77,7 +91,7 @@ class AppFolderRestoreLiveTest {
         daystrom = LiveIncusHost.requirePrimary();
         System.out.println("RS2 FACT the test server: " + daystrom.hostCommand("cat", "/etc/hostname").trim() + "; "
             + daystrom.hostCommand("df", "-h", "/", "/var/lib/incus/storage-pools/default").trim());
-        vm = "rs2-" + UUID.randomUUID().toString().substring(0, 8);
+        vm = "rb1-" + UUID.randomUUID().toString().substring(0, 8);
         daystrom.launchMachine(vm, "1GiB", "btrfs-progs acl sudo", "b");
 
         // 1. A Btrfs volume root and the real installer's helper over it.
@@ -95,6 +109,18 @@ class AppFolderRestoreLiveTest {
                     throw new Killed();
                 }
                 return service.run(script, timeoutSeconds);
+            }
+
+            @Override
+            public HostShell.@NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+                                                        long timeoutSeconds) {
+                return service.runReading(script, target, maxBytes, timeoutSeconds);
+            }
+
+            @Override
+            public HostShell.@NonNull Result runFeeding(@NonNull String script, @NonNull Path source,
+                                                        long timeoutSeconds) {
+                return service.runFeeding(script, source, timeoutSeconds);
             }
 
             @Override
@@ -130,6 +156,7 @@ class AppFolderRestoreLiveTest {
         app.set(InstanceModel.SETTINGS, Map.of("image", "fake/app", "tag", "v1", "container_port", 8080));
         Models.get(InstanceModel.class).save(app);
         int appId = app.get(InstanceModel.ID);
+        Integer newAppId = null;
         try {
             // 2. Two kept folders with a size limit, made on the Btrfs root by the helper, each given an owner, a
             //    mode, an ACL and content.
@@ -201,12 +228,104 @@ class AppFolderRestoreLiveTest {
             System.out.println("RS2 FACT the copy's room: " + room + " bytes; qgroups: " + in("btrfs qgroup show"
                 + " --raw " + ROOT + " | tail -n 8", 30).replace('\n', ' '));
             assertThat(room).as("step 6: counted").isNotNull();
+
+            // 7. (RB1) A backup's capture of the kept folders: held at one instant, the only moment its app stands
+            //    stopped for it, and read from that instant through the helper after, each entry's owner, mode and
+            //    ACL with it (helper 61). Both timed.
+            Path work = tempFolder();
+            long holding = System.nanoTime();
+            InstanceVolumes.Held held = InstanceVolumes.hold(appId, vm);
+            long heldMs = (System.nanoTime() - holding) / 1_000_000L;
+            long reading = System.nanoTime();
+            List<InstanceVolumes.Archived> archived;
+            try (held) {
+                archived = held.archive(work, 1L << 30);
+            }
+            long readMs = (System.nanoTime() - reading) / 1_000_000L;
+            Map<String, Path> tars = new LinkedHashMap<>();
+            archived.forEach(folder -> tars.put(folder.name(), folder.file()));
+            System.out.println("RB1 FACT held in " + heldMs + " ms, read in " + readMs + " ms: "
+                + archived.stream().map(folder -> folder.name() + " " + folder.size() + " bytes").toList()
+                + "; ACL records: " + aclRecords(tars.values()));
+            assertThat(List.of(tars.keySet(), aclRecords(tars.values()) > 0))
+                .as("step 7: both folders read, their ACLs with them").containsExactly(Set.of("data", "logs"), true);
+
+            // 8. (RB1) Into a new app: its two folders made on the same root and filled from the archive, owner, mode,
+            //    ACL and limit as the folders held them.
+            Row copyApp = Models.get(InstanceModel.class).createEmptyRow();
+            copyApp.set(InstanceModel.NAME, vm + "-new");
+            copyApp.set(InstanceModel.KIND, ApplicationKind.ID.toString());
+            copyApp.set(InstanceModel.HOST_ID, serverId);
+            copyApp.set(InstanceModel.SETTINGS, Map.of("image", "fake/app", "tag", "v1", "container_port", 8080));
+            Models.get(InstanceModel.class).save(copyApp);
+            newAppId = copyApp.get(InstanceModel.ID);
+            InstanceVolumes.declare(newAppId, "data", "/data", 64L << 20, false, false, null);
+            InstanceVolumes.declare(newAppId, "logs", "/logs", 32L << 20, false, false, null);
+            long landing = System.nanoTime();
+            InstanceVolumes.restoreAll(newAppId, vm, tars, null);
+            String landed = facts(InstanceVolumes.hostPathFor(newAppId, "data")) + " | "
+                + facts(InstanceVolumes.hostPathFor(newAppId, "logs"));
+            System.out.println("RB1 FACT into a new app in " + (System.nanoTime() - landing) / 1_000_000L + " ms: "
+                + landed);
+            assertThat(landed).as("step 8: THE ASSERTION, content, owner, mode, ACL and limit as held").isEqualTo(copied);
+
+            // 9. (RB1) In place: both folders changed again; the archive unpacked beside them while nothing stops, as
+            //    copies where their copies lie, then put back as a whole as step 5 did; nothing unpacked stays beside.
+            for (String folder : List.of(data, logs)) {
+                in("set -e; echo again > " + folder + "/marker; chown 3333:3333 " + folder + "; chmod 0711 " + folder
+                    + "; setfacl -b " + folder, 60);
+            }
+            long unpacking = System.nanoTime();
+            Map<String, String> unpacked = InstanceVolumes.unpackBeside(appId, vm, tars);
+            long unpackMs = (System.nanoTime() - unpacking) / 1_000_000L;
+            List<InstanceVolumes.Held.Kept> beside = new ArrayList<>();
+            unpacked.forEach((name, path) -> beside.add(new InstanceVolumes.Held.Kept(name, "/" + name, path, 0)));
+            Integer fromArchive = ReleaseCopies.record(appId, vm, 0, beside);
+            long swapping = System.nanoTime();
+            new InstanceSnapshots().restore(Objects.requireNonNull(fromArchive));
+            long swapMs = (System.nanoTime() - swapping) / 1_000_000L;
+            String back = facts(data) + " | " + facts(logs);
+            System.out.println("RB1 FACT unpacked beside in " + unpackMs + " ms, put back in " + swapMs + " ms: " + back
+                + "; beside: " + in("ls -1 " + ROOT + "/" + appId, 30).replace('\n', ' '));
+            assertThat(List.of(back, in("ls -1 " + ROOT + "/" + appId, 30).replace('\n', ' ')))
+                .as("step 9: THE ASSERTION, as held again, nothing unpacked left beside the folders")
+                .containsExactly(copied, "data logs");
         } finally {
+            if (newAppId != null) {
+                Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(newAppId))
+                    .delete();
+                InstanceRowCleanup.delete(newAppId);
+            }
             Models.get(InstanceSnapshotModel.class).find().where(InstanceSnapshotModel.INSTANCE_ID.eq(appId)).delete();
             Models.get(InstanceVolumeModel.class).find().where(InstanceVolumeModel.INSTANCE_ID.eq(appId)).delete();
             InstanceRowCleanup.delete(appId);
             HardDeletes.row(Models.get(HostModel.class), Models.get(HostModel.class).findById(serverId));
         }
+    }
+
+    /** @return a fresh folder of this machine's temporary files */
+    private static @NonNull Path tempFolder() {
+        try {
+            return Files.createTempDirectory("rb1-");
+        } catch (IOException unmade) {
+            throw new UncheckedIOException(unmade);
+        }
+    }
+
+    /** @return how many POSIX ACL records the archives carry together */
+    private static long aclRecords(@NonNull Collection<Path> archives) {
+        long records = 0;
+        for (Path archive : archives) {
+            try {
+                String text = new String(Files.readAllBytes(archive), StandardCharsets.ISO_8859_1);
+                for (int at = text.indexOf("SCHILY.acl."); at >= 0; at = text.indexOf("SCHILY.acl.", at + 1)) {
+                    records++;
+                }
+            } catch (IOException unread) {
+                throw new UncheckedIOException(unread);
+            }
+        }
+        return records;
     }
 
     /** @return a folder's owner, mode, ACL, marker and size limit, read as root */
@@ -231,7 +350,7 @@ class AppFolderRestoreLiveTest {
     @AfterAll
     static void tearDown() {
         if (vm != null) {
-            System.out.println("RS2 LEFT " + vm + ": " + daystrom.removeGuest(vm, vm + "-b"));
+            System.out.println("LEFT " + vm + ": " + daystrom.removeGuest(vm, vm + "-b"));
         }
     }
 

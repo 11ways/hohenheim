@@ -1027,7 +1027,7 @@ public final class LiveIncusHost {
     /**
      * The shell of the {@code hohenheim} service in a guest of the host, as {@link #installHelper} made its account:
      * a transient unit per call as that account, so a read runs unprivileged and root work goes through sudo and the
-     * helper, as on a server.
+     * helper, as on a server. It streams a payload either way, as a server's shell does (an archive read, an unpack).
      *
      * AIDEV-NOTE: systemd-run expands {@code $NAME} and {@code ${...}} in a unit's command line itself before the shell
      * sees it (measured on Daystrom 2026-12-17: {@code "${d%/*}"} reached sh empty, and ReleaseCopiesLiveTest's listing
@@ -1038,9 +1038,19 @@ public final class LiveIncusHost {
         return new HostShell() {
             @Override
             public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
-                return root.run("systemd-run --quiet --wait --pipe --collect -p User=hohenheim -p Group=hohenheim"
-                    + " -p NoNewPrivileges=false -- sh -c " + HostShell.quote(script.replace("$", "$$")),
-                    timeoutSeconds);
+                return root.run(asService(script), timeoutSeconds);
+            }
+
+            @Override
+            public HostShell.@NonNull Result runReading(@NonNull String script, @NonNull Path target, long maxBytes,
+                                                        long timeoutSeconds) {
+                return guestPayload(guest, asService(script), null, target, timeoutSeconds);
+            }
+
+            @Override
+            public HostShell.@NonNull Result runFeeding(@NonNull String script, @NonNull Path source,
+                                                        long timeoutSeconds) {
+                return guestPayload(guest, asService(script), source, null, timeoutSeconds);
             }
 
             @Override
@@ -1048,6 +1058,35 @@ public final class LiveIncusHost {
                 return false;
             }
         };
+    }
+
+    /** @return the script run as the {@code hohenheim} service in a transient unit, {@code $} escaped for it */
+    private static String asService(String script) {
+        return "systemd-run --quiet --wait --pipe --collect -p User=hohenheim -p Group=hohenheim"
+            + " -p NoNewPrivileges=false -- sh -c " + HostShell.quote(script.replace("$", "$$"));
+    }
+
+    /**
+     * Runs a script in a guest as root with {@code in} as its stdin or its stdout written to {@code out}.
+     *
+     * @return the exit status and, when it failed, what it said
+     */
+    private HostShell.Result guestPayload(String guest, String script, @Nullable Path in, @Nullable Path out,
+                                          long timeoutSeconds) {
+        List<String> argv = List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", this.trustTarget,
+            "incus", "exec", guest, "-T", "--", "sh", "-c", HostShell.quote(script));
+        try (var source = in == null ? null : Files.newInputStream(in);
+             var sink = out == null ? null : Files.newOutputStream(out)) {
+            Subprocess process = Subprocess.of(argv).timeout(Duration.ofSeconds(timeoutSeconds + 30));
+            process = source == null ? process.stdin(new byte[0]) : process.stdin(source);
+            if (sink != null) {
+                process = process.stdoutTo(sink);
+            }
+            ProcessOutcome outcome = process.runChecked();
+            return new HostShell.Result(outcome.exitCode(), outcome.succeeded() ? "" : outcome.failureText());
+        } catch (IOException unreached) {
+            return new HostShell.Result(255, String.valueOf(unreached.getMessage()));
+        }
     }
 
     /**

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.RuntimeImageModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
@@ -39,6 +40,7 @@ import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
@@ -160,6 +162,13 @@ class ApplicationBackupRecoveryTest {
                         ApplicationKind.SANDBOX_MEMORY_ALLOWED_MB.getName(), 128));
                     Models.get(InstanceModel.class).save(app);
                     int appId = app.get(InstanceModel.ID);
+                    // 0. (RB1) Its kept folder settings and its folder cache that is not kept, on its machine's storage
+                    //    (directories here, Btrfs on a server): each backup holds settings still at one instant.
+                    FakeHostVolumes volumes = FakeHostVolumes.install();
+                    InstanceVolumes.declare(appId, "settings", "/data/settings", 8L << 20, false, false, null);
+                    InstanceVolumes.markKept(InstanceVolumes.declare(appId, "cache", "/data/cache", null, false, false,
+                        null), false);
+                    String here = HostModel.nameOf(HostModel.localHostId());
                     new InstanceVariables().setValue(appId, null, "TOKEN",
                         InstanceVariableModel.KIND_SECRET, "secret-survives-host-loss");
                     ExecutionIdentity.runAsSystem(HohenheimSystemPurposes.SANDBOXES, () -> SandboxKeys.reconcile());
@@ -179,6 +188,12 @@ class ApplicationBackupRecoveryTest {
                     byte[] source = Files.readAllBytes(jar);
                     ArtifactDeploys.restoreSource(appId, jar);
                     int servingId = ApplicationReleases.restore(appId, IMAGE, ignored -> {}).instanceId();
+                    Path settingsDir = Files.createDirectories(volumes.directoryOf(here,
+                        InstanceVolumes.hostPathFor(appId, "settings")));
+                    Path cacheDir = Files.createDirectories(volumes.directoryOf(here,
+                        InstanceVolumes.hostPathFor(appId, "cache")));
+                    Files.writeString(settingsDir.resolve("conf.txt"), "as backed up");
+                    Files.writeString(cacheDir.resolve("temp.txt"), "cached");
                     String servingHandle = FakeDockerDaemon.handleOf(servingId);
                     assertThat(runtime.staged).as("the app's release is handed the key as its file")
                         .contains(servingHandle + " " + VariableDelivery.filePath(SandboxKeys.KEY_VARIABLE));
@@ -213,6 +228,11 @@ class ApplicationBackupRecoveryTest {
                         .get(InstanceBackupModel.ERROR)).doesNotContain("secret-survives-host-loss");
                     runtime.failCapture = false;
                     int backupId = backups.backupNow(appId, null, target);
+                    Row first = Models.get(InstanceBackupModel.class).findById(backupId);
+                    assertThat(List.of(InstanceBackupModel.hostVolumesOf(first), InstanceBackupModel.notKeptOf(first)))
+                        .as("step 0: THE ASSERTION, its kept folder rides the backup from its own instant, the other"
+                            + " is named not kept")
+                        .isEqualTo(List.of(List.of("settings"), List.of("cache")));
                     runtime.failStart = true;
                     assertThat(catchThrowable(() -> backups.backupNow(appId, null, target))).isNotNull();
                     assertThat(daemon.isRunning(servingHandle)).isFalse();
@@ -252,7 +272,6 @@ class ApplicationBackupRecoveryTest {
                         .isEqualTo(BackupManifest.VERSION_WITHOUT_FOLDERS);
                     // Its machine's Incus keeps the app's folders on a storage that keeps a size limit (one directory
                     // tree per host here); its backups go to a storage of its own.
-                    FakeHostVolumes volumes = FakeHostVolumes.install();
                     Row incus = Models.get(HostModel.class).createEmptyRow();
                     incus.set(HostModel.NAME, FOLDER_SERVER);
                     incus.set(HostModel.MODE, HostModel.MODE_LOCAL);
@@ -326,10 +345,11 @@ class ApplicationBackupRecoveryTest {
                         .as("step 7b: carrying folders, version 5").isEqualTo(BackupManifest.VERSION_FOLDERS);
                     assertThat(daemon.isRunning(servingHandle)).as("step 7b: the app runs on").isTrue();
 
-                    // 7c. A folder its server cannot read fails the backup in words naming it.
-                    FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    // 7c. A folder its server cannot read fails the backup in words naming it: the first it owns, past
+                    //     its kept folder settings, which every backup holds first, at its own instant.
+                    FakeHostVolumes.DURING_SNAPSHOT.set(() -> FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
                         throw new IllegalStateException("the folder's disk is gone");
-                    });
+                    }));
                     Throwable unread = catchThrowable(() -> backups.backupNow(appId));
                     FakeHostVolumes.DURING_SNAPSHOT.set(null);
                     assertThat(unread instanceof Violations refused ? MicrocopyText.say(refused.all().getFirst()
@@ -498,7 +518,16 @@ class ApplicationBackupRecoveryTest {
                         .contains("the server did not remove it").contains("restore again after that");
                     FakeHostVolumes.DESTROY_FAILS.clear();
                     SharedFolders.settleLedgers();
-                    backups.restoreInPlace(withFolders, () -> { });
+                    // 7h. (RB1) Its kept folder changed since goes back with them, unpacked beside it first, and what it
+                    //     held is its way back; the folder it does not keep stays as it is.
+                    Files.writeString(settingsDir.resolve("conf.txt"), "changed since");
+                    Files.writeString(settingsDir.resolve("new.txt"), "written since");
+                    assertThat(MicrocopyText.say(Objects.requireNonNull(InstanceBackups.restoreInPlaceWords(
+                            Models.get(InstanceBackupModel.class).findById(withFolders)))))
+                        .as("step 7h: the confirmation names the kept folder, the one not kept and no database")
+                        .contains("its kept folders settings are put back").contains("(cache)")
+                        .contains("databases (it uses none).");
+                    InstanceBackups.InPlace keptBack = backups.restoreInPlace(withFolders, () -> { });
                     Row again = ownedNamed(appId, "notes");
                     Row logsAgain = ownedNamed(appId, "logs");
                     assertThat(List.of(again.get(SharedFolderModel.NAME), again.get(SharedFolderModel.QUOTA_BYTES),
@@ -510,12 +539,29 @@ class ApplicationBackupRecoveryTest {
                             volumes.directoryOf(FOLDER_SERVER, SharedFolders.hostPathOf(logsAgain)).resolve("log.txt"))))
                         .as("step 7g: THE ASSERTION, logs made again with no size limit, as it was, and its content")
                         .isEqualTo(Arrays.asList(null, "logged"));
+                    assertThat(List.of(Files.readString(settingsDir.resolve("conf.txt")),
+                            Files.exists(settingsDir.resolve("new.txt")), Files.readString(cacheDir.resolve("temp.txt")),
+                            keptBack.kept()))
+                        .as("step 7h: THE ASSERTION, settings as backed up, cache as it was")
+                        .isEqualTo(List.of("as backed up", false, "cached", List.of("settings")));
+                    Row wayBack = Models.get(InstanceSnapshotModel.class).findById(keptBack.wayBack());
+                    String wayBackCopy = String.valueOf(((Map<?, ?>) ((Map<?, ?>) wayBack.get(
+                        InstanceSnapshotModel.VOLUMES)).get("settings")).get("snapshot"));
+                    assertThat(List.of(Files.readString(volumes.directoryOf(here, wayBackCopy).resolve("conf.txt")),
+                            daemon.isRunning(FakeDockerDaemon.handleOf(ApplicationReleases.ownedServing(appId)
+                                .get(InstanceModel.ID)))))
+                        .as("step 7h: THE ASSERTION, its way back holds what it held, and it runs again")
+                        .isEqualTo(List.of("changed since", true));
 
                     // 7f. The app's key reaches no backup: every route but its sandbox routes refuses it.
                     assertThat(call(sandboxKey, "GET", "/api/v1/instances/" + appId, null).statusCode())
                         .as("step 7f: the app's key reads no record of it").isIn(401, 403, 404);
                     // The restore as a new app below is of the backup carrying the folder.
                     Row backup = Models.get(InstanceBackupModel.class).findById(withFolders);
+                    assertThat(MicrocopyText.say(Objects.requireNonNull(InstanceBackups.restoreToNewWords(backup))))
+                        .as("step 8: the confirmation says what the new app gets, and that it gets no database")
+                        .contains("its kept folders (settings)").contains("empty (cache)")
+                        .contains("no database (it used none).");
                     Path sourcePath = ArtifactDeploys.acceptedArtifact(appId);
                     // The application is DESTROYED the way production destroys one: its
                     // releases go and the record is trashed, never hard-deleted -- a trashed
@@ -539,6 +585,12 @@ class ApplicationBackupRecoveryTest {
                         .isEqualTo(source);
                     int restoredRelease = ApplicationReleases.ownedServing(restored.instanceId()).get(InstanceModel.ID);
                     assertThat(new InstanceService().liveStatus(restoredRelease).running()).isTrue();
+                    int newId = restored.instanceId();
+                    assertThat(List.of(Files.readString(volumes.directoryOf(here, InstanceVolumes.hostPathFor(newId,
+                            "settings")).resolve("conf.txt")), Files.exists(volumes.directoryOf(here,
+                            InstanceVolumes.hostPathFor(newId, "cache")).resolve("temp.txt"))))
+                        .as("step 8: THE ASSERTION, its kept folder holds what it held, the other came back empty")
+                        .isEqualTo(List.of("as backed up", false));
                     assertThat(new InstanceService().resolve(restoredRelease).spec().env())
                         .containsEntry("TOKEN", "secret-survives-host-loss");
                     Row secret = Models.get(InstanceVariableModel.class)
