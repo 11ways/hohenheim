@@ -51,10 +51,48 @@ final class BorgServer implements AutoCloseable {
         this.address = address;
     }
 
+    /** What a server's container installs over the Borg image before its sshd starts: OpenSSH and getfacl. */
+    private static final String PROGRAMS = "apt-get -o Acquire::Retries=3 update >/dev/null"
+        + "; DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends"
+        + " openssh-server acl >/dev/null";
+
+    /**
+     * @return the Borg image with {@link #PROGRAMS} installed as {@link #prepare} commits it, named by the Borg
+     *         image's own tag and what is installed over it
+     */
+    static @NonNull String preparedImage() {
+        return "hohenheim-borg-sshd:" + BorgImage.reference().substring(BorgImage.reference().indexOf(':') + 1)
+            + "-" + Integer.toHexString(PROGRAMS.hashCode());
+    }
+
+    /**
+     * Builds Hohenheim's Borg image on a server by Hohenheim's builder and commits it with {@link #PROGRAMS} installed
+     * as {@link #preparedImage}, so a server started there later installs nothing.
+     */
+    static void prepare(@NonNull DockerClient docker, @NonNull String serverName) throws IOException {
+        String image = BorgImage.ensure(docker, serverName);
+        String name = "bg2c-prepare";
+        docker.createContainer(name, spec(image, PROGRAMS), ContainerHardening.declaring(
+            ContainerHardening.SERVICE, name, CAPABILITIES));
+        try {
+            docker.startContainer(name);
+            int exit = docker.waitContainer(name, Duration.ofMinutes(5).toMillis());
+            if (exit != 0) {
+                throw new IOException("the server's programs were not installed (exit " + exit + "): "
+                    + docker.containerLogs(name, true, true, 20));
+            }
+            String prepared = preparedImage();
+            docker.commitContainer(name, prepared.substring(0, prepared.indexOf(':')),
+                prepared.substring(prepared.indexOf(':') + 1), Map.of());
+        } finally {
+            docker.removeContainer(name, true);
+        }
+    }
+
     /**
      * Starts one on Hohenheim's own Borg image (built on that server by Hohenheim's builder when absent), OpenSSH and
-     * getfacl (a plain client's extract is compared ACLs included) installed into the container as it starts: a build
-     * cannot start FROM an image only a daemon holds.
+     * getfacl (a plain client's extract is compared ACLs included) installed into the container as it starts, unless
+     * {@link #prepare} committed the image with them: a build cannot start FROM an image only a daemon holds.
      *
      * @param name    the container's name, the test's throwaway prefix in it
      * @param address the Docker host's own address a helper and this machine dial, null for its default bridge's
@@ -62,32 +100,30 @@ final class BorgServer implements AutoCloseable {
      */
     static @NonNull BorgServer start(@NonNull DockerClient docker, @NonNull String serverName, @NonNull String name,
                                      @Nullable String address) throws IOException {
-        String image = BorgImage.ensure(docker, serverName);
+        String image = preparedImage();
+        boolean prepared = present(docker, image);
+        if (!prepared) {
+            image = BorgImage.ensure(docker, serverName);
+        }
         try {
             docker.removeContainer(name, true);
         } catch (IOException absent) {
             // none was left behind
         }
-        Map<String, Object> hostConfig = new LinkedHashMap<>();
-        hostConfig.put("PortBindings", Map.of("22/tcp", List.of(Map.of("HostIp", "0.0.0.0", "HostPort", ""))));
-        Map<String, Object> spec = new LinkedHashMap<>();
-        spec.put("Image", image);
-        spec.put("Entrypoint", List.of("/bin/sh", "-c", "set -e"
-            + "; apt-get -o Acquire::Retries=3 update >/dev/null"
-            + "; DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends"
-            + " openssh-server acl >/dev/null"
-            + "; mkdir -p /run/sshd /root/.ssh " + ALLOWED + " " + OTHER
+        Map<String, Object> spec = spec(image, (prepared ? "" : PROGRAMS + "; ")
+            + "mkdir -p /run/sshd /root/.ssh " + ALLOWED + " " + OTHER
             + "; chmod 0700 /root/.ssh"
             + "; useradd -m -s /bin/sh noborg; mkdir -p /home/noborg/.ssh"
             + "; chown noborg:noborg /home/noborg/.ssh; chmod 0700 /home/noborg/.ssh"
             + "; ssh-keygen -A >/dev/null"
             + "; touch /run/bg1-ready"
-            + "; exec /usr/sbin/sshd -D -e"));
-        spec.put("Labels", OwnerLabels.of(HostModel.MODEL_ID, "test"));
+            + "; exec /usr/sbin/sshd -D -e");
+        Map<String, Object> hostConfig = new LinkedHashMap<>();
+        hostConfig.put("PortBindings", Map.of("22/tcp", List.of(Map.of("HostIp", "0.0.0.0", "HostPort", ""))));
         spec.put("ExposedPorts", Map.of("22/tcp", Map.of()));
         spec.put("HostConfig", hostConfig);
         docker.createContainer(name, spec, ContainerHardening.declaring(ContainerHardening.SERVICE, name,
-            List.of("SYS_CHROOT", "AUDIT_WRITE")));
+            CAPABILITIES));
         docker.startContainer(name);
 
         int port = docker.publishedPort(name, 22);
@@ -110,6 +146,27 @@ final class BorgServer implements AutoCloseable {
         BorgServer server = started;
         Retry.of(Backoff.fixed(Duration.ofMillis(500)), 360).run(() -> server.exec("test", "-e", "/run/bg1-ready"));
         return started;
+    }
+
+    /** What sshd needs beyond a service's capabilities: SYS_CHROOT for its privilege separation, and its audit. */
+    private static final List<String> CAPABILITIES = List.of("SYS_CHROOT", "AUDIT_WRITE");
+
+    /** @return a container of the image running the script with {@code set -e}, labelled a test's */
+    private static @NonNull Map<String, Object> spec(@NonNull String image, @NonNull String script) {
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("Image", image);
+        spec.put("Entrypoint", List.of("/bin/sh", "-c", "set -e; " + script));
+        spec.put("Labels", OwnerLabels.of(HostModel.MODEL_ID, "test"));
+        return spec;
+    }
+
+    private static boolean present(@NonNull DockerClient docker, @NonNull String image) {
+        try {
+            docker.inspectImage(image);
+            return true;
+        } catch (IOException absent) {
+            return false;
+        }
     }
 
     /** @return the server's key line, once its sshd answers */

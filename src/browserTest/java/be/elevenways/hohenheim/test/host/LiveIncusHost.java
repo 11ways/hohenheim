@@ -10,6 +10,7 @@ import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.SshMasters;
 import be.elevenways.hohenheim.server.incus.ControllerPresence;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
@@ -966,11 +967,10 @@ public final class LiveIncusHost {
      * @throws IOException naming the command and the budget when the remote outlives it
      */
     private String ssh(List<String> remoteCommand, long timeoutSeconds) throws IOException {
-        ArrayList<String> argv = new ArrayList<>(List.of("ssh",
-            "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            // -n: never let the remote read this JVM's stdin, which is another way for a
-            // command to sit forever waiting on input nobody is going to type.
-            "-n", "--", this.trustTarget));
+        ArrayList<String> argv = new ArrayList<>(sshArgv(timeoutSeconds, 0));
+        // -n: never let the remote read this JVM's stdin, which is another way for a
+        // command to sit forever waiting on input nobody is going to type.
+        argv.addAll(List.of("-n", "--", this.trustTarget));
         argv.addAll(remoteCommand);
         ProcessOutcome outcome = Subprocess.of(argv).timeout(Duration.ofSeconds(timeoutSeconds)).runChecked();
         if (outcome.termination() == Termination.TIMED_OUT) {
@@ -997,10 +997,11 @@ public final class LiveIncusHost {
      */
     public HostShell.Result hostCommandGiving(String input, long timeoutSeconds, String... command)
             throws IOException {
-        ArrayList<String> argv = new ArrayList<>(List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            "--", this.trustTarget));
+        byte[] given = input.getBytes(StandardCharsets.UTF_8);
+        ArrayList<String> argv = new ArrayList<>(sshArgv(timeoutSeconds, given.length));
+        argv.addAll(List.of("--", this.trustTarget));
         argv.addAll(List.of(command));
-        ProcessOutcome outcome = Subprocess.of(argv).stdin(input.getBytes(StandardCharsets.UTF_8)).mergeStderr()
+        ProcessOutcome outcome = Subprocess.of(argv).stdin(given).mergeStderr()
             .timeout(Duration.ofSeconds(timeoutSeconds)).runChecked();
         if (outcome.termination() == Termination.TIMED_OUT) {
             throw new IOException("ssh " + List.of(command) + " to " + this.trustTarget + " outlived its "
@@ -1108,8 +1109,8 @@ public final class LiveIncusHost {
             String script = "nft " + args.stream().map(HostShell::quote).collect(Collectors.joining(" "));
             HostShell.Result result;
             try {
-                result = hostCommandGiving(stdin == null ? "" : stdin, 90, "incus", "exec", guest, "-T", "--", "sh",
-                    "-c", HostShell.quote(script));
+                result = hostCommandGiving(stdin == null ? "" : stdin, NFT_SECONDS, "incus", "exec", guest, "-T", "--",
+                    "sh", "-c", HostShell.quote(script));
             } catch (IOException unreached) {
                 result = new HostShell.Result(255, String.valueOf(unreached.getMessage()));
             }
@@ -1141,19 +1142,54 @@ public final class LiveIncusHost {
      * @return what puts the controller's own server back
      */
     public Runnable controllerIn(String guest, HostShell shell) {
+        // Taken here, in the caller's Db scope: the masters' folder is named by the controller's identity.
+        this.sharing = SshMasters.options(List.of("hohenheim-live-operator", this.trustTarget));
         HostShell.Shells before = HostShell.SHELLS.installed();
         HostShell.Shells real = HostShell.SHELLS.require();
         HostShell.SHELLS.install(row -> row == null || Objects.equals(row.get(HostModel.ID), HostModel.localHostId())
             ? shell : real.of(row));
-        DockerClient.overrideLocalTransportForTest(() -> new ProcessDockerTransport(List.of("ssh", "-o",
-            "BatchMode=yes", "-o", "ConnectTimeout=10", "--", trustTarget(), "incus", "exec", guest, "-T", "--",
-            "docker", "system", "dial-stdio")));
+        List<String> dial = List.of("--", trustTarget(), "incus", "exec", guest, "-T", "--", "docker", "system",
+            "dial-stdio");
+        DockerClient.overrideLocalTransportForTest(() -> new ProcessDockerTransport(concat(sshArgv(true), dial),
+            concat(sshArgv(false), dial)));
         WorkloadNetworkPolicy.overrideForTest(new WorkloadNetworkPolicy(guestNft(guest), () -> true));
         return () -> {
             WorkloadNetworkPolicy.overrideForTest(null);
             DockerClient.overrideLocalTransportForTest(null);
             HostShell.SHELLS.restoreInstalled(before);
         };
+    }
+
+    /** A guest's nft call's budget: within a shared call's, so it rides the shared connection. */
+    private static final long NFT_SECONDS = 60;
+
+    /**
+     * The ssh options every call of the host shares one connection by ({@link SshMasters}), once
+     * {@link #controllerIn} took them; none before.
+     *
+     * AIDEV-NOTE: a guest's Docker API call, nft call and shell call each ran ssh anew, a handshake each, dozens per
+     * deploy and per backup: on Daystrom (2026-12-17) a live Borg class's set-up took 257 s beside a 42 s machine.
+     */
+    private volatile List<String> sharing = List.of();
+
+    /** @return ssh's own argv start for a call that may be allowed so long and hand so much on stdin */
+    private List<String> sshArgv(long timeoutSeconds, long stdinBytes) {
+        return sshArgv(SshMasters.shares(Duration.ofSeconds(timeoutSeconds), stdinBytes));
+    }
+
+    /** @return ssh's own argv start, with the shared connection's options when {@code shared} */
+    private List<String> sshArgv(boolean shared) {
+        List<String> argv = new ArrayList<>(List.of("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"));
+        if (shared) {
+            argv.addAll(this.sharing);
+        }
+        return argv;
+    }
+
+    private static List<String> concat(List<String> first, List<String> second) {
+        List<String> joined = new ArrayList<>(first);
+        joined.addAll(second);
+        return joined;
     }
 
     /**

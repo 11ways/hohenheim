@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
 import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.host.HostFixtures;
+import be.elevenways.hohenheim.test.host.KeptMachines;
 import be.elevenways.hohenheim.test.host.LiveIncusHost;
 import be.elevenways.protoblast.common.thread.ExecutionContext;
 import be.elevenways.protoblast.testsupport.thread.Racers;
@@ -59,9 +60,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * symbolic link; and a second app shaped as Gobelijn's (its kept folder on Btrfs, the one on XFS not kept).
  *
  * AIDEV-NOTE: made once per class by its first method ({@link #world}) and removed by its tearDown ({@link #release}),
- * also when a step failed; what the host still lists of the machine is printed. Making it costs about six minutes on
- * Daystrom, so each class holds what fits beside it in one run's 600 s. Every fact is printed when it is known, so a
- * run the budget ends still shows them.
+ * also when a step failed; what the host still lists of the machine is printed. The machine is a copy of a kept one
+ * prepared once per {@link #RECIPE} (KeptMachines): Debian, Docker, the app's image and the Borg image with the
+ * repository server's programs. Without it (2026-12-17) making the machine cost 267 to 435 s of a run's 600 s. Every
+ * fact is printed when it is known, so a run the budget ends still shows them.
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -83,6 +85,11 @@ final class BorgLiveMachine {
         + " find . ! -type l -print0 | LC_ALL=C sort -z | xargs -0 -r getfacl -p -n | sed '$d'";
 
     private static LiveIncusHost daystrom;
+    /** The kept machine every class's machine is copied from. */
+    private static final KeptMachines.Recipe RECIPE = new KeptMachines.Recipe("bg2c", "btrfs-progs xfsprogs sudo acl"
+        + " attr curl ca-certificates docker.io docker-cli nftables", List.of("alpine:3.21"),
+        BorgServer.preparedImage(), BorgLiveMachine::prepare);
+
     private static @Nullable String vm;
 
     /** The world once whole; null before, and after a setup that failed ({@link #setupFailed}). */
@@ -145,12 +152,11 @@ final class BorgLiveMachine {
         daystrom = LiveIncusHost.requirePrimary();
         System.out.println("BG2 LIVE the test server: " + daystrom.hostCommand("cat", "/etc/hostname").trim() + "; "
             + daystrom.hostCommand("df", "-h", "/", "/var/lib/incus/storage-pools/default").trim());
+        fact("left by runs cut off, removed: " + KeptMachines.sweep(daystrom, RECIPE));
         vm = "bg2c-" + UUID.randomUUID().toString().substring(0, 8);
         HostShell shell = daystrom.guestShell(vm);
-        daystrom.launchMachine(vm, "6GiB", "btrfs-progs xfsprogs sudo acl attr curl ca-certificates docker.io"
-            + " docker-cli nftables", "b", "x");
+        fact(KeptMachines.launch(daystrom, vm, RECIPE, "1GiB", "6GiB", "b", "x"));
         fact("machine up in " + millisSince(began) + " ms");
-        in("(docker pull -q alpine:3.21 >/dev/null 2>&1 &)", 30);
         // The volume root on Btrfs, a storage area on XFS with project quotas.
         in("set -e; for n in b x; do eval d_$n=$(lsblk -dnr -o NAME,SERIAL | awk -v s=incus_$n '$2 == s { print $1 }');"
             + " done; mkfs.btrfs -q -f /dev/$d_b; mkdir -p " + ROOT + " " + XFS + "; mount /dev/$d_b " + ROOT + ";"
@@ -202,6 +208,7 @@ final class BorgLiveMachine {
         if (initialised.exitCode() != 0) {
             throw new IllegalStateException("setup: the repository was not made: " + initialised.errors());
         }
+        fact("repository made in " + millisSince(began) + " ms");
         repositories.exec("sh", "-c", "umask 077; printf '%s\\n' \"$1\" > /tmp/bg2-key", "key", testKey.privateKey());
         McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
         McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser()
@@ -213,6 +220,7 @@ final class BorgLiveMachine {
         if (attached.error()) {
             throw new IllegalStateException("setup: not attached: " + attached.text());
         }
+        fact("repository attached in " + millisSince(began) + " ms");
         int storageId = Objects.requireNonNull(Models.get(BackupTargetModel.class).find()
             .where(BackupTargetModel.NAME.eq(storageName)).first()).get(BackupTargetModel.ID);
 
@@ -226,6 +234,7 @@ final class BorgLiveMachine {
         String cache = InstanceVolumes.declareOnHost(app, "cache", "/cache", null, false, null, null, null, null,
             false).get(InstanceVolumeModel.HOST_PATH);
         service.deploy(app);
+        fact("app deployed in " + millisSince(began) + " ms");
         in("set -e; cd " + data + "; echo one > notes.txt; chown 1234:1234 notes.txt; chmod 0640 notes.txt;"
             + " setfacl -m u:2345:r notes.txt; ln notes.txt hard.txt; ln -s notes.txt link; chown -h 1234:1234 link;"
             + " head -c 20000000 /dev/urandom > blob.bin; touch -d '2021-03-04 05:06:07.123456789' blob.bin;"
@@ -244,6 +253,7 @@ final class BorgLiveMachine {
             String gobelijnScratch = InstanceVolumes.declareOnHost(gobelijn, "scratch", "/scratch", null, false, null,
                 null, null, "bg2xfs", false).get(InstanceVolumeModel.HOST_PATH);
             service.deploy(gobelijn);
+            fact("Gobelijn's app deployed in " + millisSince(began) + " ms");
             in("set -e; echo gob > " + gobelijnData + "/g.txt; head -c 20000000 /dev/urandom > " + gobelijnScratch
                 + "/big.bin", 120);
             fact("Gobelijn's shape: data on " + in("findmnt -n -o FSTYPE --target " + gobelijnData, 30)
@@ -251,6 +261,19 @@ final class BorgLiveMachine {
         }
         fact("machine made in " + millisSince(began) + " ms");
         return new World(repositories, path, passphrase, app, data, logs, gobelijn);
+    }
+
+    /**
+     * What the kept machine is given beyond its packages and images: Hohenheim's Borg image built there by Hohenheim's
+     * builder, with the repository server's programs ({@link BorgServer#prepare}).
+     */
+    private static void prepare(@NonNull String guest) throws Exception {
+        Runnable put = daystrom.controllerIn(guest, daystrom.guestShell(guest));
+        try {
+            BorgServer.prepare(new HostService().clientFor(SERVER), SERVER);
+        } finally {
+            put.run();
+        }
     }
 
     /** Removes everything the machine's setup made and puts back what it changed, as far as it got; never throws. */
@@ -299,7 +322,7 @@ final class BorgLiveMachine {
             }
             System.out.println("BG2 LIVE FACTS: " + String.join("; ", FACTS));
             if (vm != null) {
-                System.out.println("BG2 LIVE LEFT " + vm + ": " + daystrom.removeGuest(vm, vm + "-b", vm + "-x"));
+                System.out.println("BG2 LIVE LEFT " + vm + ": " + KeptMachines.remove(daystrom, vm, "b", "x"));
             }
             world = null;
             setupFailed = null;
