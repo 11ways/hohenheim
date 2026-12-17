@@ -1708,12 +1708,25 @@ public final class InstanceVolumes {
      * AIDEV-NOTE: the in-place restore's way back (BUILD F36, N1): a restore that replaced the data and then could not
      * start the app put the old data back from here, instead of leaving the app down on half-proven data. It costs no
      * room until files change ({@link VolumeOperations#snapshot}).
+     *
+     * AIDEV-NOTE: planned first, taken after ({@link #plan}, {@link #takeCopies}): each copy's place is fixed by its
+     * label alone ({@link VolumeOperations#holdPath}), so a restore notes it in its journal BEFORE the copy exists and a
+     * process killed in between leaves no copy its next boot cannot name (LE8, RS2's gap).
      */
     public static final class RollbackPoint implements AutoCloseable {
+
+        /** The first word of a rollback copy's name after its folder's, then the instant it was planned. */
+        public static final String LABEL = "rollback";
 
         private final int ownerInstanceId;
         private final @NonNull String serverName;
         private final Map<String, String> snapshots = new LinkedHashMap<>();
+        private final Map<String, PlannedCopy> planned = new LinkedHashMap<>();
+
+        /** Where one folder's copy goes and the kind that takes it there. */
+        private record PlannedCopy(@NonNull VolumeOperations kind, @NonNull String hostPath, @NonNull String label,
+                                   @NonNull String copy) {
+        }
 
         private RollbackPoint(int ownerInstanceId, @NonNull String serverName) {
             this.ownerInstanceId = ownerInstanceId;
@@ -1733,11 +1746,11 @@ public final class InstanceVolumes {
         }
 
         /**
-         * Snapshots each named folder that exists as a declared volume of the owner.
+         * Fixes where each named folder that exists as a declared volume of the owner is copied, taking nothing.
          *
-         * @throws Violations naming the folder the host could not snapshot; the ones before it are removed
+         * @throws Violations naming a folder that is no declared volume of the owner
          */
-        public static @NonNull RollbackPoint take(int ownerInstanceId, @NonNull String serverName,
+        public static @NonNull RollbackPoint plan(int ownerInstanceId, @NonNull String serverName,
                                                   @NonNull Collection<String> names) {
             RollbackPoint point = new RollbackPoint(ownerInstanceId, serverName);
             if (names.isEmpty()) {
@@ -1745,16 +1758,38 @@ public final class InstanceVolumes {
             }
             Row server = requireHost(serverName);
             AreaOperations operations = new AreaOperations(server);
-            try {
-                for (String name : names) {
-                    Located located = locate(requireDeclared(ownerInstanceId, name), server);
-                    point.snapshots.put(name, operations.of(located).snapshot(located.hostPath(), "rollback"));
-                }
-            } catch (RuntimeException failed) {
-                point.close();
-                throw failed;
+            String label = LABEL + "-" + VolumeOperations.stamp(Now.instant());
+            for (String name : names) {
+                Located located = locate(requireDeclared(ownerInstanceId, name), server);
+                VolumeOperations kind = operations.of(located);
+                point.planned.put(name, new PlannedCopy(kind, located.hostPath(), label,
+                    kind.holdPath(located.hostPath(), label)));
             }
             return point;
+        }
+
+        /** @return the host path each planned folder's copy has or will have, by folder name */
+        public @NonNull Map<String, String> planned() {
+            Map<String, String> paths = new LinkedHashMap<>();
+            this.planned.forEach((name, copy) -> paths.put(name, copy.copy()));
+            return paths;
+        }
+
+        /**
+         * Takes every planned copy at its planned place.
+         *
+         * @throws Violations naming the folder the host could not snapshot; the ones before it are removed
+         */
+        public void takeCopies() {
+            try {
+                for (Map.Entry<String, PlannedCopy> entry : this.planned.entrySet()) {
+                    PlannedCopy copy = entry.getValue();
+                    this.snapshots.put(entry.getKey(), copy.kind().hold(copy.hostPath(), copy.label()));
+                }
+            } catch (RuntimeException failed) {
+                this.close();
+                throw failed;
+            }
         }
 
         /** Puts every folder back as it stood when the point was taken. */

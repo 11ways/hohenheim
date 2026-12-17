@@ -196,7 +196,7 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
     /** @return the snapshot name for a label: the label made plain, then the instant it was taken */
     private static @NonNull String snapshotNameFor(@NonNull String label) {
         String cleaned = label.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_.-]", "-");
-        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
+        String stamp = VolumeOperations.stamp(Now.instant());
         String plain = cleaned.replaceAll("^[-.]+", "");
         return (plain.isBlank() ? "snapshot" : plain) + "-" + stamp;
     }

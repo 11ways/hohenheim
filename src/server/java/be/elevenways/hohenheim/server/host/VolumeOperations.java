@@ -39,6 +39,14 @@ public interface VolumeOperations {
     String SNAPSHOT_DIRECTORY = ".snapshots";
 
     /**
+     * The instant a stamped copy's name holds after its label: {@link Instant#toString} with its colons and its dot
+     * made dashes, the fraction absent at a whole second (ReleaseCopies reads it back).
+     */
+    static @NonNull String stamp(@NonNull Instant at) {
+        return at.toString().replace(':', '-').replace('.', '-');
+    }
+
+    /**
      * Create the volume directory, idempotently.
      *
      * @return whether this call made it: false when it was there already

@@ -51,6 +51,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -718,6 +720,12 @@ public final class InstanceSnapshots {
     /** A line of the restore's journal: a folder's rollback snapshot, "folder NAME SNAPSHOT". */
     static final String FOLDER = "folder";
 
+    /**
+     * A line of the restore's journal: where a folder's rollback snapshot goes, "copying NAME SNAPSHOT", written before
+     * it is taken; {@link #FOLDER} says it is whole.
+     */
+    private static final String COPYING = "copying";
+
     /** A line of the restore's journal: a named volume's whole cold copy, "volume NAME FILE". */
     private static final String KEPT_VOLUME = "volume";
 
@@ -737,13 +745,16 @@ public final class InstanceSnapshots {
      * @param began          the cold copy of each named volume whose replace began, by volume name
      * @param standIn        the stand-in a machine's replace made and did not remove, null for none
      * @param standInVolumes the volumes that stand-in made and did not remove
+     * @param copying        each folder's rollback snapshot as planned before it was taken, by folder name
      */
     record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
-                           @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes) {
+                           @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes,
+                           @NonNull Map<String, String> copying) {
 
         /** @throws IOException for a line it cannot read, or a begun volume without its whole copy */
         static @NonNull Journal of(@NonNull Row row) throws IOException {
             Map<String, String> folders = new LinkedHashMap<>();
+            Map<String, String> copying = new LinkedHashMap<>();
             Map<String, Path> kept = new LinkedHashMap<>();
             Map<String, Path> began = new LinkedHashMap<>();
             List<String> begun = new ArrayList<>();
@@ -755,6 +766,8 @@ public final class InstanceSnapshots {
                     ? LandingJournal.volumeOf(values) : null;
                 if (FOLDER.equals(line.kind()) && values.size() == 2) {
                     folders.put(values.get(0), values.get(1));
+                } else if (COPYING.equals(line.kind()) && values.size() == 2) {
+                    copying.put(values.get(0), values.get(1));
                 } else if (KEPT_VOLUME.equals(line.kind()) && values.size() == 2) {
                     kept.put(values.get(0), Path.of(values.get(1)));
                 } else if (BEGAN.equals(line.kind()) && values.size() == 1) {
@@ -774,7 +787,20 @@ public final class InstanceSnapshots {
                 }
                 began.put(volume, copy);
             }
-            return new Journal(folders, began, standIn, standInVolumes);
+            return new Journal(folders, began, standIn, standInVolumes, copying);
+        }
+
+        /**
+         * @return each planned rollback snapshot no {@link #FOLDER} line says is whole, by folder name: one a restart
+         *         cut off before or while it was taken, which no put back reads and which goes with the restore
+         */
+        @NonNull Map<String, String> unconfirmed() {
+            Map<String, String> left = new LinkedHashMap<>();
+            Set<String> whole = new HashSet<>(this.folders.values());
+            this.copying.forEach((folder, copy) -> {
+                if (!whole.contains(copy)) left.put(folder, copy);
+            });
+            return left;
         }
 
         /** Removes the stand-in and its volumes this journal names, and nothing else; none named is nothing to do. */
@@ -807,6 +833,24 @@ public final class InstanceSnapshots {
     static void markPutBack(int instanceId, boolean putBack) {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
             .assign(InstanceModel.RESTORE_PUT_BACK, putBack).updateAll();
+    }
+
+    /**
+     * Takes the folders' rollback point for a restore: where each copy goes noted in the restore's journal before
+     * any is taken ({@link #COPYING}), then each copy noted whole once all are ({@link #FOLDER}), the only lines a put
+     * back reads; a settle removes a planned copy no FOLDER line confirms ({@link Journal#unconfirmed}).
+     *
+     * @throws Violations naming the folder the host could not copy; the copies before it are removed
+     */
+    static InstanceVolumes.@NonNull RollbackPoint takeRollbackPoint(int instanceId, @NonNull String serverName,
+                                                                     @NonNull Collection<String> folders) {
+        InstanceVolumes.RollbackPoint point = InstanceVolumes.RollbackPoint.plan(instanceId, serverName, folders);
+        point.planned().forEach((folder, copy) -> RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, COPYING,
+            folder, copy));
+        point.takeCopies();
+        point.snapshots().forEach((folder, copy) -> RecordJournal.append(instanceId, InstanceModel.RESTORE_MADE, FOLDER,
+            folder, copy));
+        return point;
     }
 
     /** Clears what {@link #beginRestore} recorded. */
@@ -875,10 +919,12 @@ public final class InstanceSnapshots {
         String serverName = HostModel.nameOf(resolved.serverId());
         boolean machine = resolved.runtime() instanceof NativeSnapshotSupport;
         Map<String, String> folders = Map.of();
+        Map<String, String> unconfirmed = Map.of();
         markPutBack(instanceId, true);
         try {
             Journal journal = Journal.of(row);
             folders = journal.folders();
+            unconfirmed = journal.unconfirmed();
             InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).putBack();
             if (wayBack != null && resolved.runtime() instanceof NativeSnapshotSupport support) {
                 support.returnTo(resolved.spec(), wayBack);
@@ -894,7 +940,7 @@ public final class InstanceSnapshots {
                 folders, "kept, tried again at the next start -", notPutBack.getMessage());
             return false;
         }
-        forgetRecorded(resolved, wayBack, folders);
+        forgetRecorded(resolved, wayBack, folders, unconfirmed);
         endRestore(instanceId);
         InstanceOperationGuard.stampSettled(instances.leases(), instanceId, resolved.serverId(), settled, name);
         History.event(Models.get(InstanceModel.class), instanceId,
@@ -913,9 +959,13 @@ public final class InstanceSnapshots {
             logicalVolumes(current), began, credentials);
     }
 
-    /** Lets go of a restore's way back and its folders' rollback snapshots; a failure is logged, never thrown. */
+    /**
+     * Lets go of a restore's way back and its folders' rollback snapshots, the ones its journal confirms whole and the
+     * ones it only planned; a failure is logged, never thrown.
+     */
     private static void forgetRecorded(@NonNull Resolved resolved, @Nullable String wayBack,
-                                       @NonNull Map<String, String> folders) {
+                                       @NonNull Map<String, String> folders,
+                                       @NonNull Map<String, String> unconfirmed) {
         if (wayBack != null) {
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 forgetQuietly(support, resolved.spec(), wayBack);
@@ -923,8 +973,10 @@ public final class InstanceSnapshots {
                 FileTrees.deleteQuietly(Path.of(wayBack));
             }
         }
-        InstanceVolumes.RollbackPoint.recorded(resolved.row().get(InstanceModel.ID),
-            HostModel.nameOf(resolved.serverId()), folders).close();
+        String serverName = HostModel.nameOf(resolved.serverId());
+        int instanceId = resolved.row().get(InstanceModel.ID);
+        InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).close();
+        InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, unconfirmed).close();
     }
 
     /**
@@ -939,9 +991,11 @@ public final class InstanceSnapshots {
         Row row = resolved.row();
         boolean restart = Boolean.TRUE.equals(row.get(InstanceModel.RESTORE_RESTART));
         Map<String, String> folders = Map.of();
+        Map<String, String> unconfirmed = Map.of();
         try {
             Journal journal = Journal.of(row);
             folders = journal.folders();
+            unconfirmed = journal.unconfirmed();
             if (resolved.runtime() instanceof NativeSnapshotSupport support) {
                 journal.takeBackStandIn(support);
             }
@@ -949,7 +1003,7 @@ public final class InstanceSnapshots {
             Blast.log("SNAPSHOT: the restore journal of", row.get(InstanceModel.NAME), "could not be read or its"
                 + " stand-in not taken back, its folders' rollback snapshots stay -", unread.getMessage());
         }
-        forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders);
+        forgetRecorded(resolved, row.get(InstanceModel.RESTORE_WAY_BACK), folders, unconfirmed);
         endRestore(row.get(InstanceModel.ID));
         return !restart || !InstanceModel.STATUS_STOPPED.equals(row.get(InstanceModel.STATUS))
             || startAfterRestore(instances, resolved);
@@ -1003,8 +1057,8 @@ public final class InstanceSnapshots {
      * one is that same case.
      * AIDEV-NOTE: the folders' rollback snapshots are the restore's journal too (G4, 2026-12-04: a restart put the
      * machine back and left the folders from the backup), written right after they are taken and before any folder
-     * is replaced, so a boot puts them back with the machine in one pass. A restart between a snapshot and its line
-     * leaves that snapshot unnamed at its host; nothing was replaced by then.
+     * is replaced, so a boot puts them back with the machine in one pass. Where each goes is written before it is
+     * taken ({@link #takeRollbackPoint}), so a restart between the two leaves no copy its settle cannot name (LE8).
      *
      * @param content      what is replaced beside the folders, null for folders alone
      * @param backupBefore the backup taken of the app just before, named when its way back cannot be put back; null
@@ -1039,9 +1093,7 @@ public final class InstanceSnapshots {
                     new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, wasRunning,
                         InstanceModel.STATUS_STOPPED, false, InstanceMaintenanceWindow.Failure.HAND_BACK),
                     () -> {
-                        point[0] = InstanceVolumes.RollbackPoint.take(instanceId, serverName, folders);
-                        point[0].snapshots().forEach((folder, snapshot) -> RecordJournal.append(instanceId,
-                            InstanceModel.RESTORE_MADE, FOLDER, folder, snapshot));
+                        point[0] = takeRollbackPoint(instanceId, serverName, folders);
                         if (content != null) {
                             content.keep(claimed);
                         }

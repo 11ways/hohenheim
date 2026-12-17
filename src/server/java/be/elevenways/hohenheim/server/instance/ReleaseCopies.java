@@ -49,6 +49,11 @@ import java.util.regex.Pattern;
  * read and a server that does not answer lose nothing; an app that is gone or in the trash is left to the rule its
  * data has (its purge deletes its snapshots), never this one.
  *
+ * AIDEV-NOTE: a restore's rollback copy ({@link InstanceVolumes.RollbackPoint#LABEL}) left by a process killed before
+ * its journal named it (LE8: before the journal was written first) is judged the same way, by name and place and age;
+ * an app whose restore is still recorded is not swept at all, since its journal may name a copy its next boot puts
+ * back from, and counts as busy.
+ *
  * @author Jelle De Loecker
  * @since 0.10.0
  */
@@ -62,11 +67,13 @@ public final class ReleaseCopies {
 
     /**
      * A copy's name after its folder's, as {@code ShellVolumeOperations.snapshotPathFor} and
-     * {@code ZfsVolumeOperations} write it: the label, then {@link Instant#toString} with its colons and its dot made
-     * dashes; the fraction is absent at a whole second.
+     * {@code ZfsVolumeOperations} write it ({@link VolumeOperations#stamp}): a release's {@link #LABEL} or a restore's
+     * rollback label, then the instant with its colons and its dot made dashes; the fraction is absent at a whole
+     * second. Either case: a copy at a place its label fixes ({@link VolumeOperations#holdPath}) is lower case.
      */
-    private static final Pattern STAMPED = Pattern.compile(
-        Pattern.quote(LABEL) + "-(\\d{4}-\\d{2}-\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})(?:-(\\d{1,9}))?Z");
+    private static final Pattern STAMPED = Pattern.compile("(?:" + Pattern.quote(LABEL) + "|"
+        + Pattern.quote(InstanceVolumes.RollbackPoint.LABEL)
+        + ")-(\\d{4}-\\d{2}-\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})(?:-(\\d{1,9}))?Z", Pattern.CASE_INSENSITIVE);
 
     private ReleaseCopies() {
     }
@@ -188,10 +195,19 @@ public final class ReleaseCopies {
         return new Swept(tally[0], tally[1], tally[2], tally[3], tally[4], tally[5]);
     }
 
-    /** One live app's sweep, under its claim: its recorded copies first, then the copies no row names. */
+    /**
+     * One live app's sweep, under its claim: its recorded copies first, then the copies no row names; an app whose
+     * restore is recorded is counted busy and left whole.
+     */
     private static void sweepOne(@NonNull InstanceSnapshots snapshots, @NonNull Row app, @NonNull Instant cutoff,
                                  int @NonNull [] tally) {
         int owner = app.get(InstanceModel.ID);
+        // Read again under the claim: a restore recorded since the list was read holds copies its journal names.
+        Row now = Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(owner)).first();
+        if (now == null || now.get(InstanceModel.RESTORE_SETTLED) != null) {
+            tally[5]++;
+            return;
+        }
         InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, cutoff);
         tally[0] += pruned.deleted();
         tally[4] += pruned.refused();

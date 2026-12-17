@@ -2032,8 +2032,9 @@ class InstanceBackupsTest {
         if ("nothing".equals(cut)) {
             return "";
         }
-        InstanceVolumes.RollbackPoint point = InstanceVolumes.RollbackPoint.take(instanceId, serverName,
+        InstanceVolumes.RollbackPoint point = InstanceVolumes.RollbackPoint.plan(instanceId, serverName,
             List.of("home"));
+        point.takeCopies();
         String journal = "folder home " + point.snapshots().get("home");
         if (!"way back".equals(cut)) {
             write(home.resolve("notes.txt"), "home-backup");

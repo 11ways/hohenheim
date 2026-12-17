@@ -31,6 +31,7 @@ import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
+import be.elevenways.hohenheim.server.host.VolumeOperations;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
@@ -70,8 +71,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -596,7 +599,9 @@ class ExclusiveVolumeReleaseDrainTest {
                 // 5. Eight days later, v4 takes a third copy; beside data lie copies no row names, as servers hold
                 //    them from before the record: one taken ten days ago, one two days ago, one nine days ago its
                 //    server will not delete, a folder under another name and a plain file under a copy's name; beside
-                //    logs one ten days old, in a place that cannot be read.
+                //    logs one ten days old, in a place that cannot be read. (LE8) Beside data too, two rollback copies a
+                //    restore killed before its journal named them left: ten days old, and two days old in the lower
+                //    case a copy at a place its label fixes is written in.
                 Now.setOffset(offset.plus(Duration.ofDays(8)));
                 setSettings(applicationId, "v4");
                 ApplicationReleases.converge(applicationId, Map.of());
@@ -613,15 +618,18 @@ class ExclusiveVolumeReleaseDrainTest {
                 String otherName = plant(server, dataPath + "@before-upgrade", true);
                 String plainFile = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofDays(11)), false);
                 String unreadCopy = plant(server, logsPath + "@predeploy-" + stamp(Duration.ofDays(10)), true);
+                String oldRollback = plant(server, dataPath + "@rollback-" + stamp(Duration.ofDays(10)), true);
+                String youngRollback = plant(server, dataPath + "@rollback-"
+                    + stamp(Duration.ofDays(2)).toLowerCase(Locale.ROOT), true);
                 FakeHostVolumes.DESTROY_FAILS.add(stuckCopy);
                 FakeHostVolumes.COPIES_UNREAD.add(logsPath);
 
-                // 6. THE ASSERTION: the sweep deletes the copies of v2 and v3 (recorded, eight days old) and the copy
-                //    ten days old; it keeps v4's copies, the young one, the one its server refused, the other name, the
+                // 6. THE ASSERTION: the sweep deletes the copies of v2 and v3 (recorded, eight days old) and the copies
+                //    ten days old; it keeps v4's copies, the young ones, the one its server refused, the other name, the
                 //    plain file and everything beside logs, each counted.
                 ReleaseCopies.Swept swept = ReleaseCopies.sweep(List.of(applicationId));
                 assertThat(swept).as("step 6: what the sweep counts")
-                    .isEqualTo(new ReleaseCopies.Swept(3, 1, 2, 1, 1, 0));
+                    .isEqualTo(new ReleaseCopies.Swept(4, 2, 2, 1, 1, 0));
                 assertThat(List.of(releaseCopies(applicationId).stream()
                         .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList(),
                         Models.get(InstanceSnapshotModel.class).findById(ownId) != null))
@@ -633,10 +641,11 @@ class ExclusiveVolumeReleaseDrainTest {
                 }
                 assertThat(there).as("step 6: v2's and v3's copies gone from the server, v4's two there")
                     .containsExactly(false, false, false, false, true, true);
-                assertThat(List.of(oldCopy, youngCopy, stuckCopy, otherName, plainFile, unreadCopy).stream()
+                assertThat(List.of(oldCopy, youngCopy, stuckCopy, otherName, plainFile, unreadCopy, oldRollback,
+                        youngRollback).stream()
                         .map(path -> Files.exists(volumes.directoryOf(server, path))).toList())
-                    .as("step 6: of the copies no row names, only the one ten days old beside data is gone")
-                    .containsExactly(false, true, true, true, true, true);
+                    .as("step 6: of the copies no row names, only the ones ten days old beside data are gone")
+                    .containsExactly(false, true, true, true, true, true, false, true);
 
                 // 7. An app in the trash loses nothing to this sweep: its data goes by its purge.
                 Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(applicationId))
@@ -780,6 +789,13 @@ class ExclusiveVolumeReleaseDrainTest {
                 });
                 bootAfterDeath(applicationId, () -> new InstanceSnapshots().restore(copyA));
                 assertStanding(applicationId, v3, data, logs, "three", "log three", "step 5a");
+                // 5a'. (LE8) Killed once the first folder's copy is taken, before the journal says it is whole: the
+                //      journal named where it went before it was taken, so the boot removes it with the restore.
+                FakeHostVolumes.DURING_SNAPSHOT.set(() -> FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    throw new Killed();
+                }));
+                bootAfterDeath(applicationId, () -> new InstanceSnapshots().restore(copyA));
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 5a'");
                 FakeHostVolumes.DURING_REVERT.set(onceAt(logsPath, () -> {
                     throw new Killed();
                 }));
@@ -874,6 +890,23 @@ class ExclusiveVolumeReleaseDrainTest {
                 Boolean.TRUE.equals(app.get(InstanceModel.RESTORE_PUT_BACK))))
             .as("%s: the same release runs over the folders as one moment left them, no restore recorded", step)
             .containsExactly(release, true, dataText, logsText, "null", false);
+        Set<String> named = new HashSet<>();
+        for (Row snapshot : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(applicationId)).all()) {
+            if (snapshot.get(InstanceSnapshotModel.VOLUMES) instanceof Map<?, ?> inventory) {
+                inventory.values().forEach(entry -> {
+                    if (entry instanceof Map<?, ?> held) named.add(String.valueOf(held.get("snapshot")));
+                });
+            }
+        }
+        List<String> unnamed = new ArrayList<>();
+        for (InstanceVolumes.FolderCopies folder : InstanceVolumes.copiesOf(applicationId,
+                HostModel.nameOf(HostModel.localHostId()))) {
+            for (VolumeOperations.FoundCopy copy : Objects.requireNonNull(folder.copies(), "its copies read")) {
+                if (!named.contains(copy.path())) unnamed.add(copy.path());
+            }
+        }
+        assertThat(unnamed).as("%s: no copy beside its folders that no snapshot row names", step).isEmpty();
     }
 
     /** @return how many snapshot rows the app has */

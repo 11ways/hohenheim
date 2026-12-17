@@ -51,8 +51,9 @@ import java.util.Set;
  * AIDEV-NOTE: THE ORDER IS THE SAFETY. Under the app's operation claim: every copy established there and whole on the
  * app's server (a missing or unreadable one refuses before anything stops); its running releases stopped and
  * established let go; the restore recorded on the app (InstanceSnapshots.beginRestore) and its put back marked owed;
- * what the folders hold now kept as a snapshot of its own (the rollback point, journaled before any folder changes,
- * then recorded as a snapshot row, the answer's way back); each folder put back from the copy; the mark lifted only
+ * what the folders hold now kept as a snapshot of its own (the rollback point, each copy's place journaled before it is
+ * taken and the copy once whole, all before any folder changes (InstanceSnapshots.takeRollbackPoint), then recorded
+ * as a snapshot row, the answer's way back); each folder put back from the copy; the mark lifted only
  * once every folder is back and read back present; the same serving release started again (never a new release).
  * Nothing the folders held is deleted before what replaces it stands: btrfs's revert deletes a folder only after the
  * rollback point holds it.
@@ -139,9 +140,7 @@ public final class ApplicationFolderRestore {
         try {
             // From here a restart owes the folders their put back, until every one is back and read back.
             InstanceSnapshots.markPutBack(appId, true);
-            point = InstanceVolumes.RollbackPoint.take(appId, serverName, copies.keySet());
-            point.snapshots().forEach((folder, copy) -> RecordJournal.append(appId, InstanceModel.RESTORE_MADE,
-                InstanceSnapshots.FOLDER, folder, copy));
+            point = InstanceSnapshots.takeRollbackPoint(appId, serverName, copies.keySet());
             wayBack = InstanceSnapshots.recordWayBack(appId, serverName, point.snapshots());
             InstanceVolumes.revertAll(appId, serverName, copies);
             read = InstanceVolumes.readBack(appId, serverName, copies);
@@ -356,8 +355,11 @@ public final class ApplicationFolderRestore {
         boolean owed = Boolean.TRUE.equals(app.get(InstanceModel.RESTORE_PUT_BACK));
         boolean restart = Boolean.TRUE.equals(app.get(InstanceModel.RESTORE_RESTART));
         Map<String, String> folders = Map.of();
+        Map<String, String> unconfirmed = Map.of();
         try {
-            folders = InstanceSnapshots.Journal.of(app).folders();
+            InstanceSnapshots.Journal journal = InstanceSnapshots.Journal.of(app);
+            folders = journal.folders();
+            unconfirmed = journal.unconfirmed();
             if (owed) {
                 InstanceVolumes.RollbackPoint.recorded(appId, serverName, folders).putBack();
             }
@@ -391,6 +393,8 @@ public final class ApplicationFolderRestore {
             });
             InstanceVolumes.RollbackPoint.recorded(appId, serverName, unnamed).close();
         }
+        // A copy planned and never confirmed whole (a restart cut off its taking) holds nothing a put back reads.
+        InstanceVolumes.RollbackPoint.recorded(appId, serverName, unconfirmed).close();
         InstanceSnapshots.endRestore(appId);
         Blast.log("SNAPSHOT: settled the interrupted folder restore of application", appId,
             owed ? "- put back as it was" : "- the restored folders stand");

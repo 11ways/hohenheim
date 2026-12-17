@@ -390,7 +390,7 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
 
     /** Where a stamped copy of this folder lands: {@link #copyPathFor} with the label and the instant it was taken. */
     static @NonNull String snapshotPathFor(@NonNull String hostPath, @NonNull String label) {
-        String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
+        String stamp = VolumeOperations.stamp(Now.instant());
         return copyPathFor(hostPath, sanitize(label) + "-" + stamp);
     }
 
