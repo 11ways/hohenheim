@@ -387,6 +387,11 @@ public final class InstanceOperationLock {
         return this.waiting.containsKey(instanceId);
     }
 
+    /** Whether this thread's own operation holds the record's claim, under this controller identity. */
+    public boolean heldHere(int instanceId) {
+        return this.rows.heldHere(instanceId) != null;
+    }
+
     private ClaimedRows<Integer>.@Nullable Held hold(int instanceId, @NonNull Contention contention) {
         return hold(instanceId, contention, false);
     }

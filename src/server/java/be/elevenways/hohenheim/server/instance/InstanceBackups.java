@@ -391,6 +391,15 @@ public final class InstanceBackups {
      * AIDEV-NOTE: the order is the design's: the repository's turn is waited for without a deadline and BEFORE the
      * app is touched, so a snapshot is taken only once it can be sent; a repository that does not answer refuses
      * before anything is held or stopped and leaves no row (FO144 4c).
+     *
+     * AIDEV-NOTE: the turn and the app's claim are never waited for while the other is held, so neither a deadlock
+     * nor a repository kept from every other app's backup by ONE app's deploy (BG2c, found 2026-12-17: a nightly
+     * backup queued for an hour-long deploy inside the turn). Holding the turn, the claim is only TAKEN when free
+     * (runIfIdle); when an operation holds it, the turn is given back, the operation is waited for holding nothing
+     * (an empty QUEUE claim), and the turn is queued for again; no new wait starts once
+     * {@link InstanceOperationLock#QUEUE_SECONDS} passed since the first, which then refuses as a QUEUE claim gives
+     * up. A caller that holds the app's claim itself (its own operation, as a restore's fresh backup first) captures
+     * re-entrant and so waits for the turn holding that claim: its own operation already holds the app.
      */
     private int backupToRepository(int instanceId, @NonNull Row storage, boolean keepsFailed,
                                    @NonNull BackupRun run) {
@@ -400,14 +409,34 @@ public final class InstanceBackups {
         Attempt attempt = new Attempt(keepsFailed);
         attempt.repository = repository;
         attempt.run = run;
-        return recorded(instanceId, attempt, () -> BorgRuns.writing(repository.address(), () -> {
-            BorgBackups.settleStuck(repository);
-            BorgBackups.requireAnswers(repository, owner);
-            captured(instanceId, owner, repository.storageId(), null, attempt);
-            // The claim is let go: a deploy may run while the copies are sent.
-            return BorgBackups.send(Objects.requireNonNull(attempt.borg, "the capture handed its copies"), run,
-                keepsFailed);
-        }));
+        InstanceOperationLock claims = this.instances.operations();
+        Now.Deadline giveUp = Now.deadline(Duration.ofSeconds(InstanceOperationLock.QUEUE_SECONDS));
+        return recorded(instanceId, attempt, () -> {
+            while (true) {
+                Integer sent = BorgRuns.writing(repository.address(), () -> {
+                    BorgBackups.settleStuck(repository);
+                    BorgBackups.requireAnswers(repository, owner);
+                    if (claims.heldHere(instanceId)) {
+                        captured(instanceId, owner, repository.storageId(), null, attempt);
+                    } else if (!claims.runIfIdle(instanceId,
+                            () -> capture(instanceId, owner, repository.storageId(), null, attempt))) {
+                        return null;
+                    }
+                    // The claim is let go: a deploy may run while the copies are sent.
+                    return BorgBackups.send(Objects.requireNonNull(attempt.borg, "the capture handed its copies"),
+                        run, keepsFailed);
+                });
+                if (sent != null) {
+                    return sent;
+                }
+                if (giveUp.passed()) {
+                    throw HohenheimViolations.instanceRefusal("instance_operation_in_progress", requireRow(instanceId),
+                        null);
+                }
+                // The app is busy (a deploy): waited for with the turn given back, so other apps' backups go on.
+                claims.exclusive(instanceId, InstanceOperationLock.Contention.QUEUE, () -> { });
+            }
+        });
     }
 
     /**
@@ -423,10 +452,16 @@ public final class InstanceBackups {
     private int captured(int instanceId, @NonNull Row owner, @Nullable Integer targetId,
                          @Nullable StorageAdapter target, @NonNull Attempt attempt) {
         return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
-            () -> InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))
-                ? backupApplication(instanceId, targetId, target, attempt)
-                : backupResolved(instanceId, targetId, target, requireRow(instanceId),
-                    this.instances.resolve(instanceId), false, attempt));
+            () -> capture(instanceId, owner, targetId, target, attempt));
+    }
+
+    /** The capture of a backup by the app's kind; the caller holds the app's claim. */
+    private int capture(int instanceId, @NonNull Row owner, @Nullable Integer targetId,
+                        @Nullable StorageAdapter target, @NonNull Attempt attempt) {
+        return InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))
+            ? backupApplication(instanceId, targetId, target, attempt)
+            : backupResolved(instanceId, targetId, target, requireRow(instanceId),
+                this.instances.resolve(instanceId), false, attempt);
     }
 
     /**
