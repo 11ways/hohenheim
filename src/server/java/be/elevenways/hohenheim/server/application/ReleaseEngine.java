@@ -932,7 +932,8 @@ public final class ReleaseEngine {
 
     /**
      * Snapshot every volume the application keeps, before a deploy touches them, and record the copies as a snapshot
-     * of the app kept for {@link ReleaseCopies#KEPT_FOR}; one not kept is named as left out.
+     * of the app kept for {@link ReleaseCopies#KEPT_FOR} at most and while among its
+     * {@link ReleaseCopies#KEPT_NEWEST} newest; one not kept is named as left out.
      *
      * AIDEV-NOTE: the refusal is deliberately LOUD and not swallowed. An application with
      * no volumes snapshots nothing and deploys as before; an application WITH volumes on a
@@ -951,8 +952,9 @@ public final class ReleaseEngine {
             String code = recorded == null ? null
                 : RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(recorded));
             step(op, recorded == null ? "WARNING: the snapshot could not be recorded; it goes by its name and place"
-                : "kept as snapshot " + (code == null ? "#" + recorded : code) + " for "
-                    + ReleaseCopies.KEPT_FOR.toDays() + " days");
+                : "kept as snapshot " + (code == null ? "#" + recorded : code) + " for at most "
+                    + ReleaseCopies.KEPT_FOR.toDays() + " days, and only while among the "
+                    + ReleaseCopies.KEPT_NEWEST + " newest releases' copies");
         }
         List<String> notKept = InstanceVolumes.notKeptNames(applicationId);
         if (!notKept.isEmpty()) {
@@ -1106,6 +1108,7 @@ public final class ReleaseEngine {
         releaseSettledPorts(retiredId);
         reclaimOlderRetired(applicationId, retiredId, op);
         pruneArtifactsQuietly(applicationId, servingImage, op);
+        keepNewestCopies(applicationId, op);
         // Detached databases lose their link network HERE, after the switch and once the
         // superseded release stopped: disconnecting a still-serving container would
         // re-allocate its published port under the proxy.
@@ -1161,6 +1164,31 @@ public final class ReleaseEngine {
             }
         } catch (RuntimeException e) {
             step(op, "WARNING: artifact prune failed: " + HohenheimViolations.reasonOf(e));
+        }
+    }
+
+    /**
+     * Deletes the app's release copies older than its {@link ReleaseCopies#KEPT_NEWEST} newest, now that a release
+     * that took its own serves; one that keeps no folder took none. A failure is a line of the log, never the
+     * release's: the daily sweep counts again.
+     */
+    private static void keepNewestCopies(int applicationId, @NonNull Row op) {
+        if (InstanceVolumes.keptFor(applicationId).isEmpty()) {
+            return;
+        }
+        try {
+            ReleaseCopies.Swept swept = ReleaseCopies.afterRelease(applicationId);
+            if (swept.deleted() > 0) {
+                step(op, "deleted " + swept.deleted() + " copies of kept folders older than the "
+                    + ReleaseCopies.KEPT_NEWEST + " newest releases'");
+            }
+            if (swept.refused() > 0) {
+                step(op, "WARNING: " + swept.refused() + " copies older than the " + ReleaseCopies.KEPT_NEWEST
+                    + " newest releases' were not deleted by their server; the daily sweep tries again");
+            }
+        } catch (RuntimeException uncounted) {
+            step(op, "WARNING: the copies of kept folders were not counted: "
+                + HohenheimViolations.reasonOf(uncounted));
         }
     }
 

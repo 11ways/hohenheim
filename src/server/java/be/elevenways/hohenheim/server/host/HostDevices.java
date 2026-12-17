@@ -99,6 +99,12 @@ public final class HostDevices {
     /** The name {@code lspci} gives a device its id database does not know: its own number. */
     private static final Pattern UNKNOWN_NAME = Pattern.compile("Device [0-9a-fA-F]{4}");
 
+    /** A PCI address on bus 0 of its domain: {@code 0000:00:02.0}. */
+    private static final Pattern ON_BUS_ZERO = Pattern.compile("[0-9a-fA-F]{4}:00:");
+
+    /** The most a card's short name holds ({@link #shortName}): "Radeon RX 6700/6700 XT" and no third model. */
+    private static final int SHORT_NAME = 24;
+
     private HostDevices() {
     }
 
@@ -206,6 +212,32 @@ public final class HostDevices {
         public @NonNull Microcopy modelWords() {
             return this.named ? Microcopy.literal(this.model)
                 : HohenheimMicrocopy.SERVER_OVERVIEW.of("device_model_unnamed").withArg("ids", this.model);
+        }
+
+        /**
+         * Its name as a sentence or a table's cell says it: the processor's own graphics as such
+         * ({@link #processorGraphics}), else the marketing name its id database gives in brackets cut at a whole model
+         * ("Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT]" says "Radeon RX 6700/6700 XT"), else its
+         * model; the device's own detail says {@link #modelWords} whole.
+         */
+        public @NonNull Microcopy shortWords() {
+            if (this.processorGraphics()) {
+                return HohenheimMicrocopy.SERVER_OVERVIEW.of("device_processor_graphics");
+            }
+            return this.named ? Microcopy.literal(shortName(this.model)) : this.modelWords();
+        }
+
+        /**
+         * Whether it is known to be the processor's own graphics: an Intel graphics function on the processor's own
+         * PCI bus, bus 0, where Intel puts its processor graphics (device 2) and where no slot is.
+         *
+         * AIDEV-NOTE: false is "not known", never "a card in a slot": AMD's processor graphics (Raphael) sits behind
+         * the processor's internal bridge on a bus of its own, as a card does, and nothing this read keeps tells the
+         * two apart, so it keeps its name.
+         */
+        public boolean processorGraphics() {
+            return this.type == DeviceType.GPU && "8086".equals(this.vendor()) && !this.addresses.isEmpty()
+                && ON_BUS_ZERO.matcher(this.addresses.getFirst()).lookingAt();
         }
 
         /** @return a device file an app holds, as the server's page and read list it: known by its path */
@@ -1657,6 +1689,28 @@ public final class HostDevices {
         String id = device != null && text(device.get("product_id")) != null ? text(device.get("product_id"))
             : function == null ? null : function.productId();
         return vendor == null ? "-" : vendor + ":" + id;
+    }
+
+    /**
+     * @return the marketing name the id database gives a card in brackets, its models after the first kept while the
+     *         name stays within {@link #SHORT_NAME}; the model as it is when it has none
+     */
+    static @NonNull String shortName(@NonNull String model) {
+        int open = model.indexOf('[');
+        int close = open < 0 ? -1 : model.indexOf(']', open);
+        if (close < 0) {
+            return model;
+        }
+        String[] models = model.substring(open + 1, close).split("/");
+        StringBuilder name = new StringBuilder(models[0].trim());
+        for (int at = 1; at < models.length; at++) {
+            String next = models[at].trim();
+            if (next.isEmpty() || name.length() + 1 + next.length() > SHORT_NAME) {
+                break;
+            }
+            name.append('/').append(next);
+        }
+        return name.isEmpty() ? model : name.toString();
     }
 
     /**

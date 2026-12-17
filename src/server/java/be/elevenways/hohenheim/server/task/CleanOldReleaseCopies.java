@@ -15,7 +15,8 @@ import java.util.List;
 
 /**
  * Deletes, once a day, the copies releases took of apps' kept folders once they are older than
- * {@link ReleaseCopies#KEPT_FOR} ({@link ReleaseCopies#sweep} says what decides each one).
+ * {@link ReleaseCopies#KEPT_FOR} or than an app's {@link ReleaseCopies#KEPT_NEWEST} newest ({@link ReleaseCopies#sweep}
+ * says what decides each one).
  *
  * AIDEV-NOTE: its own task, as no retention task ran on a clock before: the snapshot and backup retention runs when a
  * capture completes, which an app not released again never does, so its last copies would stay for ever.
@@ -32,7 +33,8 @@ public class CleanOldReleaseCopies extends ScheduledTask {
 
     @Override
     public @NonNull Microcopy label() {
-        return this.labelIn(HohenheimMicrocopy.HOHENHEIM.copy());
+        return this.labelIn(HohenheimMicrocopy.HOHENHEIM.copy()).withArg("days", ReleaseCopies.KEPT_FOR.toDays())
+            .withArg("kept", ReleaseCopies.KEPT_NEWEST);
     }
 
     @Override
@@ -48,7 +50,8 @@ public class CleanOldReleaseCopies extends ScheduledTask {
 
     @Override
     public @NonNull Microcopy description() {
-        return this.descriptionIn(HohenheimMicrocopy.HOHENHEIM.copy());
+        return this.descriptionIn(HohenheimMicrocopy.HOHENHEIM.copy())
+            .withArg("days", ReleaseCopies.KEPT_FOR.toDays()).withArg("kept", ReleaseCopies.KEPT_NEWEST);
     }
 
     @Override

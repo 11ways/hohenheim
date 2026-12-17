@@ -657,8 +657,63 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(List.of(releaseCopies(applicationId).size(),
                         Files.exists(volumes.directoryOf(server, youngCopy))))
                     .as("step 7: its copy and its row stay").containsExactly(1, true);
-                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(applicationId))
+                Models.get(InstanceModel.class).find().withTrashed().where(InstanceModel.ID.eq(applicationId))
                     .assign(InstanceModel.DELETED_AT, null).bypassBehaviours().updateAll();
+
+                // 8. Twenty-two days after v4, its server deleting and reading again: the daily sweep takes v4's copy
+                //    and the four copies no row names that aged; the other name and the plain file stay.
+                FakeHostVolumes.DESTROY_FAILS.clear();
+                FakeHostVolumes.COPIES_UNREAD.clear();
+                assertThat(ReleaseCopies.sweep(List.of(applicationId))).as("step 8: what aged goes")
+                    .isEqualTo(new ReleaseCopies.Swept(5, 0, 2, 0, 0, 0));
+
+                // 9. Copies no row names, as a server holds them from before the record: one release's of both
+                //    folders three hours ago, its two stamps 40 ms apart, and one of data alone two hours ago. v5, v6
+                //    and v7 each take a recorded copy: five releases' copies, the first counted once, so v7 deletes
+                //    nothing.
+                String bothData = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofHours(3)), true);
+                String bothLogs = plant(server, logsPath + "@predeploy-"
+                    + stamp(Duration.ofHours(3).minusMillis(40)), true);
+                String dataAlone = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofHours(2)), true);
+                List<String> unrecorded = List.of(bothData, bothLogs, dataAlone, otherName, plainFile);
+                for (String tag : List.of("v5", "v6", "v7")) {
+                    setSettings(applicationId, tag);
+                    ApplicationReleases.converge(applicationId, Map.of());
+                    drained(applicationId, "step 9 " + tag);
+                }
+                assertThat(List.of(releaseCopies(applicationId).size(), unrecorded.stream()
+                        .map(path -> Files.exists(volumes.directoryOf(server, path))).toList()))
+                    .as("step 9: five releases' copies, all kept").containsExactly(3, List.of(true, true, true, true,
+                        true));
+
+                // 10. v8 takes its copy, then its container is refused: a release that failed deletes nothing, though
+                //     six releases' copies lie there now.
+                setSettings(applicationId, "v8");
+                daemon.failNextCreate(new IOException("no room for v8"));
+                ApplicationReleases.converge(applicationId, Map.of());
+                assertThat(List.of(String.valueOf((Object) latestOp(applicationId).get(ReleaseOperationModel.STATUS)),
+                        releaseCopies(applicationId).size(), unrecorded.stream()
+                            .map(path -> Files.exists(volumes.directoryOf(server, path))).toList()))
+                    .as("step 10: failed, its copy recorded, nothing deleted")
+                    .containsExactly(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), 4,
+                        List.of(true, true, true, true, true));
+
+                // 11. THE ASSERTION: v9 serves and takes its copy: seven releases' copies leave the five newest, all
+                //     recorded; the three copies without a record go, said in its log; the other name and the plain
+                //     file beside them stay.
+                List<Integer> before = releaseCopies(applicationId).stream()
+                    .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList();
+                setSettings(applicationId, "v9");
+                ApplicationReleases.converge(applicationId, Map.of());
+                drained(applicationId, "step 11");
+                List<Integer> after = releaseCopies(applicationId).stream()
+                    .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList();
+                assertThat(List.of(after.size(), after.containsAll(before), unrecorded.stream()
+                        .map(path -> Files.exists(volumes.directoryOf(server, path))).toList()))
+                    .as("step 11: THE ASSERTION, the five newest kept, the older ones gone, the foreign entries there")
+                    .containsExactly(5, true, List.of(false, false, false, true, true));
+                assertThat(stepLog(applicationId)).as("step 11: its log says so")
+                    .contains("deleted 3 copies of kept folders older than the 5 newest releases'");
             } finally {
                 Now.setOffset(offset);
                 Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION, savedRetention);

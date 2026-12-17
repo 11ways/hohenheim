@@ -1065,8 +1065,9 @@ public final class ServerCooling {
     }
 
     /**
-     * @return a thing's name in the temperatures: a device the machine has several of by the name the server's devices
-     *         read gives it (HostDevices), else by its device; every other by the thing's own
+     * @return a thing's name in the temperatures: a device the machine has several of by the short name the server's
+     *         devices read gives it ({@link HostDevices.Listed#shortWords}), else by its device; every other by the
+     *         thing's own
      */
     static @NonNull Microcopy thingWords(@NonNull ThingHeat thing, @NonNull List<ThingHeat> things,
                                          @NonNull List<Row> records) {
@@ -1079,7 +1080,7 @@ public final class ServerCooling {
             HostDevices.Reading devices = HostDevices.storedOf(record);
             for (HostDevices.Listed listed : devices == null ? List.<HostDevices.Listed>of() : devices.devices()) {
                 if (listed.addresses().contains(device)) {
-                    return listed.modelWords();
+                    return listed.shortWords();
                 }
             }
         }

@@ -77,8 +77,12 @@ final class CoolingWorld {
             + " \"ASUSTeK Computer Inc.\" \"Device 8877\"",
         "@@end", "");
 
-    /** The RX 6700 XT's name as Gobelijn's devices read gives it. */
-    static final String RX_6700_XT = "Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT]";
+    /**
+     * The RX 6700 XT's name as the temperatures, the read and the warning say it: the marketing name of the one
+     * Gobelijn's devices read gives it, "Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT]", cut at a whole
+     * model.
+     */
+    static final String RX_6700_XT = "Radeon RX 6700/6700 XT";
 
     /** Lambik, an iMac: its processor's coretemp and the Apple sensors no source claims; no fan chip it may drive. */
     private static final String LAMBIK_SENSORS = String.join("\n",

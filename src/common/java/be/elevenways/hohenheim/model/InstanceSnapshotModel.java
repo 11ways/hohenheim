@@ -159,8 +159,9 @@ public class InstanceSnapshotModel extends Model {
 
     /**
      * Whether Hohenheim made this snapshot itself, of the app's kept folders, just before a release (or a roll back)
-     * changed the app: kept for {@code ReleaseCopies.KEPT_FOR}, then deleted; never counted by the count
-     * retention of the operator's own snapshots.
+     * changed the app: kept for {@code ReleaseCopies.KEPT_FOR} at most and while among the app's
+     * {@code ReleaseCopies.KEPT_NEWEST} newest, then deleted; never counted by the count retention of the operator's
+     * own snapshots.
      *
      * AIDEV-NOTE: this column is what lets a sweep delete a copy from a RECORD. A copy found on a server without a row
      * (made before this column) is judged by its own name and place instead (ReleaseCopies), never by its age alone.

@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.OwnerLabels;
 import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.files.FileRoot;
+import be.elevenways.hohenheim.server.files.FileVerbs;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
@@ -97,7 +98,8 @@ class InstanceFilesContainmentTest {
             String handle = ControllerScope.handle(ControllerScope.KIND_INSTANCE, id);
             FakeContainerFiles daemon = new FakeContainerFiles(handle,
                 OwnerLabels.of(InstanceModel.MODEL_ID, id))
-                .directory("/data", "1001:1002").directory("/data/sub").directory("/etc")
+                .mounting("/data", "/data/sub/keys").directory("/data", "1001:1002")
+                .directory("/data/sub").directory("/etc")
                 .file("/data/hello.txt", "hello\n")
                 .file("/etc/passwd", "root:x:0:0")
                 .file("/etc/shadow", "root:SECRET-HASH")
@@ -305,6 +307,27 @@ class InstanceFilesContainmentTest {
                 .as("step 6d: THE ASSERTION, each cause in its own words")
                 .containsExactly("files_failed_out_of_memory", "files_failed_limit_reached",
                     "files_failed_not_permitted");
+
+            // 6e. A tool's write (file_write mode) lands the file with the permission bits it names, in the same
+            //     write and asking the write's own right: a script made runnable; setuid refused before anything is
+            //     written; an overwrite naming no mode keeps the bits the file has, one naming three digits sets them.
+            FileVerbs verbs = new FileVerbs(files);
+            byte[] script = "#!/bin/sh\necho ran\n".getBytes(StandardCharsets.UTF_8);
+            assertThat(verbs.write(FileRoot.app(id), "/data/run.sh", script, "0755")).as("step 6e: written").isTrue();
+            assertThat(List.of(Objects.requireNonNull(daemon.text("/data/run.sh")), daemon.modeOf("/data/run.sh")))
+                .as("step 6e: THE ASSERTION, its text, runnable").containsExactly("#!/bin/sh\necho ran\n", 0755);
+            int beforeSetuid = daemon.calls().size();
+            assertThat(keyOf(catchThrowable(() -> verbs.write(FileRoot.app(id), "/data/run.sh",
+                    "#!/bin/sh\nid\n".getBytes(StandardCharsets.UTF_8), "4755"))))
+                .as("step 6e: setuid refused").isEqualTo("files_mode_refused");
+            assertThat(List.of(daemon.calls().size() - beforeSetuid, daemon.modeOf("/data/run.sh")))
+                .as("step 6e: before anything was written").containsExactly(0, 0755);
+            byte[] again = "#!/bin/sh\necho again\n".getBytes(StandardCharsets.UTF_8);
+            assertThat(verbs.write(FileRoot.app(id), "/data/run.sh", again, null)).as("step 6e: overwritten").isTrue();
+            assertThat(List.of(Objects.requireNonNull(daemon.text("/data/run.sh")), daemon.modeOf("/data/run.sh")))
+                .as("step 6e: the new text, its mode kept").containsExactly("#!/bin/sh\necho again\n", 0755);
+            assertThat(verbs.write(FileRoot.app(id), "/data/run.sh", script, "640")).as("step 6e: again").isTrue();
+            assertThat(daemon.modeOf("/data/run.sh")).as("step 6e: its bits as named").isEqualTo(0640);
 
             // 7. A same-named FOREIGN container refuses EVERY mutating verb, rename and
             //    delete included (they used to carry no owner check at all).

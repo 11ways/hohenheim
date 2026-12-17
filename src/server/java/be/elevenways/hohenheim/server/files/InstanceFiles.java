@@ -300,8 +300,24 @@ public final class InstanceFiles {
      *         nothing was written ({@link OwnedFileParts#landing}); true when it was written
      */
     public boolean write(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content) {
+        return this.write(root, requestedPath, content, null);
+    }
+
+    /**
+     * {@link #write(FileRoot, String, byte[])} landing with the permission bits {@code mode}, in the same write: a file
+     * is never there with other bits first.
+     *
+     * @param mode octal permission bits ({@link #requireMode}, refused before anything is written); null gives a new
+     *             file its root's and leaves a replaced one its own
+     * @return as {@link #write(FileRoot, String, byte[])}: an owned file that held exactly the content keeps its bits
+     */
+    public boolean write(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content,
+                         @Nullable String mode) {
+        if (mode != null) {
+            requireMode(mode);
+        }
         root.require(WRITE);
-        return landed(root, requestedPath, content);
+        return landed(root, requestedPath, content, mode);
     }
 
     /**
@@ -314,11 +330,12 @@ public final class InstanceFiles {
      * @return as {@link #write}
      */
     public boolean writeConfigSet(int appId, @NonNull String path, byte @NonNull [] content) {
-        return landed(FileRoot.app(appId), path, content);
+        return landed(FileRoot.app(appId), path, content, null);
     }
 
     /** The write lane after its gate: bounded, contained, an owned file's part judged, then written. */
-    private boolean landed(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content) {
+    private boolean landed(@NonNull FileRoot root, @NonNull String requestedPath, byte @NonNull [] content,
+                           @Nullable String mode) {
         long cap = maxFileBytes();
         if (content.length > cap) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_too_large").withArg("bytes", cap));
@@ -331,8 +348,9 @@ public final class InstanceFiles {
             return false;
         }
         try {
+            String bits = mode == null ? target.mode() : PermissionBits.octal(Integer.parseInt(mode, 8));
             target.put(root, written.length, () -> target.opened().files().writeFile(target.opened().handle(),
-                target.path().absolute(), written, target.mode(), target.opened().ownerLabels()));
+                target.path().absolute(), written, bits, target.opened().ownerLabels()));
             if (owner != null) {
                 OwnedFileParts.ownersWritten(owner, target.path().absolute());
             }
@@ -478,13 +496,21 @@ public final class InstanceFiles {
      *             refuse, so no transport can mint a setuid binary in a workload
      */
     public void setMode(@NonNull FileRoot root, @NonNull String requestedPath, @NonNull String mode) {
-        if (!PermissionBits.TEXT.matcher(mode).matches()) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_mode_refused"));
-        }
+        requireMode(mode);
         changing(root, opened -> {
             ExistingTarget target = attributeTarget(opened, root, requestedPath);
             opened.files().setMode(opened.handle(), target.path().absolute(), mode, opened.ownerLabels());
         });
+    }
+
+    /**
+     * @throws Violations {@code files_mode_refused} for anything but octal permission bits
+     *                    ({@link PermissionBits#TEXT}): a setuid, setgid or sticky bit included
+     */
+    public static void requireMode(@NonNull String mode) {
+        if (!PermissionBits.TEXT.matcher(mode).matches()) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("files_mode_refused"));
+        }
     }
 
     /** Set one file's or directory's modification time. */

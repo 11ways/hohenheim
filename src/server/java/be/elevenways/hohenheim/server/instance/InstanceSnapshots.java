@@ -37,6 +37,7 @@ import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.refusal.RefusalReports;
 import be.elevenways.zenit.common.validation.Violations;
@@ -1561,12 +1562,22 @@ public final class InstanceSnapshots {
      * {@link #recordBeforeRelease} writes: an operator's snapshot is never taken by this, whatever its age.
      */
     public @NonNull Pruned pruneReleaseCopies(int instanceId, @NonNull Instant cutoff) {
+        return this.pruneReleaseCopies(instanceId, InstanceSnapshotModel.CREATED_AT.lte(cutoff));
+    }
+
+    /** {@link #pruneReleaseCopies(int, Instant)} of the app's recorded release copies with these ids. */
+    public @NonNull Pruned pruneReleaseCopies(int instanceId, @NonNull Collection<Integer> ids) {
+        return ids.isEmpty() ? new Pruned(0, 0)
+            : this.pruneReleaseCopies(instanceId, InstanceSnapshotModel.ID.in(List.copyOf(ids)));
+    }
+
+    private @NonNull Pruned pruneReleaseCopies(int instanceId, @NonNull Criteria which) {
         int deleted = 0;
         int refused = 0;
         for (Row old : Models.get(InstanceSnapshotModel.class).find()
                 .where(InstanceSnapshotModel.INSTANCE_ID.eq(instanceId))
                 .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true))
-                .where(InstanceSnapshotModel.CREATED_AT.lte(cutoff))
+                .where(which)
                 .orderBy(InstanceSnapshotModel.ID, SortOrder.ASC).all()) {
             Integer id = old.get(InstanceSnapshotModel.ID);
             try {

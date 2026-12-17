@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.cms.DatabaseParts;
 import be.elevenways.hohenheim.server.cms.DatabaseRecordWrites;
 import be.elevenways.hohenheim.server.files.InstanceFileOperations;
 import be.elevenways.hohenheim.server.files.InstanceFiles;
+import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.zenit.ai.server.mcp.host.McpCodeTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostTool;
 import be.elevenways.zenit.ai.server.mcp.host.McpResponse;
@@ -89,7 +90,8 @@ public final class HohenheimDataTools {
             .route(InstanceSnapshotOperations.CHANGE_NOTE, HohenheimDataTools::snapshot)
             .build();
         McpHostTool snapshotRestore = McpCodeTool.builder("snapshot_restore",
-                HohenheimTools.words("mcp_tool_snapshot_restore"), HohenheimTools.destroys())
+                HohenheimTools.words("mcp_tool_snapshot_restore").withArg("days", ReleaseCopies.KEPT_FOR.toDays())
+                    .withArg("kept", ReleaseCopies.KEPT_NEWEST), HohenheimTools.destroys())
             .code(HohenheimTools.words("mcp_code_snapshot_restore"))
             .route(InstanceSnapshotOperations.RESTORE, null)
             .build();

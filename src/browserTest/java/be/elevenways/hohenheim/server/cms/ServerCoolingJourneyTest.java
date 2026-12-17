@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.AttentionItem;
+import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.HostAlerts;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
@@ -115,6 +117,21 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
                     + " is starting.")
                 .doesNotContain("92");
             assertThat(helper.calls).as("step 1: ships off: nothing written").isEmpty();
+
+            // 1b. An Intel graphics function on the processor's own bus is called the processor's graphics; the same
+            //     name in a slot is its marketing name; a card whose name has no brackets keeps it.
+            HostDevices.Listed intel = new HostDevices.Listed("pci:0000:00:02.0", DeviceType.GPU,
+                "CoffeeLake-S GT2 [UHD Graphics 630]", "00:02.0", "graphics", List.of("0000:00:02.0"), null, null,
+                List.of(), null, List.of("8086:3e92"), true);
+            HostDevices.Listed slotted = new HostDevices.Listed("pci:0000:03:00.0", DeviceType.GPU,
+                "DG2 [Arc A380]", "03:00.0", "graphics", List.of("0000:03:00.0"), null, null, List.of(), null,
+                List.of("8086:56a5"), true);
+            HostDevices.Listed plain = new HostDevices.Listed("pci:0000:12:00.0", DeviceType.GPU, "Raphael", "12:00.0",
+                "graphics", List.of("0000:12:00.0"), null, null, List.of(), null, List.of("1002:164e"), true);
+            assertThat(List.of(say(intel.shortWords()), say(slotted.shortWords()), say(plain.shortWords()),
+                    say(intel.modelWords())))
+                .as("step 1b: the processor's own, a slot's by its marketing name, one without, the detail whole")
+                .containsExactly("Processor graphics", "Arc A380", "Raphael", "CoffeeLake-S GT2 [UHD Graphics 630]");
 
             // 2. botany at 66 of 70: the drive warning names it as the temperatures do, never by its serial, and says
             //    no fan follows the drives instead of its advice.

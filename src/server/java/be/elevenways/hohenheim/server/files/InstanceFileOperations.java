@@ -89,6 +89,15 @@ public final class InstanceFileOperations {
         .help(HohenheimMicrocopy.HOHENHEIM.of("app_file_content_help"))
         .build();
 
+    /**
+     * The permission bits an app's written file is given, as octal ({@code 0755}); left out, a replaced file keeps its
+     * own. A site's own files take none: their store keeps no mode.
+     */
+    public static final StringField MODE = StringField.builder("mode")
+        .label(HohenheimMicrocopy.HOHENHEIM.of("app_file_mode"))
+        .help(HohenheimMicrocopy.HOHENHEIM.of("app_file_mode_help"))
+        .build();
+
     /** Where a move puts the file or folder. */
     public static final StringField TO = StringField.builder("to")
         .label(HohenheimMicrocopy.HOHENHEIM.of("app_file_to"))
@@ -100,11 +109,42 @@ public final class InstanceFileOperations {
     public record PathInput(@Nullable String path) {
     }
 
+    /** What a write of one file names, whichever subject's files it writes. */
+    public interface Writing {
+
+        /** @return the file */
+        @Nullable String path();
+
+        /** @return its new text, null for empty */
+        @Nullable String content();
+
+        /** @return the permission bits it lands with ({@link #MODE}), null for none */
+        @Nullable String mode();
+    }
+
     /**
+     * A write of a site's own file, whose store keeps no mode.
+     *
      * @param path    the file
      * @param content its new text, null for empty
      */
-    public record WriteInput(@Nullable String path, @Nullable String content) {
+    public record WriteInput(@Nullable String path, @Nullable String content) implements Writing {
+
+        @Override
+        public @Nullable String mode() {
+            return null;
+        }
+    }
+
+    /**
+     * A write of an app's file.
+     *
+     * @param path    the file
+     * @param content its new text, null for empty
+     * @param mode    the permission bits it lands with, null for none ({@link #MODE})
+     */
+    public record AppWriteInput(@Nullable String path, @Nullable String content, @Nullable String mode)
+        implements Writing {
     }
 
     /**
@@ -134,6 +174,10 @@ public final class InstanceFileOperations {
         FormSpec.builder().add(PATH).add(CONTENT).build(), WriteInput.class,
         values -> new WriteInput(values.get(PATH), values.get(CONTENT)));
 
+    private static final OperationInput<AppWriteInput> APP_WRITE_INPUT = OperationInput.of(
+        FormSpec.builder().add(PATH).add(CONTENT).add(MODE).build(), AppWriteInput.class,
+        values -> new AppWriteInput(values.get(PATH), values.get(CONTENT), values.get(MODE)));
+
     private static final OperationInput<MoveInput> MOVE_INPUT = OperationInput.of(
         FormSpec.builder().add(PATH).add(TO).build(), MoveInput.class,
         values -> new MoveInput(values.get(PATH), values.get(TO)));
@@ -152,14 +196,15 @@ public final class InstanceFileOperations {
         .register();
 
     /** Creates or replaces a file of an app's volumes with the given text. */
-    public static final Operation<Row, WriteInput, String> WRITE = Operation.declare(HohenheimIds.id("write_app_file"))
+    public static final Operation<Row, AppWriteInput, String> WRITE =
+        Operation.declare(HohenheimIds.id("write_app_file"))
         .label(HohenheimMicrocopy.HOHENHEIM.of("app_file_write"))
         .description(HohenheimMicrocopy.HOHENHEIM.of("app_file_write_description"))
         .happened(OperationSentences.of("write_app_file"))
         .icon(Icon.of("pen-to-square"))
         .one(InstanceOperations.INSTANCE)
         .gate(InstanceOperations.gate(HohenheimCapabilities.FILES_WRITE))
-        .input(WRITE_INPUT)
+        .input(APP_WRITE_INPUT)
         .result(String.class)
         .facts(OperationFact.IDEMPOTENT, OperationFact.REACHES_OUTSIDE)
         .command(COMMAND)
@@ -351,7 +396,7 @@ public final class InstanceFileOperations {
 
     /** THE handlers of one subject kind's five verbs, over the root its subject names. */
     private static void attach(@NonNull Operation<Row, PathInput, Read> read,
-                               @NonNull Operation<Row, WriteInput, String> write,
+                               @NonNull Operation<Row, ? extends Writing, String> write,
                                @NonNull Operation<Row, PathInput, String> makeFolder,
                                @NonNull Operation<Row, PathInput, String> delete,
                                @NonNull Operation<Row, MoveInput, String> move,
@@ -362,10 +407,10 @@ public final class InstanceFileOperations {
         // A write that found the file already holding exactly its content answers no path: nothing was done, and the
         // write said so itself (OwnedFileParts.landing), so no "done" stands beside "Already the same" (R4).
         OperationHandlers.attach(write).applies(offered::test).availability(notMoving).handle(call -> {
-            WriteInput input = Objects.requireNonNull(call.input());
+            Writing input = Objects.requireNonNull(call.input());
             String path = Objects.requireNonNull(input.path());
             boolean written = new FileVerbs().write(rootOf.apply(call.subject()), path,
-                Objects.requireNonNullElse(input.content(), "").getBytes(StandardCharsets.UTF_8));
+                Objects.requireNonNullElse(input.content(), "").getBytes(StandardCharsets.UTF_8), input.mode());
             return written ? path : null;
         });
         OperationHandlers.attach(makeFolder).applies(offered::test).availability(notMoving).handle(call -> {

@@ -5,6 +5,7 @@ import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
 import be.elevenways.protoblast.common.async.ProgressSink;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -70,7 +71,18 @@ public final class FileVerbs {
      * @return whether anything was written ({@link InstanceFiles#write})
      */
     public boolean write(@NonNull FileRoot root, @NonNull String path, byte @NonNull [] content) {
-        if (!this.files.write(root, path, content)) {
+        return this.write(root, path, content, null);
+    }
+
+    /**
+     * {@link #write(FileRoot, String, byte[])} landing with the permission bits {@code mode}.
+     *
+     * @param mode octal permission bits ({@link InstanceFiles#write(FileRoot, String, byte[], String)}); null leaves a
+     *             replaced file its own
+     */
+    public boolean write(@NonNull FileRoot root, @NonNull String path, byte @NonNull [] content,
+                         @Nullable String mode) {
+        if (!this.files.write(root, path, content, mode)) {
             return false;
         }
         record(root, HohenheimActivityAction.FILES_WRITE, path);

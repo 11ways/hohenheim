@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +55,10 @@ import java.util.regex.Pattern;
  * an app whose restore is still recorded is not swept at all, since its journal may name a copy its next boot puts
  * back from, and counts as busy.
  *
+ * AIDEV-NOTE: beside the age, a count ({@link #KEPT_NEWEST}, {@link #keepNewest}): of the copies so established, those
+ * older than the app's newest releases' are deleted too, in the daily sweep and after a release that succeeded took its
+ * own ({@link #afterRelease}). A restore's rollback copy is never counted: it is no release's.
+ *
  * @author Jelle De Loecker
  * @since 0.10.0
  */
@@ -61,6 +66,20 @@ public final class ReleaseCopies {
 
     /** How long a release's copy is kept as a way back (Jelle, 2026-12-17: "old safety copies can be deleted"). */
     public static final Duration KEPT_FOR = Duration.ofDays(7);
+
+    /**
+     * How many of an app's release copies are kept at most, the newest, whatever their age (Jelle, 2026-12-17, on
+     * twenty: "Even 20 sounds like too much"); one release's copies of all its folders count as one.
+     */
+    public static final int KEPT_NEWEST = 5;
+
+    /**
+     * The longest pause between two folders' copies one release takes: it takes them one after another
+     * ({@link InstanceVolumes#snapshotAll}, instant snapshots alone), each stamped with its own instant just before its
+     * snapshot ({@link VolumeOperations#stamp}), so they lie milliseconds apart. Two copies of one folder are never one
+     * release's.
+     */
+    static final Duration ONE_RELEASE = Duration.ofMinutes(1);
 
     /** The label a release takes its copies under: the first word of each copy's name after its folder's. */
     public static final String LABEL = "predeploy";
@@ -121,7 +140,8 @@ public final class ReleaseCopies {
      * What one sweep did and left, each a count of copies (a recorded copy counts once, whatever its folders).
      *
      * @param deleted        copies deleted: recorded ones, and ones without a record established by name and place
-     * @param young          copies without a record taken within {@link #KEPT_FOR}: they stay until then
+     * @param young          copies without a record kept: taken within {@link #KEPT_FOR} and among the
+     *                       {@link #KEPT_NEWEST} newest releases' copies; they stay until one of both no longer holds
      * @param notUnderstood  entries where an app's copies lie that are no release's copy Hohenheim made: they stay
      * @param unread         folders whose copies could not be read, and apps whose server is not known: nothing lost
      * @param refused        copies the server did not delete: they stay for the next sweep
@@ -131,9 +151,9 @@ public final class ReleaseCopies {
     }
 
     /**
-     * Deletes every release copy of a live app taken more than {@link #KEPT_FOR} ago, each under its app's operation
-     * claim, and counts what it leaves (see the class note for what decides it): every app that keeps a folder or holds
-     * a recorded copy.
+     * Deletes every release copy of a live app taken more than {@link #KEPT_FOR} ago or older than its
+     * {@link #KEPT_NEWEST} newest releases' copies, each under its app's operation claim, and counts what it leaves
+     * (see the class note for what decides it): every app that keeps a folder or holds a recorded copy.
      */
     public static @NonNull Swept sweep() {
         Set<Integer> owners = new TreeSet<>();
@@ -153,7 +173,24 @@ public final class ReleaseCopies {
 
     /** {@link #sweep()} of the named apps alone. */
     public static @NonNull Swept sweep(@NonNull Collection<Integer> owners) {
-        Instant cutoff = Now.instant().minus(KEPT_FOR);
+        return sweep(owners, Now.instant().minus(KEPT_FOR));
+    }
+
+    /**
+     * Deletes the copies of one app older than its {@link #KEPT_NEWEST} newest releases' copies, whatever their age:
+     * what a release that succeeded runs once it took its own copy, on its own thread under the app's claim, which
+     * this holds again.
+     *
+     * AIDEV-NOTE: never before the release took its copy (the count would keep one old copy too many), never for a
+     * release that failed (its copy may be the one a person goes back to), and the age rule stays the daily sweep's.
+     * A copy a running restore uses is never taken: an app whose restore is recorded is left whole.
+     */
+    public static @NonNull Swept afterRelease(int owner) {
+        return sweep(List.of(owner), null);
+    }
+
+    /** @param cutoff copies taken at or before it go whatever the count; null for the count alone */
+    private static @NonNull Swept sweep(@NonNull Collection<Integer> owners, @Nullable Instant cutoff) {
         int[] tally = new int[6];
         if (owners.isEmpty()) {
             return swept(tally);
@@ -195,11 +232,26 @@ public final class ReleaseCopies {
         return new Swept(tally[0], tally[1], tally[2], tally[3], tally[4], tally[5]);
     }
 
+    /** A copy without a record that the age rule leaves: its folder, its path and when it was taken. */
+    private record Unrecorded(@NonNull String folder, @NonNull String path, @NonNull Instant taken) {
+    }
+
     /**
-     * One live app's sweep, under its claim: its recorded copies first, then the copies no row names; an app whose
-     * restore is recorded is counted busy and left whole.
+     * One release's copies as the count sees them: a recorded copy by its row, or the copies without a record taken
+     * together.
+     *
+     * @param at     when it was taken: the row's, or the newest of the copies' stamps
+     * @param row    the recorded copy's id, null for copies without a record
+     * @param copies the copies without a record, none for a recorded copy
      */
-    private static void sweepOne(@NonNull InstanceSnapshots snapshots, @NonNull Row app, @NonNull Instant cutoff,
+    private record Release(@NonNull Instant at, @Nullable Integer row, @NonNull List<Unrecorded> copies) {
+    }
+
+    /**
+     * One live app's sweep, under its claim: its recorded copies first, then the copies no row names, then the count;
+     * an app whose restore is recorded is counted busy and left whole.
+     */
+    private static void sweepOne(@NonNull InstanceSnapshots snapshots, @NonNull Row app, @Nullable Instant cutoff,
                                  int @NonNull [] tally) {
         int owner = app.get(InstanceModel.ID);
         // Read again under the claim: a restore recorded since the list was read holds copies its journal names.
@@ -208,10 +260,12 @@ public final class ReleaseCopies {
             tally[5]++;
             return;
         }
-        InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, cutoff);
-        tally[0] += pruned.deleted();
-        tally[4] += pruned.refused();
-        countRoom(owner);
+        if (cutoff != null) {
+            InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, cutoff);
+            tally[0] += pruned.deleted();
+            tally[4] += pruned.refused();
+            countRoom(owner);
+        }
         String serverName = HostModel.nameOf(app.get(InstanceModel.HOST_ID));
         List<InstanceVolumes.FolderCopies> folders;
         try {
@@ -221,6 +275,7 @@ public final class ReleaseCopies {
             return;
         }
         Set<String> recorded = InstanceSnapshots.keptPathsOf(owner);
+        List<Unrecorded> standing = new ArrayList<>();
         for (InstanceVolumes.FolderCopies folder : folders) {
             List<VolumeOperations.FoundCopy> copies = folder.copies();
             if (copies == null) {
@@ -235,8 +290,13 @@ public final class ReleaseCopies {
                 Instant taken = copy.made() ? takenAt(copy.suffix()) : null;
                 if (taken == null) {
                     tally[2]++;
-                } else if (taken.isAfter(cutoff)) {
-                    tally[1]++;
+                } else if (cutoff == null || taken.isAfter(cutoff)) {
+                    if (byRelease(copy.suffix())) {
+                        standing.add(new Unrecorded(String.valueOf((Object) folder.volume().get(
+                            InstanceVolumeModel.NAME)), copy.path(), taken));
+                    } else {
+                        tally[1]++;
+                    }
                 } else {
                     old.add(copy.path());
                 }
@@ -253,6 +313,98 @@ public final class ReleaseCopies {
                 }
             }
         }
+        keepNewest(snapshots, owner, serverName, cutoff, standing, tally);
+    }
+
+    /** @return whether a stamped copy's name after its folder's is a release's ({@link #LABEL}), not a restore's */
+    private static boolean byRelease(@NonNull String suffix) {
+        return suffix.regionMatches(true, 0, LABEL + "-", 0, LABEL.length() + 1);
+    }
+
+    /**
+     * Deletes an app's release copies older than its {@link #KEPT_NEWEST} newest releases' copies, counted over its
+     * recorded copies and its copies without a record together, by the instant each was taken.
+     *
+     * AIDEV-NOTE: copies without a record are told apart into releases by their stamps alone ({@link #ONE_RELEASE}):
+     * two releases joined as one only keep more. A release taken at the same instant as the oldest one kept is kept
+     * too, as the two cannot be told apart by age.
+     *
+     * @param standing the copies without a record under a release's label that the age rule left
+     */
+    private static void keepNewest(@NonNull InstanceSnapshots snapshots, int owner, @NonNull String serverName,
+                                   @Nullable Instant cutoff, @NonNull List<Unrecorded> standing,
+                                   int @NonNull [] tally) {
+        List<Release> releases = new ArrayList<>();
+        for (Row copy : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(owner))
+                .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).all()) {
+            Instant at = copy.get(InstanceSnapshotModel.CREATED_AT);
+            // A row the age rule took and its server kept is that rule's; one with no instant is never counted out.
+            if (at != null && (cutoff == null || at.isAfter(cutoff))) {
+                releases.add(new Release(at, copy.get(InstanceSnapshotModel.ID), List.of()));
+            }
+        }
+        releases.addAll(grouped(standing));
+        releases.sort(Comparator.comparing(Release::at).reversed());
+        List<Release> going = new ArrayList<>();
+        if (releases.size() > KEPT_NEWEST) {
+            Instant oldestKept = releases.get(KEPT_NEWEST - 1).at();
+            for (Release release : releases.subList(KEPT_NEWEST, releases.size())) {
+                if (release.at().isBefore(oldestKept)) {
+                    going.add(release);
+                }
+            }
+        }
+        List<Integer> rows = new ArrayList<>();
+        int kept = standing.size();
+        for (Release release : going) {
+            if (release.row() != null) {
+                rows.add(release.row());
+            }
+            kept -= release.copies().size();
+        }
+        tally[1] += kept;
+        InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, rows);
+        tally[0] += pruned.deleted();
+        tally[4] += pruned.refused();
+        for (Release release : going) {
+            for (Unrecorded copy : release.copies()) {
+                try {
+                    InstanceVolumes.deleteSnapshots(serverName, List.of(copy.path()));
+                    tally[0]++;
+                    Blast.log("RELEASE COPIES: deleted", copy.path(), "of folder", copy.folder(), "of application",
+                        owner, "on", serverName, "- older than its", KEPT_NEWEST, "newest");
+                } catch (RuntimeException refused) {
+                    tally[4]++;
+                    Blast.log("RELEASE COPIES: could not delete", copy.path(), "-",
+                        HohenheimViolations.reasonOf(refused));
+                }
+            }
+        }
+    }
+
+    /**
+     * @return the copies without a record as the releases that took them, oldest first: a copy joins the one before
+     *         it unless that release holds a copy of its folder already or was taken over {@link #ONE_RELEASE} before
+     */
+    private static @NonNull List<Release> grouped(@NonNull List<Unrecorded> standing) {
+        List<Unrecorded> ordered = new ArrayList<>(standing);
+        ordered.sort(Comparator.comparing(Unrecorded::taken));
+        List<Release> releases = new ArrayList<>();
+        List<Unrecorded> current = new ArrayList<>();
+        for (Unrecorded copy : ordered) {
+            boolean apart = !current.isEmpty() && (current.stream().anyMatch(one -> one.folder().equals(copy.folder()))
+                || Duration.between(current.getLast().taken(), copy.taken()).compareTo(ONE_RELEASE) > 0);
+            if (apart) {
+                releases.add(new Release(current.getLast().taken(), null, List.copyOf(current)));
+                current = new ArrayList<>();
+            }
+            current.add(copy);
+        }
+        if (!current.isEmpty()) {
+            releases.add(new Release(current.getLast().taken(), null, List.copyOf(current)));
+        }
+        return releases;
     }
 
     /**
@@ -332,6 +484,7 @@ public final class ReleaseCopies {
             lines.put(String.valueOf(app), new RecordReadLines.Line("copies before releases", access.text(
                 HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("release_copies_read").withArg("count", copies.size())
                     .withArg("oldest", oldest).withArg("newest", newest).withArg("days", KEPT_FOR.toDays())
+                    .withArg("kept", KEPT_NEWEST)
                     .withArg("room", roomWords))));
         });
         return lines;

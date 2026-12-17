@@ -81,6 +81,8 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     private boolean alterNextPut;
     /** The user ("uid:gid") the container runs as, as the daemon resolves it for an archive put with copyUIDGID. */
     private @NonNull Supplier<String> runUser = () -> "0:0";
+    /** The paths the container's folders and volumes are mounted at ({@link #mounting}). */
+    private @NonNull List<String> mounts = List.of();
 
     public FakeContainerFiles(@NonNull String handle, @NonNull Map<String, String> labels) {
         this.handle = handle;
@@ -107,6 +109,15 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
     /** The container runs as the user ("uid:gid") this gives, as the daemon resolves it from its image or create. */
     public synchronized @NonNull FakeContainerFiles runsAs(@NonNull Supplier<String> user) {
         this.runUser = user;
+        return this;
+    }
+
+    /**
+     * The container was made with folders or volumes at these paths, as the daemon's inspect lists them; a workload
+     * lacking one its record mounts is browsed through its files sibling instead (DockerInstanceRuntime.browsableHandle).
+     */
+    public synchronized @NonNull FakeContainerFiles mounting(@NonNull String... targets) {
+        this.mounts = List.of(targets);
         return this;
     }
 
@@ -372,6 +383,7 @@ public final class FakeContainerFiles implements DockerTransport, DockerStreamTr
             config.put("Tty", false);
             config.put("OpenStdin", true);
             return json(200, Map.of("Id", this.handle, "Config", config,
+                "HostConfig", Map.of("Mounts", this.mounts.stream().map(at -> Map.of("Target", at)).toList()),
                 "State", Map.of("Running", true)));
         }
         if ("HEAD".equals(method) && path.equals(container + "/archive")) {
