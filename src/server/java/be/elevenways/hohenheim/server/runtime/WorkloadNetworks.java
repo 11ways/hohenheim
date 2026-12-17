@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import org.checkerframework.checker.nullness.qual.NonNull;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.Map;
 
 /**
@@ -124,6 +125,44 @@ public final class WorkloadNetworks {
                 }
             }
             throw e;
+        }
+        return name;
+    }
+
+    /**
+     * Creates a network whose only destination is one address and port, owner-labelled, with
+     * {@link WorkloadNetworkPolicy#reachingRules} VERIFIED in the kernel before anything is attached to it; one of
+     * this name left behind is ours to replace when nothing is attached, refused otherwise.
+     *
+     * @return the network name to attach the container to
+     * @throws IOException when enforcement is off, the daemon refuses, a same-named network is not ours or still
+     *                     has members, or the policy could not be verified
+     */
+    public static @NonNull String ensureReaching(@NonNull DockerClient docker,
+                                                 @NonNull WorkloadNetworkPolicy policy,
+                                                 @NonNull String handle,
+                                                 @NonNull Map<String, String> ownerLabels,
+                                                 @NonNull InetSocketAddress destination) throws IOException {
+        String name = networkName(handle);
+        policy.requireEnabled(name);
+        Map<String, Object> existing = docker.findNetworkByName(name);
+        if (existing != null) {
+            requireOwnedBy(name, existing.get("Labels"), ownerLabels);
+            if (existing.get("Containers") instanceof Map<?, ?> members && !members.isEmpty()) {
+                throw new IOException("Network '" + name + "' is still used by " + members.size() + " container(s)");
+            }
+            teardown(docker, policy, handle);
+        }
+        NetworkSubnets.create(docker, policy.host(), name, ownerLabels, false);
+        try {
+            policy.applyReaching(WorkloadNetwork.fromInspect(docker.inspectNetwork(name)), destination);
+        } catch (IOException | RuntimeException unenforced) {
+            try {
+                teardown(docker, policy, handle);
+            } catch (IOException ignored) {
+                // the throw below is the outcome; a stuck network is the next helper's to replace
+            }
+            throw unenforced;
         }
         return name;
     }

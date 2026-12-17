@@ -21,6 +21,7 @@ import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalKind;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.security.Secret;
+import be.elevenways.zenit.common.storage.StorageKindInfo;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.storage.DeclaredStorage;
@@ -169,8 +170,9 @@ public final class HohenheimStorages implements DeclaredStorages {
 
     /**
      * @return the storage the row named so declares, or null when none does, its SSH-era host refuses to receive
-     *         backups now or it lies on a storage area that is not there ({@link BackupStorages#of} names each
-     *         refusal); one indexed read, and for a folder on a further storage area one probe of its machine
+     *         backups now, it lies on a storage area that is not there, or its kind keeps no files (a Borg repository,
+     *         which no file of a site or a backup is put in); {@link BackupStorages#of} names each refusal; one
+     *         indexed read, and for a folder on a further storage area one probe of its machine
      */
     @Override
     public @Nullable DeclaredStorage find(@NonNull String name) {
@@ -180,6 +182,10 @@ public final class HohenheimStorages implements DeclaredStorages {
         }
         ANSWERED.add(name);
         try {
+            StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(kindOf(row));
+            if (kind != null && !kind.keepsFiles()) {
+                return null;
+            }
             DeclaredStorage declared = declarationOf(row);
             // Opening a folder storage makes its folder: never beneath the empty mount point of an area that is away.
             AreaStorages.requireThere(row);

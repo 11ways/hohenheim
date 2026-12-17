@@ -2160,6 +2160,15 @@ public class HohenheimSettings {
                 + "bounded by the room on its staging disk instead (staging_path), since its capture streams there; "
                 + "a volume larger than this refuses to snapshot instead of filling the snapshot disk")
             .build();
+
+        public static final SettingDefinition<Integer> BORG_MEMORY_MB = GROUP
+            .buildSetting("borg_memory_mb", Integer.class)
+            .inputName("backup_borg_memory_mb")
+            .defaultValue(1024)
+            .byteSize(ByteUnit.MEGABYTE)
+            .description("Memory one Borg helper may use, without swap: the kernel ends a run that needs more and the "
+                + "run says so. 1 GB holds about a million files")
+            .build();
     }
 
     // --- Sandboxes ---

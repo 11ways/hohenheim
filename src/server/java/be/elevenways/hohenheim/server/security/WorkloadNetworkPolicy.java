@@ -399,6 +399,48 @@ public final class WorkloadNetworkPolicy {
     }
 
     /**
+     * Apply (or re-apply) the rules of a network that may reach ONE address and port and nothing else (a Borg helper
+     * reaching its repository), and VERIFY they landed: {@link #reachingRules} for the forward and the input hook.
+     *
+     * @throws IOException when enforcement is off, nft refuses, or the chains read back without a rule
+     */
+    public void applyReaching(@NonNull WorkloadNetwork network, @NonNull InetSocketAddress destination)
+            throws IOException {
+        requireEnabled(network.name());
+        List<String> rules = reachingRules(network, destination);
+        writeChains(this.chains, refusalFor(network.name()), workloadChains(network.name(), rules, rules));
+    }
+
+    /**
+     * THE rules of a network whose only destination is one IPv4 address and TCP port, the same for the forward hook
+     * (through the server) and the input hook (the server itself): replies, that one destination, then nothing.
+     *
+     * AIDEV-NOTE: matched on the connection's ORIGINAL destination ({@code ct original}), because a destination
+     * published by a container of the same server is rewritten to that container's address before the forward hook
+     * sees it; the address and port the network was opened for are what the connection asked, rewritten or not.
+     * IPv6 is dropped whole: the network is made without it, and a daemon handing it one gets no way out on it.
+     *
+     * @throws IllegalArgumentException when the destination is no resolved IPv4 address
+     */
+    public static @NonNull List<String> reachingRules(@NonNull WorkloadNetwork network,
+                                                      @NonNull InetSocketAddress destination) {
+        if (destination.getAddress() == null || destination.getAddress().getAddress().length != 4) {
+            throw new IllegalArgumentException("A network reaching one destination takes a resolved IPv4 address, not "
+                + destination);
+        }
+        String v4 = "ip saddr " + network.ipv4Subnet();
+        List<String> rules = new ArrayList<>();
+        rules.add("ct state established,related accept");
+        rules.add(v4 + " meta l4proto tcp ct original ip daddr " + destination.getAddress().getHostAddress()
+            + " ct original proto-dst " + destination.getPort() + " accept");
+        rules.add(v4 + " drop");
+        if (network.ipv6Subnet() != null) {
+            rules.add("ip6 saddr " + network.ipv6Subnet() + " drop");
+        }
+        return List.copyOf(rules);
+    }
+
+    /**
      * Apply (or re-apply, idempotently) the rules of one network of one's own, keyed on its bridge, and VERIFY they
      * landed; the rules are written as the kernel lists them and given to nft without their quotes, which the
      * helper's character set refuses and nft does not need around an interface name.

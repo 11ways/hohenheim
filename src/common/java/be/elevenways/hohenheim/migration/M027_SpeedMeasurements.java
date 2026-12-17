@@ -70,6 +70,11 @@ import java.util.List;
  * A new app restored from a backup that waits for its database (lane hh-drive, 2026-12-17, wave RB2):
  * instances.restore_waits, what it waits for before its first start, null for every existing row; an added column
  * only, so down() drops it first.
+ * A Borg repository as a storage (lane hh-gw, 2026-12-17, Borg module 1): backup_targets.repository, what Hohenheim
+ * read of the repository a storage names (its id and mode), null for every other storage; and
+ * controller_identity.next_repository_key, the key pair the next Borg storage is added with, encrypted, null until
+ * first asked; and controller_identity.next_repository_passphrases, the passphrases of repositories Hohenheim created
+ * before a storage held them, encrypted, null while none. Three nullable columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -250,10 +255,21 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A new app restored from a backup that waits for its database (lane hh-drive, 2026-12-17, wave RB2).
         builder.alterTable("instances", table -> table.addColumn("restore_waits", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A Borg repository as a storage (lane hh-gw, 2026-12-17, Borg module 1).
+        builder.alterTable("backup_targets", table -> table.addColumn("repository", ColumnType.TEXT,
+            column -> column.nullable(true)));
+        builder.alterTable("controller_identity", table -> table.addColumn("next_repository_key", ColumnType.TEXT,
+            column -> column.nullable(true)));
+        builder.alterTable("controller_identity", table -> table.addColumn("next_repository_passphrases",
+            ColumnType.TEXT, column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A Borg repository as a storage (lane hh-gw, 2026-12-17, Borg module 1).
+        builder.alterTable("controller_identity", table -> table.dropColumn("next_repository_passphrases"));
+        builder.alterTable("controller_identity", table -> table.dropColumn("next_repository_key"));
+        builder.alterTable("backup_targets", table -> table.dropColumn("repository"));
         // A new app restored from a backup that waits for its database (lane hh-drive, 2026-12-17, wave RB2).
         builder.alterTable("instances", table -> table.dropColumn("restore_waits"));
         // A release refused before it stops anything (lane hh-gw, 2026-12-17, wave PF1).

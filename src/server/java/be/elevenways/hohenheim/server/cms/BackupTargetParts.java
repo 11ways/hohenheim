@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.BlastDrySerializers;
@@ -305,15 +306,26 @@ public final class BackupTargetParts {
             Row target = call.subject();
             String name = target.get(BackupTargetModel.NAME);
             StorageCheck check;
-            StorageAdapter storage;
+            StorageAdapter storage = null;
             try {
-                storage = BackupStorages.of(target);
-                check = StorageReadings.check(storage);
+                StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(target));
+                if (kind != null && !kind.keepsFiles()) {
+                    // A storage keeping no files is never mounted (HohenheimStorages.find): its check is its kind's
+                    // trial, which judges its address by its reach as a save does.
+                    check = StorageKinds.trial(HohenheimStorages.declarationOf(target)).check();
+                    StorageReadings.recordCheck(name, check);
+                } else {
+                    storage = BackupStorages.of(target);
+                    check = StorageReadings.check(storage);
+                }
             } catch (RuntimeException unusable) {
                 return TestOutcome.failed(name, BackupStorages.unavailable(), HohenheimViolations.reasonOf(unusable));
             }
             if (!check.isUsable()) {
                 return TestOutcome.failed(name, Objects.requireNonNull(check.problem()).copy(), check.diagnostic());
+            }
+            if (storage == null) {
+                return new TestOutcome(name, null, null);
             }
             try {
                 // The room the storage's page and the list show next; a store that passed its check but cannot
@@ -583,6 +595,11 @@ public final class BackupTargetParts {
             StorageReadings.recordCheck(name, trial.check());
         }
         refuseUnfit(declaration, trial);
+        // A kind keeping its backups in its own form makes or attaches its repository now, the Test passed.
+        StorageCheck settled = BorgStorageKind.settle(row, declaration);
+        if (settled != null) {
+            refuseUnfit(declaration, new StorageTrial(settled, null));
+        }
     }
 
     /**
@@ -616,13 +633,20 @@ public final class BackupTargetParts {
             String entry = question.asked().entry();
             StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(declaration.kind());
             Field<?, ?> field = kind == null ? null : kind.getSchema().getField(entry);
+            // The question names what the server presented: an assistant's tool answer carries the question alone,
+            // and confirms by sending that value back in the entry.
             throw Violations.proposing(entry, new Proposal(SETTINGS + "." + entry, question.presented(),
-                question.asked().question(), question.asked().help(),
-                field == null ? null : FieldLabels.labelFor(field), question.asked().confirm()));
+                Microcopy.concat(List.of(question.asked().question(), Microcopy.literal(" " + question.presented()))),
+                question.asked().help(), field == null ? null : FieldLabels.labelFor(field),
+                question.asked().confirm()));
         }
         if (!trial.check().isUsable()) {
-            // The operator reads the check's own reason beside its category; a tenant the category alone.
-            Microcopy problem = Objects.requireNonNull(trial.check().problem()).copy();
+            // A check naming its steps is refused in the words of the step that failed; any other in its problem's.
+            // The operator reads the check's own reason beside them; a tenant the words alone.
+            StorageCheck.Step failed = trial.check().failedStep();
+            Microcopy problem = failed == null ? Objects.requireNonNull(trial.check().problem()).copy()
+                : failed.detail() == null ? failed.words()
+                : Microcopy.concat(List.of(failed.words(), Microcopy.literal(" "), failed.detail()));
             String diagnostic = WithheldFailure.showsDetail(RouteScope.currentConduit()) ? trial.check().diagnostic()
                 : null;
             Microcopy redacted = diagnostic == null ? null

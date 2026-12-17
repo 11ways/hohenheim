@@ -3,10 +3,13 @@ package be.elevenways.hohenheim.server.backup;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageProblem;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.diagnostic.AtomicFiles;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.storage.StorageKindInfo;
+import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.storage.CommonStorageProblem;
 import be.elevenways.zenit.server.storage.PutOptions;
@@ -74,7 +77,7 @@ public final class BackupStorages {
         if (words == null) return null;
         if (unavailable().equals(words)) return unavailable();
         for (StorageProblem[] family : List.of(CommonStorageProblem.values(), SftpStorageProblem.values(),
-                S3MountProblem.values())) {
+                S3MountProblem.values(), BorgStorageProblem.values())) {
             for (StorageProblem problem : family) {
                 Microcopy copy = problem.copy();
                 if (copy.equals(words)) return copy;
@@ -100,13 +103,26 @@ public final class BackupStorages {
      * @throws Violations {@code backup_target_name_taken} when a mount of this server's settings holds its name, the
      *         refusal of an SSH-era record's host gate (asked again at every resolution), {@code
      *         backup_target_area_away} for a folder on a storage area that is not there (AreaStorages: never opened,
-     *         so nothing lands beneath its empty mount point), or {@code backup_target_invalid} naming why the storage
-     *         cannot be opened
+     *         so nothing lands beneath its empty mount point), {@code backup_target_keeps_no_files} for a storage
+     *         whose kind keeps no files (a Borg repository: none of today's backups can go there), or {@code
+     *         backup_target_invalid} naming why the storage cannot be opened
      */
     public static @NonNull StorageAdapter of(@NonNull Row row) {
         String name = String.valueOf((Object) row.get(BackupTargetModel.NAME));
         if (Storages.has(name)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_name_taken").withArg("name", name));
+        }
+        StorageKindInfo kind;
+        try {
+            kind = StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(row));
+        } catch (IllegalArgumentException unreadable) {
+            kind = null;
+        }
+        if (kind != null && !kind.keepsFiles()) {
+            // By the kind's fact, never its name: a dump, an app's backup and the recovery archive are each one file
+            // under a key, which such a storage does not keep.
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_target_keeps_no_files")
+                .withArg("name", name).withArg("kind", kind.getLabel()));
         }
         // Its own refusal first, as it is: the storage layer would only say the name declares nothing. A storage on an
         // area whose drive is away is closed here, before the storage layer opens (and makes) its folder.

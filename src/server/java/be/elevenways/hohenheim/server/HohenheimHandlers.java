@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.devtunnel.DevNamespaceOperations;
 import be.elevenways.hohenheim.server.api.HostApi;
 import be.elevenways.hohenheim.server.api.PaasApi;
 import be.elevenways.hohenheim.server.application.DeployLogHandler;
+import be.elevenways.hohenheim.server.backup.borg.BorgSheet;
 import be.elevenways.hohenheim.server.cluster.ClusterHandlers;
 import be.elevenways.hohenheim.server.cms.*;
 import be.elevenways.hohenheim.server.database.DatabaseApi;
@@ -131,6 +132,7 @@ public final class HohenheimHandlers {
         TrafficActivityHandler.init();
         TrafficTvLinks.init();
         ServerScreenPages.init();
+        BorgSheet.init();
     }
 
     // -----------------------------------------------------------------------

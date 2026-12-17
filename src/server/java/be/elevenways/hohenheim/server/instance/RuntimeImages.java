@@ -458,8 +458,11 @@ public final class RuntimeImages {
             String.valueOf((Object) image.get(RuntimeImageModel.NAME)));
     }
 
-    /** {@link #materializeContext(Row)} of a declared context, refused in words naming the image {@code name}. */
-    private static @NonNull Path materializeContext(@Nullable String context, @NonNull String name) {
+    /**
+     * {@link #materializeContext(Row)} of a declared context, refused in words naming the image {@code name}: also the
+     * packaged context of an image built without a runtime image row (BorgImage).
+     */
+    public static @NonNull Path materializeContext(@Nullable String context, @NonNull String name) {
 
         if (context == null || context.isBlank()) {
             throw Violations.ofForm(contextMissing(name, "no build context declared"));

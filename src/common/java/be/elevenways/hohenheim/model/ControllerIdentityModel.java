@@ -9,6 +9,7 @@ import be.elevenways.zenit.common.orm.field.Field;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Schema;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -38,6 +39,20 @@ public class ControllerIdentityModel extends Model {
         SCHEMA.addField(DateTimeField.builder().name("created_at").build());
     public static final DateTimeField UPDATED_AT =
         SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
+
+    /**
+     * The private half of the key pair the next Borg storage is added with, made when first asked and taken by the
+     * save that uses it, so its public half can be added at the repository's server before the storage exists.
+     */
+    public static final TextField NEXT_REPOSITORY_KEY = SCHEMA.addField(TextField.builder().name("next_repository_key")
+        .nullable(true).secret().encrypted().build());
+
+    /**
+     * The passphrases Hohenheim made for Borg repositories it creates, a JSON object by repository address: each is
+     * stored before its repository is created and taken by the save of a storage holding it.
+     */
+    public static final TextField NEXT_REPOSITORY_PASSPHRASES = SCHEMA.addField(TextField.builder()
+        .name("next_repository_passphrases").nullable(true).secret().encrypted().build());
 
     private static final Noun NOUN = new Noun(Map.of(
         "en", new Noun.Forms("controller identity", "controller identities", Map.of(NounFact.ARTICLE, "a")),

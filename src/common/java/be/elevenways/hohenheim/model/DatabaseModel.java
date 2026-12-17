@@ -501,6 +501,7 @@ public class DatabaseModel extends Model {
             Row row = context.getRow();
             if (row != null) {
                 BackupTargetModel.refuseGoneChoice(row, BACKUP_TARGET_ID);
+                BackupTargetModel.refuseKeepsNoFiles(row, BACKUP_TARGET_ID, "storage_keeps_no_files_dumps");
             }
         });
         // A database's published host port is recorded in the ledger after the container

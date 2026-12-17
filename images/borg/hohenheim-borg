@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs one Borg command in Hohenheim's Borg helper (BorgHelper): its arguments are Borg's.
+#
+# AIDEV-NOTE: every helper container runs with a NEW random BORG_HOST_ID (BorgHelper sets it), so a second writer on
+# the same repository is refused by the repository's own lock instead of sharing it (measured twice, design BG0 2e).
+# The price: a killed run leaves the LOCAL cache's lock behind under an id no later run holds, and the next run would
+# fail on it. Only one writer per server and repository runs (BorgRuns), and the cache is Hohenheim's alone, so its
+# two lock files are removed here, before Borg starts, and nowhere else. The REPOSITORY's lock is never touched:
+# Hohenheim never runs break-lock, another program may be writing.
+set -eu
+
+cache="${BORG_CACHE_DIR:-${BORG_BASE_DIR:-/var/lib/hohenheim-borg}/.cache/borg}"
+if [ -d "$cache" ]; then
+    for dir in "$cache"/*/; do
+        [ -d "$dir" ] || continue
+        rm -rf "${dir}lock.exclusive"
+        rm -f "${dir}lock.roster"
+    done
+fi
+
+exec /usr/local/bin/borg "$@"

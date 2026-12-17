@@ -6,11 +6,14 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.SiteModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.upstream.kinds.StaticUpstreamKind;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.context.RemoveFromDatasource;
 import be.elevenways.zenit.common.orm.datasource.context.SaveToDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.storage.StorageKindInfo;
+import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.storage.DeclaredStorage;
 import be.elevenways.zenit.server.storage.Storages;
@@ -84,6 +87,14 @@ public final class SiteStorageGuards {
         for (String name : chosen) {
             BackupTargetModel.requireChosen(BackupTargetModel.NAME.eq(name),
                 () -> Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of("storage_gone")));
+            // A storage keeping no files (a Borg repository) holds no site's files: by the kind's fact.
+            Row storage = Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).first();
+            StorageKindInfo kind = storage == null ? null
+                : StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(storage));
+            if (kind != null && !kind.keepsFiles()) {
+                throw Violations.ofField(field, name, HohenheimMicrocopy.VIOLATIONS.of(
+                    "storage_keeps_no_files_site_files").withArg("name", name).withArg("kind", kind.getLabel()));
+            }
         }
     }
 

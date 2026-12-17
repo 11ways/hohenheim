@@ -1867,6 +1867,30 @@ public class HohenheimEndpoints {
             .build();
     }
 
+    /** A storage record's id, in the path of its own downloads. */
+    public static final ParameterDefinition<Integer> BACKUP_TARGET_ID = ParameterDefinition.builder(Integer.class)
+        .name("backupTargetId")
+        .stringResolver(Integer::parseInt)
+        .build();
+
+    /**
+     * A Borg storage's sheet: the address, the server's key, the passphrase, the repository key and the plain Borg
+     * commands that open it, as one text file a person keeps off both machines (board FO144 3b).
+     *
+     * AIDEV-NOTE: the body IS a credential, so interactive only (the CERTIFICATES_DOWNLOAD question): no API key reads
+     * it, and no assistant tool reaches it. Every download is recorded on the storage as a reveal.
+     */
+    public static final Endpoint<Object> BORG_SHEET_DOWNLOAD = Endpoint.<Object>builder()
+        .identifier(HohenheimIds.id("borg_sheet_download"))
+        .addRoute(EndpointRoute.builder().setMethod(HttpMethod.GET)
+            .addStatic(HohenheimSlugs.ADMIN).addDelimiter().addStatic(HohenheimSlugs.BACKUP_TARGETS).addDelimiter()
+            .addParameter(BACKUP_TARGET_ID).addDelimiter().addStatic("borg-sheet").build())
+        .requiresPermission(HohenheimSources.ADMIN_ACCESS)
+        .requiresInteractiveLogin()
+        .cache(ResponseCachePolicy.noStore())
+        .rateLimit(DOWNLOAD_LIMIT)
+        .build();
+
     public static void init() {
         // Static fields are initialized when this method is called
     }

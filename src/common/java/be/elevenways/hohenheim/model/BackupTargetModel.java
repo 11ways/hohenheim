@@ -25,6 +25,7 @@ import be.elevenways.zenit.common.peer.SharedWithPeersBehaviour;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.security.PrincipalRef;
+import be.elevenways.zenit.common.storage.StorageKindInfo;
 import be.elevenways.zenit.common.storage.StorageKindRegistry;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -101,6 +102,15 @@ public class BackupTargetModel extends Model {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("storage_added_by"))
         .build());
 
+    /**
+     * What Hohenheim read of the repository a storage of a kind keeping no files names (a Borg repository): its id and
+     * mode, set when it is created or attached; null for every other storage.
+     *
+     * AIDEV-NOTE: never a secret (the passphrase and the repository key are settings of the kind, encrypted), so a
+     * read and a history row may show it; another id answering at the same address later is refused by the check.
+     */
+    public static final SchemaField REPOSITORY = SCHEMA.addField(SchemaField.builder("repository").build());
+
     static {
         SCHEMA.setDisplayFields(NAME);
         // Deleting a target used to succeed while COMPLETE backup rows still pointed at
@@ -169,6 +179,35 @@ public class BackupTargetModel extends Model {
         }
         requireChosen(ID.eq(chosen),
             () -> Violations.ofField(field.getName(), chosen, HohenheimMicrocopy.VIOLATIONS.of("storage_gone")));
+    }
+
+    /**
+     * Refuses a write choosing, for files, a storage whose kind keeps no files (a Borg repository): by the kind's fact,
+     * never its name. A kind no module of this process registers is not judged here; opening it refuses.
+     *
+     * @param refusal the key, under the violations' words, of what the chooser says ({@code {$name}}, {@code {$kind}})
+     * @throws Violations that refusal on the field
+     */
+    public static void refuseKeepsNoFiles(@NonNull Row row, @NonNull IntegerField field, @NonNull String refusal) {
+        if (!row.isWritten(field)) {
+            return;
+        }
+        Integer chosen = row.get(field);
+        Row storage = chosen == null ? null : Models.get(BackupTargetModel.class).findById(chosen);
+        if (storage == null) {
+            return;
+        }
+        StorageKindInfo kind;
+        try {
+            kind = StorageKindRegistry.REGISTRY.get(
+                StorageKindRegistry.current(String.valueOf((Object) storage.get(KIND))));
+        } catch (IllegalArgumentException unreadable) {
+            return;
+        }
+        if (kind != null && !kind.keepsFiles()) {
+            throw Violations.ofField(field.getName(), chosen, HohenheimMicrocopy.VIOLATIONS.of(refusal)
+                .withArg("name", String.valueOf((Object) storage.get(NAME))).withArg("kind", kind.getLabel()));
+        }
     }
 
     /** @return who added the storage, null when it is older than the column or names no principal known here */

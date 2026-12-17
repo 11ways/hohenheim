@@ -2,13 +2,25 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimIds;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.backup.borg.BorgSheet;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
+import be.elevenways.zenit.common.orm.activity.ZenitActivityAction;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.history.HistoryFacts;
+import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.secret.RevealableSecret;
+import be.elevenways.zenit.common.secret.SecretDisclosure;
 import be.elevenways.zenit.common.secret.SecretGate;
+import be.elevenways.zenit.common.security.AccessContext;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * The stored secrets Hohenheim's pages reveal on request, through core's {@link RevealableSecret}: a page renders the
@@ -40,6 +52,50 @@ public final class HohenheimSecrets {
         .value(instance -> ApplicationReleases.storedSettings(instance).get(GitSourceSchema.WEBHOOK_SECRET))
         .declare();
 
+    /**
+     * A Borg storage's passphrase (board FO144 3b), the operator's alone; a reveal marks it shown (BorgSheet), which
+     * ends the storage's attention item. No tool reveals it.
+     *
+     * AIDEV-NOTE: a source of its own rather than {@code onModel}: the storages' record source is registered only
+     * where the instances role draws their panel entry (AdminSources), and a model declaration without it refuses the
+     * boot of every other role shape. The gate is the operator's panel permission, as the database password's.
+     */
+    public static final RevealableSecret BORG_PASSPHRASE = RevealableSecret.source(
+        HohenheimIds.id("borg_passphrase"), (access, record, field) -> borgDisclosure(access, record, field,
+            BorgStorageKind.PASSPHRASE.getName()));
+
+    /** A Borg storage's repository key, exported at its Save, the operator's alone; no tool reveals it. */
+    public static final RevealableSecret BORG_REPOSITORY_KEY = RevealableSecret.source(
+        HohenheimIds.id("borg_repository_key"), (access, record, field) -> borgDisclosure(access, record, field,
+            BorgStorageKind.REPOSITORY_KEY.getName()));
+
+    static {
+        HistoryFacts.permit(BackupTargetModel.MODEL_ID, ZenitActivityAction.SECRET_REVEALED);
+    }
+
     private HohenheimSecrets() {
+    }
+
+    /**
+     * @param setting the Borg kind's setting the declaration reveals, named {@code settings.<setting>} in a request
+     * @return the setting of the storage {@code record} names, for an operator; null for any other reader, field or
+     *         storage alike
+     */
+    private static @Nullable SecretDisclosure borgDisclosure(@NonNull AccessContext access, @NonNull String record,
+                                                             @NonNull String field, @NonNull String setting) {
+        Integer id;
+        try {
+            id = Integer.valueOf(record);
+        } catch (NumberFormatException notAnId) {
+            return null;
+        }
+        BackupTargetModel storages = Models.get(BackupTargetModel.class);
+        Row storage = storages.findById(id);
+        if (!("settings." + setting).equals(field) || storage == null
+                || !BorgStorageKind.ID.equals(HohenheimStorages.kindOf(storage))
+                || !SecretGate.permission(HohenheimPanel.ACCESS).admits(access, storages, id, storage)) {
+            return null;
+        }
+        return SecretDisclosure.onRecord(storages, id, field, BorgSheet.revealed(storage, setting));
     }
 }

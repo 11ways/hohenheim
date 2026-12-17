@@ -10,10 +10,13 @@ import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.OnboardingStage;
+import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.model.ReconcileFindingModel;
 import be.elevenways.hohenheim.server.HohenheimRoles.Role;
 import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.auth.ProteusSignIn;
+import be.elevenways.hohenheim.server.backup.borg.BorgSheet;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.hohenheim.server.database.ControlPlaneBackups;
 import be.elevenways.hohenheim.server.docker.DockerHealth;
 import be.elevenways.hohenheim.server.files.HohenheimSftp;
@@ -32,6 +35,7 @@ import be.elevenways.protoblast.common.typed.rule.Condition;
 import be.elevenways.protoblast.common.typed.rule.Operand;
 import be.elevenways.zenit.cms.common.page.CmsEndpoints;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import be.elevenways.zenit.cms.server.page.SettingsPage;
 import be.elevenways.zenit.cms.server.task.TaskAdmin;
 import be.elevenways.zenit.common.orm.datasource.Row;
@@ -141,6 +145,7 @@ public final class AttentionCollector {
         sandboxDoor(items);
         traffic(items);
         proteusSignIn(items);
+        borgPassphrasesNeverShown(items);
         if (HohenheimRoles.enabled(Role.DNS)) {
             DnsAttention.dnsIssues(items);
         } else if (HohenheimRoles.enabled(Role.INSTANCES)) {
@@ -542,5 +547,25 @@ public final class AttentionCollector {
     private static @Nullable Microcopy failureOf(@Nullable String stored) {
         Microcopy message = TaskRunErrors.message(stored);
         return message == null || !message.isLiteral() ? message : HohenheimViolations.storedMessage(message.key());
+    }
+
+    /**
+     * Each Borg storage whose passphrase was never shown since it was saved: lost with this server, it takes every
+     * backup in the repository with it (BorgSheet). The item goes at the first reveal or download of the sheet.
+     */
+    static void borgPassphrasesNeverShown(@NonNull List<AttentionItem> items) {
+        for (Row storage : Models.get(BackupTargetModel.class).find()
+                .where(BackupTargetModel.KIND.eq(BorgStorageKind.ID.toString())).all()) {
+            if (!BorgSheet.neverShown(storage)) {
+                continue;
+            }
+            String name = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
+            items.add(item(AttentionSeverity.WARNING, "key", HohenheimMicrocopy.ATTENTION_TITLE
+                    .of("borg_passphrase_never_shown").withArg("name", name),
+                HohenheimMicrocopy.ATTENTION_DETAIL.of("borg_passphrase_never_shown_detail"),
+                CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.BACKUP_TARGETS,
+                    storage.get(BackupTargetModel.ID), RecordOverview.SLUG),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_storage")));
+        }
     }
 }

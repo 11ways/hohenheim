@@ -317,19 +317,44 @@ public final class HostKeys {
      * @throws Violations {@code host_key_scan_failed} when nothing usable came back
      */
     public static @NonNull Offer scan(@NonNull Row server) {
+        Target target = parseTarget(server.get(HostModel.SSH_TARGET));
+        Scan scanned = scanAddress(target.host(), target.port());
+        if (scanned.offer() == null) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_key_scan_failed")
+                .withArg("target", String.valueOf((Object) server.get(HostModel.SSH_TARGET)))
+                .withArg("detail", scanned.failure().isEmpty() ? "no host keys offered" : scanned.failure()));
+        }
+        return scanned.offer();
+    }
+
+    /**
+     * What one scan of an address found: the key it offers that Hohenheim would pin, or why there is none.
+     *
+     * @param offer   the best pinnable key, null when none came back
+     * @param failure ssh-keyscan's own words when none came back, empty when it said nothing
+     */
+    public record Scan(@Nullable Offer offer, @NonNull String failure) {
+    }
+
+    /**
+     * Asks a host and port which keys it offers, as {@link #scan(Row)} does for a server record: no authentication,
+     * waiting 10 seconds for an answer, the result only ever compared or shown.
+     *
+     * @param port the port, 0 for ssh's own
+     */
+    public static @NonNull Scan scanAddress(@NonNull String host, int port) {
         ServerPrograms.requireOnController(ServerPrograms.SSH_KEYSCAN,
             HohenheimMicrocopy.HOST_PROGRAM.of("so_key_scan"));
-        Target target = parseTarget(server.get(HostModel.SSH_TARGET));
         // Only the pinnable families (SshKeyType.hostKeyScanTypes): every other family is one more unauthenticated
         // connection OpenSSH 9.8+ penalizes, and the scan's own next login was refused for it (daystrom, run 1958).
         List<String> argv = new ArrayList<>(List.of(ServerPrograms.SSH_KEYSCAN.command(), "-T", "10", "-t",
             SshKeyType.hostKeyScanTypes()));
-        if (target.port() > 0) {
+        if (port > 0) {
             argv.add("-p");
-            argv.add(String.valueOf(target.port()));
+            argv.add(String.valueOf(port));
         }
         argv.add("--");
-        argv.add(target.host());
+        argv.add(host);
         String scanned;
         String failure;
         try {
@@ -369,12 +394,7 @@ public final class HostKeys {
                 best = new Offer(keyLine, fingerprintOf(keyLine));
             }
         }
-        if (best == null) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("host_key_scan_failed")
-                .withArg("target", String.valueOf((Object) server.get(HostModel.SSH_TARGET)))
-                .withArg("detail", failure.isEmpty() ? "no host keys offered" : failure));
-        }
-        return best;
+        return new Scan(best, best == null ? failure.strip() : "");
     }
 
     // -- the per-host client identity -----------------------------------------

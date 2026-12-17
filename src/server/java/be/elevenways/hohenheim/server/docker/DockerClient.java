@@ -1040,6 +1040,21 @@ public class DockerClient {
     }
 
     /**
+     * Waits until a started container is no longer running ({@code POST /containers/{id}/wait}).
+     *
+     * @param timeoutMillis how long to wait at most
+     * @return the exit code the daemon answers
+     * @throws IOException when the daemon cannot be asked, or the container still runs past the deadline (the read
+     *                     times out; the container is left as it is)
+     */
+    @SuppressWarnings("unchecked")
+    public int waitContainer(String id, long timeoutMillis) throws IOException {
+        Map<String, Object> answer = (Map<String, Object>) parseJson(request("POST",
+            DockerPaths.container(id) + "/wait?condition=not-running", null, null, timeoutMillis).body());
+        return RawValues.intOr(answer.get("StatusCode"), -1);
+    }
+
+    /**
      * Fetch a container's logs as a single text snapshot (stdout and stderr interleaved in
      * arrival order, like {@code docker logs}). Demultiplexes Docker's framed stream for
      * non-TTY containers -- all hohenheim-managed containers run without a TTY.

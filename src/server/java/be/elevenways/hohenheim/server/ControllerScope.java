@@ -61,6 +61,11 @@ public final class ControllerScope {
      * both owned by the sandbox's row (Sandboxes).
      */
     public static final String KIND_SANDBOX = "sandbox";
+    /**
+     * A Borg helper ({@code borg-<server id>-<sequence>}): one container running one Borg command against one
+     * repository, and its network reaching that repository alone, both gone when the command ended (BorgHelper).
+     */
+    public static final String KIND_BORG = "borg";
 
     /** A parsed managed name. */
     public record Scoped(@NonNull String token, @NonNull String kind,

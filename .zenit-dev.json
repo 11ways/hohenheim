@@ -13,6 +13,7 @@
             "BackupDatabasesTaskTest",
             "BackupTargetsTest",
             "BinaryBackupTest",
+            "BorgRepositoryJourneyTest",
             "ContainerHardeningTest",
             "DatabaseNetworkIsolationTest",
             "DatabaseRestoreUploadTest",
