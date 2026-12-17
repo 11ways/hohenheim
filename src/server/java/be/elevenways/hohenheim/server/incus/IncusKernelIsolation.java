@@ -588,13 +588,21 @@ public final class IncusKernelIsolation {
             WorkloadNetwork network = guestNetwork(bridge);
             stage = Stage.READ;
             WorkloadNetworkPolicy policy = hostPolicy(bridge);
-            boolean write = !policy.isEnforcedBridgeInput(network, bridge);
-            if (write) {
-                stage = Stage.WRITE;
-                policy.applyBridgeInput(network, bridge);
-            }
-            cleared(key, "the input chain of " + bridge + " holds again");
-            return new BridgeInput(write, null);
+            WorkloadNetworkPolicy.Reading reading = policy.readBridgeInput(network, bridge);
+            stage = Stage.WRITE;
+            WorkloadNetworkPolicy.Keeping keeping = policy.keep(reading);
+            // A chain the kernel lists otherwise than written with every rule in it is not written again
+            // (WorkloadNetworkPolicy.Kept): a trouble said once, its guests running on.
+            return switch (keeping.kept()) {
+                case ENFORCED, REPAIRED -> {
+                    cleared(key, "the input chain of " + bridge + " holds again");
+                    yield new BridgeInput(keeping.kept() == WorkloadNetworkPolicy.Kept.REPAIRED, null);
+                }
+                case NOT_AS_WRITTEN, HELD -> new BridgeInput(false, troubled(key, Stage.VERIFY, "the input chain of"
+                    + " bridge '" + bridge + "' is listed by the kernel otherwise than written with every rule in it,"
+                    + " so it is not known to be kept; it is not written again while it is listed so, and its guests"
+                    + " run on: " + keeping.difference(), true));
+            };
         } catch (IOException | RuntimeException failed) {
             String said = "the input chain of bridge '" + bridge + "' could not be " + (failed instanceof UnverifiedChain
                 ? "verified" : stage == Stage.WRITE ? "written" : "read") + ", so its guests reach their server as they"

@@ -151,8 +151,19 @@ final class NftChains {
     /** Whether the chain exists, hooks the given hook, and carries the expected rules and nothing else, in order. */
     boolean carriesExactly(@NonNull String chain, @NonNull String hook,
                            @NonNull List<String> expected) throws IOException {
+        return expected.equals(rules(chain, hook));
+    }
+
+    /**
+     * The rules one chain carries as the kernel lists them.
+     *
+     * @return the rule lines in the kernel's order, null when the chain (or its table) is absent or not hooked into
+     *         {@code hook}
+     * @throws IOException when nft fails for any reason other than absence
+     */
+    @Nullable List<String> rules(@NonNull String chain, @NonNull String hook) throws IOException {
         List<String> present = read(chain);
-        return present != null && hooked(present, hook) && rulesOf(present, hook).equals(expected);
+        return present == null || !hooked(present, hook) ? null : rulesOf(present, hook);
     }
 
     /**
@@ -160,10 +171,11 @@ final class NftChains {
      * rendering of it.
      *
      * @param refusal the caller's refusal prefix, e.g. {@code REFUSED to deploy 'x'}
+     * @return the chain's rules as the kernel lists them, in its order: every expected rule, perhaps not only them
      * @throws UnverifiedChain when the chain is absent, unhooked, unreadable, or incomplete
      */
-    void verify(@NonNull String refusal, @NonNull String chain, @NonNull String hook,
-                @NonNull List<String> expected) throws UnverifiedChain {
+    @NonNull List<String> verify(@NonNull String refusal, @NonNull String chain, @NonNull String hook,
+                                 @NonNull List<String> expected) throws UnverifiedChain {
         List<String> present;
         try {
             present = read(chain);
@@ -189,6 +201,7 @@ final class NftChains {
                     + String.join(" | ", present));
             }
         }
+        return rulesOf(present, hook);
     }
 
     /**

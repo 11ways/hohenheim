@@ -88,15 +88,24 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
     /**
      * One host's outcome; every list names workloads, never a bare count.
      *
-     * @param why why an unverifiable host could not be read, in words; null on a verifiable host or one the sweep
-     *            cannot word
+     * @param why  why an unverifiable host could not be read, in words; null on a verifiable host or one the sweep
+     *             cannot word
+     * @param held workloads whose kernel listing stands as an earlier sweep said it (WorkloadNetworkPolicy.Kept#HELD):
+     *             carried in the run's reports, never alerted again
      */
     public record HostOutcome(@NonNull String server, boolean verifiable,
                               @NonNull List<String> enforced, @NonNull List<String> repaired,
                               @NonNull List<String> contained, @NonNull List<String> errors,
-                              @Nullable Microcopy why) {
+                              @Nullable Microcopy why, @NonNull List<String> held) {
 
-        /** An outcome with no worded reason. */
+        /** An outcome with nothing held. */
+        public HostOutcome(@NonNull String server, boolean verifiable, @NonNull List<String> enforced,
+                           @NonNull List<String> repaired, @NonNull List<String> contained,
+                           @NonNull List<String> errors, @Nullable Microcopy why) {
+            this(server, verifiable, enforced, repaired, contained, errors, why, List.of());
+        }
+
+        /** An outcome with no worded reason and nothing held. */
         public HostOutcome(@NonNull String server, boolean verifiable, @NonNull List<String> enforced,
                            @NonNull List<String> repaired, @NonNull List<String> contained,
                            @NonNull List<String> errors) {
@@ -197,6 +206,7 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
         for (HostOutcome outcome : outcomes) {
             findings.host("WORKLOAD ISOLATION:", "", outcome.why(), outcome.server(), outcome.verifiable(),
                 outcome.enforced(), outcome.repaired(), "CONTAINED", outcome.contained(), outcome.errors());
+            findings.carried(outcome.server(), outcome.held());
         }
         return findings;
     }
@@ -284,6 +294,7 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
         List<String> repaired = new ArrayList<>();
         List<String> contained = new ArrayList<>();
         List<String> errors = new ArrayList<>(inventoryErrors);
+        List<String> held = new ArrayList<>();
         AppDestinations.Planner planner = new AppDestinations.Planner(serverId, name, policy::publicPorts);
         for (Expected item : expected) {
             WorkloadNetwork network;
@@ -304,9 +315,9 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                 continue;
             }
             planner.network(network, inspect, item.party(), item.countedFor(), item.database());
-            boolean enforcedNow;
+            WorkloadNetworkPolicy.Reading reading;
             try {
-                enforcedNow = policy.isEnforced(network, item.egress());
+                reading = policy.read(network, item.egress());
             } catch (IOException unreadable) {
                 if (cut.cuts()) {
                     break;
@@ -317,13 +328,9 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                     + " UNCONFIRMED: " + unreadable.getMessage());
                 continue;
             }
-            if (enforcedNow) {
-                enforced.add(item.workload());
-                continue;
-            }
+            WorkloadNetworkPolicy.Keeping keeping;
             try {
-                policy.apply(network, item.egress());
-                repaired.add(item.workload());
+                keeping = policy.keep(reading);
             } catch (IOException unrepairable) {
                 if (cut.cuts()) {
                     break;
@@ -337,6 +344,19 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                     errors.add(item.workload() + ": containment failed: "
                         + containFailed.getMessage());
                 }
+                continue;
+            }
+            // What was repaired says what it mended, so a real break is told from a kernel that lists otherwise.
+            switch (keeping.kept()) {
+                case ENFORCED -> enforced.add(item.workload());
+                case REPAIRED -> {
+                    repaired.add(item.workload());
+                    Blast.log(SWEEP, "repaired", item.workload(), "-", keeping.difference());
+                }
+                case NOT_AS_WRITTEN -> errors.add(item.workload() + ": isolation not known, the kernel lists its"
+                    + " chains otherwise than written and every rule is there: " + keeping.difference());
+                case HELD -> held.add(item.workload() + ": isolation not known, the kernel lists its chains"
+                    + " otherwise than written, unchanged since said: " + keeping.difference());
             }
         }
         if (!cut.happened()) {
@@ -348,7 +368,7 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
             }
         }
         return new HostOutcome(name, true, List.copyOf(enforced), List.copyOf(repaired),
-            List.copyOf(contained), List.copyOf(errors));
+            List.copyOf(contained), List.copyOf(errors), null, List.copyOf(held));
     }
 
     // -- inventory ----------------------------------------------------------------

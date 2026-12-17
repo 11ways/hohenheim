@@ -453,6 +453,169 @@ class WorkloadNetworkPolicyTest {
     }
 
     /**
+     * nft's own listing of an app's two chains, captured 2026-12-17 from nftables 1.1.3 (Gobelijn's version, Debian 13)
+     * in a throwaway container on daystrom: the rules Hohenheim writes for 10.199.0.64/27 with open egress and the web
+     * ports, as the kernel hands them back.
+     */
+    private static final String CAPTURED_FORWARD = """
+        table inet is1t {
+        \tchain fwd_x {
+        \t\ttype filter hook forward priority filter - 10; policy accept;
+        \t\tct state established,related accept
+        \t\tip saddr 10.199.0.64/27 ip daddr 10.199.0.64/27 accept
+        \t\tip saddr 10.199.0.64/27 ip daddr 169.254.0.0/16 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 10.0.0.0/8 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 172.16.0.0/12 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 192.168.0.0/16 drop
+        \t}
+        }
+        """;
+
+    /** The input chain of the same capture. */
+    private static final String CAPTURED_INPUT = """
+        table inet is1t {
+        \tchain inp_x {
+        \t\ttype filter hook input priority filter - 10; policy accept;
+        \t\tct state established,related accept
+        \t\tip saddr 10.199.0.64/27 ip daddr 10.199.0.64/27 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 169.254.0.0/16 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 10.0.0.0/8 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 172.16.0.0/12 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 192.168.0.0/16 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 0.0.0.0/8 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 127.0.0.0/8 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 100.64.0.0/10 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 224.0.0.0/4 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 240.0.0.0/4 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 192.88.99.0/24 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 192.0.0.0/24 drop
+        \t\tip saddr 10.199.0.64/27 ip daddr 198.18.0.0/15 drop
+        \t\tip saddr 10.199.0.64/27 tcp dport 80 accept
+        \t\tip saddr 10.199.0.64/27 tcp dport 443 accept
+        \t\tip saddr 10.199.0.64/27 drop
+        \t}
+        }
+        """;
+
+    /**
+     * What the isolation sweep keeps of one network's chains: the kernel's own text of what was written reads as
+     * written, a break is mended every time it is met, and a kernel that lists the chains otherwise right after they
+     * were written is said once and then held, never written again (Gobelijn rewrote 13 apps every five minutes,
+     * 2026-12-17).
+     */
+    @Test
+    void theSweepMendsEveryBreakAndSaysAListingOtherThanWrittenOnce() throws IOException {
+        // 1. The captured listing reads as exactly the rules written: kept as it is, nothing written.
+        List<String> refused = new ArrayList<>();
+        WorkloadNetworkPolicy captured = new WorkloadNetworkPolicy((args, stdin) -> {
+            if ("list".equals(args.getFirst())) {
+                return new NftRunner.Result(0, args.getLast().startsWith("fwd_") ? CAPTURED_FORWARD : CAPTURED_INPUT,
+                    "");
+            }
+            refused.add(String.join(" ", args));
+            return new NftRunner.Result(1, "", "nothing is written here");
+        }, () -> true, () -> new PublicPorts(List.of(80, 443), List.of()));
+        WorkloadNetwork capturedNetwork = new WorkloadNetwork("hohenheim-instance-30-net", "10.199.0.64/27",
+            "10.199.0.65", null);
+        assertThat(captured.keep(captured.read(capturedNetwork, Egress.OPEN)))
+            .as("step 1: the kernel's own text of the written rules is the rules written")
+            .isEqualTo(new WorkloadNetworkPolicy.Keeping(WorkloadNetworkPolicy.Kept.ENFORCED, ""));
+        assertThat(refused).as("step 1: and nothing is written").isEmpty();
+
+        LiveLane.require(LiveLane.Need.NETNS, PrivateNetns.available(),
+            "unshare/nsenter/nft/ip/python3 unavailable: cannot build a private netns");
+        try (PrivateNetns netns = new PrivateNetns()) {
+            NftRunner kernel = netns.nftRunner();
+            List<String> transactions = new ArrayList<>();
+            boolean[] beside = {false};
+            List<String> putBack = new ArrayList<>();
+            WorkloadNetworkPolicy policy = new WorkloadNetworkPolicy((args, stdin) -> {
+                NftRunner.Result result = kernel.run(args, stdin);
+                if (stdin != null) {
+                    transactions.add(stdin);
+                    if (beside[0]) {
+                        kernel.run(putBack, null);
+                    }
+                }
+                return result;
+            }, () -> true, () -> new PublicPorts(List.of(80, 443), List.of()));
+            WorkloadNetwork network = new WorkloadNetwork("hohenheim-instance-4-net", TENANT_SUBNET, TENANT_GATEWAY,
+                null);
+            String table = WorkloadNetworkPolicy.table();
+            String key = WorkloadNetworkPolicy.chainKey(network.name());
+            String input = WorkloadNetworkPolicy.inputChain(key);
+            String stale = "ip saddr " + TENANT_SUBNET + " tcp dport 8080 accept";
+            putBack.addAll(List.of("insert", "rule", "inet", table, input, "ip", "saddr", TENANT_SUBNET, "tcp",
+                "dport", "8080", "accept"));
+            policy.apply(network, Egress.OPEN);
+            transactions.clear();
+
+            // 2. The real kernel lists it as written: enforced, nothing written.
+            assertThat(policy.keep(policy.read(network, Egress.OPEN)).kept())
+                .as("step 2: as written").isEqualTo(WorkloadNetworkPolicy.Kept.ENFORCED);
+            assertThat(transactions).as("step 2: nothing written").isEmpty();
+
+            // 3. An accept nothing expects, put first by hand (a port no longer served): repaired, both chains in ONE
+            //    transaction, so there is no moment without rules; read back exactly as written.
+            netns.setup(byHand(putBack));
+            WorkloadNetworkPolicy.Keeping repaired = policy.keep(policy.read(network, Egress.OPEN));
+            assertThat(repaired.kept()).as("step 3: repaired").isEqualTo(WorkloadNetworkPolicy.Kept.REPAIRED);
+            assertThat(repaired.difference()).as("step 3: naming what it mended")
+                .isEqualTo("chain " + input + " carries [" + stale + "]");
+            assertThat(transactions).as("step 3: one transaction flushing and writing both chains").singleElement()
+                .satisfies(written -> assertThat(written).contains(
+                    "flush chain inet " + table + " " + WorkloadNetworkPolicy.forwardChain(key),
+                    "flush chain inet " + table + " " + input));
+            assertThat(policy.isEnforced(network, Egress.OPEN)).as("step 3: exactly as written again").isTrue();
+
+            // 4. The same accept put back by hand after that repair: a break again, mended again.
+            netns.setup(byHand(putBack));
+            transactions.clear();
+            assertThat(policy.keep(policy.read(network, Egress.OPEN)).kept())
+                .as("step 4: repaired again").isEqualTo(WorkloadNetworkPolicy.Kept.REPAIRED);
+            assertThat(transactions).as("step 4: written").hasSize(1);
+
+            // 5. A writer beside ours puts it back right after each of our writes, as a kernel listing the chains
+            //    otherwise than written would: written once, read back with every rule and the accept, so said.
+            beside[0] = true;
+            netns.setup(byHand(putBack));
+            transactions.clear();
+            assertThat(policy.keep(policy.read(network, Egress.OPEN)))
+                .as("step 5: said, not known as kept").isEqualTo(new WorkloadNetworkPolicy.Keeping(
+                    WorkloadNetworkPolicy.Kept.NOT_AS_WRITTEN, "chain " + input + " carries [" + stale + "]"));
+            assertThat(transactions).as("step 5: written once").hasSize(1);
+
+            // 6. The next sweep finds what the write left: held, neither written nor said again; every handle stays.
+            String handles = netns.inHost("nft", "-a", "list", "chain", "inet", table, input).stdout();
+            transactions.clear();
+            assertThat(policy.keep(policy.read(network, Egress.OPEN)).kept())
+                .as("step 6: held").isEqualTo(WorkloadNetworkPolicy.Kept.HELD);
+            assertThat(transactions).as("step 6: THE ASSERTION, nothing written").isEmpty();
+            assertThat(netns.inHost("nft", "-a", "list", "chain", "inet", table, input).stdout())
+                .as("step 6: every rule handle as it was").isEqualTo(handles);
+
+            // 7. A deny deleted by hand is a break: written at once, the held listing notwithstanding.
+            String metadata = "ip saddr " + TENANT_SUBNET + " ip daddr 169.254.0.0/16 drop";
+            String handle = handles.lines().filter(line -> line.strip().startsWith(metadata + " # handle "))
+                .map(line -> line.substring(line.lastIndexOf(' ') + 1)).findFirst().orElseThrow();
+            netns.setup("nft", "delete", "rule", "inet", table, input, "handle", handle);
+            assertThat(policy.keep(policy.read(network, Egress.OPEN)).kept())
+                .as("step 7: written, and still listed with the accept beside it")
+                .isEqualTo(WorkloadNetworkPolicy.Kept.NOT_AS_WRITTEN);
+            assertThat(transactions).as("step 7: THE ASSERTION, the break was written").hasSize(1);
+            assertThat(netns.inHost("nft", "list", "chain", "inet", table, input).stdout())
+                .as("step 7: the deny is back").contains(metadata);
+        }
+    }
+
+    /** @return the nft command line that runs these nft arguments by hand */
+    private static String[] byHand(List<String> arguments) {
+        List<String> argv = new ArrayList<>(List.of("nft"));
+        argv.addAll(arguments);
+        return argv.toArray(String[]::new);
+    }
+
+    /**
      * A v6-enabled network with no v6 subnet cannot be covered, so no policy object is
      * built for it -- the alternative is a v4-only policy on a v6-reachable container.
      */

@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -346,7 +347,8 @@ public final class WorkloadNetworkPolicy {
     public void apply(@NonNull WorkloadNetwork network, @NonNull Egress egress)
             throws IOException {
         requireEnabled(network.name());
-        write(network.name(), chainKey(network.name()), forwardRules(network, egress), inputRules(network, egress));
+        writeChains(this.chains, refusalFor(network.name()), workloadChains(network.name(), forwardRules(network, egress),
+            inputRules(network, egress)));
     }
 
     /**
@@ -359,24 +361,27 @@ public final class WorkloadNetworkPolicy {
     public void applyOwn(@NonNull String bridge, @NonNull List<String> forward, @NonNull List<String> input)
             throws IOException {
         requireEnabled(bridge);
-        write(bridge, chainKey(bridge), forward, input);
+        writeChains(this.chains, refusalFor(bridge), workloadChains(bridge, forward, input));
     }
 
     /** @return whether a network of one's own's chains carry exactly its rules, read from the kernel */
     public boolean isEnforcedOwn(@NonNull String bridge, @NonNull List<String> forward, @NonNull List<String> input)
             throws IOException {
         requireEnabled(bridge);
-        String key = chainKey(bridge);
-        return this.chains.carriesExactly(forwardChain(key), "forward", forward)
-            && this.chains.carriesExactly(inputChain(key), "input", input);
+        return read(this.chains, refusalFor(bridge), workloadChains(bridge, forward, input)).exact();
     }
 
-    /** Writes one key's two chains in one nft transaction and reads them back under the table lock. */
-    private void write(@NonNull String name, @NonNull String key, @NonNull List<String> forward,
-                       @NonNull List<String> input) throws IOException {
-        writeChains(this.chains, "REFUSED to deploy '" + name + "'", List.of(
-            new Chain(forwardChain(key), "forward", "priority -10", forward),
-            new Chain(inputChain(key), "input", "priority -10", input)));
+    /** @return the two chains of one workload network, or of one's own keyed on its bridge: forward, then input */
+    private static @NonNull List<Chain> workloadChains(@NonNull String name, @NonNull List<String> forward,
+                                                       @NonNull List<String> input) {
+        String key = chainKey(name);
+        return List.of(new Chain(forwardChain(key), "forward", "priority -10", forward),
+            new Chain(inputChain(key), "input", "priority -10", input));
+    }
+
+    /** @return how a refused write of one network's chains begins */
+    private static @NonNull String refusalFor(@NonNull String name) {
+        return "REFUSED to deploy '" + name + "'";
     }
 
     /**
@@ -421,23 +426,28 @@ public final class WorkloadNetworkPolicy {
         return ruleset.toString();
     }
 
-    /** Writes base chains of one table in one nft transaction and reads each back under the table lock. */
-    private void writeChains(@NonNull NftChains table, @NonNull String refusal, @NonNull List<Chain> written)
-            throws IOException {
+    /**
+     * Writes base chains of one table in one nft transaction and reads each back under the table lock.
+     *
+     * @return each chain's rules as the kernel lists them after the write, in the order written
+     */
+    private @NonNull List<List<String>> writeChains(@NonNull NftChains table, @NonNull String refusal,
+                                                    @NonNull List<Chain> written) throws IOException {
         String ruleset = ruleset(table.family(), table(), written);
 
         // Apply and read-back under the table lock: a concurrent removeTableIfEmpty must
         // never delete the table between our write and our verify (see NftChains).
-        table.exclusively(() -> {
+        return table.exclusively(() -> {
             NftRunner.Result applied = this.runner.run(List.of("-f", "-"), ruleset);
             if (!applied.ok()) {
                 throw new IOException(refusal + ": nft rejected the network policy (exit " + applied.exitCode()
                     + "): " + applied.failureText());
             }
+            List<List<String>> listed = new ArrayList<>();
             for (Chain chain : written) {
-                table.verify(refusal, chain.name(), chain.hook(), chain.rules());
+                listed.add(table.verify(refusal, chain.name(), chain.hook(), chain.rules()));
             }
-            return null;
+            return List.copyOf(listed);
         });
     }
 
@@ -504,16 +514,34 @@ public final class WorkloadNetworkPolicy {
      */
     public void applyBridgeInput(@NonNull WorkloadNetwork network, @NonNull String bridge) throws IOException {
         requireEnabled(network.name());
-        writeChains(this.chains, "REFUSED to let the guests of '" + bridge + "' reach their server",
-            List.of(new Chain(inputChain(chainKey(network.name())), "input", "priority -10",
-                bridgeInputRules(network, bridge))));
+        writeChains(this.chains, bridgeInputRefusal(bridge), List.of(bridgeInputChain(network, bridge)));
     }
 
     /** @return whether a bridge's input chain carries exactly {@link #bridgeInputRules}, read from the kernel */
     public boolean isEnforcedBridgeInput(@NonNull WorkloadNetwork network, @NonNull String bridge) throws IOException {
+        return readBridgeInput(network, bridge).exact();
+    }
+
+    /**
+     * Reads a bridge's input chain from the kernel, for {@link #keep}.
+     *
+     * @throws IOException when enforcement is off, or the kernel cannot be READ at all
+     */
+    public @NonNull Reading readBridgeInput(@NonNull WorkloadNetwork network, @NonNull String bridge)
+            throws IOException {
         requireEnabled(network.name());
-        return this.chains.carriesExactly(inputChain(chainKey(network.name())), "input",
+        return read(this.chains, bridgeInputRefusal(bridge), List.of(bridgeInputChain(network, bridge)));
+    }
+
+    /** @return a bridge's input chain: the input hook, keyed on the bridge network's name */
+    private @NonNull Chain bridgeInputChain(@NonNull WorkloadNetwork network, @NonNull String bridge) {
+        return new Chain(inputChain(chainKey(network.name())), "input", "priority -10",
             bridgeInputRules(network, bridge));
+    }
+
+    /** @return how a refused write of a bridge's input chain begins */
+    private static @NonNull String bridgeInputRefusal(@NonNull String bridge) {
+        return "REFUSED to let the guests of '" + bridge + "' reach their server";
     }
 
     /** @return whether a bridge's input chain exists in the kernel at all, whatever it carries */
@@ -664,10 +692,185 @@ public final class WorkloadNetworkPolicy {
      */
     public boolean isEnforced(@NonNull WorkloadNetwork network, @NonNull Egress egress)
             throws IOException {
+        return read(network, egress).exact();
+    }
+
+    /**
+     * Reads one workload network's chains from the kernel, for {@link #keep}: {@link #isEnforced}'s read.
+     *
+     * @throws IOException when enforcement is off, or the kernel cannot be READ at all
+     */
+    public @NonNull Reading read(@NonNull WorkloadNetwork network, @NonNull Egress egress) throws IOException {
         requireEnabled(network.name());
-        String key = chainKey(network.name());
-        return this.chains.carriesExactly(forwardChain(key), "forward", forwardRules(network, egress))
-            && this.chains.carriesExactly(inputChain(key), "input", inputRules(network, egress));
+        return read(this.chains, refusalFor(network.name()), workloadChains(network.name(),
+            forwardRules(network, egress), inputRules(network, egress)));
+    }
+
+    // -- what a sweep keeps -----------------------------------------------------------------------------------------
+
+    /**
+     * What one sweep came to for one policy it read.
+     *
+     * AIDEV-NOTE: a closed set, judged by {@link #keep}. NOT_AS_WRITTEN and HELD are a kernel that, right after this
+     * process wrote the chains in one transaction, lists them otherwise than written with every rule in them (rules
+     * beside ours, another order, another rendering): no rewrite mends that. Written again at every sweep, that shape
+     * was 13 apps "repaired" every five minutes on Gobelijn (2026-12-17, 541 rule handles renewed while every rule read
+     * the same), and a real break could not be told from it: now it is said once and then held unwritten while the
+     * kernel lists it the same.
+     */
+    public enum Kept {
+        /** The kernel listed every chain exactly as written; nothing was written. */
+        ENFORCED,
+        /** Written in one transaction and read back exactly as written. */
+        REPAIRED,
+        /**
+         * Written, and read back with every rule yet otherwise than written: said now, not known as kept.
+         */
+        NOT_AS_WRITTEN,
+        /** As {@link #NOT_AS_WRITTEN}, the kernel listing the same since: neither written nor said again. */
+        HELD
+    }
+
+    /** @param difference what the kernel listed otherwise than written, chain by chain; empty when it did not */
+    public record Keeping(@NonNull Kept kept, @NonNull String difference) {
+    }
+
+    /** One read of a policy's chains from the kernel, beside the rules the policy writes there. */
+    public static final class Reading {
+
+        private final @NonNull NftChains table;
+        private final @NonNull String refusal;
+        private final @NonNull List<Chain> written;
+
+        /** Each written chain's rules as the kernel lists them, null for one absent or not hooked. */
+        private final @NonNull List<@Nullable List<String>> listed;
+
+        private Reading(@NonNull NftChains table, @NonNull String refusal, @NonNull List<Chain> written,
+                        @NonNull List<@Nullable List<String>> listed) {
+            this.table = table;
+            this.refusal = refusal;
+            this.written = written;
+            this.listed = listed;
+        }
+
+        /** @return whether the kernel lists every chain hooked and carrying exactly its rules, in their order */
+        public boolean exact() {
+            return expected(this.written).equals(this.listed);
+        }
+
+        /** @return what the kernel lists otherwise than written, chain by chain; empty when it is exact */
+        public @NonNull String difference() {
+            return WorkloadNetworkPolicy.difference(this.written, this.listed);
+        }
+    }
+
+    /**
+     * What the kernel listed of one policy's chains right after this process wrote them, when that was not exactly
+     * as written.
+     */
+    private record Listing(@NonNull List<List<String>> expected, @NonNull List<List<String>> after) {
+    }
+
+    /**
+     * Per policy (kernel, family, table, first chain): its listing after its last write, kept only when not exact.
+     *
+     * AIDEV-NOTE: in memory on purpose, as IsolationFindings keeps what it said: a restart says a held listing once
+     * more, which is the right direction for a security boundary.
+     */
+    private static final ConcurrentHashMap<String, Listing> LISTINGS = new ConcurrentHashMap<>();
+
+    /**
+     * Keeps a read policy: written in one transaction where the kernel did not list it exactly, unless the kernel lists
+     * it as it did right after this process's last write of the same rules, which a write does not change.
+     *
+     * AIDEV-NOTE: every other listing is ALWAYS written: a break is mended each time it is met, a hand-deleted rule
+     * included, and so is a rule some other writer puts back after a repair that read back exact. Only what the
+     * kernel lists right after our own write is held; it carries every rule, or the write's read-back would have
+     * refused it.
+     *
+     * @throws IOException when nft refuses the write or the chains read back without a rule: the policy is not kept
+     */
+    public @NonNull Keeping keep(@NonNull Reading reading) throws IOException {
+        String key = listingKey(reading.table, reading.written.getFirst().name());
+        List<List<String>> expected = expected(reading.written);
+        if (reading.exact()) {
+            LISTINGS.remove(key);
+            return new Keeping(Kept.ENFORCED, "");
+        }
+        Listing known = LISTINGS.get(key);
+        if (known != null && known.expected().equals(expected) && reading.listed.equals(known.after())) {
+            return new Keeping(Kept.HELD, reading.difference());
+        }
+        List<List<String>> after = writeChains(reading.table, reading.refusal, reading.written);
+        if (expected.equals(after)) {
+            LISTINGS.remove(key);
+            return new Keeping(Kept.REPAIRED, reading.difference());
+        }
+        LISTINGS.put(key, new Listing(expected, after));
+        List<@Nullable List<String>> listed = new ArrayList<>(after);
+        sayListed(reading.refusal, reading.written, listed);
+        return new Keeping(Kept.NOT_AS_WRITTEN, difference(reading.written, listed));
+    }
+
+    /** @return the key of one policy's listings: this applier's kernel, the table, and the policy's first chain */
+    private @NonNull String listingKey(@NonNull NftChains table, @NonNull String firstChain) {
+        return this.runner.kernel() + ' ' + table.family() + ' ' + table() + ' ' + firstChain;
+    }
+
+    /** @return a read of the written chains from the kernel, each one's rules or null */
+    private @NonNull Reading read(@NonNull NftChains table, @NonNull String refusal, @NonNull List<Chain> written)
+            throws IOException {
+        List<@Nullable List<String>> listed = new ArrayList<>();
+        for (Chain chain : written) {
+            listed.add(table.rules(chain.name(), chain.hook()));
+        }
+        return new Reading(table, refusal, written, listed);
+    }
+
+    /** @return each written chain's rules, in order */
+    private static @NonNull List<List<String>> expected(@NonNull List<Chain> written) {
+        List<List<String>> expected = new ArrayList<>();
+        for (Chain chain : written) {
+            expected.add(chain.rules());
+        }
+        return expected;
+    }
+
+    /** @return what the kernel lists otherwise than written, one clause per chain that differs */
+    private static @NonNull String difference(@NonNull List<Chain> written,
+                                              @NonNull List<@Nullable List<String>> listed) {
+        List<String> clauses = new ArrayList<>();
+        for (int i = 0; i < written.size(); i++) {
+            Chain chain = written.get(i);
+            List<String> present = listed.get(i);
+            if (present == null) {
+                clauses.add("chain " + chain.name() + " is absent or not hooked into " + chain.hook());
+            } else if (!present.equals(chain.rules())) {
+                List<String> missing = new ArrayList<>(chain.rules());
+                missing.removeAll(present);
+                List<String> unexpected = new ArrayList<>(present);
+                unexpected.removeAll(chain.rules());
+                clauses.add("chain " + chain.name() + (missing.isEmpty() && unexpected.isEmpty()
+                    ? " lists its rules in another order or number"
+                    : (missing.isEmpty() ? "" : " lacks " + missing) + (unexpected.isEmpty() ? "" : " carries "
+                        + unexpected)));
+            }
+        }
+        return String.join("; ", clauses);
+    }
+
+    /** Logs the written and the listed rules of each chain that differs, the two texts beside each other. */
+    private static void sayListed(@NonNull String refusal, @NonNull List<Chain> written,
+                                  @NonNull List<@Nullable List<String>> listed) {
+        for (int i = 0; i < written.size(); i++) {
+            Chain chain = written.get(i);
+            if (!chain.rules().equals(listed.get(i))) {
+                Blast.log("WORKLOAD POLICY: the kernel lists chain", chain.name(), "otherwise than written ("
+                    + refusal.substring(refusal.indexOf('\'')) + "); it is not written again while it lists it so."
+                    + "\nwritten:\n  " + String.join("\n  ", chain.rules()) + "\nlisted:\n  " + (listed.get(i) == null
+                    ? "(absent or not hooked)" : String.join("\n  ", listed.get(i))));
+            }
+        }
     }
 
     /**
@@ -697,6 +900,7 @@ public final class WorkloadNetworkPolicy {
             for (String chain : List.of(forwardChain(key), inputChain(key))) {
                 this.chains.remove(chain);
             }
+            LISTINGS.remove(listingKey(this.chains, forwardChain(key)));
             // AIDEV-NOTE: the network's flow accounting goes with it, so an app's accounting disappears with the app
             // and the table can still empty. Its failure is logged, never thrown: teardown never waits on counting,
             // and the table then keeps it until the isolation sweep's reconcile removes what no network expects.
