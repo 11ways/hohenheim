@@ -405,7 +405,10 @@
         color: var(--pl-color-text-muted);
     }
 
+    // A dashboard column holding several widgets (the tenant board's apps over its recent changes) sets them apart by
+    // more than zenit-widget's own stack gap.
     .hh-dashboard-band {
+        --zn-widget-stack-gap: var(--pl-space-lg);
         grid-column: 1 / -1;
         min-width: 0;
     }
@@ -414,14 +417,6 @@
     .hh-band-note {
         color: var(--pl-color-text-muted);
         font-size: var(--pl-font-size-sm);
-    }
-
-    // A dashboard column holding several widgets (the tenant board's apps over its recent changes) sets them apart.
-    .hh-dashboard-band .widget-columns > .widget-section {
-        display: flex;
-        flex-direction: column;
-        gap: var(--pl-space-lg);
-        min-width: 0;
     }
 
     .hh-attention-clear {
