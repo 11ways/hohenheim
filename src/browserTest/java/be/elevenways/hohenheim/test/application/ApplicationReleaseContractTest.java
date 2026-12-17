@@ -379,6 +379,76 @@ class ApplicationReleaseContractTest {
         });
     }
 
+    /**
+     * RI1's rule for an app built from its repository: a changed variable is a new release of the image its commit was
+     * built into, nothing built, its log saying so; a changed build argument is part of that image and builds.
+     */
+    @Test
+    void aChangedSettingOfAnAppBuiltFromItsRepositoryBuildsNothing() throws Exception {
+        // The checkout holds no Dockerfile: a build is refused at once, its record kept, and no sandbox runs.
+        Path checkout = Files.createTempDirectory("cr1-checkout");
+        Map<String, Object> checkedOut = Map.of("build_context", checkout.toString(), "commit_sha", "b".repeat(40));
+        Db.run(datasource, () -> {
+            int applicationId = application("repository-app");
+            Row application = Models.get(InstanceModel.class).findById(applicationId);
+            Map<String, Object> declared = new LinkedHashMap<>(Map.of("repository_url",
+                "https://git.example.test/app.git", "builder", "dockerfile", "dockerfile", "Dockerfile",
+                "container_port", 8080, "build_arguments", Map.of("MODE", "one")));
+            application.set(InstanceModel.SETTINGS, declared);
+            Models.get(InstanceModel.class).save(application);
+            String image = FakeDockerDaemon.digestOf("fake/app:v1");
+            try {
+                // 1. The release this commit was built into serves, recording what its image was built from as a
+                //    release built now records it.
+                String identity = ApplicationReleases.buildIdentity(applicationId,
+                    ApplicationReleases.resolvedSettings(application, checkedOut));
+                int[] built = new int[1];
+                inApplicationScope(applicationId, () -> {
+                    Row row = Models.get(InstanceModel.class).createEmptyRow();
+                    row.set(InstanceModel.NAME, "repository-app-built");
+                    row.set(InstanceModel.KIND, "hohenheim:release");
+                    row.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                    row.set(InstanceModel.SETTINGS, new LinkedHashMap<>(Map.of("image", image,
+                        "built_image_id", image, "commit_sha", "b".repeat(40),
+                        ApplicationReleases.BUILD_IDENTITY, identity, "container_port", 8080)));
+                    row.set(InstanceModel.RUNTIME_ROLE, InstanceModel.ROLE_SERVING);
+                    Models.get(InstanceModel.class).save(row);
+                    built[0] = row.get(InstanceModel.ID);
+                });
+                deployOwned(applicationId, built[0]);
+
+                // 2. A variable changes: a new release of the SAME image, nothing built, and its log says so.
+                new InstanceVariables().setValue(applicationId, null, "GREETING", InstanceVariableModel.KIND_PLAIN,
+                    "two");
+                ApplicationReleases.converge(applicationId, checkedOut);
+                Row second = servingOf(applicationId);
+                assertThat(List.of(second.get(InstanceModel.ID) != built[0], settingsOf(second).get("image"),
+                        builds(applicationId)))
+                    .as("step 2: THE ASSERTION, a new release on the same image, no build")
+                    .containsExactly(true, image, 0);
+                assertThat(new InstanceService().resolve(second.get(InstanceModel.ID)).spec().env())
+                    .as("step 2: with the new environment").containsEntry("GREETING", "two");
+                assertThat(String.valueOf((Object) latestOp(applicationId).get(ReleaseOperationModel.STEP_LOG)))
+                    .as("step 2: its log says nothing was built")
+                    .contains("nothing built: the image of release " + built[0]);
+                await("step 2: the variable release settled", () -> ReleaseSettling.settled(applicationId));
+
+                // 3. A build argument changes: it is part of the image, so the release builds (refused here, the
+                //    checkout holding no Dockerfile) and the live release keeps serving.
+                declared.put("build_arguments", Map.of("MODE", "two"));
+                application.set(InstanceModel.SETTINGS, new LinkedHashMap<>(declared));
+                Models.get(InstanceModel.class).save(application);
+                ApplicationReleases.Release third = ApplicationReleases.converge(applicationId, checkedOut);
+                assertThat(List.of(third.refused() != null, builds(applicationId),
+                        servingOf(applicationId).get(InstanceModel.ID)))
+                    .as("step 3: THE ASSERTION, a build ran and was refused, the live release serving")
+                    .containsExactly(true, 1, second.get(InstanceModel.ID));
+            } finally {
+                ApplicationReleases.destroyFor(applicationId);
+            }
+        });
+    }
+
     @Test
     void anUnhealthyInitialReleaseNeverBecomesServing() throws Exception {
         // A channel subscribed to failed deploys, delivered inline so its hits are settled when the release returns.
@@ -1222,6 +1292,14 @@ class ApplicationReleaseContractTest {
         application.set(InstanceModel.SETTINGS, settingsFor("v1"));
         Models.get(InstanceModel.class).save(application);
         return application.get(InstanceModel.ID);
+    }
+
+    /** @return how many builds the application's records hold, refused ones included */
+    private static int builds(int applicationId) {
+        return Models.get(BuildOperationModel.class).find()
+            .where(BuildOperationModel.FOR_MODEL.eq(OWNER_MODEL))
+            .where(BuildOperationModel.FOR_ID.eq(applicationId))
+            .all().size();
     }
 
     /**

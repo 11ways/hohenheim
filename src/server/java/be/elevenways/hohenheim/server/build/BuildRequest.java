@@ -6,6 +6,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Everything a build is allowed to know.
@@ -50,6 +51,27 @@ public record BuildRequest(@NonNull Identifier forModel, int forId,
                         @Nullable RegistryCredential registry, @NonNull BuildQuota quota) {
         this(forModel, forId, builderKind, contextDir, dockerfile, tag, buildArgs, sourceRef, registry, quota,
             StaticSite.NONE);
+    }
+
+    /**
+     * What the image this request builds from {@code checkoutRoot} is made of, as text: every member but the owner,
+     * where the checkout lies, the registry it may pull with and the quota it runs under, none of which changes what
+     * it makes. The checkout's own content is the caller's to name (its commit is {@link #sourceRef}).
+     *
+     * AIDEV-NOTE: a release reuses the image of a request with the same text instead of building
+     * (ApplicationReleases.desiredSettings): a new member that changes what a build makes belongs here, or a change of
+     * it builds nothing.
+     */
+    public @NonNull String contentText(@NonNull Path checkoutRoot) {
+        StringBuilder text = new StringBuilder("builder=").append(this.builderKind)
+            .append("\ncontext=").append(checkoutRoot.relativize(this.contextDir))
+            .append("\ndockerfile=").append(this.dockerfile == null ? "" : this.dockerfile)
+            .append("\ntag=").append(this.tag)
+            .append("\nsource=").append(this.sourceRef == null ? "" : this.sourceRef)
+            .append("\nsite=").append(this.site);
+        new TreeMap<>(this.buildArgs).forEach((name, value) -> text.append("\narg ").append(name).append('=')
+            .append(value));
+        return text.toString();
     }
 
     /**

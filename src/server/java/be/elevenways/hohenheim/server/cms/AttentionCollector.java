@@ -168,6 +168,7 @@ public final class AttentionCollector {
             InstanceAttention.instancesLowOnDisk(items);
             MemoryAttention.appMemory(items);
             MemoryAttention.killedForMemory(items);
+            InstanceAttention.failedCertificateHandOvers(items);
         }
         return items;
     }

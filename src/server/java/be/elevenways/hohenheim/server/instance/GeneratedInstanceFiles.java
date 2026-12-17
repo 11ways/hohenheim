@@ -59,7 +59,7 @@ public final class GeneratedInstanceFiles {
     }
 
     /** @return the content a generated file is staged with, null for a file staged from its own stored content */
-    static @Nullable String rendered(@NonNull Row file) {
+    public static @Nullable String rendered(@NonNull Row file) {
         String source = file.get(InstanceFileModel.GENERATED_BY);
         Function<Row, String> renderer = source == null ? null : RENDERERS.get(source);
         return renderer == null ? null : renderer.apply(file);

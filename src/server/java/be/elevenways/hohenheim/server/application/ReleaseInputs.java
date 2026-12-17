@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.application;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.server.instance.GeneratedInstanceFiles;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.util.EnvVars;
@@ -102,6 +103,9 @@ public final class ReleaseInputs {
         return made;
     }
 
+    /** The digest of a config file whose content could not be read: never one a release recorded. */
+    static final String NOT_KNOWN = "not known";
+
     /** @return the words naming every input, as a list: what a deploy that changed nothing compared */
     public static @NonNull Microcopy compared() {
         return wordsOf(ALL);
@@ -122,8 +126,9 @@ public final class ReleaseInputs {
     public static @NonNull List<Input> changedInRecords(int applicationId, @NonNull Row serving) {
         Map<String, Object> made = InstanceModel.settingsOf(serving);
         List<Input> changed = new ArrayList<>();
-        if (!EnvVars.toMap(made.get(ApplicationReleases.CONFIG_FILE_DIGESTS))
-                .equals(configFileDigests(applicationId))) {
+        Map<String, String> configFiles = configFileDigests(applicationId);
+        if (configFiles.containsValue(NOT_KNOWN)
+                || !EnvVars.toMap(made.get(ApplicationReleases.CONFIG_FILE_DIGESTS)).equals(configFiles)) {
             changed.add(CONFIG_FILES);
         }
         if (!EnvVars.toMap(made.get(ApplicationReleases.VOLUME_MOUNTS))
@@ -134,17 +139,29 @@ public final class ReleaseInputs {
     }
 
     /**
-     * The application's config files by path, each a keyed digest of its mode and stored content
+     * The application's config files by path, each a keyed digest of its mode and the content it is staged with
      * ({@link SpecSnapshots#fingerprint}), never the content: what a release made now records it was staged with.
+     *
+     * AIDEV-NOTE: a generated file (a handed certificate's chain and key) stores no content: it is digested by what it
+     * renders now (GeneratedInstanceFiles.rendered), so a renewal is a change a deploy releases. One that cannot be
+     * rendered is digested as {@link #NOT_KNOWN}, which no release records, so it reads as changed, never as live.
      *
      * @return sorted by path, empty when it holds none
      */
     public static @NonNull Map<String, String> configFileDigests(int applicationId) {
         Map<String, String> digests = new TreeMap<>();
         for (Row file : Models.get(InstanceFileModel.class).findByInstanceId(applicationId)) {
-            digests.put(String.valueOf((Object) file.get(InstanceFileModel.CONTAINER_PATH)), SpecSnapshots.fingerprint(
-                Objects.requireNonNullElse(file.get(InstanceFileModel.MODE), "") + "\n"
-                    + Objects.requireNonNullElse(file.get(InstanceFileModel.CONTENT), "")));
+            String path = String.valueOf((Object) file.get(InstanceFileModel.CONTAINER_PATH));
+            String rendered;
+            try {
+                rendered = GeneratedInstanceFiles.rendered(file);
+            } catch (RuntimeException unreadable) {
+                digests.put(path, NOT_KNOWN);
+                continue;
+            }
+            digests.put(path, SpecSnapshots.fingerprint(Objects.requireNonNullElse(file.get(InstanceFileModel.MODE), "")
+                + "\n" + (rendered != null ? rendered : Objects.requireNonNullElse(file.get(InstanceFileModel.CONTENT),
+                    ""))));
         }
         return digests;
     }

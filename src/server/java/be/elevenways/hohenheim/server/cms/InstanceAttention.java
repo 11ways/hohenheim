@@ -8,6 +8,7 @@ import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -288,6 +289,42 @@ public final class InstanceAttention {
                 literal(latest.get(InstanceBackupModel.ERROR)),
                 InstanceParts.recordRoute(ADMIN, instance, HohenheimSlugs.Tab.BACKUPS),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_backups")));
+        }
+    }
+
+    /**
+     * Certificates handed to apps whose last renewal did not reach the app, or whose order failed, each with why in
+     * its words and the way to the app's Network tab, where its line says it: what the alert said once stays here
+     * until a renewal reaches the app or the hand-over is taken back.
+     */
+    public static void failedCertificateHandOvers(@NonNull List<AttentionItem> items) {
+        List<Row> failed = Models.get(CertificateHandOverModel.class).find()
+            .where(CertificateHandOverModel.RENEWAL_ERROR.isNotNull()).all();
+        if (failed.isEmpty()) {
+            return;
+        }
+        Set<Integer> appIds = new HashSet<>();
+        for (Row handOver : failed) {
+            appIds.add(handOver.get(CertificateHandOverModel.INSTANCE_ID));
+        }
+        Map<Integer, Row> apps = new HashMap<>();
+        for (Row app : Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(appIds)).all()) {
+            apps.put(app.get(InstanceModel.ID), app);
+        }
+        for (Row handOver : failed) {
+            Row app = apps.get((Integer) handOver.get(CertificateHandOverModel.INSTANCE_ID));
+            if (app == null) {
+                continue;
+            }
+            boolean ordered = handOver.get(CertificateHandOverModel.CERTIFICATE_ID) == null;
+            items.add(item(AttentionSeverity.ERROR, "certificate",
+                HohenheimMicrocopy.ATTENTION_TITLE.of(ordered ? "cert_hand_over_not_ordered"
+                        : "cert_hand_over_not_reached")
+                    .withArg("name", String.valueOf((Object) handOver.get(CertificateHandOverModel.NAME)))
+                    .withArg("app", InstanceModel.nameOf(app)),
+                literal(handOver.get(CertificateHandOverModel.RENEWAL_ERROR)),
+                InstanceParts.recordRoute(ADMIN, app, HohenheimSlugs.Tab.NETWORK),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_app_network")));
         }
     }
 

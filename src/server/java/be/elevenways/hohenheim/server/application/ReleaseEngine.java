@@ -508,6 +508,10 @@ public final class ReleaseEngine {
                 desired = spec.settings();
                 desired.put("source_fingerprint", ownerFingerprint);
                 stampSpec(op, desired, spec.buildOperationId());
+                if (spec.reusedFrom() != null) {
+                    step(op, "nothing built: the image of release " + spec.reusedFrom() + ", built from the same"
+                        + " commit and build settings, is used again");
+                }
             } catch (RuntimeException e) {
                 finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
                     HohenheimViolations.reasonOf(e), "spec resolution failed");
@@ -1553,7 +1557,7 @@ public final class ReleaseEngine {
     }
 
     /** @return the build behind a retained release's image: the one its own release operation recorded, else null */
-    private static @Nullable Integer buildOf(@NonNull Row release) {
+    static @Nullable Integer buildOf(@NonNull Row release) {
         Row made = Models.get(ReleaseOperationModel.class).find()
             .where(ReleaseOperationModel.CANDIDATE_INSTANCE_ID.eq(release.get(InstanceModel.ID)))
             .orderBy(ReleaseOperationModel.ID, SortOrder.DESC)

@@ -94,6 +94,7 @@ public final class InstanceNetworkPage implements RecordTab.Rendered<Row> {
             CertificateHandOverOperations.HAND_OVER, ActionPlacement.ROW,
             (request, handed) -> CmsActionResult.refreshWithToast(HohenheimMicrocopy.APP_NETWORK.of(
                 handed != null && handed.ordering() ? "certificate_handed_ordering"
+                    : handed != null && handed.nextDeploy() ? "certificate_handed_next_deploy"
                     : handed != null && handed.written() ? "certificate_handed_written" : "certificate_handed_later")))
         .confirmation(handOverDialog(null))
         .dynamicConfirmation(app -> handOverDialog(Microcopy.literal(InstanceModel.nameOf(app))))

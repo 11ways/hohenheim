@@ -737,10 +737,49 @@ class DashboardAttentionJourneyTest extends HohenheimTestBase {
                 .contains(say(left.title()))
                 .doesNotContain(say(leftoverStop.title()));
 
+            // 4c. A certificate handed to an app whose renewal did not reach it (CERT_RENEWAL_FAILED): an item naming
+            //     the name and the app, the failure in its own words, leading to the app's Network tab; none while the
+            //     last renewal reached it.
+            Row handed = certificate(cleanup, PREFIX + "handed", CertificateModel.PROVIDER_CUSTOM, false, 40, null);
+            Row handedApp = instance(PREFIX + "handed-app", local);
+            cleanup.add(() -> HardDeletes.row(Models.get(InstanceModel.class), handedApp));
+            Row handOver = Models.get(CertificateHandOverModel.class).createEmptyRow();
+            handOver.set(CertificateHandOverModel.INSTANCE_ID, handedApp.get(InstanceModel.ID));
+            handOver.set(CertificateHandOverModel.CERTIFICATE_ID, handed.get(CertificateModel.ID));
+            handOver.set(CertificateHandOverModel.NAME, "handed.d13b.test");
+            handOver.set(CertificateHandOverModel.FOLDER, "/certs");
+            handOver.set(CertificateHandOverModel.ON_RENEWAL, "restart");
+            Models.get(CertificateHandOverModel.class).save(handOver);
+            cleanup.add(() -> HardDeletes.row(Models.get(CertificateHandOverModel.class), handOver));
+            String notReachedTitle = "The certificate for handed.d13b.test did not reach app " + PREFIX + "handed-app";
+            List<AttentionItem> reached = new ArrayList<>();
+            InstanceAttention.failedCertificateHandOvers(reached);
+            assertThat(reached.stream().map(item -> say(item.title())).toList())
+                .as("step 4c: a hand-over whose renewal reached its app raises nothing")
+                .doesNotContain(notReachedTitle);
+            String why = "The server of app " + PREFIX + "handed-app did not answer, so whether the app holds the"
+                + " certificate's files is not known.";
+            handOver.set(CertificateHandOverModel.RENEWAL_ERROR, why);
+            handOver.set(CertificateHandOverModel.RENEWAL_FAILED_AT, Now.instant());
+            Models.get(CertificateHandOverModel.class).save(handOver);
+            List<AttentionItem> handOvers = new ArrayList<>();
+            InstanceAttention.failedCertificateHandOvers(handOvers);
+            AttentionItem notReached = titled(handOvers, notReachedTitle);
+            assertThat(List.of(notReached.severity().name(), say(notReached.detail()), say(notReached.action()),
+                    notReached.target().toUrl()))
+                .as("step 4c: THE ASSERTION, an error saying why, leading to the app's Network tab")
+                .containsExactly(AttentionSeverity.ERROR.name(), why, "Open the app's Network tab",
+                    CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, handedApp.get(InstanceModel.ID),
+                        HohenheimSlugs.Tab.NETWORK).toUrl());
+            assertThat(notReached.title().resolve(LocaleChain.ofTags("nl"), Zenit.getMessageResolver()))
+                .as("step 4c: in Dutch too")
+                .isEqualTo("Het certificaat voor handed.d13b.test bereikte app " + PREFIX + "handed-app niet");
+
             // 5. The dashboard's collector gathers each of them.
             List<String> collected = AttentionCollector.collect().stream().map(item -> say(item.title())).toList();
             assertThat(collected).as("step 5: every one of them reaches Needs attention")
-                .contains(say(uploaded.title()), say(stopped.title()), say(part.title()), say(left.title()));
+                .contains(say(uploaded.title()), say(stopped.title()), say(part.title()), say(left.title()),
+                    notReachedTitle);
         } finally {
             for (int i = cleanup.size() - 1; i >= 0; i--) {
                 cleanup.get(i).run();

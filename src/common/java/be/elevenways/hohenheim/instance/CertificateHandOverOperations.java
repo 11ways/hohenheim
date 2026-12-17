@@ -119,10 +119,12 @@ public final class CertificateHandOverOperations {
      * @param written     whether the files reached the app now; false: they are written as it is next made
      * @param ordering    whether no certificate covered the name and Hohenheim orders one for the app now: its files
      *                    are written once it is issued
+     * @param nextDeploy  whether the app runs as releases of its source: the files reach the release its next deploy
+     *                    makes, never the one running now
      */
     @HawkeyeClass
     public record HandedOver(@NonNull String certificate, @NonNull String folder, @NonNull String onRenewal,
-                             boolean written, boolean ordering) {
+                             boolean written, boolean ordering, boolean nextDeploy) {
 
         /** @return the folder and the certificate, as a run records an outcome */
         @Override

@@ -35,6 +35,7 @@ import be.elevenways.hohenheim.server.instance.RuntimeImageBuilds;
 import be.elevenways.hohenheim.server.instance.SourceBuildDetail;
 import be.elevenways.hohenheim.server.instance.OwnedInstances;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
+import be.elevenways.hohenheim.server.instance.CertificateHandOvers;
 import be.elevenways.hohenheim.server.preview.PreviewDeployments;
 import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
@@ -98,6 +99,15 @@ public final class ApplicationReleases {
     /** Where a release stores the digests of its application's config files it was staged with (ReleaseInputs). */
     public static final String CONFIG_FILE_DIGESTS = "config_file_digests";
 
+    /** Where a release stores the expiry of each certificate handed to its application, by folder. */
+    public static final String CERTIFICATE_EXPIRIES = "certificate_expiries";
+
+    /**
+     * Where a release built from a repository stores the keyed digest of what its image was built from
+     * ({@link #buildIdentity}): the same again reuses its image, so a changed setting builds nothing.
+     */
+    public static final String BUILD_IDENTITY = "build_identity";
+
     /** Where a release stores the user number it runs as, set only for an application that runs as its own user. */
     public static final String RUN_USER = "run_user";
 
@@ -138,8 +148,11 @@ public final class ApplicationReleases {
      *
      * @param settings         the release's settings, stored verbatim on its instance row
      * @param buildOperationId the {@code build_operations} row that built the image; null when nothing was built
+     * @param reusedFrom       the release whose image built from the same source is used again, nothing built now;
+     *                         null when the image was built, pulled or laid over a runtime image now
      */
-    public record DesiredSpec(@NonNull Map<String, Object> settings, @Nullable Integer buildOperationId) {
+    public record DesiredSpec(@NonNull Map<String, Object> settings, @Nullable Integer buildOperationId,
+                              @Nullable Integer reusedFrom) {
     }
 
     /**
@@ -773,6 +786,7 @@ public final class ApplicationReleases {
         int applicationId = application.get(InstanceModel.ID);
         Map<String, Object> desired = new LinkedHashMap<>();
         Integer buildOperationId = null;
+        Integer reusedFrom = null;
 
         String buildContext = trimmed(settings.get("build_context"));
         String artifactPath = trimmed(settings.get("artifact_path"));
@@ -790,28 +804,30 @@ public final class ApplicationReleases {
         } else if (!buildContext.isEmpty()) {
             String tag = ControllerScope.handle(ControllerScope.KIND_INSTANCE, applicationId)
                 + ":latest";
-            SandboxedBuilds.Result build = new SandboxedBuilds(docker, serverName).run(new BuildRequest(
-                InstanceModel.MODEL_ID, applicationId,
-                BuildOperationModel.kindOrDefault(settings.get("builder")),
-                SourceBuildDetail.buildContext(settings, Path.of(buildContext)),
-                trimmed(settings.get("dockerfile")), tag,
-                // The build sees build arguments, never the workload's secret environment.
-                EnvVars.toMap(settings.get("build_arguments")),
-                trimmed(settings.get("commit_sha")), null, buildQuotaFor(settings),
-                new BuildRequest.StaticSite(trimmed(settings.get(StaticSiteKind.BUILD_IMAGE.getName())),
-                    trimmed(settings.get(GitSourceSchema.BUILD_COMMAND)),
-                    trimmed(settings.get(GitSourceSchema.BUILD_DIRECTORY)),
-                    trimmed(settings.get(StaticSiteKind.OUTPUT_DIRECTORY.getName())),
-                    trimmed(settings.get(StaticSiteKind.NOT_FOUND_PAGE.getName())))));
-            if (!build.succeeded() || build.imageId() == null) {
-                throw Violations.ofField("settings.image", tag,
-                    HohenheimMicrocopy.VIOLATIONS.of("application_image_build_failed")
-                        .withArg("reason", build.failureReason() != null
-                            ? build.failureReason() : build.status()));
+            Path checkout = Path.of(buildContext);
+            BuildRequest request = sourceBuild(applicationId, settings, checkout);
+            String identity = buildIdentity(request, checkout, settings);
+            Row built = releaseBuiltAs(docker, application, identity);
+            if (built != null) {
+                // RI1's rule for a file, here for a commit: a changed variable or limit builds nothing.
+                String imageId = trimmed(InstanceModel.settingsOf(built).get("built_image_id"));
+                desired.put(InstanceKindFields.IMAGE, imageId);
+                buildOperationId = ReleaseEngine.buildOf(built);
+                desired.put("built_image_id", imageId);
+                reusedFrom = built.get(InstanceModel.ID);
+            } else {
+                SandboxedBuilds.Result build = new SandboxedBuilds(docker, serverName).run(request);
+                if (!build.succeeded() || build.imageId() == null) {
+                    throw Violations.ofField("settings.image", tag,
+                        HohenheimMicrocopy.VIOLATIONS.of("application_image_build_failed")
+                            .withArg("reason", build.failureReason() != null
+                                ? build.failureReason() : build.status()));
+                }
+                desired.put(InstanceKindFields.IMAGE, build.imageId());
+                buildOperationId = build.buildId();
+                desired.put("built_image_id", build.imageId());
             }
-            desired.put(InstanceKindFields.IMAGE, build.imageId());
-            buildOperationId = build.buildId();
-            desired.put("built_image_id", build.imageId());
+            desired.put(BUILD_IDENTITY, identity);
             desired.put("commit_sha", trimmed(settings.get("commit_sha")));
         } else {
             String image = trimmed(settings.get(InstanceKindFields.IMAGE));
@@ -891,6 +907,12 @@ public final class ApplicationReleases {
         if (!configFiles.isEmpty()) {
             desired.put(CONFIG_FILE_DIGESTS, configFiles);
         }
+        // The expiry of each certificate handed to it, by folder: what its reads say the release still runs with after
+        // a renewal nobody released (the digests above make that renewal a change not live).
+        Map<String, String> certificates = CertificateHandOvers.expiriesFor(applicationId);
+        if (!certificates.isEmpty()) {
+            desired.put(CERTIFICATE_EXPIRIES, certificates);
+        }
 
         // The APPLICATION's volume directories, mounted into every release it generates.
         // Resolved here (host directories created, quotas applied, given to its own user when it runs as one) and
@@ -907,7 +929,7 @@ public final class ApplicationReleases {
 
         ResourceLimits.carry(settings, desired);
         desired.put("crash_policy", settings.getOrDefault("crash_policy", InstanceModel.CRASH_DEFAULT));
-        return new DesiredSpec(desired, buildOperationId);
+        return new DesiredSpec(desired, buildOperationId, reusedFrom);
     }
 
     /**
@@ -920,6 +942,75 @@ public final class ApplicationReleases {
         return timeoutMs == host.timeoutMs() ? host
             : new BuildQuota(host.cpus(), host.memoryMb(), host.diskBytes(), timeoutMs,
                 host.pidsLimit(), host.logBytes(), host.artifactBytes());
+    }
+
+    /** The build a release of these resolved settings makes of the checkout at {@code checkout}. */
+    private static @NonNull BuildRequest sourceBuild(int applicationId, @NonNull Map<String, Object> settings,
+                                                     @NonNull Path checkout) {
+        return new BuildRequest(InstanceModel.MODEL_ID, applicationId,
+            BuildOperationModel.kindOrDefault(settings.get("builder")),
+            SourceBuildDetail.buildContext(settings, checkout),
+            trimmed(settings.get("dockerfile")), ControllerScope.handle(ControllerScope.KIND_INSTANCE, applicationId)
+                + ":latest",
+            // The build sees build arguments, never the workload's secret environment.
+            EnvVars.toMap(settings.get("build_arguments")),
+            trimmed(settings.get("commit_sha")), null, buildQuotaFor(settings),
+            new BuildRequest.StaticSite(trimmed(settings.get(StaticSiteKind.BUILD_IMAGE.getName())),
+                trimmed(settings.get(GitSourceSchema.BUILD_COMMAND)),
+                trimmed(settings.get(GitSourceSchema.BUILD_DIRECTORY)),
+                trimmed(settings.get(StaticSiteKind.OUTPUT_DIRECTORY.getName())),
+                trimmed(settings.get(StaticSiteKind.NOT_FOUND_PAGE.getName()))));
+    }
+
+    /**
+     * What a release of these resolved settings ({@link #resolvedSettings}, a checkout's {@code build_context} among
+     * them) records its image was built from: equal for two releases whose image one build makes.
+     */
+    public static @NonNull String buildIdentity(int applicationId, @NonNull Map<String, Object> settings) {
+        Path checkout = Path.of(trimmed(settings.get("build_context")));
+        return buildIdentity(sourceBuild(applicationId, settings, checkout), checkout, settings);
+    }
+
+    /**
+     * The keyed digest of what an image built from a repository is made of: the request's content
+     * ({@link BuildRequest#contentText}) and what else decides the checkout's content, its repository and whether its
+     * submodules come along. Its variables, limits, command, port and the rest of the release's settings are no part
+     * of it: they reach the container, never the build.
+     */
+    private static @NonNull String buildIdentity(@NonNull BuildRequest request, @NonNull Path checkout,
+                                                 @NonNull Map<String, Object> settings) {
+        return SpecSnapshots.fingerprint(request.contentText(checkout)
+            + "\nrepository=" + trimmed(settings.get(GitSourceSchema.REPOSITORY_URL))
+            + "\nrepository_name=" + trimmed(settings.get(GitSourceSchema.REPOSITORY))
+            + "\nsubmodules=" + RawValues.isOn(settings, GitSourceSchema.SUBMODULES, false));
+    }
+
+    /**
+     * A live release of the application on its own server whose image was built as {@code identity} says and that the
+     * daemon still holds, newest first; null when none, so the image is built.
+     *
+     * AIDEV-NOTE: an image the daemon cannot be asked about is built again: reuse needs the image established, never
+     * assumed. A release made before build identities were recorded records none, so its app builds once more.
+     */
+    private static @Nullable Row releaseBuiltAs(@NonNull DockerClient docker, @NonNull Row application,
+                                                @NonNull String identity) {
+        int serverId = HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID));
+        for (Row release : ownedInstances(application.get(InstanceModel.ID))) {
+            Map<String, Object> made = InstanceModel.settingsOf(release);
+            String imageId = trimmed(made.get("built_image_id"));
+            if (imageId.isEmpty() || !identity.equals(trimmed(made.get(BUILD_IDENTITY)))
+                    || serverId != HostModel.canonicalHostId(release.get(InstanceModel.HOST_ID))) {
+                continue;
+            }
+            try {
+                docker.inspectImage(imageId);
+                return release;
+            } catch (IOException notHeld) {
+                Blast.log("RELEASE: the image of release", release.get(InstanceModel.ID), "could not be found,"
+                    + " so the application builds it again -", notHeld.getMessage());
+            }
+        }
+        return null;
     }
 
     /**

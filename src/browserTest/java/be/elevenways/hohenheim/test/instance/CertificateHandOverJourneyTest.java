@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.ServerMain;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.dns.DnsServer;
 import be.elevenways.hohenheim.server.dns.DnsZoneStore;
 import be.elevenways.hohenheim.server.mcp.HohenheimMcpModule;
@@ -31,6 +32,7 @@ import be.elevenways.hohenheim.test.application.FakeApps;
 import be.elevenways.hohenheim.test.docker.FakeContainerFiles;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.tls.FakeAcmeServer;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
@@ -69,8 +71,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A certificate of the server handed to its apps through the real MCP endpoint over the fake Docker daemon: refused in
  * words where it cannot go, written into the app as two files whose key never lands in the app's stored files, read on
  * the app, the certificate and the Network tab, written again on a renewal and followed by a restart or a hang-up as
- * each hand-over asks, a renewal that does not reach an app said with its time and alerted, taken out of the app by a
- * take-back or by the certificate's removal, and a name of a domain the server answers ordered by DNS-01 for the app.
+ * each hand-over asks, a renewal that does not reach an app (or whose server does not answer) said with its time and
+ * alerted, taken out of the app by a take-back or by the certificate's removal, a name of a domain the server answers
+ * ordered by DNS-01 for the app, and an app run as releases given the files in the release its next deploy makes, a
+ * renewal releasing it anew only where a restart was chosen.
  * AIDEV-NOTE: the fake daemon holds files and counts restarts and hang-ups; that a real program in a real container
  * reads the files is CertificateHandOverLiveTest's proof on Daystrom.
  *
@@ -115,16 +119,16 @@ class CertificateHandOverJourneyTest extends HohenheimHttpTestBase {
             vpnFiles.file("/etc/vpn.conf", "port 1194 # changed inside");
             relayFiles.file("/etc/relay.conf", "listen 443 # changed inside");
 
-            // 1. Refused in words before anything changes: a name no certificate of the server covers, an app run as
-            //    releases, a renewal choice there is none of, and a person who manages the app but is no
-            //    administrator.
+            // 1. Refused in words before anything changes: a name no certificate of the server covers, a signal to an
+            //    app run as releases (no release takes new files while it runs), a renewal choice there is none of,
+            //    and a person who manages the app but is no administrator.
             assertRefused(admin.call("app_certificate", Map.of("code", vpnCode, "name", "elsewhere." + name,
                 "folder", "/certs")), "step 1: no certificate", "holds no certificate for elsewhere." + name);
             int released = FakeApps.application(PREFIX + "released-" + tag, "v1");
             cleanUp.push(() -> HardDeletes.byId(Models.get(InstanceModel.class), released));
-            assertRefused(admin.call("app_certificate", Map.of("code",
-                    McpCalls.code(InstanceModel.MODEL_ID, released, operator), "name", name, "folder", "/certs")),
-                "step 1: releases", "An application never runs a container itself");
+            String releasedCode = McpCalls.code(InstanceModel.MODEL_ID, released, operator);
+            assertRefused(admin.call("app_certificate", Map.of("code", releasedCode, "name", name, "folder", "/certs",
+                "on_renewal", "signal")), "step 1: a signal to releases", "never through a signal to the one running");
             assertRefused(admin.call("app_certificate", Map.of("code", vpnCode, "name", name, "folder", "/certs",
                 "on_renewal", "reload")), "step 1: an unknown renewal", "must be one of: restart, signal, nothing");
             UUID person = ApiSupport.user(PREFIX + tag + "@hohenheim.local", "Hand-over person");
@@ -241,6 +245,24 @@ class CertificateHandOverJourneyTest extends HohenheimHttpTestBase {
             assertThat(vpnAgain.text("/certs/fullchain.pem")).as("step 5b: the started app holds the new chain")
                 .isEqualTo(CertificatePem.chainText(certificate.get(CertificateModel.CERTIFICATE_PEM)));
 
+            // 5c. A renewal while the relay app's server does not answer: whether its files hold the certificate is not
+            //     known, so its delivery failed, said with why and alerted, never "written later"; the vpn app gets it.
+            daemon.unreachable(FakeDockerDaemon.handleOf(relay));
+            String unanswered = renew(certificate, name, 60);
+            Poll.until("step 5c: the relay's delivery failed and the vpn app holds the renewed chain",
+                Duration.ofSeconds(20), () -> handOvers(relay).getFirst().get(CertificateHandOverModel.RENEWAL_ERROR)
+                    != null && unanswered.equals(vpnAgain.text("/certs/fullchain.pem")));
+            Row unreached = handOvers(relay).getFirst();
+            assertThat((String) unreached.get(CertificateHandOverModel.RENEWAL_ERROR))
+                .as("step 5c: THE ASSERTION, not known, in words").isEqualTo("The server of app " + PREFIX + "relay-"
+                    + tag + " did not answer, so whether the app holds the certificate's files is not known.");
+            assertThat(Models.get(NotificationInboxModel.class).find().noCache()
+                    .where(NotificationInboxModel.REPEAT_KEY.eq(NotificationEvents.CERT_RENEWAL_FAILED.token() + ":"
+                        + Alerts.about(CertificateHandOverModel.MODEL_ID,
+                            unreached.get(CertificateHandOverModel.ID)))).all())
+                .as("step 5c: the operators are alerted").isNotEmpty();
+            daemon.answers(FakeDockerDaemon.handleOf(relay));
+
             // 6. A take-back takes the files out of the vpn app; a second one is refused in words.
             McpHttpSession.Answer taken = admin.call("app_certificate", Map.of("code", vpnCode, "folder", "/certs",
                 "remove", true));
@@ -261,6 +283,9 @@ class CertificateHandOverJourneyTest extends HohenheimHttpTestBase {
             //    while Hohenheim orders it by DNS-01 (the CA holds its answer until the tab was read), the line says
             //    it is being ordered, and once issued its files are written into the app.
             orderedAutomatically(cleanUp, admin, tag, vpn, vpnCode, vpnAgain, relay, relayCode);
+
+            // 10 to 12. An app run as releases of its source.
+            handedToReleases(cleanUp, admin, daemon, tag, released, releasedCode);
             stepsPassed = true;
         } finally {
             // A cleanup that fails never hides the step that failed before it.
@@ -395,6 +420,92 @@ class CertificateHandOverJourneyTest extends HohenheimHttpTestBase {
             HardDeletes.byId(Models.get(DnsZoneModel.class), zoneId);
             DnsZoneStore.INSTANCE.reload();
         }
+    }
+
+    /** Steps 10 to 12: a certificate handed to an app run as releases of its source, reaching the release it runs. */
+    private void handedToReleases(Deque<Runnable> cleanUp, McpHttpSession admin, FakeDockerDaemon daemon, String tag,
+                                  int released, String releasedCode) throws Exception {
+        cleanUp.push(() -> ApplicationReleases.destroyFor(released));
+        String web = "web." + tag + ".hand-over.test";
+        Row certificate = certificate(cleanUp, web, TlsCertificateTest.generateKeyPair());
+        certificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(20)));
+        Models.get(CertificateModel.class).save(certificate);
+        McpCalls.deployed(admin, releasedCode, "step 10");
+        int first = ApplicationReleases.ownedServing(released).get(InstanceModel.ID);
+
+        // 10. Handed over with nothing chosen on renewal: the release it runs holds no file, the answer and the app's
+        //     read say its next deploy writes them and the app reads as a change not live; deployed, the new release
+        //     holds them and nothing more is said.
+        McpHttpSession.Answer handed = admin.call("app_certificate", Map.of("code", releasedCode, "name", web,
+            "folder", "/certs", "on_renewal", "nothing"));
+        assertThat(handed.error()).as("step 10: " + handed.text()).isFalse();
+        assertThat(handed.text()).as("step 10: it says the next deploy writes them")
+            .contains("not in the running release")
+            .contains("keeps the certificate before until its next deploy");
+        assertThat(daemon.filesOf(FakeDockerDaemon.handleOf(first)).exists("/certs/fullchain.pem"))
+            .as("step 10: the running release holds no file").isFalse();
+        String waits = "Its running release does not hold it yet: the app's next deploy writes it.";
+        assertThat(admin.call("read", Map.of("codes", List.of(releasedCode))).text()).as("step 10: the app's read")
+            .contains(waits);
+        assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(released)))
+            .as("step 10: a change not live").isTrue();
+        McpCalls.deployed(admin, releasedCode, "step 10");
+        int second = ApplicationReleases.ownedServing(released).get(InstanceModel.ID);
+        FakeContainerFiles secondFiles = daemon.filesOf(FakeDockerDaemon.handleOf(second));
+        assertThat(List.of(second != first, String.valueOf(secondFiles.text("/certs/fullchain.pem")),
+                String.valueOf(secondFiles.modeOf("/certs/privkey.pem"))))
+            .as("step 10: THE ASSERTION, the deploy's new release holds the chain, the key readable by its owner")
+            .containsExactly(true, CertificatePem.chainText(certificate.get(CertificateModel.CERTIFICATE_PEM)),
+                String.valueOf(0600));
+        assertThat(admin.call("read", Map.of("codes", List.of(releasedCode))).text())
+            .as("step 10: its read says nothing of its release").doesNotContain("Its running release");
+        assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(released)))
+            .as("step 10: nothing not live").isFalse();
+
+        // 11. Renewed while it runs, nothing chosen: no release is made (step 12 counts them), its read says the
+        //     release it runs still holds the certificate before and until when that is valid, a change not live.
+        renew(certificate, web, 90);
+        assertThat(admin.call("read", Map.of("codes", List.of(releasedCode))).text()).as("step 11: the app's read")
+            .contains("Its running release still holds the certificate before, valid until ")
+            .doesNotContain("a time not known");
+        assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(released)))
+            .as("step 11: a change not live").isTrue();
+
+        // 12. Restart chosen and renewed again: the system makes a new release of what it runs, holding the renewed
+        //     files; the renewal of step 11, delivered before this one, made none.
+        McpHttpSession.Answer restart = admin.call("app_certificate", Map.of("code", releasedCode, "name", web,
+            "folder", "/certs", "on_renewal", "restart"));
+        assertThat(restart.error()).as("step 12: " + restart.text()).isFalse();
+        assertThat(restart.text()).as("step 12: it says how a renewal reaches it")
+            .contains("as a new release of the commit it runs");
+        String renewed = renew(certificate, web, 180);
+        Poll.until("step 12: a new release holds the renewed chain", Duration.ofSeconds(30), () -> {
+            Row serving = ApplicationReleases.ownedServing(released);
+            return serving != null && (int) serving.get(InstanceModel.ID) != second && renewed.equals(
+                daemon.filesOf(FakeDockerDaemon.handleOf(serving.get(InstanceModel.ID))).text("/certs/fullchain.pem"));
+        });
+        Poll.until("step 12: the delivery settled", Duration.ofSeconds(20),
+            () -> handOvers(released).getFirst().get(CertificateHandOverModel.WRITTEN_AT) != null);
+        assertThat(ApplicationReleases.ownedInstances(released).size()
+                + ApplicationReleases.destroyedInstances(released).size())
+            .as("step 12: THE ASSERTION, three releases: two deploys and this renewal's").isEqualTo(3);
+        assertThat(handOvers(released).getFirst().get(CertificateHandOverModel.RENEWAL_ERROR))
+            .as("step 12: nothing failed").isNull();
+        assertThat(admin.call("read", Map.of("codes", List.of(releasedCode))).text())
+            .as("step 12: its read says nothing of its release").doesNotContain("Its running release");
+        assertThat(admin.call("app_certificate", Map.of("code", releasedCode, "folder", "/certs", "remove", true))
+            .error()).as("step 12: taken back").isFalse();
+    }
+
+    /** Renews the certificate with a new key, valid for {@code days}; @return its chain as an app is given it */
+    private static String renew(Row certificate, String name, int days) throws Exception {
+        KeyPair keys = TlsCertificateTest.generateKeyPair();
+        String pem = TlsCertificateTest.certToPem(TlsCertificateTest.generateSelfSignedCert(keys, name)).trim();
+        certificate.set(CertificateModel.CERTIFICATE_PEM, pem);
+        certificate.set(CertificateModel.PRIVATE_KEY_PEM, TlsCertificateTest.keyToPem(keys).trim());
+        certificate.set(CertificateModel.EXPIRES_ON, Now.instant().plus(Duration.ofDays(days)));
+        Models.get(CertificateModel.class).save(certificate);
+        return CertificatePem.chainText(pem);
     }
 
     /** Gives the app a file of its own, the operator's: written into its container as it is made. */

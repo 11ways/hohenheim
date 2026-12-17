@@ -4,12 +4,15 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.CertificateHandOverOperations;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.instance.HandOverRenewal;
 import be.elevenways.hohenheim.model.CertificateHandOverModel;
 import be.elevenways.hohenheim.model.CertificateModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.StoredRows;
+import be.elevenways.hohenheim.server.application.ApplicationDeploys;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.cms.CertificateOperationHandlers;
@@ -20,9 +23,12 @@ import be.elevenways.hohenheim.server.runtime.ContainerState;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.InstanceFileSupport;
 import be.elevenways.hohenheim.server.runtime.SignalSupport;
+import be.elevenways.hohenheim.server.runtime.InstanceStatus;
+import be.elevenways.hohenheim.server.source.SiteSources;
 import be.elevenways.hohenheim.server.tls.CertificateCoverage;
 import be.elevenways.hohenheim.server.tls.CertificateOrderBudget;
 import be.elevenways.hohenheim.server.tls.CertificatePem;
+import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.thread.JobRunnerGroup;
@@ -46,7 +52,9 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.time.format.DateTimeParseException;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,6 +62,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.TreeMap;
 
 /**
  * A certificate of this server handed to an app as {@code fullchain.pem} and {@code privkey.pem} in a folder of it,
@@ -69,9 +78,21 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * AIDEV-NOTE: which apps take one is read off their runtime, never a kind list: a driver that stages files before a
  * start (FileStagingSupport.stagesFiles: Docker, and Incus system containers) takes one; a virtual machine, whose
- * disk only its agent reaches while it runs, and a release-managed app, whose containers are its releases', are
- * refused in words. A signal needs SignalSupport (Docker, whose first process is the app); elsewhere the first
- * process is an init the signal does not reach, so the choice is refused there.
+ * disk only its agent reaches while it runs, is refused in words. A signal needs SignalSupport (Docker, whose first
+ * process is the app); elsewhere the first process is an init the signal does not reach, so it is refused there.
+ *
+ * AIDEV-NOTE: an app run as releases of its source (InstanceKinds.isReleaseManaged) owns no container: its files reach
+ * the release a deploy makes, which stages the app's config files (InstanceService.stageConfigFiles) and records their
+ * digests, each generated one by what it renders (ReleaseInputs.CONFIG_FILES), so a renewal reads as a change not
+ * live. A restart choice then makes that release from the commit the running one was made of (no new code, no build:
+ * ApplicationReleases.desiredSettings reuses its image); nothing else does, and the reads say the running release
+ * still holds the certificate valid until the expiry it recorded ({@link #expiriesFor}). A signal reaches no release
+ * with new files, so it is refused there. Until 2026-12-17 every such app was refused: its resolve refused first, in
+ * the words "an application never runs a container itself", since a release staged no files of its app at all.
+ *
+ * AIDEV-NOTE: a server that does not answer is never "written later": whether the app holds the files is not known,
+ * so the hand-over is refused and a renewal is a failure, kept on the hand-over, alerted and on Needs attention
+ * (InstanceAttention.failedCertificateHandOvers).
  *
  * AIDEV-NOTE: a name no certificate of this server covers is ordered for the hand-over when the name lies in a zone
  * this server, or a server it is linked with, answers as its primary (board FO154: DNS-01, so it need not reach this
@@ -194,7 +215,9 @@ public final class CertificateHandOvers {
                 HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_renewal_unknown"));
         }
         int appId = app.get(InstanceModel.ID);
-        InstanceService.Resolved resolved = new InstanceService().resolve(appId);
+        boolean released = InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND));
+        // An app run as releases owns no container to resolve: its own resolve refuses.
+        InstanceService.Resolved resolved = released ? null : new InstanceService().resolve(appId);
         Microcopy refusal = refusalFor(app, resolved, renewal);
         if (refusal != null) {
             throw Violations.ofForm(refusal);
@@ -228,14 +251,15 @@ public final class CertificateHandOvers {
         int handOverId = handOver.get(CertificateHandOverModel.ID);
         if (ordered) {
             startOrder(handOverId, name, caller.detach());
-            return new CertificateHandOverOperations.HandedOver(name, folder, renewal.storageKey(), false, true);
+            return new CertificateHandOverOperations.HandedOver(name, folder, renewal.storageKey(), false, true,
+                released);
         }
         if (rowsWanted) {
             writeFileRows(handOver);
         }
         boolean written;
         try {
-            written = writeInto(resolved, appId, List.of(handOverId));
+            written = resolved != null && writeInto(resolved, appId, List.of(handOverId));
         } catch (IOException | RuntimeException failed) {
             if (made) {
                 forget(handOver);
@@ -249,7 +273,7 @@ public final class CertificateHandOvers {
             handOvers.save(handOver);
         }
         return new CertificateHandOverOperations.HandedOver(certificateName(certificate), folder,
-            renewal.storageKey(), written, false);
+            renewal.storageKey(), written, false, released);
     }
 
     /**
@@ -276,18 +300,20 @@ public final class CertificateHandOvers {
     /**
      * Why the app cannot take a certificate with this renewal, or null when it can.
      *
+     * @param resolved the app's own workload; null for an app run as releases of its source
      * @return the refusal's words, naming the app and its kind
      */
-    private static @Nullable Microcopy refusalFor(@NonNull Row app, InstanceService.@NonNull Resolved resolved,
+    private static @Nullable Microcopy refusalFor(@NonNull Row app, InstanceService.@Nullable Resolved resolved,
                                                   @NonNull HandOverRenewal renewal) {
         String kind = String.valueOf((Object) app.get(InstanceModel.KIND));
         if (app.get(InstanceModel.GENERATED_FOR_MODEL) != null) {
             return HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_not_an_app")
                 .withArg("name", InstanceModel.nameOf(app));
         }
-        if (InstanceKinds.isReleaseManaged(kind)) {
-            return HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_releases")
-                .withArg("name", InstanceModel.nameOf(app));
+        if (resolved == null) {
+            return renewal != HandOverRenewal.SIGNAL ? null
+                : HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_releases").withArg("name",
+                    InstanceModel.nameOf(app));
         }
         if (!(resolved.runtime() instanceof FileStagingSupport staging) || !staging.stagesFiles()) {
             return HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_no_files")
@@ -389,11 +415,16 @@ public final class CertificateHandOvers {
      * other file of the app stays as the container holds it.
      *
      * @return false when the app has no container: its files are written as it is made
+     * @throws Violations {@code certificate_hand_over_unreachable} when its server does not answer: whether it has a
+     *                    container, and what that holds, is not known
      */
     private static boolean writeInto(InstanceService.@NonNull Resolved resolved, int appId,
                                      @NonNull Collection<Integer> handOverIds) throws IOException {
         ContainerState state = resolved.liveStatus().state();
-        if (state == ContainerState.ABSENT || state == ContainerState.UNREACHABLE) {
+        if (state == ContainerState.UNREACHABLE) {
+            throw unreachable(resolved.row());
+        }
+        if (state == ContainerState.ABSENT) {
             return false;
         }
         String model = CertificateHandOverModel.MODEL_ID.toString();
@@ -403,9 +434,22 @@ public final class CertificateHandOvers {
         return true;
     }
 
-    /** Removes the two files from the app's container where it exists; best effort, said in the log. */
+    /** @return the refusal saying the app's server did not answer, so what it holds is not known */
+    private static @NonNull Violations unreachable(@NonNull Row app) {
+        return Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("certificate_hand_over_unreachable")
+            .withArg("name", InstanceModel.nameOf(app)));
+    }
+
+    /**
+     * Removes the two files from the app's container where it exists; best effort, said in the log. An app run as
+     * releases keeps them in its running release: its next deploy stages them no longer.
+     */
     private static void removeFromApp(int appId, @NonNull String folder) {
         try {
+            Row app = Models.get(InstanceModel.class).findById(appId);
+            if (app == null || InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))) {
+                return;
+            }
             InstanceService.Resolved resolved = new InstanceService().resolve(appId);
             ContainerState state = resolved.liveStatus().state();
             if (state == ContainerState.ABSENT || state == ContainerState.UNREACHABLE
@@ -519,11 +563,15 @@ public final class CertificateHandOvers {
     /**
      * Writes the hand-overs' files into the app again and acts on them once: a restart when any of them asks one
      * (it reads every file anew), else a hang-up when any asks one. An app with no container gets them as it is made,
-     * a stopped one keeps them for its next start.
+     * a stopped one keeps them for its next start; an app run as releases is {@link #deliverToRelease}'s.
      *
      * @return whether the files reached a container
      */
     private static boolean deliver(int appId, @NonNull List<Row> handOvers) throws IOException {
+        Row app = Models.get(InstanceModel.class).findById(appId);
+        if (app != null && InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))) {
+            return deliverToRelease(app, handOvers);
+        }
         InstanceService service = new InstanceService();
         InstanceService.Resolved resolved = service.resolve(appId);
         List<Integer> ids = new ArrayList<>();
@@ -552,6 +600,49 @@ public final class CertificateHandOvers {
                 throw new IOException("The runtime of app " + appId + " sends no signal");
             }
             signals.hangUp(resolved.spec().handle(), resolved.spec().ownerLabels());
+        }
+        return true;
+    }
+
+    /**
+     * Acts on the hand-overs of an app run as releases of its source: a restart choice makes a new release of the
+     * commit its running release was made of, which stages the renewed files; any other choice, a stopped app and an
+     * app nothing serves are left as they are, the next deploy or start releasing the files.
+     *
+     * AIDEV-NOTE: never a deploy of the branch's head: a renewal would otherwise ship code nobody asked to ship. An app
+     * built from a repository whose running release names no commit is left as it is, as a choice of nothing is. The
+     * commit's image is reused (ApplicationReleases.desiredSettings), so the release builds nothing.
+     *
+     * @return whether a release holding the files serves now
+     * @throws Violations when the server of its running release does not answer, or the release was refused while the
+     *                    running one kept serving
+     */
+    private static boolean deliverToRelease(@NonNull Row app, @NonNull List<Row> handOvers) {
+        int appId = app.get(InstanceModel.ID);
+        Row serving = ApplicationReleases.ownedServing(appId);
+        boolean restart = false;
+        for (Row handOver : handOvers) {
+            restart |= renewal(handOver) == HandOverRenewal.RESTART;
+        }
+        if (serving == null || !restart) {
+            return false;
+        }
+        InstanceStatus live = new InstanceService().liveStatus(serving.get(InstanceModel.ID));
+        if (live.state() == ContainerState.UNREACHABLE) {
+            throw unreachable(app);
+        }
+        if (!live.running()) {
+            return false;
+        }
+        String commit = ApplicationReleases.storedCommit(serving);
+        boolean repository = SiteSources.hasRepository(ApplicationReleases.withKindFacts(app));
+        if (repository && commit.isEmpty()) {
+            return false;
+        }
+        String ref = repository ? commit : null;
+        ApplicationReleases.Release release = ApplicationDeploys.deploy(appId, ref, null, DeployTrigger.SYSTEM);
+        if (release.refused() != null) {
+            throw release.refused();
         }
         return true;
     }
@@ -618,7 +709,8 @@ public final class CertificateHandOvers {
 
     /**
      * What a read or a list of apps says of the certificates handed to them, in one read of the hand-overs whatever
-     * the page: each one's line, then its order or its last renewal's failure, with when.
+     * the page: each one's line, then its order or its last renewal's failure, with when, or what the running release
+     * of an app run as releases still holds.
      */
     static @NonNull Map<String, List<RecordReadLines.Line>> appLines(@NonNull Collection<String> keys,
                                                                      @NonNull AccessContext access) {
@@ -627,9 +719,11 @@ public final class CertificateHandOvers {
             return lines;
         }
         Map<Integer, List<String>> said = new LinkedHashMap<>();
-        for (Row handOver : Models.get(CertificateHandOverModel.class).findForApps(idsOf(keys))) {
+        List<Row> handOvers = Models.get(CertificateHandOverModel.class).findForApps(idsOf(keys));
+        Map<Integer, Microcopy> released = releaseStates(handOvers);
+        for (Row handOver : handOvers) {
             said.computeIfAbsent(handOver.get(CertificateHandOverModel.INSTANCE_ID), nothing -> new ArrayList<>())
-                .add(withState(access.text(sentence(handOver)), handOver, access));
+                .add(withState(access.text(sentence(handOver)), handOver, released, access));
         }
         said.forEach((id, each) -> lines.computeIfAbsent(String.valueOf(id), nothing -> new ArrayList<>())
             .add(new RecordReadLines.Line(HANDED, String.join("; ", each))));
@@ -644,6 +738,7 @@ public final class CertificateHandOvers {
             return lines;
         }
         List<Row> handOvers = Models.get(CertificateHandOverModel.class).findForCertificates(idsOf(keys));
+        Map<Integer, Microcopy> released = releaseStates(handOvers);
         Set<String> apps = new LinkedHashSet<>();
         for (Row handOver : handOvers) {
             apps.add(String.valueOf((Object) handOver.get(CertificateHandOverModel.INSTANCE_ID)));
@@ -658,7 +753,7 @@ public final class CertificateHandOvers {
                 : HohenheimMicrocopy.APP_NETWORK.of("certificate_handed_to").withArg("app", app)
                     .withArg("folder", folder);
             said.computeIfAbsent(handOver.get(CertificateHandOverModel.CERTIFICATE_ID), nothing -> new ArrayList<>())
-                .add(withState(access.text(where), handOver, access));
+                .add(withState(access.text(where), handOver, released, access));
         }
         said.forEach((id, each) -> lines.computeIfAbsent(String.valueOf(id), nothing -> new ArrayList<>())
             .add(new RecordReadLines.Line(HANDED_TO, String.join("; ", each))));
@@ -674,14 +769,116 @@ public final class CertificateHandOvers {
         return ids;
     }
 
-    /** @return {@code line} followed by the hand-over's order or failure, when it has one */
+    /** @return {@code line} followed by the hand-over's order, failure or what an app's running release holds */
     private static @NonNull String withState(@NonNull String line, @NonNull Row handOver,
+                                             @NonNull Map<Integer, Microcopy> released,
                                              @NonNull AccessContext access) {
         Microcopy state = failure(handOver);
         if (state == null) {
             state = ordering(handOver);
         }
+        if (state == null) {
+            state = released.get((Integer) handOver.get(CertificateHandOverModel.ID));
+        }
         return state == null ? line : line + " " + access.text(state);
+    }
+
+    /**
+     * What the running release of each app run as releases holds of the certificate handed to it, by hand-over id:
+     * that it holds none yet, or the one before and until when that is valid; nothing for a hand-over its running
+     * release holds, for any other app and for an app nothing serves. Read in four queries whatever the count.
+     *
+     * AIDEV-NOTE: judged by the expiry the release recorded for the folder ({@link #expiriesFor}) against the
+     * certificate's own, which every renewal moves. Whether a release holds the files at all is the deploy's own
+     * comparison (ReleaseInputs.CONFIG_FILES), which AppHealth reads as changes not live; this only says until when
+     * the certificate it runs with is valid.
+     */
+    public static @NonNull Map<Integer, Microcopy> releaseStates(@NonNull Collection<Row> handOvers) {
+        Map<Integer, Microcopy> states = new HashMap<>();
+        Set<Integer> appIds = new LinkedHashSet<>();
+        Set<Integer> certificateIds = new LinkedHashSet<>();
+        for (Row handOver : handOvers) {
+            Integer certificateId = handOver.get(CertificateHandOverModel.CERTIFICATE_ID);
+            if (certificateId != null) {
+                appIds.add(handOver.get(CertificateHandOverModel.INSTANCE_ID));
+                certificateIds.add(certificateId);
+            }
+        }
+        if (appIds.isEmpty()) {
+            return states;
+        }
+        List<Row> released = Models.get(InstanceModel.class).find().where(InstanceModel.ID.in(appIds)).all().stream()
+            .filter(app -> InstanceKinds.isReleaseManaged(app.get(InstanceModel.KIND))).toList();
+        if (released.isEmpty()) {
+            return states;
+        }
+        Map<Integer, Row> runtimes = ApplicationReleases.runtimeRows(released);
+        Map<Integer, String> expiries = expiriesOf(certificateIds);
+        for (Row handOver : handOvers) {
+            Integer appId = handOver.get(CertificateHandOverModel.INSTANCE_ID);
+            Row serving = runtimes.get(appId);
+            Integer certificateId = handOver.get(CertificateHandOverModel.CERTIFICATE_ID);
+            if (serving == null || appId.equals(serving.get(InstanceModel.ID)) || certificateId == null) {
+                continue;
+            }
+            String held = EnvVars.toMap(InstanceModel.settingsOf(serving).get(ApplicationReleases.CERTIFICATE_EXPIRIES))
+                .get(String.valueOf((Object) handOver.get(CertificateHandOverModel.FOLDER)));
+            Microcopy state = held == null ? HohenheimMicrocopy.APP_NETWORK.of("certificate_release_waits")
+                : held.equals(expiries.get(certificateId)) ? null : heldUntil(held);
+            if (state != null) {
+                states.put(handOver.get(CertificateHandOverModel.ID), state);
+            }
+        }
+        return states;
+    }
+
+    /** @return that the running release holds the certificate before, valid until {@code held}, or until not known */
+    private static @NonNull Microcopy heldUntil(@NonNull String held) {
+        try {
+            return HohenheimMicrocopy.APP_NETWORK.of("certificate_release_old").withArg("until", Instant.parse(held));
+        } catch (DateTimeParseException unknown) {
+            return HohenheimMicrocopy.APP_NETWORK.of("certificate_release_old_unknown");
+        }
+    }
+
+    /**
+     * The expiry of each certificate handed to the app, by folder: what a release made now records it was staged with
+     * (ApplicationReleases.desiredSettings), so its reads can say until when the one it runs with is valid.
+     *
+     * @return sorted by folder, an expiry not known as empty text; empty when it holds none
+     */
+    public static @NonNull Map<String, String> expiriesFor(int appId) {
+        Map<String, String> byFolder = new TreeMap<>();
+        List<Row> handOvers = of(appId);
+        Set<Integer> certificateIds = new LinkedHashSet<>();
+        for (Row handOver : handOvers) {
+            Integer certificateId = handOver.get(CertificateHandOverModel.CERTIFICATE_ID);
+            if (certificateId != null) {
+                certificateIds.add(certificateId);
+            }
+        }
+        if (certificateIds.isEmpty()) {
+            return byFolder;
+        }
+        Map<Integer, String> expiries = expiriesOf(certificateIds);
+        for (Row handOver : handOvers) {
+            String expiry = expiries.get((Integer) handOver.get(CertificateHandOverModel.CERTIFICATE_ID));
+            if (expiry != null) {
+                byFolder.put(String.valueOf((Object) handOver.get(CertificateHandOverModel.FOLDER)), expiry);
+            }
+        }
+        return byFolder;
+    }
+
+    /** @return each certificate's expiry as an instant's text, empty when it names none, by certificate id */
+    private static @NonNull Map<Integer, String> expiriesOf(@NonNull Collection<Integer> certificateIds) {
+        Map<Integer, String> expiries = new HashMap<>();
+        for (Row certificate : Models.get(CertificateModel.class).find().noCache()
+                .where(CertificateModel.ID.in(certificateIds)).all()) {
+            Instant expires = certificate.get(CertificateModel.EXPIRES_ON);
+            expiries.put(certificate.get(CertificateModel.ID), expires == null ? "" : expires.toString());
+        }
+        return expiries;
     }
 
     /** @return the app's hand-overs, by folder, for its Network tab */
