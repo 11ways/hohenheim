@@ -52,8 +52,9 @@ final class BorgServer implements AutoCloseable {
     }
 
     /**
-     * Starts one on Hohenheim's own Borg image (built on that server by Hohenheim's builder when absent), OpenSSH
-     * installed into the container as it starts: a build cannot start FROM an image only a daemon holds.
+     * Starts one on Hohenheim's own Borg image (built on that server by Hohenheim's builder when absent), OpenSSH and
+     * getfacl (a plain client's extract is compared ACLs included) installed into the container as it starts: a build
+     * cannot start FROM an image only a daemon holds.
      *
      * @param name    the container's name, the test's throwaway prefix in it
      * @param address the Docker host's own address a helper and this machine dial, null for its default bridge's
@@ -74,7 +75,7 @@ final class BorgServer implements AutoCloseable {
         spec.put("Entrypoint", List.of("/bin/sh", "-c", "set -e"
             + "; apt-get -o Acquire::Retries=3 update >/dev/null"
             + "; DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends"
-            + " openssh-server >/dev/null"
+            + " openssh-server acl >/dev/null"
             + "; mkdir -p /run/sshd /root/.ssh " + ALLOWED + " " + OTHER
             + "; chmod 0700 /root/.ssh"
             + "; useradd -m -s /bin/sh noborg; mkdir -p /home/noborg/.ssh"

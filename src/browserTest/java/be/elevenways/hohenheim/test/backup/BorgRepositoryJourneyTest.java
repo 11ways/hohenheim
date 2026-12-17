@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
@@ -88,11 +89,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
@@ -494,13 +498,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
      * An app's folders to the repository (design BG0 module 2): two kept folders and one not kept, held at one
      * instant and read by a helper on the app's own server; a change of one file sends only that; the keep rule
      * removes exactly what it names; a backup removed outside Hohenheim is GONE and one of Hohenheim's name without a
-     * row is found; one backup deleted by a person; a stop, a killed helper and a row a dead process left, each
-     * leaving no copy behind and the next backup passing; two apps at once, after which the repository checks clean
-     * and both archives extract.
+     * row is found; one backup deleted by a person.
      */
     @Test
     void anAppsFoldersGoToTheRepositoryAndAreFoundKeptAndRemoved() throws Exception {
-        BorgServer repositories = server();
+        long began = System.nanoTime();
+        server();
         Attached world = attach("apps");
         String path = world.path();
         String passphrase = world.passphrase();
@@ -510,9 +513,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         Path root = world.root();
         McpHttpSession admin = world.admin();
         AccessContext operator = TenantConduits.operator();
-        String tag = world.tag();
-        List<Integer> apps = world.apps();
-        InstanceService service = new InstanceService();
+        System.out.println("BG2C COST apps attached: " + millisSince(began) + " ms");
         try {
             Path data = Path.of(InstanceVolumes.hostPathFor(app, "data"));
             InstanceBackups backups = new InstanceBackups();
@@ -524,7 +525,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 backups.backupNow(app, run)));
             String firstName = first.get(InstanceBackupModel.REMOTE_KEY);
             Map<String, Object> firstSummary = RawValues.map(first.get(InstanceBackupModel.SUMMARY));
-            System.out.println("BG2 STEP 1: " + firstName + " " + firstSummary + " " + run.lines);
+            System.out.println("BG2 STEP 1 (" + millisSince(began) + " ms): " + firstName + " " + firstSummary + " "
+                + run.lines);
             assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 1").isEqualTo("complete");
             assertThat(firstName).as("step 1: our name").matches("hohenheim-" + ControllerIdentity.token()
                 + "-AP[0-9]+-[0-9]{8}T[0-9]{6}Z-" + first.get(InstanceBackupModel.ID));
@@ -609,8 +611,36 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(archives(path, passphrase)).as("step 5: deleted").doesNotContain(foundName)
                 .contains(String.valueOf((Object) Objects.requireNonNull(Models.get(InstanceBackupModel.class)
                     .findById(fourth)).get(InstanceBackupModel.REMOTE_KEY)));
+            System.out.println("BG2C COST anAppsFoldersGoToTheRepositoryAndAreFoundKeptAndRemoved: "
+                + millisSince(began) + " ms");
+        } finally {
+            detach(world);
+        }
+    }
 
-            // 6. A person's stop: Borg ends, the row FAILED in words, no copy left, no secret on the helper.
+    /**
+     * A run that does not end as it should (design BG0 section 8, a step that must exist): a person's stop, a helper
+     * killed from outside and a row a dead process left sending, each leaving no copy of a folder behind and the
+     * next backup passing.
+     */
+    @Test
+    void aStoppedKilledOrAbandonedRunLeavesNoCopyAndTheNextPasses() throws Exception {
+        long began = System.nanoTime();
+        Attached world = attach("ended");
+        String passphrase = world.passphrase();
+        String path = world.path();
+        int storageId = world.storageId();
+        int app = world.app();
+        Path root = world.root();
+        String tag = world.tag();
+        System.out.println("BG2C COST ended attached: " + millisSince(began) + " ms");
+        try {
+            Path data = Path.of(InstanceVolumes.hostPathFor(app, "data"));
+            InstanceBackups backups = new InstanceBackups();
+            String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                String.valueOf(app)));
+
+            // 1. A person's stop: Borg ends, the row FAILED in words, no copy left, no secret on the helper.
             Path big = data.resolve("big.bin");
             byte[] random = new byte[1024 * 1024];
             java.util.Random seeded = new java.util.Random(7);
@@ -622,27 +652,30 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             }
             Recorded stopping = new Recorded(true);
             Throwable stopped = catchThrowable(() -> backups.backupNow(app, stopping));
-            System.out.println("BG2 STEP 6: " + stopping.lines + " helper " + stopping.inspected);
-            assertThat(stopped).as("step 6: stopped").isInstanceOf(Violations.class);
+            System.out.println("BG2 ENDED 1 (" + millisSince(began) + " ms): " + stopping.lines + " helper "
+                + stopping.inspected);
+            assertThat(stopped).as("step 1: stopped").isInstanceOf(Violations.class);
             // The repository's path holds the passphrase (attach plants it for the masking step); no secret itself.
             assertThat(stopping.inspected.replace(path, "<the repository's path>"))
-                .as("step 6: no secret in the helper's environment, arguments or labels")
+                .as("step 1: no secret in the helper's environment, arguments or labels")
                 .doesNotContain(passphrase).doesNotContain("PRIVATE KEY").isNotEmpty();
-            assertThat(latestStatus(app)).as("step 6: failed").isEqualTo("failed");
-            assertThat(heldCopies(root)).as("step 6: no copy left").isEmpty();
+            assertThat(latestStatus(app)).as("step 1: failed").isEqualTo("failed");
+            assertThat(heldCopies(root)).as("step 1: no copy left").isEmpty();
 
-            // 7. A helper killed from outside: failed, no copy left, and the next backup passes.
+            // 2. A helper killed from outside: failed, no copy left, and the next backup passes.
             CompletableFuture<Integer> killed = inBackground(() -> backups.backupNow(app));
             String helper = Retry.of(Backoff.fixed(Duration.ofMillis(100)), 1800).run(() -> runningHelper(app));
             new HostService().clientFor(SERVER).stopContainer(helper, 0);
-            assertThat(catchThrowable(killed::join)).as("step 7: killed").isNotNull();
-            assertThat(heldCopies(root)).as("step 7: no copy left").isEmpty();
+            assertThat(catchThrowable(killed::join)).as("step 2: killed").isNotNull();
+            assertThat(latestStatus(app)).as("step 2: failed").isEqualTo("failed");
+            assertThat(heldCopies(root)).as("step 2: THE ASSERTION, no copy left").isEmpty();
             Files.delete(big);
             assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(
-                backups.backupNow(app))).get(InstanceBackupModel.STATUS)).as("step 7: the next passes")
+                backups.backupNow(app))).get(InstanceBackupModel.STATUS)).as("step 2: the next passes")
                 .isEqualTo("complete");
+            System.out.println("BG2 ENDED 2 (" + millisSince(began) + " ms)");
 
-            // 8. A row a dead process left sending, its copy still there and its helper gone: the next backup's
+            // 3. A row a dead process left sending, its copy still there and its helper gone: the next backup's
             //    settle fails it (not in the repository), removes the copy, then passes itself.
             String leftCopy = InstanceVolumes.hostPathFor(app, "data") + "@borg-dead";
             Files.createDirectories(Path.of(leftCopy));
@@ -660,29 +693,107 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 .updateAll();
             int afterDead = backups.backupNow(app);
             assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(dead.get(
-                InstanceBackupModel.ID))).get(InstanceBackupModel.STATUS)).as("step 8: settled").isEqualTo("failed");
-            assertThat(Files.exists(Path.of(leftCopy))).as("step 8: THE ASSERTION, no copy left").isFalse();
+                InstanceBackupModel.ID))).get(InstanceBackupModel.STATUS)).as("step 3: settled").isEqualTo("failed");
+            assertThat(Files.exists(Path.of(leftCopy))).as("step 3: THE ASSERTION, no copy left").isFalse();
             assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(afterDead))
-                .get(InstanceBackupModel.STATUS)).as("step 8: the next passes").isEqualTo("complete");
+                .get(InstanceBackupModel.STATUS)).as("step 3: the next passes").isEqualTo("complete");
+            assertThat(heldCopies(root)).as("step 3: and leaves none either").isEmpty();
+            System.out.println("BG2C COST aStoppedKilledOrAbandonedRunLeavesNoCopyAndTheNextPasses: "
+                + millisSince(began) + " ms");
+        } finally {
+            detach(world);
+        }
+    }
 
-            // 9. Two apps at once: one after the other in the repository's turn; it checks clean and both extract.
-            int other = dockerApp("bg2-other-" + tag, storageId);
+    /**
+     * Two apps and one repository (design BG0 section 8, a step that must exist): an app whose deploy runs waits for
+     * it holding no turn of the repository, so another app's backup goes first; two apps at once take the turn one
+     * after the other, the repository checks clean and both archives extract with what each app wrote.
+     */
+    @Test
+    void twoAppsTakeTheRepositoryInTurnAndOneWaitingForADeployHoldsNoTurn() throws Exception {
+        long began = System.nanoTime();
+        Attached world = attach("turns");
+        String path = world.path();
+        String passphrase = world.passphrase();
+        int app = world.app();
+        Path root = world.root();
+        List<Integer> apps = world.apps();
+        System.out.println("BG2C COST turns attached: " + millisSince(began) + " ms");
+        CountDownLatch deployed = new CountDownLatch(1);
+        try {
+            InstanceBackups backups = new InstanceBackups();
+            int other = dockerApp("bg2-other-" + world.tag(), world.storageId());
             apps.add(other);
             InstanceVolumes.declare(other, "data", "/data", null, false);
-            service.deploy(other);
+            new InstanceService().deploy(other);
             Files.writeString(Path.of(InstanceVolumes.hostPathFor(other, "data")).resolve("other.txt"), "other");
+
+            // 1. A deploy holds the app (its claim, as a running deploy holds it): the app's backup waits for it with
+            //    the repository's turn given back, nothing of the app held and no row; the other app's backup takes
+            //    the turn meanwhile and is made while the deploy still runs; once it ends, the waiting one is made.
+            CountDownLatch deploying = new CountDownLatch(1);
+            CompletableFuture<Integer> deploy = inBackground(() -> InstanceOperationLock.production().exclusive(app,
+                InstanceOperationLock.Contention.QUEUE, () -> {
+                    deploying.countDown();
+                    try {
+                        assertThat(deployed.await(3, TimeUnit.MINUTES)).as("step 1: the deploy was let end").isTrue();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return 0;
+                }));
+            assertThat(deploying.await(30, TimeUnit.SECONDS)).as("step 1 anchor: the deploy holds the app").isTrue();
+            CompletableFuture<Integer> waiting = inBackground(() -> backups.backupNow(app));
+            Retry.of(Backoff.fixed(Duration.ofMillis(100)), 1200).run(() -> {
+                if (!InstanceOperationLock.production().isQueued(app) || waiting.isDone()) {
+                    throw new IOException("the app's backup does not wait for the deploy yet; done " + waiting.isDone());
+                }
+                return true;
+            });
+            assertThat(latestStatus(app)).as("step 1: no row while it waits").isNull();
+            assertThat(heldCopies(root)).as("step 1: nothing of the app held while it waits").isEmpty();
+            Row first = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(backups.backupNow(other)));
+            System.out.println("BG2 TURNS 1 (" + millisSince(began) + " ms): the other app's backup " + first.get(
+                InstanceBackupModel.STATUS) + " while the deploy runs " + !deploy.isDone() + " and the app waits "
+                + InstanceOperationLock.production().isQueued(app));
+            assertThat((String) first.get(InstanceBackupModel.STATUS)).as("step 1: THE ASSERTION, the other app's"
+                + " backup is made while the deploy runs").isEqualTo("complete");
+            assertThat(deploy.isDone()).as("step 1: the deploy still runs").isFalse();
+            assertThat(waiting.isDone()).as("step 1: the app's backup still waits").isFalse();
+            deployed.countDown();
+            assertThat(deploy.join()).isZero();
+            assertThat((String) Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(waiting.join()))
+                .get(InstanceBackupModel.STATUS)).as("step 1: the waiting one is made after the deploy")
+                .isEqualTo("complete");
+
+            // 2. Two apps at once: one after the other in the repository's turn; it checks clean, and both archives
+            //    extract with what each app wrote.
             CompletableFuture<Integer> one = inBackground(() -> backups.backupNow(app));
             CompletableFuture<Integer> two = inBackground(() -> backups.backupNow(other));
-            for (int each : List.of(one.join(), two.join())) {
-                String archive = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(each))
-                    .get(InstanceBackupModel.REMOTE_KEY);
+            Map<Integer, String> wrote = Map.of(one.join(), "data/data/notes.txt", two.join(), "data/data/other.txt");
+            Map<String, String> holds = Map.of("data/data/notes.txt", "one", "data/data/other.txt", "other");
+            System.out.println("BG2 TURNS 2 (" + millisSince(began) + " ms): " + wrote);
+            for (Map.Entry<Integer, String> each : wrote.entrySet()) {
+                Row made = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(each.getKey()));
+                String archive = made.get(InstanceBackupModel.REMOTE_KEY);
+                assertThat((String) made.get(InstanceBackupModel.STATUS)).as("step 2: " + archive)
+                    .isEqualTo("complete");
                 assertThat(borg(path, passphrase, "extract", "--dry-run", BorgHelper.ARCHIVE_PREFIX + archive)
-                    .exitCode()).as("step 9: " + archive + " extracts").isZero();
+                    .exitCode()).as("step 2: " + archive + " extracts whole").isZero();
+                assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + archive,
+                    each.getValue()).output()).as("step 2: " + archive + " holds what its app wrote")
+                    .isEqualTo(holds.get(each.getValue()));
             }
             BorgHelper.Outcome checked = borg(path, passphrase, "check", BorgHelper.REPOSITORY);
-            assertThat(checked.exitCode()).as("step 9: THE ASSERTION, borg check is clean: " + checked.errors())
+            assertThat(checked.exitCode()).as("step 2: THE ASSERTION, borg check is clean: " + checked.errors())
                 .isZero();
+            assertThat(heldCopies(root)).as("step 2: no copy left").isEmpty();
+            System.out.println("BG2C COST twoAppsTakeTheRepositoryInTurnAndOneWaitingForADeployHoldsNoTurn: "
+                + millisSince(began) + " ms");
         } finally {
+            // A step that failed while the stand-in deploy held the app lets it end first.
+            deployed.countDown();
             detach(world);
         }
     }
@@ -923,7 +1034,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         row.set(InstanceModel.NAME, name);
         row.set(InstanceModel.KIND, "hohenheim:docker_container");
         row.set(InstanceModel.SETTINGS, new java.util.LinkedHashMap<>(Map.of("image", "alpine", "tag", "latest",
-            "command", "sleep 3600")));
+            "command", "/bin/sh -c \"trap 'exit 0' TERM; while true; do sleep 1; done\"")));
         row.set(InstanceModel.STATUS, InstanceModel.STATUS_CREATED);
         row.set(InstanceModel.HOST_ID, HostModel.localHostId());
         row.set(InstanceModel.BACKUP_TARGET_ID, storageId);
@@ -962,12 +1073,13 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
 
     /**
      * Leaves Borg's own checkpoint of an archive that was never finished: a create that reads random bytes without
-     * end, checkpointing every second, asked to end as Ctrl-C asks (SIGINT) once it read 20 MB, and ended by the
-     * daemon within a minute if it does not.
+     * end, checkpointing every second, stopped by the daemon (TERM, as a person's stop ends a helper) once it read
+     * 20 MB for three seconds.
      *
      * AIDEV-NOTE: /dev/zero is no stand-in: Borg reads its all-zero chunks on a path where it neither checkpoints
      * nor heeds SIGINT (measured 2026-12-17: 220 GB read, no checkpoint, still running after five minutes). With random
-     * bytes the SIGINT went unheeded too (run 152): the checkpoint is the periodic one, the end the daemon's stop.
+     * bytes the SIGINT went unheeded too (run 152), and each wait for it cost a minute: the checkpoint is the periodic
+     * one, the end the daemon's stop.
      */
     private static void interrupted(@NonNull String path, @NonNull String passphrase, @NonNull String name)
             throws Exception {
@@ -979,6 +1091,9 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             List.of("create", "--read-special", "--checkpoint-interval", "1", "--progress", "--log-json",
                 BorgHelper.ARCHIVE_PREFIX + name, "/dev/urandom"), BorgHelper.Launch.PLAIN, null);
         Pattern read = Pattern.compile("\"original_size\": ([0-9]+)");
+        AtomicReference<Long> readingSince = new AtomicReference<>();
+        // Read for three seconds and 20 MB: past Borg's one-second checkpoint interval, so a checkpoint was committed
+        // (a stop at once after 20 MB left none, run 153).
         Retry.of(Backoff.fixed(Duration.ofMillis(200)), 600).run(() -> {
             String said = docker.containerLogs(handle, false, true, 5);
             Matcher sized = read.matcher(said == null ? "" : said);
@@ -986,12 +1101,16 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             while (sized.find()) {
                 most = Math.max(most, Long.parseLong(sized.group(1)));
             }
-            if (most < 20_000_000L) {
+            if (most > 0) {
+                readingSince.compareAndSet(null, System.nanoTime());
+            }
+            Long since = readingSince.get();
+            if (most < 20_000_000L || since == null || millisSince(since) < 3000) {
                 throw new IOException("Borg has read " + most + " bytes of " + name);
             }
             return most;
         });
-        docker.signalContainer(handle, "INT");
+        BorgHelper.stop(SERVER, handle);
         BorgHelper.Outcome ended = BorgHelper.follow(SERVER, handle, Duration.ofMinutes(1), BorgHelper.Watch.NONE);
         System.out.println("BG2 INTERRUPTED " + name + ": exited " + ended.exitCode() + ", stopped "
             + ended.stopped());
