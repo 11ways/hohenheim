@@ -102,7 +102,7 @@ public final class BorgBackups {
     /** How long Borg waits for a lock another program holds before it refuses (exit 73). */
     static final String LOCK_WAIT = "600";
 
-    /** How many archives without a row one read takes in: each costs a helper reading its manifest. */
+    /** How many archives found without a row one helper reads the manifests of. */
     static final int FOUND_PER_READ = 10;
 
     /** Hohenheim's archive names: the controller's token, the app's code, the start in UTC, the row's id. */
@@ -900,6 +900,25 @@ public final class BorgBackups {
     }
 
     /**
+     * {@link #read} of a saved storage on a thread of its own, once a writer's turn let it: what its Save starts; a
+     * read that fails is logged and left for the next.
+     */
+    public static void readQuietly(int storageId) {
+        Datasource datasource = Db.currentOrDefault();
+        FOLLOWERS.get().fireAndForget(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.BOOT,
+            () -> HandlerSupport.inScope(datasource, () -> {
+                try {
+                    Row storage = Models.get(BackupTargetModel.class).findById(storageId);
+                    if (isBorg(storage)) {
+                        read(Objects.requireNonNull(storage));
+                    }
+                } catch (IOException | RuntimeException unread) {
+                    Blast.log("BORG: could not read the repository of storage", storageId, "-", unread.getMessage());
+                }
+            })));
+    }
+
+    /**
      * Settles a storage's rows against a whole list of its repository: a complete row whose archive is not there is
      * GONE (not removed by Hohenheim), and an archive of an app in Hohenheim's name form without a row becomes one,
      * found, its summary read from its own manifest; a few per read. A database's dumps settle beside (BorgDumps).
@@ -910,7 +929,12 @@ public final class BorgBackups {
         }
         BorgLedger.APPS.reconcile(repository, listing, BorgBackups::found);
         // A database's dump, its comment read for what it holds, only when it is one whole dump.
-        BorgLedger.DUMPS.reconcile(repository, listing, BorgDumps::found);
+        BorgLedger.DUMPS.reconcile(repository, listing, (at, archives) -> archives.forEach(archive -> {
+            Matcher name = OUR_NAME.matcher(archive.name());
+            if (name.matches()) {
+                BorgDumps.found(at, archive, name);
+            }
+        }));
     }
 
     /** @return the letters a record code starts with: whose kind its archive is ({@code AP} of {@code AP31}) */
@@ -918,39 +942,58 @@ public final class BorgBackups {
         return code.replaceFirst("[0-9]+$", "");
     }
 
-    /** Makes the row of an archive found without one, its summary from the manifest it carries. */
-    private static void found(@NonNull Repository repository, Listing.@NonNull Archive archive,
-                              @NonNull Matcher name) {
-        Map<String, Object> summary = new LinkedHashMap<>();
+    /**
+     * Makes the rows of archives found without one, each summary from the manifest it carries, read up to
+     * BorgRestores.MANIFEST_LIMIT and parsed strictly; an archive whose manifest cannot be read gets a row saying
+     * nothing of it but its name and time.
+     */
+    private static void found(@NonNull Repository repository, @NonNull List<Listing.Archive> archives) {
+        Map<String, byte[]> manifests = Map.of();
         try {
+            List<String> arguments = new ArrayList<>(List.of("hohenheim-files",
+                String.valueOf(BorgRestores.MANIFEST_LIMIT), BackupManifest.BORG_MANIFEST_PATH));
+            archives.forEach(archive -> arguments.add(BorgHelper.ARCHIVE_PREFIX + archive.name()));
             BorgHelper.Outcome read = BorgRuns.reading(repository.address(), () -> BorgHelper.run(
-                repository.serverName(), repository.address(), repository.pinned(), repository.secrets(),
-                List.of("extract", "--stdout", "--lock-wait", LOCK_WAIT,
-                    BorgHelper.ARCHIVE_PREFIX + archive.name(), BackupManifest.BORG_MANIFEST_PATH), COMMAND_WAIT));
+                repository.serverName(), repository.address(), repository.pinned(), repository.secrets(), arguments,
+                BorgHelper.Launch.reading(Map.of(), 0), COMMAND_WAIT));
             if (read.exitCode() == 0) {
-                summary.putAll(BackupManifest.fromMap(new Dry().parse(read.output())).toSummary());
+                manifests = BorgRestores.filesOf(read.output());
             }
         } catch (IOException | RuntimeException unread) {
-            Blast.log("BORG: could not read the manifest of found archive", archive.name(), "-",
+            Blast.log("BORG: could not read the manifests of", archives.size(), "found archives -",
                 unread.getMessage());
         }
-        summary.put(InstanceBackupModel.SUMMARY_FOUND, true);
-        summary.put(InstanceBackupModel.SUMMARY_ARCHIVE_ID, archive.id());
-        Row row = Models.get(InstanceBackupModel.class).createEmptyRow();
-        // Its app is this installation's only when this controller made it and the code still names an app here.
-        if (ControllerIdentity.token().equals(name.group(1))) {
-            String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, name.group(2));
-            if (key != null && Models.get(InstanceModel.class).findById(Integer.valueOf(key)) != null) {
-                row.set(InstanceBackupModel.INSTANCE_ID, Integer.valueOf(key));
+        for (Listing.Archive archive : archives) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            byte[] manifest = manifests.get(archive.name());
+            if (manifest != null) {
+                try {
+                    summary.putAll(BackupManifest.fromMap(new Dry().parse(new String(manifest,
+                        java.nio.charset.StandardCharsets.UTF_8))).toSummary());
+                } catch (IOException | RuntimeException unread) {
+                    Blast.log("BORG: the manifest of found archive", archive.name(), "is refused -",
+                        unread.getMessage());
+                }
             }
+            summary.put(InstanceBackupModel.SUMMARY_FOUND, true);
+            summary.put(InstanceBackupModel.SUMMARY_ARCHIVE_ID, archive.id());
+            Matcher name = OUR_NAME.matcher(archive.name());
+            Row row = Models.get(InstanceBackupModel.class).createEmptyRow();
+            // Its app is this installation's only when this controller made it and the code still names an app here.
+            if (name.matches() && ControllerIdentity.token().equals(name.group(1))) {
+                String key = RecordCodes.keyOfCode(InstanceModel.MODEL_ID, name.group(2));
+                if (key != null && Models.get(InstanceModel.class).findById(Integer.valueOf(key)) != null) {
+                    row.set(InstanceBackupModel.INSTANCE_ID, Integer.valueOf(key));
+                }
+            }
+            row.set(InstanceBackupModel.TARGET_ID, repository.storageId());
+            row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
+            row.set(InstanceBackupModel.REMOTE_KEY, archive.name());
+            row.set(InstanceBackupModel.STARTED_AT, archive.start());
+            row.set(InstanceBackupModel.FINISHED_AT, archive.start());
+            row.set(InstanceBackupModel.SUMMARY, summary);
+            Models.get(InstanceBackupModel.class).save(row);
         }
-        row.set(InstanceBackupModel.TARGET_ID, repository.storageId());
-        row.set(InstanceBackupModel.STATUS, InstanceBackupModel.STATUS_COMPLETE);
-        row.set(InstanceBackupModel.REMOTE_KEY, archive.name());
-        row.set(InstanceBackupModel.STARTED_AT, archive.start());
-        row.set(InstanceBackupModel.FINISHED_AT, archive.start());
-        row.set(InstanceBackupModel.SUMMARY, summary);
-        Models.get(InstanceBackupModel.class).save(row);
     }
 
     // -- runs a stopped Hohenheim left -------------------------------------------------------------------------------

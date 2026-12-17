@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.Blast;
@@ -399,6 +400,15 @@ public final class BackupTargetParts {
                     }
                     judgeBeforeSave(save.row(), save.isCreate()
                         ? HohenheimStorages.ownerOfCreator(save.access()) : HohenheimStorages.ownerOf(save.row()));
+                })
+                // A Borg repository saved is read whole once the save stands: a fresh Hohenheim given only its address
+                // and passphrase finds every backup it holds as a row to restore from (design BG0 5, "Test reads it").
+                .afterSave(save -> {
+                    if (BorgBackups.isBorg(save.row()) && save.key() != null) {
+                        int storageId = Integer.parseInt(String.valueOf(save.key()));
+                        Models.get(BackupTargetModel.class).getResolvedDatasource()
+                            .afterCommit(() -> BorgBackups.readQuietly(storageId));
+                    }
                 })
                 .build())
             .tabs(ResourceTabs.<Row>of(List.of(overview())).withHistory().withContributions())

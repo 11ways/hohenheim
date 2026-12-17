@@ -263,17 +263,24 @@ public final class InstanceBackupOperationHandlers {
     }
 
     /**
-     * Checks the backup can be read, backs the instance up, then restores the backup onto it: the first step says the
-     * check held, the second names the backup taken first, as the way back when no start proved the restored data.
+     * Checks the backup can be read, backs the instance up, then restores the backup onto it, or one kept folder of
+     * it: the first step says the check held, the second names the backup taken first, as the way back when no start
+     * proved the restored data; a step names the folders the app owns that a Borg backup leaves standing.
      */
-    private static @NonNull Integer restoreInPlace(@NonNull OperationCall<Row, Void> call) {
+    private static @NonNull Integer restoreInPlace(
+            @NonNull OperationCall<Row, InstanceBackupOperations.InPlaceInput> call) {
         Row backup = call.subject();
-        InstanceBackups.InPlace restored = restoreRun().restoreInPlace(backup.get(InstanceBackupModel.ID),
+        String folder = call.input() == null ? null : call.input().path();
+        InstanceBackups.InPlace restored = restoreRun().restoreInPlace(backup.get(InstanceBackupModel.ID), folder,
             () -> call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place_checked")
                 .withArg("at", InstanceBackupModel.title(backup))));
         int before = restored.before();
         Row taken = Models.get(InstanceBackupModel.class).findById(before);
         Microcopy beforeTitle = taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before);
+        if (!restored.ownedLeft().isEmpty()) {
+            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_owned_left")
+                .withArg("folders", String.join(", ", restored.ownedLeft())));
+        }
         if (!restored.kept().isEmpty()) {
             Integer wayBack = restored.wayBack();
             String code = wayBack == null ? null

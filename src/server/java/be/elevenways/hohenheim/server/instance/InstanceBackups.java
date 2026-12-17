@@ -54,7 +54,9 @@ import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
+import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.files.FileFailure;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.HostPreflight;
@@ -1281,24 +1283,10 @@ public final class InstanceBackups {
         // into control-plane state.
         tenantRestore(backup);
         refuseComputerCopy(backup);
-        refuseInRepository(backup);
-        StorageAdapter target = BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
+        // A Borg repository keeps no files under keys: its archive is read where it lies (BorgRestores).
+        StorageAdapter target = BorgRestores.inRepository(backup) ? null
+            : BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
         return restoreToNew(backup, target, newName, serverSpelling);
-    }
-
-    /**
-     * Refuses a restore of a backup in a Borg repository in words: until Hohenheim restores one (design BG0 module
-     * 3), the way back is Borg itself with the storage's sheet.
-     */
-    private void refuseInRepository(@NonNull Row backup) {
-        Integer storageId = backup.get(InstanceBackupModel.TARGET_ID);
-        Row storage = storageId == null ? null : Models.get(BackupTargetModel.class).findById(storageId);
-        if (BorgBackups.isBorg(storage)) {
-            throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_plain")
-                .withArg("storage", String.valueOf((Object) Objects.requireNonNull(storage)
-                    .get(BackupTargetModel.NAME))).withArg("archive",
-                    String.valueOf((Object) backup.get(InstanceBackupModel.REMOTE_KEY))));
-        }
     }
 
     /**
@@ -1316,8 +1304,8 @@ public final class InstanceBackups {
         }
     }
 
-    /** Explicit-target variant (tests, future re-target flows). */
-    public @NonNull Restored restoreToNew(@NonNull Row backup, @NonNull StorageAdapter target,
+    /** Explicit-target variant (tests, future re-target flows); a null target reads a Borg backup's repository. */
+    public @NonNull Restored restoreToNew(@NonNull Row backup, @Nullable StorageAdapter target,
                                           @Nullable String newName,
                                           @Nullable Object serverSpelling) {
         if (!InstanceBackupModel.isRestorable(backup)) {
@@ -1335,33 +1323,42 @@ public final class InstanceBackups {
     }
 
     /** {@link #restoreToNew}'s body, run as the creation owner the restore charges. */
-    private @NonNull Restored restoreToNewOwned(@NonNull Row backup, @NonNull StorageAdapter target,
+    private @NonNull Restored restoreToNewOwned(@NonNull Row backup, @Nullable StorageAdapter target,
                                                 @Nullable String newName, @Nullable Object serverSpelling,
                                                 @Nullable TenantRestore tenant) {
         String stamp = UtcStamp.now();
         Path staging = stagingRoot().resolve("restore-" + backup.get(InstanceBackupModel.ID)
             + "-" + stamp);
-        BackupArchive.Opened opened = null;
+        Payload payload = null;
         try {
             // -- verification, before ANYTHING exists --------------------------
             try {
-                opened = openVerified(backup, target, staging);
+                payload = target == null ? new RepositoryPayload(openRepository(backup))
+                    : new ArchivePayload(openVerified(backup, target, staging));
             } catch (IOException corrupt) {
                 throw this.prerequisite.apply(unreadableBackup(corrupt));
             }
             String name = newName != null && !newName.isBlank() ? newName
-                : opened.manifest().instanceName() + "-restored-" + stamp;
-            return restoreOpened(opened, staging, name, serverSpelling, tenant, backup.get(InstanceBackupModel.ID),
+                : payload.manifest().instanceName() + "-restored-" + stamp;
+            return restoreOpened(payload, staging, name, serverSpelling, tenant, backup.get(InstanceBackupModel.ID),
                 sourceServerOf(backup), backup.get(InstanceBackupModel.INSTANCE_ID), null);
         } finally {
-            if (opened != null) {
-                try {
-                    Files.deleteIfExists(opened.zip());
-                } catch (IOException ignored) {
-                    // staging cleanup below covers it
-                }
+            if (payload != null) {
+                payload.close();
             }
             FileTrees.deleteQuietly(staging);
+        }
+    }
+
+    /**
+     * @return a Borg backup's archive read for its restore (BorgRestores.open), nothing changed anywhere
+     * @throws RuntimeException its refusal, as a restore's prerequisite
+     */
+    private BorgRestores.@NonNull Opened openRepository(@NonNull Row backup) {
+        try {
+            return BorgRestores.open(backup);
+        } catch (Violations refused) {
+            throw this.prerequisite.apply(refused);
         }
     }
 
@@ -1404,8 +1401,8 @@ public final class InstanceBackups {
     public @NonNull Restored restoreMoved(BackupArchive.@NonNull Opened opened, @NonNull Path staging, int serverId,
                                           @NonNull String code, @NonNull String source, @Nullable Integer leftover,
                                           @NonNull String here, @NonNull Landed attach, @NonNull Landed landed) {
-        return restoreOpened(opened, staging, opened.manifest().instanceName(), serverId, null, null, null, null,
-            new Arrival(code, source, attach, landed, leftover, here));
+        return restoreOpened(new ArchivePayload(opened), staging, opened.manifest().instanceName(), serverId, null,
+            null, null, null, new Arrival(code, source, attach, landed, leftover, here));
     }
 
     /**
@@ -1556,12 +1553,12 @@ public final class InstanceBackups {
      * @param sourceId     the record the backup was made of, null for a move
      * @param moved        a move's arrival, null for a restore
      */
-    private @NonNull Restored restoreOpened(BackupArchive.@NonNull Opened opened, @NonNull Path staging,
+    private @NonNull Restored restoreOpened(@NonNull Payload payload, @NonNull Path staging,
                                             @NonNull String name, @Nullable Object serverSpelling,
                                             @Nullable TenantRestore tenant, @Nullable Object backupId,
                                             @Nullable Integer sourceServer, @Nullable Integer sourceId,
                                             @Nullable Arrival moved) {
-        BackupManifest manifest = opened.manifest();
+        BackupManifest manifest = payload.manifest();
         InstanceKindHandler restoredKind = InstanceKinds.getHandler(manifest.kind());
         if (restoredKind == null) {
             throw this.prerequisite.apply(Violations.ofField("kind", manifest.kind(),
@@ -1634,13 +1631,13 @@ public final class InstanceBackups {
             requireApplicationInventory(manifest);
             checkRestore(() -> RestoreCapacity.require(serverId, Math.addExact(manifest.totalVolumeBytes(),
                 Math.addExact(manifest.application().artifact().size(), manifest.application().image().size()))));
-            runtimeImageId = bindRuntimeImage(manifest.application().runtimeImage());
+            runtimeImageId = bindRuntimeImage(manifest.application().runtimeImage(), payload.trusted());
         } else if (manifest.application() != null) {
             throw new IllegalStateException("Application payload belongs to a non-application kind");
         } else if (manifest.profile() != null && manifest.profile().runtimeImage() != null) {
             // A workspace cannot exist without the runtime image it runs inside: re-bound by name, refused when
             // this controller's image of that name differs.
-            runtimeImageId = bindRuntimeImage(manifest.profile().runtimeImage());
+            runtimeImageId = bindRuntimeImage(manifest.profile().runtimeImage(), payload.trusted());
         }
 
         // -- create the NEW record (quota reserves in the save pipeline) ----
@@ -1664,7 +1661,7 @@ public final class InstanceBackups {
             record.set(InstanceModel.MOVE_FROM, moved.source());
             record.set(InstanceModel.MOVED_FROM, moved.source());
             // The reach its source gave it there, carried (OperatorTrustedWrites.landing keeps it at the insert).
-            Map<String, Object> carried = opened.manifest().moved();
+            Map<String, Object> carried = manifest.moved();
             record.set(InstanceModel.TARGET_TRUSTED, carried != null
                 && Boolean.TRUE.equals(carried.get(InstanceModel.TARGET_TRUSTED.getName())));
             Model instances = Models.get(InstanceModel.class);
@@ -1690,7 +1687,7 @@ public final class InstanceBackups {
                 if (moved != null) {
                     moved.attach().landed(newId);
                 }
-                Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
+                Restored restored = landRestore(backupId, manifest, payload, staging, profile, application, record,
                     newId, notRestored, ports.moved(), arrival.told(), moved == null, sourceId);
                 if (moved != null) {
                     moved.landed().landed(newId);
@@ -1734,7 +1731,7 @@ public final class InstanceBackups {
      * @throws Violations naming the failure; the caller takes the record back
      */
     private @NonNull Restored landRestore(@Nullable Object backupId, @NonNull BackupManifest manifest,
-                                          BackupArchive.@NonNull Opened opened, @NonNull Path staging,
+                                          @NonNull Payload payload, @NonNull Path staging,
                                           @Nullable InstanceProfile profile, boolean application, @NonNull Row record,
                                           int newId, @NonNull List<String> notRestored,
                                           @NonNull List<String> movedPorts, @Nullable Microcopy poolMoved,
@@ -1802,8 +1799,7 @@ public final class InstanceBackups {
                         placed.add(landed.said());
                     }
                 }
-                Map<String, Path> applicationFiles = BackupArchive.extractApplication(opened,
-                    staging.resolve("application"));
+                Map<String, Path> applicationFiles = payload.application(staging.resolve("application"));
                 ArtifactDeploys.restoreSource(newId,
                     applicationFiles.get(manifest.application().artifact().file()));
                 int serverId = record.get(InstanceModel.HOST_ID);
@@ -1815,14 +1811,13 @@ public final class InstanceBackups {
                 }
                 // Its kept folders land on its server with their owners, modes and ACLs before its first start, each
                 // a first use already (a backup of an older build carries them through the daemon instead, below).
-                Map<String, Path> folders = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
-                InstanceVolumes.restoreAll(newId, HostModel.nameOf(serverId), folders, null);
-                InstanceVolumes.markFilled(newId, folders.keySet());
-                Map<String, Path> tars = BackupArchive.extractVolumes(opened,
-                    staging.resolve("volumes"));
+                Set<String> folders = payload.landFolders(newId, HostModel.nameOf(serverId), null,
+                    staging.resolve("host-volumes"));
+                InstanceVolumes.markFilled(newId, folders);
+                Map<String, Path> tars = payload.volumes(staging.resolve("volumes"));
                 Map<String, String> declared = applicationVolumes(newId);
                 Set<String> carried = new HashSet<>(tars.keySet());
-                carried.addAll(folders.keySet());
+                carried.addAll(folders);
                 if (!declared.keySet().equals(carried)) {
                     throw new IOException("Restored application volume inventory differs from backup");
                 }
@@ -1859,7 +1854,7 @@ public final class InstanceBackups {
                 new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, false,
                     InstanceModel.STATUS_STOPPED, !holds,
                     InstanceMaintenanceWindow.Failure.HOLD_ERROR),
-                () -> restorePayload(profile, newId, manifest, resolved, credentials, opened, staging));
+                () -> restorePayload(profile, newId, manifest, resolved, credentials, payload, staging));
         } catch (IOException error) {
             throw HohenheimViolations.instanceRefusal("instance_restore_failed", record, error);
         }
@@ -1939,6 +1934,12 @@ public final class InstanceBackups {
     boolean abandonRestore(int newId, @NonNull RuntimeException failure) {
         Row record = Models.get(InstanceModel.class).findById(newId);
         try {
+            // A fetch a restart cut off goes on without its process (a Borg extract into the new app's folder): it is
+            // ended before its folders go, so nothing writes them while they are removed.
+            if (record != null && !BorgHelper.endRestores(HostModel.nameOf(record.get(InstanceModel.HOST_ID)),
+                    newId)) {
+                throw new IllegalStateException("a fetch into the folders of app " + newId + " could not be ended");
+            }
             this.instances.destroy(newId);
             // An ordinary destroy keeps host volumes (a soft-deleted record's data survives it); these were made by
             // this restore alone, so they go with it.
@@ -2041,6 +2042,16 @@ public final class InstanceBackups {
      * @throws Violations naming the verification, pre-restore backup or restore failure
      */
     public @NonNull InPlace restoreInPlace(int backupId, @NonNull Runnable checked) {
+        return restoreInPlace(backupId, null, checked);
+    }
+
+    /**
+     * {@link #restoreInPlace(int, Runnable)} of one kept folder alone, the other folders left as they are; null for
+     * every folder.
+     *
+     * @throws Violations {@code backup_restore_folder_unknown} for a folder the backup keeps none of by that name
+     */
+    public @NonNull InPlace restoreInPlace(int backupId, @Nullable String folder, @NonNull Runnable checked) {
         Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
         if (backup == null || !InstanceBackupModel.isRestorable(backup)) {
             throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_not_restorable")
@@ -2051,7 +2062,6 @@ public final class InstanceBackups {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_SOURCE_GONE,
                 "backup " + backupId + " names no instance").asFinalReport();
         }
-        refuseInRepository(backup);
         // Replacing the instance's data ends what it holds now, and the fresh backup taken first is a backup: the
         // destroy authority and BACKUPS, asked before anything of the instance or the target is read. A trashed
         // instance answers this refusal too.
@@ -2061,9 +2071,11 @@ public final class InstanceBackups {
             throw new DomainRefusal(HohenheimRefusalReason.BACKUP_SOURCE_GONE,
                 "backup " + backupId + " names instance " + instanceId + ", which is gone").asFinalReport();
         }
-        StorageAdapter target = BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
+        // A Borg repository keeps no files under keys: its archive is read where it lies (BorgRestores).
+        StorageAdapter target = BorgRestores.inRepository(backup) ? null
+            : BackupStorages.forTarget(backup.get(InstanceBackupModel.TARGET_ID));
         return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-            () -> restoreInPlaceLocked(backup, instanceId, target, checked));
+            () -> restoreInPlaceLocked(backup, instanceId, target, folder, checked));
     }
 
     /**
@@ -2169,38 +2181,57 @@ public final class InstanceBackups {
             summary.get("volume_count") instanceof Number count ? count.intValue() : 0);
     }
 
-    /** {@link #restoreInPlace}'s body; the caller holds the instance's operation lock. */
-    private @NonNull InPlace restoreInPlaceLocked(@NonNull Row backup, int instanceId, @NonNull StorageAdapter target,
-                                     @NonNull Runnable checked) {
+    /**
+     * {@link #restoreInPlace}'s body; the caller holds the instance's operation lock.
+     *
+     * AIDEV-NOTE: a Borg backup's folders are fetched BESIDE the app's (InstanceVolumes.unpackBeside, filled by
+     * BorgRestores.filler) after the fresh backup and while the app runs; only once every one stands fetched and
+     * read back are they put back as a snapshot's copies are (InstanceSnapshots.replaceVolumes' host snapshots), so a
+     * failed or killed fetch, a full disk or a restart before then leaves the app as it was, and the boot settle ends
+     * the fetch and removes what it made (InstanceVolumes.removeUnpacked).
+     *
+     * @param target the storage the archive is read from, null for a Borg repository
+     * @param folder the one kept folder put back, null for all
+     */
+    private @NonNull InPlace restoreInPlaceLocked(@NonNull Row backup, int instanceId,
+                                                  @Nullable StorageAdapter target, @Nullable String folder,
+                                                  @NonNull Runnable checked) {
         int backupId = backup.get(InstanceBackupModel.ID);
         // An application owns no container of its own to resolve: only its folders are put back, its serving release
         // read for the room its backup taken first needs.
         Row stored = requireRow(instanceId);
         if (InstanceKinds.isReleaseManaged(stored.get(InstanceModel.KIND))) {
             InstanceOperationGuard.requireOperable(stored);
-            return restoreFoldersInPlace(backup, stored, target, checked);
+            return restoreFoldersInPlace(backup, stored, target, folder, checked);
         }
         Resolved resolved = this.instances.resolve(instanceId);
         InstanceOperationGuard.requireOperable(resolved.row());
         String kind = resolved.row().get(InstanceModel.KIND);
         NativeSnapshotSupport machine = resolved.runtime() instanceof NativeSnapshotSupport lane ? lane : null;
+        String serverName = HostModel.nameOf(resolved.serverId());
         // Refused before the fresh backup where its folders' storage cannot put one back keeping its other snapshots.
-        InstanceVolumes.requireRestorableInPlace(resolved.row(), HostModel.nameOf(resolved.serverId()));
+        InstanceVolumes.requireRestorableInPlace(resolved.row(), serverName);
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         try {
             VolumeSnapshotSupport support = machine == null ? InstanceSnapshots.requireSupport(resolved) : null;
             Map<String, String> volumes = machine == null ? InstanceSnapshots.logicalVolumes(resolved) : Map.of();
-            // -- ONE check of the whole sum, before anything is read or stops ------
-            requireRestoreInPlaceRoom(resolved.row(), backup,
-                measuredData(instanceId, resolved, support, machine, volumes, List.of()));
-
-            // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
-            //    staged and unpacked, 5.35 GB, only to be emptied again) --
+            BorgRestores.Opened repository = null;
             BackupManifest manifest;
-            try {
-                manifest = checkReadable(backup, target);
-            } catch (IOException corrupt) {
-                throw this.prerequisite.apply(unreadableBackup(corrupt));
+            if (target == null) {
+                // -- read where it lies: its manifest and Borg's own sizes, nothing fetched yet --------------------
+                repository = openRepository(backup);
+                manifest = repository.manifest();
+            } else {
+                // -- ONE check of the whole sum, before anything is read or stops ------
+                requireRestoreInPlaceRoom(resolved.row(), backup,
+                    measuredData(instanceId, resolved, support, machine, volumes, List.of()));
+                // -- the check, BEFORE any live state changes: read as it streams, nothing of it is kept (R3: it was
+                //    staged and unpacked, 5.35 GB, only to be emptied again) --
+                try {
+                    manifest = checkReadable(backup, target);
+                } catch (IOException corrupt) {
+                    throw this.prerequisite.apply(unreadableBackup(corrupt));
+                }
             }
             boolean export = BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload());
             if (!kind.equals(manifest.kind()) || export != (machine != null)) {
@@ -2209,10 +2240,14 @@ public final class InstanceBackups {
                     .withArg("kind", kind));
             }
             resolved.requireImage();
+            List<BackupManifest.HostVolumeEntry> chosen = chosenFolders(manifest, folder);
             Set<String> carried = new LinkedHashSet<>();
             Set<String> held;
             if (machine == null) {
-                manifest.volumes().forEach(volume -> carried.add(volume.name()));
+                // One folder alone leaves the daemon's volumes as they are.
+                if (folder == null) {
+                    manifest.volumes().forEach(volume -> carried.add(volume.name()));
+                }
                 held = volumes.keySet();
             } else {
                 // A machine's data disks are replaced on the disks it still attaches; one it no longer has refuses.
@@ -2226,31 +2261,46 @@ public final class InstanceBackups {
             }
             // A host volume lands where its declaration still mounts it, or the restore refuses before anything stops.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
-            for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+            Map<String, Long> unpacked = new LinkedHashMap<>();
+            for (BackupManifest.HostVolumeEntry volume : chosen) {
                 if (!volume.declaration().containerPath().equals(declared.get(volume.declaration().name()))) {
                     throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
                         "backup " + backupId + " carries host volume " + volume.declaration().name() + " at "
                             + volume.declaration().containerPath() + ", instance " + instanceId + " declares "
                             + declared).asFinalReport();
                 }
+                unpacked.put(volume.declaration().name(), volume.payload().size());
             }
-            checkRestore(() -> {
-                RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
-                    Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-                RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, manifest.totalHostVolumeBytes());
-            });
+            if (repository != null) {
+                // Fetched beside each folder on its own area: Borg's own sizes against each area's free room.
+                InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked,
+                    DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+            } else {
+                long hostBytes = chosen.stream().mapToLong(volume -> volume.payload().size()).sum();
+                checkRestore(() -> {
+                    RestoreCapacity.require(resolved.serverId(), resolved.spec().storagePool(),
+                        folder != null ? 0 : Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
+                    RestoreCapacity.requireVolumeStorage(resolved.serverId(), instanceId, hostBytes);
+                });
+            }
             InstanceSnapshots.requirePresent(resolved.liveStatus(), resolved);
             checked.run();
 
             // -- the fresh backup FIRST: its capture and archive are gone before the restore stages its own --------
             int before = backupNow(instanceId, false);
+            if (repository != null) {
+                return replaceFromRepository(repository, instanceId, serverName, support, volumes, unpacked.keySet(),
+                    before, backupId);
+            }
             Map<String, Path> tars;
             Map<String, Path> hostTars;
             Map<String, Path> disks = Map.of();
             BackupArchive.Opened opened = openVerified(backup, target, staging);
             try {
-                tars = BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
-                hostTars = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
+                tars = folder != null ? Map.of() : BackupArchive.extractVolumes(opened, staging.resolve("volumes"));
+                hostTars = new LinkedHashMap<>(BackupArchive.extractHostVolumes(opened,
+                    staging.resolve("host-volumes")));
+                hostTars.keySet().retainAll(unpacked.keySet());
                 if (machine != null) {
                     disks = BackupArchive.extractDisks(opened, staging.resolve("disks"));
                 }
@@ -2279,12 +2329,68 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null, List.of(), null);
+            return new InPlace(before, live.running(), null, List.of(), null, List.of());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
             FileTrees.deleteQuietly(staging);
         }
+    }
+
+    /**
+     * Fetches the named kept folders of a Borg backup beside an app's own, then puts them back as a snapshot's copies
+     * are: the app stopped for the swap alone, its rollback point the way back.
+     *
+     * AIDEV-NOTE: recorded before the first fetch (InstanceSnapshots.beginRestore), so a restart in the middle finds
+     * each fetched folder and its copy in the restore's journal; the put back keeps those lines and removes the copies
+     * before the record ends.
+     */
+    private @NonNull InPlace replaceFromRepository(BorgRestores.@NonNull Opened repository, int instanceId,
+                                                   @NonNull String serverName,
+                                                   @NonNull VolumeSnapshotSupport support,
+                                                   @NonNull Map<String, String> volumes,
+                                                   @NonNull Collection<String> folders, int before, int backupId) {
+        Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
+        Resolved current = this.instances.resolve(instanceId);
+        InstanceStatus live = current.liveStatus();
+        InstanceSnapshots.requirePresent(live, current);
+        InstanceSnapshots.beginRestore(instanceId, null, before, live.running());
+        Map<String, String> copies;
+        try {
+            copies = InstanceVolumes.unpackBeside(instanceId, serverName, folders,
+                BorgRestores.filler(repository, instanceId, serverName, null));
+        } catch (RuntimeException notFetched) {
+            // It removed what it made; nothing of the app changed.
+            InstanceSnapshots.endRestore(instanceId);
+            throw notFetched;
+        }
+        InstanceSnapshots.replaceVolumes(this.instances, current, support, volumes, Map.of(), Map.of(), copies,
+            credentials, live.running(), before, true);
+        History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
+            HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
+        Blast.log("BACKUP: restored the folders", copies.keySet(), "of Borg backup", backupId, "in place onto",
+            instanceId, "after backup", before);
+        return new InPlace(before, live.running(), null, List.of(), null, List.of());
+    }
+
+    /**
+     * @return the kept folders a restore in place puts back: every one the backup carries, or the one named
+     * @throws RuntimeException {@code backup_restore_folder_unknown}, as a prerequisite, for a name it carries none of
+     */
+    private @NonNull List<BackupManifest.HostVolumeEntry> chosenFolders(@NonNull BackupManifest manifest,
+                                                                         @Nullable String folder) {
+        if (folder == null) {
+            return manifest.hostVolumes();
+        }
+        List<String> names = new ArrayList<>();
+        for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+            if (volume.declaration().name().equals(folder)) {
+                return List.of(volume);
+            }
+            names.add(volume.declaration().name());
+        }
+        throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("backup_restore_folder_unknown")
+            .withArg("folder", folder).withArg("folders", ApplicationFolderRestore.listOrNone(names)));
     }
 
     /**
@@ -2302,7 +2408,8 @@ public final class InstanceBackups {
      * @throws DomainRefusal BACKUP_RESTORE_IN_PLACE_UNSUPPORTED for a backup that carries none of these
      */
     private @NonNull InPlace restoreFoldersInPlace(@NonNull Row backup, @NonNull Row app,
-                                                   @NonNull StorageAdapter target, @NonNull Runnable checked) {
+                                                   @Nullable StorageAdapter target, @Nullable String folder,
+                                                   @NonNull Runnable checked) {
         int backupId = backup.get(InstanceBackupModel.ID);
         int instanceId = app.get(InstanceModel.ID);
         String kind = app.get(InstanceModel.KIND);
@@ -2313,19 +2420,34 @@ public final class InstanceBackups {
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
         try {
+            BorgRestores.Opened repository = null;
             BackupManifest manifest;
-            try {
-                manifest = checkReadable(backup, target);
-            } catch (IOException corrupt) {
-                throw this.prerequisite.apply(unreadableBackup(corrupt));
+            if (target == null) {
+                repository = openRepository(backup);
+                manifest = repository.manifest();
+            } else {
+                try {
+                    manifest = checkReadable(backup, target);
+                } catch (IOException corrupt) {
+                    throw this.prerequisite.apply(unreadableBackup(corrupt));
+                }
             }
             if (!kind.equals(manifest.kind()) || (manifest.folders().isEmpty() && manifest.hostVolumes().isEmpty())) {
                 throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
             }
+            List<BackupManifest.HostVolumeEntry> chosen = chosenFolders(manifest, folder);
+            // The folders the app owns go back with a whole restore of an archive file; one folder alone leaves them
+            // standing, and a Borg archive's are not put back yet (said on the run): they stand as they are.
+            List<BackupManifest.FolderEntry> owned = folder != null || repository != null ? List.of()
+                : manifest.folders();
+            List<String> ownedLeft = new ArrayList<>();
+            if (folder == null && repository != null) {
+                manifest.folders().forEach(entry -> ownedLeft.add(entry.name()));
+            }
             // Each kept folder lands where its declaration still mounts it, or the restore refuses before anything.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
             Map<String, Long> unpacked = new LinkedHashMap<>();
-            for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
+            for (BackupManifest.HostVolumeEntry volume : chosen) {
                 if (!volume.declaration().containerPath().equals(declared.get(volume.declaration().name()))) {
                     throw new DomainRefusal(HohenheimRefusalReason.BACKUP_VOLUMES_CHANGED,
                         "backup " + backupId + " carries folder " + volume.declaration().name() + " at "
@@ -2334,57 +2456,71 @@ public final class InstanceBackups {
                 }
                 unpacked.put(volume.declaration().name(), volume.payload().size());
             }
+            if (unpacked.isEmpty() && owned.isEmpty()) {
+                throw unsupportedInPlace(backupId, "it puts back no folder of the " + kind + " from this archive");
+            }
             if (!unpacked.isEmpty()) {
                 // ZFS refused by name before anything stops (its revert destroys the later snapshots).
                 InstanceVolumes.requireRestorableInPlace(app, serverName);
             }
-            List<Row> owned = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
+            List<Row> ownedRows = Models.get(SharedFolderModel.class).findOwnedBy(List.of(instanceId));
             Row serving = ApplicationReleases.ownedServing(instanceId);
             if (serving == null) {
                 throw HohenheimViolations.instanceRefusal("instance_backup_failed", app,
                     new IOException("Application has no serving release to capture"));
             }
-            Long[] measured = new Long[1];
-            ApplicationReleases.inScopeUnchecked(instanceId, () -> {
-                Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
-                measured[0] = measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved), null,
-                    Map.of(), owned);
-            });
-            requireRestoreInPlaceRoom(app, backup, Math.addExact(manifest.totalFolderBytes(),
-                manifest.totalHostVolumeBytes()), measured[0]);
-            if (!manifest.folders().isEmpty()) {
-                SandboxFolders.requireRestorable(app, manifest.folders());
+            if (repository == null) {
+                // Its staging holds the archive and what it unpacks; a Borg backup stages nothing of its folders.
+                Long[] measured = new Long[1];
+                ApplicationReleases.inScopeUnchecked(instanceId, () -> {
+                    Resolved resolved = this.instances.resolve(serving.get(InstanceModel.ID));
+                    measured[0] = measuredData(instanceId, resolved, InstanceSnapshots.requireSupport(resolved), null,
+                        Map.of(), ownedRows);
+                });
+                long folderBytes = owned.stream().mapToLong(entry -> entry.payload().size()).sum();
+                requireRestoreInPlaceRoom(app, backup, Math.addExact(folderBytes,
+                    unpacked.values().stream().mapToLong(Long::longValue).sum()), measured[0]);
+            }
+            if (!owned.isEmpty()) {
+                SandboxFolders.requireRestorable(app, owned);
             }
             InstanceVolumes.requireRoomBeside(instanceId, serverName, unpacked,
                 DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
             checked.run();
 
             int before = backupNow(instanceId, false);
-            BackupArchive.Opened opened = openVerified(backup, target, staging);
-            Map<String, Path> tars;
-            Map<String, Path> keptTars;
-            try {
-                tars = BackupArchive.extractFolders(opened, staging.resolve("folders"));
-                keptTars = BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes"));
-            } finally {
-                // The staging folder's cleanup below covers what this leaves; its room is the folders' now.
-                FileTrees.deleteQuietly(opened.zip());
+            Map<String, Path> tars = new LinkedHashMap<>();
+            Map<String, Path> keptTars = new LinkedHashMap<>();
+            if (repository == null) {
+                BackupArchive.Opened opened = openVerified(backup, target, staging);
+                try {
+                    if (!owned.isEmpty()) {
+                        tars.putAll(BackupArchive.extractFolders(opened, staging.resolve("folders")));
+                    }
+                    keptTars.putAll(BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes")));
+                    keptTars.keySet().retainAll(unpacked.keySet());
+                } finally {
+                    // The staging folder's cleanup below covers what this leaves; its room is the folders' now.
+                    FileTrees.deleteQuietly(opened.zip());
+                }
             }
             Row beforeRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(before),
                 "the backup taken just before");
             ApplicationFolderRestore.PutBack kept = null;
             List<SandboxFolders.PutBackFolders> put = new ArrayList<>(1);
-            Runnable ownedBack = manifest.folders().isEmpty() ? null : () -> put.add(SandboxFolders.restore(
-                instanceId, manifest.folders(), tars, InstanceBackupModel.title(beforeRow)));
+            Runnable ownedBack = owned.isEmpty() ? null : () -> put.add(SandboxFolders.restore(
+                instanceId, owned, tars, InstanceBackupModel.title(beforeRow)));
             Map<String, String> copies = Map.of();
-            if (!keptTars.isEmpty()) {
+            if (!unpacked.isEmpty()) {
                 // Recorded BEFORE anything is unpacked, so each unpacked folder and its copy is a line of its journal
                 // before it exists and a restart removes them (ApplicationFolderRestore.settleInterrupted). Unpacked
-                // beside the folders while the app still runs: the app stops for the swap alone.
+                // or fetched beside the folders while the app still runs: the app stops for the swap alone.
                 InstanceSnapshots.beginRestore(instanceId, null, before,
                     this.instances.liveStatus(serving.get(InstanceModel.ID)).running());
                 try {
-                    copies = InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
+                    copies = repository != null ? InstanceVolumes.unpackBeside(instanceId, serverName,
+                        unpacked.keySet(), BorgRestores.filler(repository, instanceId, serverName, null))
+                        : InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
                 } catch (RuntimeException notUnpacked) {
                     // It removed what it made; nothing of the app changed.
                     InstanceSnapshots.endRestore(instanceId);
@@ -2407,7 +2543,7 @@ public final class InstanceBackups {
             // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
             boolean proven = kept == null || kept.started() != null && kept.started().running();
             return new InPlace(before, proven, folders, List.copyOf(copies.keySet()),
-                kept == null ? null : kept.wayBack());
+                kept == null ? null : kept.wayBack(), List.copyOf(ownedLeft));
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -2423,9 +2559,10 @@ public final class InstanceBackups {
      * @param folders what a restore of an application's owned folders put back, null for every other in-place restore
      * @param kept    the kept folders of an application put back, none for every other in-place restore
      * @param wayBack the snapshot holding what those kept folders held until then, null when none was put back
+     * @param ownedLeft the folders the app owns that a Borg backup carries and this restore left standing
      */
     public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders,
-                          @NonNull List<String> kept, @Nullable Integer wayBack) {
+                          @NonNull List<String> kept, @Nullable Integer wayBack, @NonNull List<String> ownedLeft) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {
@@ -2455,7 +2592,7 @@ public final class InstanceBackups {
                                        @NonNull BackupManifest manifest,
                                        @NonNull Resolved resolved,
                                        @NonNull Map<Integer, Integer> credentials,
-                                       BackupArchive.@NonNull Opened opened,
+                                       @NonNull Payload payload,
                                        @NonNull Path staging) throws IOException {
         // Count what the DATABASE now holds, before a single byte of payload moves: a
         // re-materialization that wrote less than the manifest declares must stop the
@@ -2465,9 +2602,8 @@ public final class InstanceBackups {
         // Host volumes land on the host's volume storage BEFORE the workload: an import validates its directory
         // devices against the paths, and a created container binds them.
         String serverName = HostModel.nameOf(resolved.serverId());
-        InstanceVolumes.restoreAll(newId, serverName,
-            BackupArchive.extractHostVolumes(opened, staging.resolve("host-volumes")),
-            resolved.handler().volumeOwnerUid(newId, serverName));
+        payload.landFolders(newId, serverName, resolved.handler().volumeOwnerUid(newId, serverName),
+            staging.resolve("host-volumes"));
         if (BackupManifest.PAYLOAD_INSTANCE_EXPORT.equals(manifest.payload())) {
             // Native lane: the daemon rebuilds the whole instance from its own export;
             // the deploy after the window CONVERGES onto it (the incus driver never
@@ -2477,8 +2613,7 @@ public final class InstanceBackups {
                     .withArg("payload", manifest.payload())
                     .withArg("kind", manifest.kind()));
             }
-            Map<String, Path> tars = BackupArchive.extractVolumes(opened,
-                staging.resolve("volumes"));
+            Map<String, Path> tars = payload.volumes(staging.resolve("volumes"));
             Path export = exportOf(tars);
             // The export keeps a machine's ISO drives, extra NICs and data disks (an import onto a host holding the
             // ISO lands them), so the new record gets the rows for what the daemon now holds, under the names it
@@ -2486,7 +2621,7 @@ public final class InstanceBackups {
             Map<String, Integer> diskSizes = new LinkedHashMap<>();
             manifest.disks().forEach(disk -> diskSizes.put(disk.device(), disk.sizeGb()));
             InstanceDevices.recordRestoredDisks(newId, diskSizes);
-            Map<String, Path> disks = BackupArchive.extractDisks(opened, staging.resolve("disks"));
+            Map<String, Path> disks = payload.disks(staging.resolve("disks"));
             // The ports are claimed on this host before the workload lands, so its proxies forward the numbers the
             // record now holds; the deploy that starts it reuses these claims.
             InstanceSpec spec = resolved.spec().withDataDisksGb(diskSizes).withPreallocatedPorts(
@@ -2520,8 +2655,7 @@ public final class InstanceBackups {
             }
             InstanceDatabaseLinks.stampDeployed(credentials);
             Map<String, String> volumes = InstanceSnapshots.daemonRestoreTargets(resolved);
-            Map<String, Path> tars = BackupArchive.extractVolumes(opened,
-                staging.resolve("volumes"));
+            Map<String, Path> tars = payload.volumes(staging.resolve("volumes"));
             support.restoreVolumes(spec, volumes, tars);
         }
     }
@@ -2597,6 +2731,130 @@ public final class InstanceBackups {
         LEDGER.settleInterrupted();
         // A Borg backup a stopped Hohenheim left goes on in its helper: followed again, never failed at boot.
         BorgBackups.settleInterrupted();
+    }
+
+    /**
+     * What a restore lands an app from: a verified archive file, or an archive in a Borg repository read where it
+     * lies; the restore itself is one for both (restoreOpened, landRestore, restorePayload).
+     */
+    private interface Payload {
+
+        /** @return the archive's manifest; for a Borg archive each kept folder's size is Borg's own count */
+        @NonNull BackupManifest manifest();
+
+        /** @return whether this Hohenheim made it: only then is a runtime image its manifest names made here */
+        boolean trusted();
+
+        /** @return an application's program files by their manifest names, fetched into {@code directory} */
+        @NonNull Map<String, Path> application(@NonNull Path directory) throws IOException;
+
+        /**
+         * Fills the owner's declared kept folders the archive carries, each made empty first.
+         *
+         * @param ownerUid the uid every entry is given to, null to keep the captured owners
+         * @return the folders it filled
+         */
+        @NonNull Set<String> landFolders(int ownerId, @NonNull String serverName, @Nullable Integer ownerUid,
+                                         @NonNull Path directory) throws IOException;
+
+        /** @return the daemon volumes' tars, none for a Borg archive (it carries folders alone) */
+        @NonNull Map<String, Path> volumes(@NonNull Path directory) throws IOException;
+
+        /** @return a machine's data disks, none for a Borg archive */
+        @NonNull Map<String, Path> disks(@NonNull Path directory) throws IOException;
+
+        /** Lets go of what it holds on the controller. */
+        void close();
+    }
+
+    /** An archive file retrieved, authenticated and opened in staging. */
+    private record ArchivePayload(BackupArchive.@NonNull Opened opened) implements Payload {
+
+        @Override
+        public @NonNull BackupManifest manifest() {
+            return this.opened.manifest();
+        }
+
+        @Override
+        public boolean trusted() {
+            return true;
+        }
+
+        @Override
+        public @NonNull Map<String, Path> application(@NonNull Path directory) throws IOException {
+            return BackupArchive.extractApplication(this.opened, directory);
+        }
+
+        @Override
+        public @NonNull Set<String> landFolders(int ownerId, @NonNull String serverName, @Nullable Integer ownerUid,
+                                                @NonNull Path directory) throws IOException {
+            Map<String, Path> tars = BackupArchive.extractHostVolumes(this.opened, directory);
+            InstanceVolumes.restoreAll(ownerId, serverName, tars, ownerUid);
+            return tars.keySet();
+        }
+
+        @Override
+        public @NonNull Map<String, Path> volumes(@NonNull Path directory) throws IOException {
+            return BackupArchive.extractVolumes(this.opened, directory);
+        }
+
+        @Override
+        public @NonNull Map<String, Path> disks(@NonNull Path directory) throws IOException {
+            return BackupArchive.extractDisks(this.opened, directory);
+        }
+
+        @Override
+        public void close() {
+            try {
+                Files.deleteIfExists(this.opened.zip());
+            } catch (IOException ignored) {
+                // staging cleanup covers it
+            }
+        }
+    }
+
+    /** A Borg archive read where it lies: its manifest and sizes read, each folder fetched by a helper of its own. */
+    private record RepositoryPayload(BorgRestores.@NonNull Opened opened) implements Payload {
+
+        @Override
+        public @NonNull BackupManifest manifest() {
+            return this.opened.manifest();
+        }
+
+        @Override
+        public boolean trusted() {
+            return !this.opened.found();
+        }
+
+        @Override
+        public @NonNull Map<String, Path> application(@NonNull Path directory) throws IOException {
+            return BorgRestores.application(this.opened, directory, InstanceSnapshots.maxArchiveBytes());
+        }
+
+        @Override
+        public @NonNull Set<String> landFolders(int ownerId, @NonNull String serverName, @Nullable Integer ownerUid,
+                                                @NonNull Path directory) {
+            Set<String> names = new LinkedHashSet<>();
+            this.opened.manifest().hostVolumes().forEach(volume -> names.add(volume.declaration().name()));
+            InstanceVolumes.fillAll(ownerId, serverName, names, ownerUid,
+                BorgRestores.filler(this.opened, ownerId, serverName, ownerUid));
+            return names;
+        }
+
+        @Override
+        public @NonNull Map<String, Path> volumes(@NonNull Path directory) {
+            return Map.of();
+        }
+
+        @Override
+        public @NonNull Map<String, Path> disks(@NonNull Path directory) {
+            return Map.of();
+        }
+
+        @Override
+        public void close() {
+            // Nothing of it lies on the controller but what the restore's staging holds.
+        }
     }
 
     // -- internals ------------------------------------------------------------
@@ -2717,9 +2975,17 @@ public final class InstanceBackups {
         return identity;
     }
 
-    private static int bindRuntimeImage(Map<String, Object> identity) {
+    /**
+     * @param mayMake whether an image this controller lacks by that name is made from the identity: never from an
+     *                archive no row of this Hohenheim made, whose identity would name what runs
+     */
+    private static int bindRuntimeImage(Map<String, Object> identity, boolean mayMake) {
         String name = (String) identity.get("name");
         Row image = Models.get(RuntimeImageModel.class).findByName(name);
+        if (image == null && !mayMake) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_restore_runtime_image_unknown")
+                .withArg("image", String.valueOf(name)));
+        }
         if (image == null) {
             image = Models.get(RuntimeImageModel.class).createEmptyRow();
             image.set(RuntimeImageModel.NAME, name);
@@ -2751,6 +3017,7 @@ public final class InstanceBackups {
         BackupManifest.ApplicationEntry app = manifest.application();
         if (app == null || manifest.profile() == null
                 || !BackupManifest.PAYLOAD_VOLUME_TARS.equals(manifest.payload())
+                    && !BackupManifest.PAYLOAD_BORG_ARCHIVE.equals(manifest.payload())
                 || !ImageIds.isImageId(manifest.imageId())) {
             throw new IllegalStateException("Application backup lacks recoverable source/image inventory");
         }

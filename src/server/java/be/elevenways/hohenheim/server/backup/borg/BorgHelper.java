@@ -106,6 +106,12 @@ public final class BorgHelper {
     /** The label naming the backup row a helper sends, read by the boot settle and the leftover sweep. */
     public static final String BACKUP_LABEL = "hohenheim.borg-backup";
 
+    /**
+     * The label naming the app a helper writes a restore's folder for: what a settle of that app ends before it
+     * removes the folder ({@link #endRestores}).
+     */
+    public static final String RESTORE_LABEL = "hohenheim.borg-restore";
+
     /** Where a helper's Borg keeps its cache and security files: a Docker volume per server and repository. */
     private static final String BASE_DIR = "/var/lib/hohenheim-borg";
 
@@ -216,22 +222,48 @@ public final class BorgHelper {
     }
 
     /**
-     * What a helper runs with beyond its command: the held copies it reads, the files put into it before it starts and
-     * the labels naming whom it reads for.
+     * What a helper runs with beyond its command: the held copies it reads, the folder it writes, the files put into
+     * it before it starts and read out of it after, and the labels naming whom it reads or writes for.
      *
-     * @param instanceId the app whose held copies it binds, null for a helper reading nothing of an app
+     * AIDEV-NOTE: a helper that writes a restore's folder runs without the shared cache volume ({@code cache} false):
+     * an archive's path cannot reach any place but the folder bound for it, and the container's own files, which
+     * go with it.
+     *
+     * @param instanceId the app whose held copies it binds or whose folder it writes, null for neither
      * @param holdLabel  the hold whose copies it binds ({@code InstanceVolumes.Planned#label}), null for none
      * @param binds      host path to the path inside, each read only
      * @param files      path inside to the local file put there before it starts (a manifest, a program file)
      * @param backupId   the backup row it sends, null for any other command
      * @param workingDir where its command runs, null for the image's own
+     * @param writes     host path to the path inside, each written: a restore's folder
+     * @param collect    path inside to the local file it is read into once the command ended well
+     * @param limit      the most bytes one collected file may hold
+     * @param cache      whether Borg's cache volume of the server and repository is bound
      */
     public record Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
                          @NonNull Map<String, Path> files, @Nullable Integer backupId,
-                         @Nullable String workingDir) {
+                         @Nullable String workingDir, @NonNull Map<String, String> writes,
+                         @NonNull Map<String, Path> collect, long limit, boolean cache) {
 
         /** A helper of one command that reads nothing of an app. */
         public static final Launch PLAIN = new Launch(null, null, Map.of(), Map.of(), null, null);
+
+        /** A helper reading held copies and given files, with the cache. */
+        public Launch(@Nullable Integer instanceId, @Nullable String holdLabel, @NonNull Map<String, String> binds,
+                      @NonNull Map<String, Path> files, @Nullable Integer backupId, @Nullable String workingDir) {
+            this(instanceId, holdLabel, binds, files, backupId, workingDir, Map.of(), Map.of(), 0, true);
+        }
+
+        /** @return a helper that only reads the repository, without the cache, collecting files up to a limit */
+        public static @NonNull Launch reading(@NonNull Map<String, Path> collect, long limit) {
+            return new Launch(null, null, Map.of(), Map.of(), null, "/", Map.of(), collect, limit, false);
+        }
+
+        /** @return a helper writing one folder of an app, bound at {@code inside}, without the cache */
+        public static @NonNull Launch writing(int instanceId, @NonNull String hostPath, @NonNull String inside) {
+            return new Launch(instanceId, null, Map.of(), Map.of(), null, "/", Map.of(hostPath, inside), Map.of(), 0,
+                false);
+        }
     }
 
     /** What a followed helper is told and asked while it runs. */
@@ -271,12 +303,27 @@ public final class BorgHelper {
                                        @NonNull InetAddress pinned, @NonNull Secrets secrets,
                                        @NonNull List<String> arguments, @NonNull Duration waitAtMost)
             throws IOException {
-        String handle = start(serverName, address, pinned, secrets, arguments, Launch.PLAIN, null);
+        return run(serverName, address, pinned, secrets, arguments, Launch.PLAIN, waitAtMost);
+    }
+
+    /**
+     * {@link #run(String, BorgAddress, InetAddress, Secrets, List, Duration)} with what the helper binds, writes and
+     * collects: each collected file is read into its local path once Borg ended with 0, before the helper goes.
+     *
+     * AIDEV-NOTE: a helper that writes a folder is ended and removed on every way out here, this server's stop
+     * included: nothing may write a restore's folder once its caller let go of it.
+     */
+    public static @NonNull Outcome run(@NonNull String serverName, @NonNull BorgAddress address,
+                                       @NonNull InetAddress pinned, @NonNull Secrets secrets,
+                                       @NonNull List<String> arguments, @NonNull Launch launch,
+                                       @NonNull Duration waitAtMost) throws IOException {
+        String handle = start(serverName, address, pinned, secrets, arguments, launch, null);
         try {
-            return follow(serverName, handle, waitAtMost, Watch.NONE).redactedBy(secrets);
+            return follow(serverName, handle, waitAtMost, Watch.NONE, launch).redactedBy(secrets);
         } catch (InterruptedException stopping) {
             Thread.currentThread().interrupt();
             stop(serverName, handle);
+            removeHelper(serverName, handle);
             throw new IOException("Borg was ended: this server is stopping", stopping);
         } catch (IOException unfollowed) {
             // Never left running unwatched: a short command lost sight of is ended and removed.
@@ -380,6 +427,42 @@ public final class BorgHelper {
         }
     }
 
+    /**
+     * Ends and removes every helper on the server that writes a folder of the app ({@link #RESTORE_LABEL}): what a
+     * settle of an interrupted restore does before it removes that folder.
+     *
+     * @return whether none is left; false when the server's daemon could not be asked or one could not be removed
+     */
+    public static boolean endRestores(@NonNull String serverName, int instanceId) {
+        try {
+            DockerClient docker = dockerOf(serverName);
+            WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(serverName);
+            boolean ended = true;
+            for (Object entry : docker.listContainers(true)) {
+                if (!(entry instanceof Map<?, ?> summary) || !(summary.get("Labels") instanceof Map<?, ?> labels)
+                        || !String.valueOf(instanceId).equals(labels.get(RESTORE_LABEL))) {
+                    continue;
+                }
+                String name = DockerReconciler.containerSummaryName(summary);
+                if (name == null || !name.startsWith(ControllerScope.kindPrefix(ControllerScope.KIND_BORG))) {
+                    continue;
+                }
+                try {
+                    docker.stopContainer(name, 0);
+                } catch (IOException | RuntimeException stopped) {
+                    Blast.log("BORG: could not stop restore helper", name, "-", stopped.getMessage());
+                }
+                remove(docker, policy, name);
+                ended &= !Boolean.TRUE.equals(exists(serverName, name));
+            }
+            return ended;
+        } catch (IOException | RuntimeException unasked) {
+            Blast.log("BORG: could not end the restore helpers of app", instanceId, "on", serverName, "-",
+                unasked.getMessage());
+            return false;
+        }
+    }
+
     /** @return the name of the helper that sends one backup row, fixed by the row so a restart finds it again */
     public static @NonNull String backupHandle(int serverId, int backupId) {
         return ControllerScope.handle(ControllerScope.KIND_BORG, serverId + "-bk" + backupId);
@@ -422,7 +505,10 @@ public final class BorgHelper {
             if (launch.backupId() != null) {
                 containerLabels.put(BACKUP_LABEL, String.valueOf(launch.backupId()));
             }
-            String cache = cacheVolume(docker, serverId, address);
+            if (!launch.writes().isEmpty() && launch.instanceId() != null) {
+                containerLabels.put(RESTORE_LABEL, String.valueOf(launch.instanceId()));
+            }
+            String cache = launch.cache() ? cacheVolume(docker, serverId, address) : null;
             docker.createContainer(name, spec(image, network, containerLabels, address, secrets, arguments, launch,
                 cache), ContainerHardening.SERVICE);
             docker.putArchiveEntries(name, "/", null, writer -> {
@@ -473,6 +559,13 @@ public final class BorgHelper {
     public static @NonNull Outcome follow(@NonNull String serverName, @NonNull String handle,
                                           @NonNull Duration waitAtMost, @NonNull Watch watch)
             throws IOException, InterruptedException {
+        return follow(serverName, handle, waitAtMost, watch, Launch.PLAIN);
+    }
+
+    /** {@link #follow(String, String, Duration, Watch)}, reading the files the launch collects once Borg ended with 0. */
+    private static @NonNull Outcome follow(@NonNull String serverName, @NonNull String handle,
+                                           @NonNull Duration waitAtMost, @NonNull Watch watch,
+                                           @NonNull Launch launch) throws IOException, InterruptedException {
         DockerClient docker = dockerOf(serverName);
         WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(serverName);
         LIVE.add(handle);
@@ -509,6 +602,14 @@ public final class BorgHelper {
                             && config.get("Cmd") instanceof List<?> command && command.contains(EXPORT_FILE)) {
                         exported = new String(docker.getArchiveFile(handle, EXPORT_FILE, EXPORT_LIMIT),
                             StandardCharsets.UTF_8);
+                    }
+                    // Before the helper goes: each file read into its place up to the launch's limit, or the run
+                    // fails; a file larger than the limit leaves nothing behind (getArchiveFileTo).
+                    if (exit == 0) {
+                        for (Map.Entry<String, Path> collected : launch.collect().entrySet()) {
+                            docker.getArchiveFileTo(handle, collected.getKey(), collected.getValue(),
+                                launch.limit());
+                        }
                     }
                     ended = true;
                     return new Outcome(exit, output, errors, killedForMemory, exported, stopped);
@@ -612,7 +713,7 @@ public final class BorgHelper {
                                                      @NonNull Map<String, String> labels,
                                                      @NonNull BorgAddress address, @NonNull Secrets secrets,
                                                      @NonNull List<String> arguments, @NonNull Launch launch,
-                                                     @NonNull String cache) {
+                                                     @Nullable String cache) {
         List<String> command = spelled(address, arguments);
         List<String> env = new ArrayList<>(List.of(
             // New for EVERY container: never a fixed one (the class note).
@@ -637,9 +738,13 @@ public final class BorgHelper {
         long memory = 1024L * 1024L * Math.max(64,
             HohenheimSettings.positiveOrDefault(HohenheimSettings.Backup.BORG_MEMORY_MB));
         List<Map<String, Object>> mounts = new ArrayList<>();
-        mounts.add(Map.of("Type", "volume", "Source", cache, "Target", BASE_DIR, "ReadOnly", false));
+        if (cache != null) {
+            mounts.add(Map.of("Type", "volume", "Source", cache, "Target", BASE_DIR, "ReadOnly", false));
+        }
         launch.binds().forEach((source, target) -> mounts.add(Map.of("Type", "bind", "Source", source,
             "Target", target, "ReadOnly", true)));
+        launch.writes().forEach((source, target) -> mounts.add(Map.of("Type", "bind", "Source", source,
+            "Target", target, "ReadOnly", false)));
         Map<String, Object> hostConfig = new LinkedHashMap<>();
         hostConfig.put("NetworkMode", network);
         hostConfig.put("Memory", memory);

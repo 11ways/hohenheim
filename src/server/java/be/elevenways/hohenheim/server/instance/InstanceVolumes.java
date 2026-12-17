@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.SharedFolderModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
 import be.elevenways.hohenheim.server.docker.ContainerHardening;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.host.DiskSpace;
@@ -1389,35 +1390,66 @@ public final class InstanceVolumes {
      */
     public static @NonNull Map<String, String> unpackBeside(int ownerInstanceId, @NonNull String serverName,
                                                             @NonNull Map<String, Path> tars) {
+        return unpackBeside(ownerInstanceId, serverName, tars.keySet(), fromTars(tars, null));
+    }
+
+    /**
+     * Fills an empty folder of an owner with one archived folder's content: from a tar, or from a Borg archive by a
+     * helper writing it (BorgRestores.filler).
+     */
+    @FunctionalInterface
+    public interface Filler {
+
+        /**
+         * Fills the folder {@code hostPath}, made empty, with the content of the archived folder {@code name}.
+         *
+         * @throws Violations naming why it is not filled whole; what it wrote is the caller's to remove
+         */
+        void fill(@NonNull String name, @NonNull String hostPath, @NonNull VolumeOperations onArea);
+    }
+
+    /** @return the filler of folders from their tars, each entry given to {@code ownerUid} when one is named */
+    private static @NonNull Filler fromTars(@NonNull Map<String, Path> tars, @Nullable Integer ownerUid) {
+        return (name, hostPath, onArea) -> onArea.restore(hostPath, Objects.requireNonNull(tars.get(name),
+            "a tar of each named folder"), ownerUid, false);
+    }
+
+    /**
+     * {@link #unpackBeside(int, String, Map)}, each named folder filled by {@code filler}.
+     *
+     * @param names the archived folders to unpack, each a declared folder of the owner
+     */
+    public static @NonNull Map<String, String> unpackBeside(int ownerInstanceId, @NonNull String serverName,
+                                                            @NonNull Collection<String> names,
+                                                            @NonNull Filler filler) {
         Map<String, String> copies = new LinkedHashMap<>();
-        if (tars.isEmpty()) {
+        if (names.isEmpty()) {
             return copies;
         }
         Row server = requireHost(serverName);
         Map<String, Located> located = new LinkedHashMap<>();
-        for (String name : tars.keySet()) {
+        for (String name : names) {
             located.put(name, locate(requireDeclared(ownerInstanceId, name), server));
         }
         AreaOperations operations = new AreaOperations(server);
         String stamp = Now.instant().toString().replace(':', '-').replace('.', '-');
         try {
-            for (Map.Entry<String, Path> tar : tars.entrySet()) {
-                Located folder = located.get(tar.getKey());
+            for (String name : names) {
+                Located folder = located.get(name);
                 VolumeOperations onArea = operations.of(folder);
                 String unpacked = folder.hostPath() + "@unpack-" + stamp;
-                RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, tar.getKey(), unpacked);
+                RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, name, unpacked);
                 if (!onArea.create(unpacked)) {
                     // Not this call's: it leaves the journal before anything could remove it.
-                    RecordJournal.withdraw(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, tar.getKey(),
-                        unpacked);
+                    RecordJournal.withdraw(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, name, unpacked);
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_standing")
-                        .withArg("folder", tar.getKey()).withArg("path", unpacked));
+                        .withArg("folder", name).withArg("path", unpacked));
                 }
                 try {
-                    onArea.restore(unpacked, tar.getValue(), null, false);
+                    filler.fill(name, unpacked, onArea);
                     String copy = onArea.holdPath(unpacked, UNPACKED);
-                    RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKED, tar.getKey(), copy);
-                    copies.put(tar.getKey(), onArea.hold(unpacked, UNPACKED));
+                    RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKED, name, copy);
+                    copies.put(name, onArea.hold(unpacked, UNPACKED));
                 } finally {
                     try {
                         onArea.destroy(unpacked);
@@ -1445,11 +1477,18 @@ public final class InstanceVolumes {
      *
      * @return the paths that could not be removed (one a restart cut off before it was made included), each logged
      */
-    static @NonNull List<String> removeUnpacked(@NonNull String serverName, @Nullable String journal) {
+    static @NonNull List<String> removeUnpacked(int ownerInstanceId, @NonNull String serverName,
+                                                @Nullable String journal) {
         List<String> left = new ArrayList<>();
         List<RecordJournal.Line> lines = RecordJournal.lines(journal);
         if (lines.stream().noneMatch(line -> UNPACKING.equals(line.kind()) || UNPACKED.equals(line.kind()))) {
             return left;
+        }
+        // A writer a restart left filling one (a Borg extract goes on without its process) is ended first: nothing
+        // is removed while something still writes there.
+        if (!BorgHelper.endRestores(serverName, ownerInstanceId)) {
+            Blast.log("VOLUMES: a writer of what an interrupted restore of", ownerInstanceId, "unpacked could not be"
+                + " ended; removed anyway");
         }
         AreaOperations operations = new AreaOperations(requireHost(serverName));
         for (RecordJournal.Line line : lines) {
@@ -2073,20 +2112,34 @@ public final class InstanceVolumes {
      */
     public static void restoreAll(int ownerInstanceId, @NonNull String serverName,
                                   @NonNull Map<String, Path> contents, @Nullable Integer ownerUid) {
-        if (contents.isEmpty()) {
+        fillAll(ownerInstanceId, serverName, contents.keySet(), ownerUid, fromTars(contents, ownerUid));
+    }
+
+    /**
+     * {@link #restoreAll}, each named volume filled by {@code filler} (which gives its entries to the kind's volume
+     * owner itself where it names one).
+     *
+     * @throws Violations {@code volume_unknown} naming an undeclared volume, before any is filled
+     */
+    public static void fillAll(int ownerInstanceId, @NonNull String serverName, @NonNull Collection<String> names,
+                               @Nullable Integer ownerUid, @NonNull Filler filler) {
+        if (names.isEmpty()) {
             return;
         }
         Map<String, String> mounts = mountsFor(ownerInstanceId, serverName, ownerUid);
         Row server = requireHost(serverName);
         AreaOperations operations = new AreaOperations(server);
-        for (Map.Entry<String, Path> content : contents.entrySet()) {
-            Row volume = declaredNamed(ownerInstanceId, content.getKey());
-            Located located = volume == null ? null : locate(volume, server);
-            if (located == null || !mounts.containsKey(located.hostPath())) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown")
-                    .withArg("name", content.getKey()));
+        Map<String, Located> located = new LinkedHashMap<>();
+        for (String name : names) {
+            Row volume = declaredNamed(ownerInstanceId, name);
+            Located at = volume == null ? null : locate(volume, server);
+            if (at == null || !mounts.containsKey(at.hostPath())) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unknown").withArg("name", name));
             }
-            operations.of(located).restore(located.hostPath(), content.getValue(), ownerUid, false);
+            located.put(name, at);
+        }
+        for (Map.Entry<String, Located> folder : located.entrySet()) {
+            filler.fill(folder.getKey(), folder.getValue().hostPath(), operations.of(folder.getValue()));
         }
     }
 

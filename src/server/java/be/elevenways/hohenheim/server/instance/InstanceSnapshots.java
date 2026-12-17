@@ -548,12 +548,28 @@ public final class InstanceSnapshots {
                                @NonNull Map<String, String> hostSnapshots,
                                @NonNull Map<Integer, Integer> credentials, boolean wasRunning,
                                @Nullable Integer backupBefore) {
+        replaceVolumes(instances, resolved, support, volumes, tars, hostTars, hostSnapshots, credentials, wasRunning,
+            backupBefore, false);
+    }
+
+    /**
+     * {@link #replaceVolumes(InstanceService, Resolved, VolumeSnapshotSupport, Map, Map, Map, Map, Map, boolean,
+     * Integer)}, its host snapshots what the caller unpacked beside the folders in the restore it recorded
+     * ({@link #beginRestore}, InstanceVolumes.unpackBeside) when {@code unpacked}: they keep their journal lines and
+     * are removed before the restore's record ends.
+     */
+    static void replaceVolumes(@NonNull InstanceService instances, @NonNull Resolved resolved,
+                               @NonNull VolumeSnapshotSupport support, @NonNull Map<String, String> volumes,
+                               @NonNull Map<String, Path> tars, @NonNull Map<String, Path> hostTars,
+                               @NonNull Map<String, String> hostSnapshots,
+                               @NonNull Map<Integer, Integer> credentials, boolean wasRunning,
+                               @Nullable Integer backupBefore, boolean unpacked) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         replaceInPlace(instances, resolved, tars.isEmpty() ? null
                 : new NamedVolumes(instances, resolved, support, volumes, tars, credentials,
                     InstanceBackups.stagingRoot().resolve("restore-way-back-" + instanceId + "-" + UtcStamp.now())
                         .toAbsolutePath()),
-            hostTars, hostSnapshots, wasRunning, backupBefore);
+            hostTars, hostSnapshots, wasRunning, backupBefore, unpacked);
     }
 
     /**
@@ -572,7 +588,7 @@ public final class InstanceSnapshots {
                                @NonNull Map<String, Path> hostTars, boolean wasRunning, int backupBefore) {
         replaceInPlace(instances, resolved, new MachineContent(support, export, disks, extraNics,
             "hib-restore-" + UtcStamp.now(), resolved.row().get(InstanceModel.ID)), hostTars, Map.of(), wasRunning,
-            backupBefore);
+            backupBefore, false);
     }
 
     /**
@@ -824,14 +840,25 @@ public final class InstanceSnapshots {
      */
     static void beginRestore(int instanceId, @Nullable String wayBack, @Nullable Integer backupBefore,
                                      boolean restart) {
-        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
+        beginRestore(instanceId, wayBack, backupBefore, restart, false);
+    }
+
+    /**
+     * {@link #beginRestore(int, String, Integer, boolean)}; {@code keepJournal} keeps the lines the caller's own
+     * record of the same restore journaled already (what it unpacked beside the folders), never an empty one.
+     */
+    static void beginRestore(int instanceId, @Nullable String wayBack, @Nullable Integer backupBefore,
+                             boolean restart, boolean keepJournal) {
+        var begun = Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
             .assign(InstanceModel.RESTORE_WAY_BACK, (Object) wayBack)
             .assign(InstanceModel.RESTORE_SETTLED, InstanceModel.STATUS_STOPPED)
             .assign(InstanceModel.RESTORE_RESTART, restart)
             .assign(InstanceModel.RESTORE_BACKUP_ID, (Object) backupBefore)
-            .assign(InstanceModel.RESTORE_PUT_BACK, false)
-            .assign(InstanceModel.RESTORE_MADE, "")
-            .updateAll();
+            .assign(InstanceModel.RESTORE_PUT_BACK, false);
+        if (!keepJournal) {
+            begun = begun.assign(InstanceModel.RESTORE_MADE, "");
+        }
+        begun.updateAll();
     }
 
     /** Marks on the app that its data is to be put back from the way back, or that it was. */
@@ -982,6 +1009,9 @@ public final class InstanceSnapshots {
         int instanceId = resolved.row().get(InstanceModel.ID);
         InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, folders).close();
         InstanceVolumes.RollbackPoint.recorded(instanceId, serverName, unconfirmed).close();
+        // What an in-place restore of a backup unpacked beside the folders is never a way back: it goes (RB2), its
+        // writer ended first when a restart left one running (a Borg extract).
+        InstanceVolumes.removeUnpacked(instanceId, serverName, resolved.row().get(InstanceModel.RESTORE_MADE));
     }
 
     /**
@@ -1072,7 +1102,7 @@ public final class InstanceSnapshots {
     private static void replaceInPlace(@NonNull InstanceService instances, @NonNull Resolved resolved,
                                        @Nullable ReplacedContent content, @NonNull Map<String, Path> hostTars,
                                        @NonNull Map<String, String> hostSnapshots, boolean wasRunning,
-                                       @Nullable Integer backupBefore) {
+                                       @Nullable Integer backupBefore, boolean unpacked) {
         int instanceId = resolved.row().get(InstanceModel.ID);
         String serverName = HostModel.nameOf(resolved.serverId());
         Set<String> folders = new LinkedHashSet<>(hostTars.keySet());
@@ -1088,7 +1118,7 @@ public final class InstanceSnapshots {
             spec = claimed;
             // Recorded before the window stops anything: a restart from here on finds what to put back
             // (settleInterruptedRestore), or, once the app is handed back, that its restore stands (endHandedBack).
-            beginRestore(instanceId, content == null ? null : content.wayBack(), backupBefore, wasRunning);
+            beginRestore(instanceId, content == null ? null : content.wayBack(), backupBefore, wasRunning, unpacked);
             // Handed back stopped either way: a running app is started again below, a stopped one stays as it was. The
             // record's own status is no source for it, since the fresh backup's window may still be settling it
             // (a stopped app was once handed back "capturing", 2026-12-04), exactly as a capture hands back by the
@@ -1159,6 +1189,14 @@ public final class InstanceSnapshots {
                 }
                 if (content != null && spec != null) {
                     content.forget(spec);
+                }
+                if (unpacked) {
+                    try {
+                        InstanceVolumes.deleteSnapshots(serverName, hostSnapshots.values());
+                    } catch (RuntimeException left) {
+                        Blast.log("SNAPSHOT: could not remove what was unpacked beside the folders of", instanceId,
+                            hostSnapshots.values(), "-", left.getMessage());
+                    }
                 }
                 endRestore(instanceId);
             }

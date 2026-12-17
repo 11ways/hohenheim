@@ -13,6 +13,7 @@ import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.CmsMicrocopy;
 import be.elevenways.zenit.common.edit.FormEntry;
 import be.elevenways.zenit.common.edit.FormSpec;
+import be.elevenways.zenit.common.edit.Plain;
 import be.elevenways.zenit.common.operation.OperationForms;
 import be.elevenways.zenit.common.operation.OperationInput;
 import be.elevenways.zenit.common.operation.Operation;
@@ -24,6 +25,7 @@ import be.elevenways.zenit.common.operation.OperationVerb;
 import be.elevenways.zenit.common.operation.OperationSteps;
 import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.StringField;
 import be.elevenways.zenit.common.ui.Icon;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -87,11 +89,23 @@ public final class InstanceBackupOperations {
     public record RestoreInput(@Nullable Integer host) {
     }
 
+    /** The words of {@link #RESTORE_FOLDER}, wherever it is drawn. */
+    public static final Microcopy RESTORE_FOLDER_HELP = HohenheimMicrocopy.HELP.of("backup_restore_path");
+
+    /** The one kept folder a restore in place puts back, by its name; left out, every folder the backup keeps. */
+    public static final FormEntry RESTORE_FOLDER = Plain.of(StringField.builder("path").help(RESTORE_FOLDER_HELP)
+        .build());
+
+    /** Which folder a restore in place puts back: one by its name, or null for all. */
+    public record InPlaceInput(@Nullable String path) {
+    }
+
     /**
-     * Takes a fresh backup of the backup's instance, then replaces the instance's data with the backup's; answers the
-     * fresh backup's id. It runs where its backup lives: a linked server's backup restores on that server.
+     * Takes a fresh backup of the backup's instance, then replaces the instance's data with the backup's, or one kept
+     * folder of it alone; answers the fresh backup's id. It runs where its backup lives: a linked server's backup
+     * restores on that server.
      */
-    public static final Operation<Row, Void, Integer> RESTORE_BACKUP_IN_PLACE =
+    public static final Operation<Row, InPlaceInput, Integer> RESTORE_BACKUP_IN_PLACE =
         Operation.declare(HohenheimIds.id("restore_backup_in_place"))
             .happened(OperationSentences.of("restore_backup_in_place"))
             .label(HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_in_place"))
@@ -102,6 +116,9 @@ public final class InstanceBackupOperations {
             .gate(OperationGate.open())
             .facts(OperationFact.DESTRUCTIVE, OperationFact.REACHES_OUTSIDE, OperationFact.RUNS_WHERE_SUBJECT_LIVES)
             .result(Integer.class)
+            .input(OperationInput.of(FormSpec.builder().add(RESTORE_FOLDER).build(), InPlaceInput.class,
+                values -> new InPlaceInput(values.get(RESTORE_FOLDER.name()) instanceof String path
+                    && !path.isBlank() ? path.strip() : null)))
             .command(COMMAND)
             .rateLimit(HohenheimEndpoints.DEPLOY_LIMIT)
             .background(OperationSteps.of(

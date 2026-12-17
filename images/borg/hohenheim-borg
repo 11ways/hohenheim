@@ -46,4 +46,83 @@ if [ "${1:-}" = "hohenheim-once" ]; then
     exit "$code"
 fi
 
+# Hohenheim's own reads of one archive, beside Borg's commands (BorgRestores). Each prints its answer on standard
+# output and exits with Borg's code, or 2 with a line starting "hohenheim-" on standard error.
+#
+# AIDEV-NOTE: a restore's archive may be one no row of this Hohenheim made: nothing it names is trusted. Sizes come
+# from Borg's own list, never from a manifest; a file is read only up to the limit given; an extract writes into the
+# one empty folder bound for it, and its entries are counted back against Borg's list before it is reported done.
+case "${1:-}" in
+hohenheim-measure)
+    # hohenheim-measure REPO::ARCHIVE PATH...: the archive's list entry as JSON, then per path
+    # "hohenheim-measured PATH BYTES ENTRIES" (bytes as Borg lists them, entries every item under the path).
+    archive="$2"
+    shift 2
+    repository="${archive%%::*}"
+    name="${archive#*::}"
+    /usr/local/bin/borg list --json --lock-wait 600 --glob-archives "$name" "$repository"
+    echo
+    for path in "$@"; do
+        /usr/local/bin/borg list --lock-wait 600 --format '{size}{NL}' "$archive" "$path" > /tmp/hohenheim-listed
+        awk -v p="$path" '{ s += $1; n += 1 } END { printf "hohenheim-measured %s %.0f %.0f\n", p, s, n }' \
+            /tmp/hohenheim-listed
+    done
+    exit 0
+    ;;
+hohenheim-files)
+    # hohenheim-files LIMIT PATH REPO::ARCHIVE...: per archive "hohenheim-file ARCHIVE BASE64" of the one file at
+    # PATH, or "hohenheim-file-refused ARCHIVE WHY" when it is not there or larger than LIMIT bytes.
+    limit="$2"
+    path="$3"
+    shift 3
+    for archive in "$@"; do
+        name="${archive#*::}"
+        size="$(/usr/local/bin/borg list --lock-wait 600 --format '{type}{size}{NL}' "$archive" "$path")"
+        case "$size" in
+            -[0-9]*) size="${size#-}" ;;
+            *) echo "hohenheim-file-refused $name absent"; continue ;;
+        esac
+        case "$size" in
+            *[!0-9]*) echo "hohenheim-file-refused $name absent"; continue ;;
+        esac
+        if [ "$size" -gt "$limit" ]; then
+            echo "hohenheim-file-refused $name larger"
+            continue
+        fi
+        printf 'hohenheim-file %s ' "$name"
+        /usr/local/bin/borg extract --lock-wait 600 --stdout "$archive" "$path" | head -c "$limit" | base64 -w 0
+        echo
+    done
+    exit 0
+    ;;
+hohenheim-extract)
+    # hohenheim-extract REPO::ARCHIVE PATH ENTRIES [UID]: PATH extracted into the empty folder bound at /PATH, its
+    # entries counted back against ENTRIES, every entry given to UID when one is named.
+    archive="$2"
+    path="$3"
+    expected="$4"
+    owner="${5:-}"
+    cd /
+    if [ ! -d "/$path" ]; then
+        echo "hohenheim-read-back: /$path is not there" >&2
+        exit 2
+    fi
+    if [ -n "$(ls -A "/$path")" ]; then
+        echo "hohenheim-read-back: /$path is not empty" >&2
+        exit 2
+    fi
+    /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse "$archive" "$path"
+    found="$(find "$path" -print0 | tr -cd '\000' | wc -c)"
+    if [ "$found" != "$expected" ]; then
+        echo "hohenheim-read-back: $found of $expected entries of $path are there" >&2
+        exit 2
+    fi
+    if [ -n "$owner" ]; then
+        chown -R -h "$owner:$owner" "/$path"
+    fi
+    echo "hohenheim-read-back: $found entries of $path are there"
+    exit 0
+    ;;
+esac
+
 exec /usr/local/bin/borg "$@"

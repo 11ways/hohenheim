@@ -110,28 +110,30 @@ record BorgLedger(@NonNull Class<? extends Model> model, @NonNull IntegerField i
         return named;
     }
 
-    /** Makes the row of one archive of the ledger's kind found without one. */
+    /** Makes the rows of archives of the ledger's kind found without one, each named in Hohenheim's form. */
     @FunctionalInterface
     interface Finder {
-        void found(BorgBackups.@NonNull Repository repository, BorgBackups.Listing.@NonNull Archive archive,
-                   @NonNull Matcher name);
+        void found(BorgBackups.@NonNull Repository repository, @NonNull List<BorgBackups.Listing.Archive> archives);
     }
 
     /**
      * Settles this ledger's rows of one storage against a whole list of its repository ({@link #settleGone}), then
-     * takes in a few archives of its kind no row names ({@link BorgBackups#FOUND_PER_READ}) through {@code finder}.
+     * takes in a few archives of its kind no row names ({@link BorgBackups#FOUND_PER_READ}), handed to {@code finder}
+     * at once so it may read them in one helper.
      */
     void reconcile(BorgBackups.@NonNull Repository repository, BorgBackups.@NonNull Listing listing,
                    @NonNull Finder finder) {
         Set<String> named = this.settleGone(repository, listing);
-        int taken = 0;
+        List<BorgBackups.Listing.Archive> unrecorded = new ArrayList<>();
         for (BorgBackups.Listing.Archive archive : listing.archives().values()) {
             Matcher ours = BorgBackups.OUR_NAME.matcher(archive.name());
-            if (taken < BorgBackups.FOUND_PER_READ && ours.matches()
+            if (unrecorded.size() < BorgBackups.FOUND_PER_READ && ours.matches()
                     && BorgBackups.codeLetters(ours.group(2)).equals(this.letters) && !named.contains(archive.name())) {
-                taken++;
-                finder.found(repository, archive, ours);
+                unrecorded.add(archive);
             }
+        }
+        if (!unrecorded.isEmpty()) {
+            finder.found(repository, unrecorded);
         }
     }
 

@@ -455,7 +455,7 @@ public final class ApplicationFolderRestore {
         // A copy planned and never confirmed whole (a restart cut off its taking) holds nothing a put back reads.
         InstanceVolumes.RollbackPoint.recorded(appId, serverName, unconfirmed).close();
         // What an in-place restore of a backup unpacked beside the folders is never a way back: it goes (RB2).
-        InstanceVolumes.removeUnpacked(serverName, app.get(InstanceModel.RESTORE_MADE));
+        InstanceVolumes.removeUnpacked(appId, serverName, app.get(InstanceModel.RESTORE_MADE));
         InstanceSnapshots.endRestore(appId);
         Blast.log("SNAPSHOT: settled the interrupted folder restore of application", appId,
             owed ? "- put back as it was" : "- the restored folders stand");
