@@ -237,7 +237,7 @@ public record BackupManifest(int version,
      * {@link #payload()}: one Borg archive holding the app's folders as files ({@code data/<folder>/..},
      * {@code shared/<folder>/..}) beside this manifest and its program file ({@code hohenheim/..}); each folder's
      * payload entry names its folder, its checksum empty (Borg checks every chunk itself) and its size the bytes it
-     * held, 0 where its storage could not say.
+     * held, none where its storage could not say: a restore sizes each folder by Borg's own list (BorgRestores.open).
      */
     public static final String PAYLOAD_BORG_ARCHIVE = "borg_archive";
 
@@ -248,8 +248,12 @@ public record BackupManifest(int version,
     public record VolumeEntry(@NonNull String name, @NonNull String containerPath,
                               @NonNull String file, @NonNull String sha256, long size) {}
 
-    /** Files accompanying an application, inside the SAME encrypted archive as its data. */
-    public record PayloadEntry(@NonNull String file, @NonNull String sha256, long size) {}
+    /**
+     * Files accompanying an application, inside the SAME encrypted archive as its data.
+     *
+     * @param size the bytes it holds; null only for a Borg archive's folder whose storage could not say
+     */
+    public record PayloadEntry(@NonNull String file, @NonNull String sha256, @Nullable Long size) {}
 
     /**
      * One data disk the instance export names by device: the daemon's own export of the volume behind it, archive
@@ -292,8 +296,11 @@ public record BackupManifest(int version,
                               @NonNull List<FolderUse> uses, @NonNull PayloadEntry payload,
                               @Nullable Long usedBytes) {
 
-        /** @return what the folder needs of the size limit it is put back into: its counted bytes, else its tar's */
-        public long heldBytes() {
+        /**
+         * @return what the folder needs of the size limit it is put back into: its counted bytes, else its payload's,
+         *         null when neither is known
+         */
+        public @Nullable Long heldBytes() {
             return this.usedBytes != null ? this.usedBytes : this.payload.size();
         }
     }
@@ -438,19 +445,25 @@ public record BackupManifest(int version,
         return total;
     }
 
-    /** What the restored host volumes write onto the destination's volume storage. */
-    public long totalHostVolumeBytes() {
+    /** @return what the restored host volumes write onto the destination's volume storage, null when one is unknown */
+    public @Nullable Long totalHostVolumeBytes() {
         long total = 0;
         for (HostVolumeEntry volume : this.hostVolumes) {
+            if (volume.payload().size() == null) {
+                return null;
+            }
             total = Math.addExact(total, volume.payload().size());
         }
         return total;
     }
 
-    /** What the owned folders' payloads hold together. */
-    public long totalFolderBytes() {
+    /** @return what the owned folders' payloads hold together, null when one is unknown */
+    public @Nullable Long totalFolderBytes() {
         long total = 0;
         for (FolderEntry folder : this.folders) {
+            if (folder.payload().size() == null) {
+                return null;
+            }
             total = Math.addExact(total, folder.payload().size());
         }
         return total;
@@ -624,9 +637,11 @@ public record BackupManifest(int version,
         if (!this.volumes.isEmpty()) {
             summary.put("volume_bytes", this.totalVolumeBytes());
         }
-        long folderBytes = Math.addExact(this.totalHostVolumeBytes(), this.totalFolderBytes());
-        if (!this.hostVolumes.isEmpty() || !this.folders.isEmpty()) {
-            summary.put(InstanceBackupModel.SUMMARY_FOLDER_BYTES, folderBytes);
+        // A folder whose size its storage could not say leaves the sum unknown: never said as a smaller number.
+        Long hostBytes = this.totalHostVolumeBytes();
+        Long ownedBytes = this.totalFolderBytes();
+        if ((!this.hostVolumes.isEmpty() || !this.folders.isEmpty()) && hostBytes != null && ownedBytes != null) {
+            summary.put(InstanceBackupModel.SUMMARY_FOLDER_BYTES, Math.addExact(hostBytes, ownedBytes));
         }
         summary.put(InstanceBackupModel.SUMMARY_DISKS, this.disks.stream().map(DiskEntry::device).toList());
         summary.put(InstanceBackupModel.SUMMARY_HOST_VOLUMES,
@@ -948,7 +963,13 @@ public record BackupManifest(int version,
     }
 
     private static Map<String, Object> payloadMap(PayloadEntry payload) {
-        return Map.of("file", payload.file(), "sha256", payload.sha256(), "size", payload.size());
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("file", payload.file());
+        map.put("sha256", payload.sha256());
+        if (payload.size() != null) {
+            map.put("size", payload.size());
+        }
+        return map;
     }
 
     private static PayloadEntry payloadFrom(Object value) throws IOException {
@@ -964,14 +985,15 @@ public record BackupManifest(int version,
         return new PayloadEntry(file, sha, size.longValue());
     }
 
-    /** A Borg archive's folder payload: its folder's plain name, no checksum, the bytes it held. */
+    /** A Borg archive's folder payload: its folder's plain name, no checksum, the bytes it held when known. */
     private static PayloadEntry folderPayloadFrom(Object value) throws IOException {
-        if (!(value instanceof Map<?, ?> map) || !(map.get("size") instanceof Number size) || size.longValue() < 0) {
+        if (!(value instanceof Map<?, ?> map) || map.get("size") != null && (!(map.get("size") instanceof Number size)
+                || size.longValue() < 0)) {
             throw new IOException("Backup folder payload inventory is missing");
         }
         String file = requireText(map.get("file"), "folder payload file");
         requireSegment(file, "folder payload file");
-        return new PayloadEntry(file, "", size.longValue());
+        return new PayloadEntry(file, "", map.get("size") instanceof Number size ? size.longValue() : null);
     }
 
     private static @Nullable ApplicationEntry applicationFrom(Map<?, ?> root, int version)

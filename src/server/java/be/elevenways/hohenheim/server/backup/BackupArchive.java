@@ -238,7 +238,8 @@ public final class BackupArchive {
             if (hashed == null) {
                 throw new IOException("Backup payload " + payload.getKey() + " is missing");
             }
-            if (hashed.size() != payload.getValue().size() || !hashed.sha256().equals(payload.getValue().sha256())) {
+            if (!Long.valueOf(hashed.size()).equals(payload.getValue().size())
+                    || !hashed.sha256().equals(payload.getValue().sha256())) {
                 throw new IOException("Backup payload " + payload.getKey() + " does not match its"
                     + " recorded checksum; refused whole");
             }

@@ -401,7 +401,8 @@ public final class SandboxFolders {
             }
             String path = SharedFolders.hostPathOf(put.standing());
             String root = path.substring(0, Math.max(0, path.lastIndexOf('/')));
-            needed.merge(root, Math.max(0, put.entry().payload().size()), Math::addExact);
+            needed.merge(root, Math.max(0, Objects.requireNonNull(put.entry().payload().size(),
+                "a restored folder is sized")), Math::addExact);
             names.computeIfAbsent(root, ignored -> new ArrayList<>()).add(put.entry().name());
             anyOn.putIfAbsent(root, put.standing());
         }
@@ -686,9 +687,11 @@ public final class SandboxFolders {
                 limit = entry.quotaBytes();
                 made.put(entry.name(), limit == null ? null : Math.ceilDiv(limit, MIB));
             }
-            if (limit != null && entry.heldBytes() > limit) {
+            // A restore's folders are sized (a tar by its file, a Borg archive's by Borg's own list): never unknown here.
+            long held = Objects.requireNonNull(entry.heldBytes(), "a restored folder is sized");
+            if (limit != null && held > limit) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_too_large")
-                    .withArg("name", entry.name()).withArg("held", entry.heldBytes()).withArg("limit", limit));
+                    .withArg("name", entry.name()).withArg("held", held).withArg("limit", limit));
             }
             plan.add(new PutBack(entry, standing));
         }

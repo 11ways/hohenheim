@@ -1623,7 +1623,9 @@ public final class InstanceBackups {
         checkRestore(() -> {
             RestoreCapacity.require(serverId, GuestStoragePool.declaredIn(ports.settings()),
                 Math.addExact(manifest.totalVolumeBytes(), manifest.totalDiskBytes()));
-            RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, manifest.totalHostVolumeBytes());
+            // Every payload a restore reads is sized: a tar by its file, a Borg archive's folders by Borg's own list.
+            RestoreCapacity.requireVolumeStorageForNew(serverId, restoredKind, Objects.requireNonNull(
+                manifest.totalHostVolumeBytes(), "a restore's folders are sized"));
         });
         boolean application = InstanceKinds.isReleaseManaged(manifest.kind());
         Integer runtimeImageId = null;
@@ -3193,7 +3195,7 @@ public final class InstanceBackups {
                 dataBytes = used < 0 || dataBytes == null ? null : Long.valueOf(dataBytes + used);
                 binds.put(volume.copyPath(), "/data/" + name);
                 hostVolumes.add(new BackupManifest.HostVolumeEntry(declarationOf(volume.row()),
-                    new BackupManifest.PayloadEntry(name, "", Math.max(0, used))));
+                    new BackupManifest.PayloadEntry(name, "", used < 0 ? null : Long.valueOf(used))));
             }
             List<Row> folderRows = new ArrayList<>();
             begun.folders().forEach(folder -> folderRows.add(folder.row()));
@@ -3207,7 +3209,7 @@ public final class InstanceBackups {
                 binds.put(folder.copyPath(), "/shared/" + name);
                 folders.add(new BackupManifest.FolderEntry(name, SharedFolders.limitOfFolder(row),
                     row.get(SharedFolderModel.GROUP_ID), uses.getOrDefault((Integer) row.get(SharedFolderModel.ID),
-                    List.of()), new BackupManifest.PayloadEntry(name, "", used == null ? 0 : Math.max(0, used)),
+                    List.of()), new BackupManifest.PayloadEntry(name, "", used == null || used < 0 ? null : used),
                     used));
             }
             BackupManifest manifest = manifestOf(owner, image, BackupManifest.PAYLOAD_BORG_ARCHIVE, List.of(),
