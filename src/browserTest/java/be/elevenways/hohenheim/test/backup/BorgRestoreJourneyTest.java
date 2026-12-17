@@ -15,12 +15,12 @@ import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Retry;
-import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -252,8 +252,10 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
         try {
             int app = world.app();
             int made = backups.backupNow(app);
+            // Its archive's name, read while its row stands: step 2 deletes every row of the storage.
+            String madeArchive = remoteKey(made);
             String real = BorgRepositoryJourneyTest.borg(world.path(), world.passphrase(), "extract", "--stdout",
-                BorgHelper.ARCHIVE_PREFIX + remoteKey(made), BackupManifest.BORG_MANIFEST_PATH).output();
+                BorgHelper.ARCHIVE_PREFIX + madeArchive, BackupManifest.BORG_MANIFEST_PATH).output();
             Map<String, Object> manifest = RawValues.map(new Dry().parse(real));
 
             // 1. Hostile manifests, each in an archive of Hohenheim's name form no row made: refused in words.
@@ -278,10 +280,9 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 new TarItem("data/data/notes.txt", '0', 0644, 0, 0, "x"),
                 new TarItem("data/data/null", '3', 0644, 0, 0, "")));
             // Archives of owners this Hohenheim never gave and a set-user-id file: one with kept folders alone, one
-            // with a folder the app owns too (its folder here this process's, so it can be removed again).
-            Path ownedInto = Files.createDirectories(world.root().resolve("bg3-owned-" + world.tag()).resolve("files"));
-            int me = (Integer) Files.getAttribute(ownedInto, "unix:uid");
-            int myGroup = (Integer) Files.getAttribute(ownedInto, "unix:gid");
+            // with a folder the app owns too, fetched into an empty folder of the app (one a helper may bind).
+            InstanceVolumes.declare(app, "owned", "/owned", null, false);
+            Path ownedInto = Files.createDirectories(Path.of(InstanceVolumes.hostPathFor(app, "owned")));
             String foreign = "hohenheim-" + ControllerIdentity.token() + "-AP" + (++serial) + "-20261201T000000Z-"
                 + serial;
             names.put("foreign", foreign);
@@ -293,7 +294,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             plantTar(repositories, world, owning, new Dry().toJson(BackupManifest.fromMap(manifest).withFolders(
                 List.of(new BackupManifest.FolderEntry("files", null, null, List.of(),
                     new BackupManifest.PayloadEntry("files", "", 1L), null))).toMap()), List.of(setUserId,
-                new TarItem("shared/files/", '5', 0755, me, myGroup, ""),
+                new TarItem("shared/files/", '5', 0755, 0, 0, ""),
                 new TarItem("shared/files/suid", '0', 04755, 4242, 4243, "#!/bin/sh\n")));
             BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
             for (String kind : List.of("upwards", "absolute", "twice")) {
@@ -330,20 +331,21 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             // A Borg filler writes through a helper of its own, never through the area's operations.
             BorgRestores.ownedFiller(BorgRestores.open(row(owning)), app, SERVER).fill("files", ownedInto.toString(),
                 null);
-            Path ownedFile = ownedInto.resolve("suid");
-            String owned = Integer.toOctalString((Integer) Files.getAttribute(ownedFile, "unix:mode") & 07777) + " "
-                + Files.getAttribute(ownedFile, "unix:uid") + ":" + Files.getAttribute(ownedFile, "unix:gid");
-            System.out.println("BG3 STEP 1c: kept " + inApp(kept.instanceId(), "stat -c '%a %u:%g' /data/suid")
-                + ", owned " + owned);
-            assertThat(List.of(inApp(kept.instanceId(), "stat -c '%a %u:%g' /data/suid"), owned))
+            String keptMode = modeAndOwners(Path.of(InstanceVolumes.hostPathFor(kept.instanceId(), "data"))
+                .resolve("suid"));
+            String owned = modeAndOwners(ownedInto.resolve("suid"));
+            System.out.println("BG3 STEP 1c: kept " + keptMode + ", owned " + owned);
+            assertThat(List.of(keptMode, owned))
                 .as("step 1c: THE ASSERTION, kept as archived, owned without its set-user-id bit")
                 .isEqualTo(List.of("4755 4242:4243", "755 4242:4243"));
 
-            // 2. A fresh world: the app, its rows and the storage gone; only the address and passphrase given.
+            // 2. A fresh world: the apps, their rows and the storage gone; only the address and passphrase given.
             String folder = inApp(app, "cat /data/notes.txt");
-            new InstanceService().destroy(app, be.elevenways.hohenheim.server.instance.UnfinishedDestroys.Policy
-                .REQUESTED);
-            world.apps().remove((Integer) app);
+            for (int each : List.of(app, kept.instanceId())) {
+                new InstanceService().destroy(each, be.elevenways.hohenheim.server.instance.UnfinishedDestroys.Policy
+                    .REQUESTED);
+                world.apps().remove((Integer) each);
+            }
             int storage = world.storageId();
             Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(storage)).delete();
             Models.get(BackupTargetModel.class).find().where(BackupTargetModel.ID.eq(storage)).delete();
@@ -364,18 +366,23 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             });
             assertThat(listed).as("step 2: every archive a row, found").allMatch(each -> Boolean.TRUE.equals(
                 RawValues.map(each.get(InstanceBackupModel.SUMMARY)).get(InstanceBackupModel.SUMMARY_FOUND)));
-            Row ours = row(remoteKey(made));
+            Row ours = row(madeArchive);
             long started = System.nanoTime();
             InstanceBackups.Restored back = backups.restoreToNew(ours.get(InstanceBackupModel.ID),
                 "bg3-fresh-" + world.tag(), null);
             world.apps().add(back.instanceId());
             System.out.println("BG3 STEP 2: fresh restore in " + (System.nanoTime() - started) / 1_000_000 + " ms");
-            assertThat(inApp(back.instanceId(), "cat /data/notes.txt")).as("step 2: THE ASSERTION, restored")
-                .isEqualTo(folder);
+            // A found backup cannot say which databases its app used, so the new app waits for a person's deploy
+            // (RestoreWaits, RB2): its folder is read where it lies.
+            String restoredNotes = Files.readString(Path.of(InstanceVolumes.hostPathFor(back.instanceId(), "data"))
+                .resolve("notes.txt"));
+            Row waiting = Objects.requireNonNull(Models.get(InstanceModel.class).findById(back.instanceId()));
+            assertThat(List.of(restoredNotes, String.valueOf((Object) waiting.get(InstanceModel.STATUS))))
+                .as("step 2: THE ASSERTION, restored, and waiting stopped")
+                .isEqualTo(List.of(folder, InstanceModel.STATUS_STOPPED));
         } catch (Violations told) {
             throw new AssertionError(TenantConduits.operator().text(StoredRefusalWords.wordsOf(told)), told);
         } finally {
-            FileTrees.deleteQuietly(world.root().resolve("bg3-owned-" + world.tag()));
             BorgRepositoryJourneyTest.detach(world);
         }
     }
@@ -395,6 +402,12 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     private static @NonNull String folderListing(int app, @NonNull String folder) throws IOException {
         return sorted(inApp(app, "cd /" + folder + " && find . -mindepth 1 | while read -r f; do printf '%s %s\\n'"
             + " \"$(stat -c '%n %u %g %a %Y %F' \"$f\")\" \"$(readlink \"$f\" || true)\"; done"));
+    }
+
+    /** @return a file's permission bits, set-id bits included, in octal, then its owner and group by number */
+    private static @NonNull String modeAndOwners(@NonNull Path file) throws IOException {
+        return Integer.toOctalString((Integer) Files.getAttribute(file, "unix:mode") & 07777) + " "
+            + Files.getAttribute(file, "unix:uid") + ":" + Files.getAttribute(file, "unix:gid");
     }
 
     /** @return the lines, each stripped, in order */
