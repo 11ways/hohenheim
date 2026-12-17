@@ -1,0 +1,194 @@
+package be.elevenways.hohenheim.test.backup;
+
+import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.RawValues;
+import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
+import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
+import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
+import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.test.HohenheimTestBase;
+import be.elevenways.zenit.cms.common.page.CmsRoutes;
+import be.elevenways.zenit.cms.common.resource.RecordOverview;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.ColorScheme;
+import org.checkerframework.checker.nullness.qual.NonNull;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import static be.elevenways.hohenheim.test.backup.BorgLiveMachine.millisSince;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+/**
+ * The Borg screens of board FO144 in a browser (BG4), over the real repository server of BorgRepositoryJourneyTest:
+ * a storage's page, its key shown, the Storages list, an app's Backups tab and the same tab while the repository does
+ * not answer, each written to build/borg-screenshots beside the board.
+ *
+ * @author Jelle De Loecker
+ * @since 0.10.0
+ */
+@Tag("slow") // live lane: needs the Docker socket and internet for the image build; runs via `zenit-dev test --all`
+class BorgScreensJourneyTest extends HohenheimTestBase {
+
+    @AfterAll
+    static void stopTheServer() throws IOException {
+        BorgRepositoryJourneyTest.stopTheServer();
+    }
+
+    /**
+     * The screens of board FO144 in a browser over a real repository (BG4): the storage's page with what its read
+     * found and its key panel before and after the press (3a to 3c), the Storages list's row (1), the app's Backups
+     * tab (4a) and the same tab while the repository does not answer (4c). Each screen is written to
+     * build/borg-screenshots, light and dark, desktop and phone, to compare with the board.
+     */
+    @Test
+    void theBorgScreensReadAsTheBoardDrawsThem() throws Exception {
+        long began = System.nanoTime();
+        BorgRepositoryJourneyTest.server();
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "screens");
+        int storageId = world.storageId();
+        int app = world.app();
+        try {
+            InstanceBackups backups = new InstanceBackups();
+            backups.backupNow(app);
+            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "data")).resolve("notes.txt"), "two");
+            backups.backupNow(app);
+            Row storage = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
+            BorgBackups.read(storage);
+            Map<String, Object> repository = RawValues.map(Objects.requireNonNull(Models.get(BackupTargetModel.class)
+                .findById(storageId)).get(BackupTargetModel.REPOSITORY));
+            assertThat(repository).as("setup: the read kept what it found")
+                .containsKeys(BorgRepository.STORED_BYTES, BorgRepository.DATA_BYTES, BorgRepository.READ_AT)
+                .containsEntry(BorgRepository.ARCHIVES, 2).doesNotContainKey(BorgRepository.SILENT_SINCE);
+            System.out.println("BG4 COST setup: " + millisSince(began) + " ms");
+
+            // 1. The storage's page (3a, 3c): the repository's facts, what it holds, what keeps backups in it and
+            //    the key panel saying nobody was shown the passphrase; neither secret is in the page.
+            page.setViewportSize(1440, 900);
+            String storagePage = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.BACKUP_TARGETS, storageId,
+                RecordOverview.SLUG).toUrl();
+            navigateToApp(storagePage);
+            waitForHydration();
+            Locator borg = page.locator("[data-hh-borg-storage]");
+            assertThat(borg.locator("[data-hh-borg-repository]").textContent()).as("step 1: the repository")
+                .contains(world.path(), "Server's key", "Hohenheim's key",
+                    "May add and remove backups", "Yes, before anything leaves the server", "1.4.5 on");
+            assertThat(borg.locator("[data-hh-borg-holds-line]").textContent()).as("step 1: what it holds")
+                .contains("for 2 backups of").contains("the same data is stored once");
+            assertThat(borg.locator("[data-hh-borg-holds]").textContent()).as("step 1: its rule")
+                .contains("7 daily, for each app and database");
+            assertThat(borg.locator("[data-hh-borg-user]").textContent()).as("step 1: used by its app")
+                .contains("bg2-app-" + world.tag(), "App", "2 backups");
+            assertThat(borg.locator("[data-hh-borg-never-shown]").textContent()).as("step 1: 3c")
+                .contains("Nobody has been shown the passphrase yet");
+            assertThat(page.content().replace(world.path(), "")).as("step 1: no secret before the press, the folder"
+                + " named like it aside").doesNotContain(world.passphrase());
+            shoot("3c-storage-never-shown");
+
+            // 2. The press shows both (3b), recorded; the next page names who was last shown it and the warning is
+            //    gone, as the attention item is.
+            borg.locator("[data-hh-borg-show]").click();
+            page.locator("[data-hh-borg-passphrase]").waitFor();
+            assertThat(page.locator("[data-hh-borg-passphrase] pl-code").getAttribute("value"))
+                .as("step 2: the passphrase").isEqualTo(world.passphrase());
+            assertThat(page.locator("[data-hh-borg-repository-key] pl-code").getAttribute("value"))
+                .as("step 2: the key").startsWith("BORG_KEY ");
+            assertThat(page.locator("[data-hh-borg-shown-to]").textContent()).as("step 2: to whom")
+                .startsWith("Shown to ").contains("recorded in Activity");
+            shoot("3b-key-shown");
+            navigateToApp(storagePage);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-borg-never-shown]").count()).as("step 2: shown now").isZero();
+            assertThat(page.locator("[data-hh-borg-last-shown]").textContent()).as("step 2: last shown")
+                .contains("Every showing is recorded in Activity.", "Last shown");
+            assertThat(page.content().replace(world.path(), "")).as("step 2: hidden again")
+                .doesNotContain(world.passphrase());
+            shootAll("3a-storage");
+
+            // 3. The Storages list (1): the kind under the name, the address with what it keeps under it, its last
+            //    backup and what it holds.
+            navigateToApp("/admin/" + HohenheimSlugs.STORAGES);
+            waitForHydration();
+            String row = page.locator("pl-table-row").filter(new Locator.FilterOptions().setHasText(world.name()))
+                .textContent();
+            assertThat(row).as("step 3: the row").contains("Borg repository", world.path(), "Keeps 7 daily",
+                "Holds ");
+            assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 3: the heads")
+                .contains("Where", "Used by", "Last backup", "Room").doesNotContain("Room left");
+            shootAll("1-storages");
+
+            // 4. The app's Backups tab (4a): where they go and what it keeps, then the backups in their columns,
+            //    each made by the operator, and the list's own line.
+            String tab = CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, app,
+                HohenheimSlugs.Tab.BACKUPS).toUrl();
+            navigateToApp(tab);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-borg-goes-to]").textContent()).as("step 4: where they go")
+                .isEqualTo("Backups go to " + world.name() + ", which keeps 7 daily.");
+            for (String head : List.of("Backup", "App's data", "Added", "The app meanwhile", "Made by")) {
+                assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 4: " + head)
+                    .contains(head);
+            }
+            assertThat(page.locator("[data-hh-borg-list-footer]").textContent()).as("step 4: the list's line")
+                .startsWith("2 backups of bg2-app-" + world.tag() + ". Read from " + world.name() + " at ");
+            shootAll("4a-app-backups");
+
+            // 5. The repository stops answering (4c): a read of it at a port nothing answers on fails, and the tab
+            //    says since when, with the rows the repository held when it last answered. The storage keeps its
+            //    address: only the read is given the other port.
+            Row silent = Objects.requireNonNull(Models.get(BackupTargetModel.class).findById(storageId));
+            Map<String, Object> silentSettings = new java.util.LinkedHashMap<>(RawValues.map(
+                silent.get(BackupTargetModel.SETTINGS)));
+            BorgAddress address = BorgAddress.parse(String.valueOf(BorgStorageKind.textOf(
+                silentSettings.get("address"))));
+            silentSettings.put("address", new BorgAddress(address.user(), address.host(), 9, address.path())
+                .spelled());
+            silent.set(BackupTargetModel.SETTINGS, silentSettings);
+            assertThat(catchThrowable(() -> BorgBackups.read(silent))).as("step 5: no answer").isNotNull();
+            navigateToApp(tab);
+            waitForHydration();
+            assertThat(page.locator("[data-hh-borg-silent]").textContent()).as("step 5: the alert")
+                .contains(world.name() + " does not answer", address.host() + " has not answered since",
+                    "is not stopped or held for it", "tries now.");
+            assertThat(page.locator("[data-hh-borg-list-footer]").textContent()).as("step 5: the list's line")
+                .startsWith("What the repository held when it last answered, ")
+                .endsWith("Restoring needs the repository.");
+            shootAll("4c-no-answer");
+            System.out.println("BG4 COST theBorgScreensReadAsTheBoardDrawsThem: " + millisSince(began) + " ms");
+        } finally {
+            BorgRepositoryJourneyTest.detach(world);
+        }
+    }
+
+    /** Relative to the gradle test worker's working directory, the project root. */
+    private static final Path SHOTS = Path.of("build", "borg-screenshots");
+
+    private void shoot(@NonNull String name) {
+        page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve(name + ".png")).setFullPage(true));
+    }
+
+    /** The screen as it stands, light and dark at desktop width, then light at a phone's. */
+    private void shootAll(@NonNull String name) {
+        shoot(name + "-light");
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.DARK));
+        shoot(name + "-dark");
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.LIGHT));
+        page.setViewportSize(390, 844);
+        shoot(name + "-phone");
+        page.setViewportSize(1440, 900);
+    }
+}

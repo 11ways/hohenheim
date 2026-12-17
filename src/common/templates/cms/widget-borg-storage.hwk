@@ -1,0 +1,76 @@
+{# A Borg repository's page (board FO144 3a): who added it, then the Repository and Holds cards side by side, what
+   uses it, and to an administrator the Repository key panel, whose press shows the passphrase and the key (3b) and
+   which says while nobody has been shown the passphrase yet (3c). #}
+{% declare widget: WidgetInstance %}
+{% declare data: BorgStorageView = null %}
+
+{% if data %}
+<section class="widget hh-borg-storage" data-hh-borg-storage>
+    <p class="hh-borg-muted" data-hh-borg-added>{{ data.added }}</p>
+    {% if data.silent != null %}
+    <pl-alert variant="destructive" data-hh-borg-silent><pl-alert-description>{{ data.silent }}</pl-alert-description></pl-alert>
+    {% /if %}
+    <div class="hh-borg-cards">
+        <pl-card class="hh-borg-card" data-hh-borg-repository>
+            <h2>{{ t("borg_card_repository", scope: "backup_target") }}</h2>
+            <dl class="hh-borg-facts">
+                {% each data.repository as fact %}
+                <dt>{{ fact.label }}</dt>
+                <dd class="hh-borg-fact">
+                    <span class={% fact.mono ? "hh-borg-mono" : "" %}>{{ fact.value }}</span>
+                    {% if fact.detail != null %}<span class="hh-borg-muted">{{ fact.detail }}</span>{% /if %}
+                </dd>
+                {% /each %}
+            </dl>
+        </pl-card>
+        <pl-card class="hh-borg-card" data-hh-borg-holds>
+            <h2>{{ t("borg_card_holds", scope: "backup_target") }}</h2>
+            <div class="hh-borg-fact">
+                <span class="hh-borg-big" data-hh-borg-holds-figure>{{ data.holds }}</span>
+                {% if data.holdsLine != null %}<span class="hh-borg-muted" data-hh-borg-holds-line>{{ data.holdsLine }}</span>{% /if %}
+            </div>
+            <dl class="hh-borg-facts">
+                {% each data.held as fact %}
+                <dt>{{ fact.label }}</dt>
+                <dd class="hh-borg-fact">
+                    <span>{{ fact.value }}</span>
+                    {% if fact.detail != null %}<span class="hh-borg-muted">{{ fact.detail }}</span>{% /if %}
+                </dd>
+                {% /each %}
+            </dl>
+        </pl-card>
+    </div>
+    <pl-card class="hh-borg-card" data-hh-borg-used-by>
+        <h2>{{ t("card_used_by", scope: "backup_target") }}</h2>
+        {% if data.users %}
+        <pl-table>
+            <pl-table-header><pl-table-row>
+                <pl-table-head columnWidth="fill"><span class="hh-borg-hidden">{{ t("name", scope: "hohenheim_field") }}</span></pl-table-head>
+                <pl-table-head columnWidth="sm"><span class="hh-borg-hidden">{{ t("kind", scope: "hohenheim_field") }}</span></pl-table-head>
+                <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("borg_keeps_here", scope: "backup_target") }}</pl-table-head>
+                <pl-table-head columnWidth="md" nowrap={% true %}>{{ t("borg_newest", scope: "backup_target") }}</pl-table-head>
+            </pl-table-row></pl-table-header>
+            <pl-table-body>
+                {% each data.users as user key user.key %}
+                <pl-table-row attr:data-hh-borg-user={% user.name %}>
+                    <pl-table-cell>{% if user.href != "" %}<a href={% user.href %}>{{ user.name }}</a>{% else %}{{ user.name }}{% /if %}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ user.kind }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{{ user.keeps }}</pl-table-cell>
+                    <pl-table-cell nowrap={% true %}>{% if user.newest != null %}{{ user.newest }}{% /if %}</pl-table-cell>
+                </pl-table-row>
+                {% /each %}
+            </pl-table-body>
+        </pl-table>
+        {% else %}
+        <p class="hh-borg-muted" data-hh-borg-unused>{{ t("borg_used_by_none", scope: "backup_target") }}</p>
+        {% /if %}
+    </pl-card>
+    {% if data.key != null %}
+    <pl-card class="hh-borg-card" data-hh-borg-key-panel>
+        <h2>{{ t("borg_repository_key", scope: "backup_target") }}</h2>
+        <p>{{ t("borg_key_lead", scope: "backup_target") }}</p>
+        <hh-borg-key key={% data.key %}></hh-borg-key>
+    </pl-card>
+    {% /if %}
+</section>
+{% /if %}

@@ -96,6 +96,6 @@ public final class HohenheimSecrets {
                 || !SecretGate.permission(HohenheimPanel.ACCESS).admits(access, storages, id, storage)) {
             return null;
         }
-        return SecretDisclosure.onRecord(storages, id, field, BorgSheet.revealed(storage, setting));
+        return SecretDisclosure.onRecord(storages, id, field, BorgSheet.revealed(storage, setting, access));
     }
 }

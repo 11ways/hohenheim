@@ -134,6 +134,8 @@ public final class HohenheimTemplateIds {
     /** A server's shared folders on its overview (board FO153 screen 1). */
     public static final Identifier WIDGET_HOST_SHARED_FOLDERS = Identifier.of("hohenheim",
         "cms/widget-host-shared-folders");
+    /** A Borg repository's page (board FO144 3a to 3c). */
+    public static final Identifier WIDGET_BORG_STORAGE = Identifier.of("hohenheim", "cms/widget-borg-storage");
     /** Share on a shared folder's page: the person, what he may, and who may open it, each Take away (FO183 screen 4). */
     public static final Identifier SHARE_FOLDER_INPUT = Identifier.of("hohenheim", "cms/share-folder-input");
     /** Make a file password from a shared folder's page: for whom, the computer, what it may (FO183 screen 3). */

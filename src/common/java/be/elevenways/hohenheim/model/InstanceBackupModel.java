@@ -209,6 +209,9 @@ public class InstanceBackupModel extends Model {
     /** The summary key holding the lines Borg warned with while the backup was made (exit 1 or 100 to 127). */
     public static final String SUMMARY_WARNINGS = "warnings";
 
+    /** The summary key naming the principal (its key) who asked for a backup; absent for system work or unknown. */
+    public static final String SUMMARY_MADE_BY = "made_by";
+
     /**
      * The summary key journaling a Borg backup's run while it uploads: the server, its helper and the snapshots held
      * for it, written BEFORE each exists, so the boot settle follows or removes what a killed controller left.

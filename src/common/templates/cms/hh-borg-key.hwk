@@ -1,0 +1,98 @@
+{% tag HhBorgKey {
+    /* A Borg repository's passphrase and key behind one press (board FO144 3b, 3c): while nobody has been shown the
+       passphrase, the warning that says so; the press fetches both, each through core's reveal route, which asks its
+       own gate and records it, so neither ever ships with the page. Shown, both stand as code to copy, with the
+       sheet's download and Hide; Hide drops them, and leaving the page does too. */
+    public required key: BorgStorageView.Key
+
+    private passphrase: String = null
+    private repositoryKey: String = null
+    private failure: Microcopy = null
+    private failed: Boolean = false
+
+    style {
+        display: flex;
+        flex-direction: column;
+        gap: var(--pl-space-md);
+
+        .hh-borg-key-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: var(--pl-space-md);
+        }
+
+        .hh-borg-key-field {
+            display: flex;
+            flex-direction: column;
+            gap: var(--pl-space-sm);
+        }
+
+        .hh-borg-key-label {
+            font-weight: 600;
+            font-size: var(--pl-font-size-sm);
+        }
+
+        .hh-borg-key-muted {
+            color: var(--pl-color-text-muted);
+            font-size: var(--pl-font-size-sm);
+        }
+    }
+
+    /* The key first: only the passphrase's reveal marks the passphrase shown, so a refused key marks nothing. */
+    function show() {
+        let second: SecretRevealAnswer = Secret.reveal(key.key)
+        if second.value == null {
+            failure = second.failure
+            failed = true
+            return
+        }
+        let first: SecretRevealAnswer = Secret.reveal(key.passphrase)
+        if first.value == null {
+            failure = first.failure
+            failed = true
+            return
+        }
+        failed = false
+        failure = null
+        passphrase = first.value
+        repositoryKey = second.value
+    }
+
+    function hide() {
+        passphrase = null
+        repositoryKey = null
+    }
+
+    template {
+        {% if passphrase{:} != null %}
+        <div class="hh-borg-key-field" data-hh-borg-passphrase>
+            <span class="hh-borg-key-label">{{ t("borg_passphrase", scope: "backup_target") }}</span>
+            <pl-code value={% passphrase{:} %} copy={% true %} label={% t("borg_passphrase", scope: "backup_target") %}></pl-code>
+        </div>
+        <div class="hh-borg-key-field" data-hh-borg-repository-key>
+            <span class="hh-borg-key-label">{{ t("borg_key", scope: "backup_target") }}</span>
+            <pl-code value={% repositoryKey{:} %} wrap="wrap" copy={% true %} label={% t("borg_repository_key", scope: "backup_target") %}></pl-code>
+        </div>
+        <div class="hh-borg-key-row">
+            <pl-button variant="secondary" href={% key.sheet %} data-hh-borg-sheet>{{ t("borg_download_sheet", scope: "backup_target") }}</pl-button>
+            <pl-button type="button" variant="ghost" event:click={% hide() %} data-hh-borg-hide>{{ t("borg_hide", scope: "backup_target") }}</pl-button>
+        </div>
+        <span class="hh-borg-key-muted" data-hh-borg-shown-to>{{ key.shownTo }}</span>
+        {% else %}
+        {% if key.neverShown %}
+        <pl-alert variant="warning" data-hh-borg-never-shown>
+            <pl-alert-title>{{ t("borg_never_shown_title", scope: "backup_target") }}</pl-alert-title>
+            <pl-alert-description>{{ t("borg_never_shown_body", scope: "backup_target") }}</pl-alert-description>
+        </pl-alert>
+        {% /if %}
+        <div class="hh-borg-key-row">
+            <pl-button type="button" variant="secondary" event:click={% show() %} data-hh-borg-show>{{ t("borg_show_key", scope: "backup_target") }}</pl-button>
+            <span class="hh-borg-key-muted" data-hh-borg-last-shown>{{ t("borg_showing_recorded", scope: "backup_target") }}{% if key.lastShown != null %} {{ key.lastShown }}{% /if %}</span>
+        </div>
+        {% if failed{:} %}
+        <span class="hh-borg-key-muted" data-hh-borg-show-failed>{% if failure{:} != null %}{{ failure{:} }}{% else %}{{ t("secret_reveal_failed", scope: "plumage") }}{% /if %}</span>
+        {% /if %}
+        {% /if %}
+    }
+} %}

@@ -164,6 +164,10 @@ public final class HohenheimWidgets {
         HohenheimTemplateIds.WIDGET_HOST_SHARED_FOLDERS, HohenheimMicrocopy.SHARED_FOLDER.of("sf_plural"),
         "folder-tree");
 
+    /** A Borg repository's page (board FO144 3a to 3c): the repository, what it holds and uses it, and its key. */
+    public static final DisplayWidget BORG_STORAGE = register("borg_storage",
+        HohenheimTemplateIds.WIDGET_BORG_STORAGE, HohenheimMicrocopy.BACKUP_TARGET.of("borg"), "box-archive");
+
     private HohenheimWidgets() {
     }
 

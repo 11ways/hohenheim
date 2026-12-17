@@ -297,9 +297,23 @@ public final class InstanceBackupParts {
             .absent(HohenheimMicrocopy.INSTANCE_BACKUP.of("host_volumes_none")).build();
         ColumnSpec instance = ColumnSpec.fromField(InstanceBackupModel.INSTANCE_ID)
             .relation(RelationPick.of(InstanceBackupModel.INSTANCE_ID, InstanceModel.MODEL_ID).build()).build();
-        return LEDGER_LIST.resource(id, parent, List.of(dataDisks, hostVolumes, instance), false, List.of(),
+        // A Borg repository's backups' own columns (FO144 4a); the Backups tab draws them for such an app alone.
+        ColumnSpec borgBackup = BorgBackupsTab.backupColumn();
+        ColumnSpec borgMark = BorgBackupsTab.markColumn();
+        ColumnSpec borgData = BorgBackupsTab.dataColumn();
+        ColumnSpec borgAdded = BorgBackupsTab.addedColumn();
+        ColumnSpec borgMeanwhile = BorgBackupsTab.meanwhileColumn();
+        ColumnSpec borgMadeBy = BorgBackupsTab.madeByColumn();
+        return LEDGER_LIST.resource(id, parent, List.of(dataDisks, hostVolumes, instance, borgBackup, borgMark,
+                borgData, borgAdded, borgMeanwhile, borgMadeBy), false, List.of(),
             list -> ClusterLists.listing(list.computed(dataDisks, (backup, request) -> dataDisksText(backup))
-                .computed(hostVolumes, (backup, request) -> hostVolumesText(backup)), held));
+                .computed(hostVolumes, (backup, request) -> hostVolumesText(backup))
+                .computed(borgBackup, (backup, request) -> BorgBackupsTab.when(backup))
+                .computed(borgMark, (backup, request) -> BorgBackupsTab.mark(backup, request.access()))
+                .computed(borgData, (backup, request) -> backup.get(InstanceBackupModel.SIZE_BYTES))
+                .computed(borgAdded, (backup, request) -> BorgBackupsTab.added(backup))
+                .computed(borgMeanwhile, (backup, request) -> BorgBackupsTab.meanwhile(backup, request.access()))
+                .computed(borgMadeBy, (backup, request) -> BorgBackupsTab.madeBy(backup, request.access())), held));
     }
 
     /** Both restores, in the order a row's menu offers them. */

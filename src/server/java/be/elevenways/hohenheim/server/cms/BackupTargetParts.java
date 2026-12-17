@@ -6,7 +6,10 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimVerbs;
 import be.elevenways.hohenheim.activity.OperationSentences;
+import be.elevenways.hohenheim.model.BackupStatus;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
 import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
@@ -56,6 +59,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.PrincipalRef;
 import be.elevenways.zenit.common.orm.history.HistoryText;
+import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.Secret;
@@ -160,14 +164,20 @@ public final class BackupTargetParts {
         .build();
 
     /** The list's columns no field backs. */
-    static final String FAILURE_COLUMN = "failure";
     static final String WHERE_COLUMN = "where";
     static final String WHERE_DETAIL_COLUMN = "where_detail";
     static final String ADDED_BY_COLUMN = "added_by";
     static final String USED_BY_COLUMN = "used_by";
     static final String ROOM_COLUMN = "room_left";
     static final String ADDED_BY_DETAIL_COLUMN = "added_by_detail";
-    static final String KIND_COLUMN = "kind_words";
+    /** The line under a storage's name (FO144 1): why its checks fail while they do, else its kind. */
+    static final String NAME_DETAIL_COLUMN = "name_detail";
+    /** When the newest complete backup of an app or a database's dump went to it (FO144 1). */
+    static final String LAST_BACKUP_COLUMN = "last_backup";
+
+    /** The computed columns of a storage's row, in the order both lists draw them. */
+    static final List<String> COMPUTED_COLUMNS = List.of(NAME_DETAIL_COLUMN, WHERE_COLUMN, WHERE_DETAIL_COLUMN,
+        ADDED_BY_COLUMN, ADDED_BY_DETAIL_COLUMN, USED_BY_COLUMN, LAST_BACKUP_COLUMN, ROOM_COLUMN);
 
     /**
      * The administrator's form: where the backups are kept is one choice, an area of this server or, left empty,
@@ -463,30 +473,12 @@ public final class BackupTargetParts {
     private static PanelResource.@NonNull Builder<Row> base(@NonNull Identifier id, @NonNull FormSpec form,
                                                            @NonNull Operation<Void, OperationInput.Values,
                                                                String> trying) {
-        TableSpec<Row> table = TableSpec.<Row>builder()
-            .column(ColumnSpec.fromField(BackupTargetModel.NAME).subtext(FAILURE_COLUMN).build())
-            .column(ColumnSpec.virtual(FAILURE_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_failure"))
-                .hidden().build())
-            // The kind in its own words, plain text as the board draws it: never a coloured pill.
-            .column(ColumnSpec.virtual(KIND_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).build())
-            .column(ColumnSpec.virtual(WHERE_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
-                .subtext(WHERE_DETAIL_COLUMN).build())
-            .column(ColumnSpec.virtual(WHERE_DETAIL_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
-                .hidden().build())
-            .column(ColumnSpec.virtual(ADDED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
-                .subtext(ADDED_BY_DETAIL_COLUMN).build())
-            .column(ColumnSpec.virtual(ADDED_BY_DETAIL_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by")).hidden().build())
-            .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_used_by"))
-                .build())
-            .column(ColumnSpec.virtual(ROOM_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left"))
-                .build())
-            .build();
+        TableSpec<Row> table = table(TableSpec.<Row>builder()
+            .column(ColumnSpec.fromField(BackupTargetModel.NAME).subtext(NAME_DETAIL_COLUMN).build()));
         ResourceList.Builder<Row> list = ResourceList.rows(table).chrome(ListChrome.MINIMAL)
             .emptyDescription(HohenheimMicrocopy.BACKUP_TARGET.of("empty"));
         // The one-record read of each computed column; a listed page answers from the page batch.
-        for (String column : List.of(FAILURE_COLUMN, KIND_COLUMN, WHERE_COLUMN, WHERE_DETAIL_COLUMN, ADDED_BY_COLUMN,
-                ADDED_BY_DETAIL_COLUMN, USED_BY_COLUMN, ROOM_COLUMN)) {
+        for (String column : COMPUTED_COLUMNS) {
             ColumnSpec spec = Objects.requireNonNull(table.column(column), column);
             list.computed(spec, (storage, request) -> cells(List.of(storage), request.access()).cell(storage, spec));
         }
@@ -511,6 +503,32 @@ public final class BackupTargetParts {
                         .withTitle(HohenheimMicrocopy.BACKUP_TARGET.of("try_ok_title")))
                 .label(HohenheimMicrocopy.BACKUP_TARGET.of("test_connection"))
                 .build()));
+    }
+
+    /**
+     * @param named the table with its name column, its second line the {@link #NAME_DETAIL_COLUMN}
+     * @return the storages' table as FO144 screen 1 draws it after the name: where (its detail under it), added by,
+     *         used by, last backup and room
+     */
+    static <T> @NonNull TableSpec<T> table(TableSpec.@NonNull Builder<T> named) {
+        return named
+            .column(ColumnSpec.virtual(NAME_DETAIL_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind")).hidden()
+                .build())
+            .column(ColumnSpec.virtual(WHERE_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
+                .subtext(WHERE_DETAIL_COLUMN).build())
+            .column(ColumnSpec.virtual(WHERE_DETAIL_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_where"))
+                .hidden().build())
+            .column(ColumnSpec.virtual(ADDED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
+                .subtext(ADDED_BY_DETAIL_COLUMN).build())
+            .column(ColumnSpec.virtual(ADDED_BY_DETAIL_COLUMN,
+                HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by")).hidden().build())
+            .column(ColumnSpec.virtual(USED_BY_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_used_by"))
+                .build())
+            .column(ColumnSpec.virtual(LAST_BACKUP_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_last_backup"))
+                .dateTime().dateStyle(ColumnSpec.DateStyle.ABSOLUTE).build())
+            .column(ColumnSpec.virtual(ROOM_COLUMN, HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left"))
+                .build())
+            .build();
     }
 
     /** @return the Test of a storage's form as it stands, over {@code form}: the save's check, writing nothing */
@@ -728,8 +746,9 @@ public final class BackupTargetParts {
 
     /**
      * The list's computed cells for one page of storages, in a fixed number of reads: one for their owners' grants,
-     * one for those owners' names, one for the names of who added them, and {@link StorageUsage}'s; the failure line
-     * and the room are the storage layer's last readings, read from memory.
+     * one for those owners' names, one for the names of who added them, {@link StorageUsage}'s, and two for the newest
+     * complete backup and dump to each; the failure line and the room are the storage layer's last readings, read
+     * from memory, a Borg repository's what its last whole read kept on it.
      */
     static @NonNull CellMapper<Row> cells(@NonNull List<Row> storages, @NonNull AccessContext access) {
         List<Object> ids = new ArrayList<>(storages.size());
@@ -753,15 +772,18 @@ public final class BackupTargetParts {
         }
         Map<PrincipalRef, String> adderNames = adders.isEmpty() ? Map.of() : HistoryText.principals(adders, access);
         Map<Object, List<StorageFact>> where = new HashMap<>();
+        Map<Integer, Instant> lastBackups = lastBackups(ids);
         return (storage, column) -> {
             String name = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
             Object id = storage.get(BackupTargetModel.ID);
             return switch (column.name()) {
-                case FAILURE_COLUMN -> CellMapper.Computed.orEmpty(failure(name, access));
-                case KIND_COLUMN -> {
+                case NAME_DETAIL_COLUMN -> {
+                    String failing = failure(name, access);
                     StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(storage));
-                    yield CellMapper.Computed.orEmpty(kind == null ? null : access.text(kind.getLabel()));
+                    yield CellMapper.Computed.orEmpty(failing != null ? failing
+                        : kind == null ? null : access.text(kind.getLabel()));
                 }
+                case LAST_BACKUP_COLUMN -> lastBackups.get(id);
                 case WHERE_COLUMN -> CellMapper.Computed.orEmpty(place(where.computeIfAbsent(id,
                     ignored -> listedFacts(storage)), access, true));
                 case WHERE_DETAIL_COLUMN -> CellMapper.Computed.orEmpty(place(where.computeIfAbsent(id,
@@ -775,10 +797,45 @@ public final class BackupTargetParts {
                     Microcopy words = usage.getOrDefault(id, StorageUsage.Counts.NONE).words();
                     yield CellMapper.Computed.orEmpty(words == null ? null : access.text(words));
                 }
-                case ROOM_COLUMN -> CellMapper.Computed.orEmpty(room(name, access));
+                case ROOM_COLUMN -> CellMapper.Computed.orEmpty(BorgBackups.isBorg(storage)
+                    ? BorgStoragePage.holds(storage, access) : room(name, access));
                 default -> null;
             };
         };
+    }
+
+    /**
+     * @return when the newest complete backup of an app, or dump of a database, went to each storage, in two reads;
+     *         a storage none went to is absent
+     */
+    private static @NonNull Map<Integer, Instant> lastBackups(@NonNull List<Object> ids) {
+        List<Integer> keys = new ArrayList<>();
+        for (Object id : ids) {
+            if (id instanceof Integer key) {
+                keys.add(key);
+            }
+        }
+        Map<Integer, Instant> last = new HashMap<>();
+        if (keys.isEmpty()) {
+            return last;
+        }
+        Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.STATUS.eq(
+                InstanceBackupModel.STATUS_COMPLETE)).orderBy(InstanceBackupModel.CREATED_AT, SortOrder.DESC)
+            .firstOfEach(InstanceBackupModel.TARGET_ID, keys).forEach((target, backup) -> {
+                Instant at = backup.get(InstanceBackupModel.CREATED_AT);
+                if (at != null) {
+                    last.merge(target, at, (one, other) -> one.isAfter(other) ? one : other);
+                }
+            });
+        Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.STATUS.eq(BackupStatus.COMPLETE.key()))
+            .orderBy(DatabaseDumpModel.CREATED_AT, SortOrder.DESC)
+            .firstOfEach(DatabaseDumpModel.TARGET_ID, keys).forEach((target, dump) -> {
+                Instant at = dump.get(DatabaseDumpModel.CREATED_AT);
+                if (at != null) {
+                    last.merge(target, at, (one, other) -> one.isAfter(other) ? one : other);
+                }
+            });
+        return last;
     }
 
     /** @return "Sign-in refused since 27-11-2026 03:00" while the storage's checks fail, else null */
@@ -905,7 +962,7 @@ public final class BackupTargetParts {
     }
 
     /** @return "SFTP server, added by Mira Voss on 14-10-2026", the page's line of what it is and who added it */
-    private static @NonNull Microcopy added(@NonNull Row storage, @NonNull AccessContext access) {
+    static @NonNull Microcopy added(@NonNull Row storage, @NonNull AccessContext access) {
         StorageKindInfo kind = StorageKindRegistry.REGISTRY.get(HohenheimStorages.kindOf(storage));
         Microcopy kindWords = kind == null
             ? Microcopy.literal(String.valueOf((Object) storage.get(BackupTargetModel.KIND))) : kind.getLabel();
@@ -926,6 +983,10 @@ public final class BackupTargetParts {
     }
 
     private static @NonNull WidgetTree widgets(@NonNull Row storage, @NonNull AccessContext access) {
+        if (BorgBackups.isBorg(storage)) {
+            // FO144 3a: a Borg repository's page draws what its last whole read kept, and its key to an administrator.
+            return BorgStoragePage.widgets(storage, access);
+        }
         String panelSlug = CmsSupport.panelSlug(access.conduit());
         String name = String.valueOf((Object) storage.get(BackupTargetModel.NAME));
         List<WidgetInstance> main = new ArrayList<>();

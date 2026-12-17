@@ -130,7 +130,7 @@ class StorageScreensJourneyTest extends HohenheimTestBase {
             Locator diskRow = page.locator("pl-table-row").filter(new Locator.FilterOptions()
                 .setHasText("Backup disk " + tag));
             assertThat(diskRow.textContent()).as("step 1: a record offers Test and Edit").contains("Test", "Edit");
-            for (String head : List.of("Kind", "Where", "Added by", "Used by", "Room left")) {
+            for (String head : List.of("Where", "Added by", "Used by", "Last backup", "Room")) {
                 assertThat(page.locator("pl-table-head").allTextContents().toString()).as("step 1: " + head)
                     .contains(head);
             }

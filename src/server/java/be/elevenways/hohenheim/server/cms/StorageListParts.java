@@ -83,10 +83,7 @@ public final class StorageListParts {
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("name")).build();
 
     /** The columns a row fills beside its name, each worded as the storage entry's own list words it. */
-    private static final List<String> CELLS = List.of(BackupTargetParts.FAILURE_COLUMN,
-        BackupTargetParts.KIND_COLUMN, BackupTargetParts.WHERE_COLUMN, BackupTargetParts.WHERE_DETAIL_COLUMN,
-        BackupTargetParts.ADDED_BY_COLUMN, BackupTargetParts.ADDED_BY_DETAIL_COLUMN, BackupTargetParts.USED_BY_COLUMN,
-        BackupTargetParts.ROOM_COLUMN);
+    private static final List<String> CELLS = BackupTargetParts.COMPUTED_COLUMNS;
 
     /** The list hears every storage record and the sites choosing one, so a change there reaches it at once. */
     private static final LiveFeed FEED = LiveFeed.of(AccessContext::actsAsPerson, BackupTargetModel.MODEL_ID,
@@ -180,31 +177,15 @@ public final class StorageListParts {
             .build();
     }
 
-    /** The table as the board draws it: name with its failure under it, kind, where, added by, used by, room left. */
+    /**
+     * The table as the board draws it (FO144 1): name with its kind (or its failure) under it, where, added by, used
+     * by, last backup, room.
+     */
     private static @NonNull TableSpec<Listed> table() {
-        return TableSpec.<Listed>builder()
-            .column(ColumnSpec.fromField(NAME).subtext(BackupTargetParts.FAILURE_COLUMN).build())
-            .column(ColumnSpec.virtual(BackupTargetParts.FAILURE_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_failure")).hidden().build())
-            .column(ColumnSpec.virtual(BackupTargetParts.KIND_COLUMN, HohenheimMicrocopy.HOHENHEIM_FIELD.of("kind"))
-                .build())
-            .column(ColumnSpec.virtual(BackupTargetParts.WHERE_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_where")).subtext(BackupTargetParts.WHERE_DETAIL_COLUMN)
-                .build())
-            .column(ColumnSpec.virtual(BackupTargetParts.WHERE_DETAIL_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_where")).hidden().build())
-            .column(ColumnSpec.virtual(BackupTargetParts.ADDED_BY_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by"))
-                .subtext(BackupTargetParts.ADDED_BY_DETAIL_COLUMN).build())
-            .column(ColumnSpec.virtual(BackupTargetParts.ADDED_BY_DETAIL_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_added_by")).hidden().build())
-            .column(ColumnSpec.virtual(BackupTargetParts.USED_BY_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_used_by")).build())
-            .column(ColumnSpec.virtual(BackupTargetParts.ROOM_COLUMN,
-                HohenheimMicrocopy.BACKUP_TARGET.of("column_room_left")).build())
-            // Test and Edit side by side in a record's row, as drawn; never behind its menu.
-            .inlineRowActions(2)
-            .build();
+        TableSpec<Listed> drawn = BackupTargetParts.table(TableSpec.<Listed>builder()
+            .column(ColumnSpec.fromField(NAME).subtext(BackupTargetParts.NAME_DETAIL_COLUMN).build()));
+        // Test and Edit side by side in a record's row, as drawn; never behind its menu.
+        return drawn.toBuilder().inlineRowActions(2).build();
     }
 
     /** The list's primary verb: the storage entry's add form, in the list's own panel. */
@@ -296,7 +277,7 @@ public final class StorageListParts {
         for (String column : CELLS) {
             values.put(column, CellMapper.Computed.orEmpty(null));
         }
-        values.put(BackupTargetParts.KIND_COLUMN,
+        values.put(BackupTargetParts.NAME_DETAIL_COLUMN,
             CellMapper.Computed.orEmpty(kind == null ? null : access.text(kind.getLabel())));
         values.put(BackupTargetParts.ADDED_BY_COLUMN,
             access.text(HohenheimMicrocopy.BACKUP_TARGET.of("shared_with_everyone")));
@@ -342,10 +323,11 @@ public final class StorageListParts {
         long used = sites.getOrDefault(storage.name(), 0L);
         Map<String, Object> values = new HashMap<>();
         values.put(NAME.getName(), shownName == null ? storage.name() : access.text(shownName));
-        values.put(BackupTargetParts.FAILURE_COLUMN,
-            CellMapper.Computed.orEmpty(BackupTargetParts.failure(storage.name(), access)));
-        values.put(BackupTargetParts.KIND_COLUMN,
-            CellMapper.Computed.orEmpty(kind == null ? null : access.text(kind.getLabel())));
+        String failing = BackupTargetParts.failure(storage.name(), access);
+        values.put(BackupTargetParts.NAME_DETAIL_COLUMN, CellMapper.Computed.orEmpty(failing != null ? failing
+            : kind == null ? null : access.text(kind.getLabel())));
+        values.put(BackupTargetParts.ADDED_BY_DETAIL_COLUMN, CellMapper.Computed.orEmpty(null));
+        values.put(BackupTargetParts.LAST_BACKUP_COLUMN, null);
         values.put(BackupTargetParts.WHERE_COLUMN,
             CellMapper.Computed.orEmpty(BackupTargetParts.place(listed, access, true)));
         values.put(BackupTargetParts.WHERE_DETAIL_COLUMN,

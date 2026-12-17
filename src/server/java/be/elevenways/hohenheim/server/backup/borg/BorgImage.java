@@ -17,6 +17,8 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
@@ -90,6 +92,34 @@ public final class BorgImage {
     /** The context's hash, read once: a jar does not change under a running server. */
     private static final class Fingerprint {
         static final String VALUE = RuntimeImages.contextFingerprint(BUILD_CONTEXT, "borg").substring(0, 16);
+    }
+
+    /** The Borg version the packaged image pins, read once from its Dockerfile, its one home. */
+    private static final class Pinned {
+        static final @Nullable String VERSION = readVersion();
+
+        private static @Nullable String readVersion() {
+            try (InputStream file = BorgImage.class.getResourceAsStream("/hohenheim-images/borg/Dockerfile")) {
+                if (file == null) {
+                    return null;
+                }
+                for (String line : new String(file.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+                    if (line.startsWith("ARG BORG_VERSION=")) {
+                        String version = line.substring("ARG BORG_VERSION=".length()).strip();
+                        return version.isEmpty() ? null : version;
+                    }
+                }
+                return null;
+            } catch (IOException unread) {
+                Blast.log("BORG: the packaged Dockerfile could not be read:", unread.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /** @return the Borg version the image carries (1.4.5), null when the packaged context does not say */
+    public static @Nullable String version() {
+        return Pinned.VERSION;
     }
 
     /**

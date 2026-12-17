@@ -361,6 +361,16 @@ public final class BorgRepository {
     public static final String CREATED_AT = "created_at";
     public static final String ATTACHED_AT = "attached_at";
     public static final String SHOWN_AT = "shown_at";
+    /** When the passphrase was last shown, and to whom (a principal's key): each reveal and each sheet. */
+    public static final String LAST_SHOWN_AT = "last_shown_at";
+    public static final String LAST_SHOWN_BY = "last_shown_by";
+    /** What a whole read found: how many archives, what the repository stores, what their data adds up to, when. */
+    public static final String ARCHIVES = "archives";
+    public static final String STORED_BYTES = "stored_bytes";
+    public static final String DATA_BYTES = "data_bytes";
+    public static final String READ_AT = "read_at";
+    /** Since when the repository does not answer a read; absent while it answers. */
+    public static final String SILENT_SINCE = "silent_since";
 
     /**
      * What a Save keeps.

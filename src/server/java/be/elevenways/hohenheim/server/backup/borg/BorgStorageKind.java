@@ -228,6 +228,9 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
         List<StorageFact> facts = new ArrayList<>();
         facts.add(StorageFact.listed(ADDRESS_LABEL, address.spelled(),
             COPY.of("borg_address_listed").withArg("value", address.spelled())));
+        // The list's second line under the address (FO144 1): what it keeps; never a fact of the page's Where card.
+        facts.add(StorageFact.listed(COPY.of("borg_keeps_label"), "",
+            COPY.of("borg_keeps_listed").withArg("rule", BorgKeepWords.rule(BorgBackups.keepOf(settings), false))));
         String hostKey = textOf(settings.get(HOST_KEY.getName()));
         if (hostKey != null) {
             facts.add(new StorageFact(HOST_KEY_LABEL, BorgRepository.fingerprintOf(hostKey)));

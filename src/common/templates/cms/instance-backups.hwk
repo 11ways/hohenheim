@@ -11,6 +11,8 @@
 {% declare leads: Map<String, String> %}
 {#- True while the app names no backup target: backups cannot be made, and the tab says so where its reader looks. -#}
 {% declare noTarget: Boolean = false %}
+{#- While the backups go to a Borg repository, the words around its list (board FO144 4a, 4c); null otherwise. -#}
+{% declare borg: BorgBackupsLead = null %}
 {% extend "zenitcms:shell" var:title=title %}
 
 {% block "main" %}
@@ -26,7 +28,22 @@
     {% /if %}
 
     {% each sections as section key section.resourceSlug %}
+    {% if section.resourceSlug == databasesAfter and borg != null %}
+    <div class="hh-borg-backups-lead" data-hh-borg-backups-lead>
+        <p data-hh-borg-goes-to>{{ borg.before }} {% if borg.storageHref != "" %}<a href={% borg.storageHref %}>{{ borg.storage }}</a>{% else %}{{ borg.storage }}{% /if %}{{ borg.after }}</p>
+        {% if borg.removes != null %}<p class="hh-borg-backups-muted" data-hh-borg-removes>{{ borg.removes }}</p>{% /if %}
+    </div>
+    {% if borg.silent != null %}
+    <pl-alert variant="destructive" data-hh-borg-silent>
+        <pl-alert-title>{{ borg.silent }}</pl-alert-title>
+        <pl-alert-description>{{ borg.silentBody }}{% if borg.storageHref != "" %} {{ t("borg_silent_test", scope: "instance_backup") }} <a href={% borg.storageHref %}>{{ t("borg_storage_page", scope: "instance_backup") }}</a>{{ borg.silentAfter }}{% /if %}</pl-alert-description>
+    </pl-alert>
+    {% /if %}
+    {% /if %}
     {% render "zenitcms:child-list-section" var:section=section var:panelSlug=panelSlug var:card=true var:lead=leads[section.resourceSlug] %}
+    {% if section.resourceSlug == databasesAfter and borg != null and borg.footer != null %}
+    <p class="hh-borg-backups-muted" data-hh-borg-list-footer>{{ borg.footer }}</p>
+    {% /if %}
     {% if section.resourceSlug == databasesAfter and databases %}
     <section class="cms-child-list-section" data-hh-attached-database-backups>
         <pl-page-header class="cms-child-list-section-header">

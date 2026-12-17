@@ -5,6 +5,7 @@ import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.HohenheimTemplateIds;
 import be.elevenways.hohenheim.StateLineCell;
+import be.elevenways.hohenheim.backup.BorgBackupsLead;
 import be.elevenways.hohenheim.instance.AttachedDatabaseBackup;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
@@ -100,6 +101,13 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
             .parentActions(HohenheimSlugs.INSTANCE_SNAPSHOTS, InstanceOperations.SNAPSHOT.id())
             .column(HohenheimSlugs.INSTANCE_BACKUPS, SubjectType.record(InstanceBackupModel.REF), failureColumn(),
                 (backup, request) -> WithheldFailure.of(request.conduit()).shown(backup.get(InstanceBackupModel.ERROR)))
+            // A Borg repository's backups read as FO144 4a draws them, in the backups part's own columns
+            // (InstanceBackupParts): its generic when and status give way to them, the others to its.
+            .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> !BorgBackupsTab.goesToBorg(instance),
+                BorgBackupsTab.COLUMNS)
+            .hideWhen(HohenheimSlugs.INSTANCE_BACKUPS, (instance, access) -> BorgBackupsTab.goesToBorg(instance),
+                InstanceBackupModel.CREATED_AT.getName(), InstanceBackupModel.STATUS.getName(),
+                InstanceBackupParts.HOST_VOLUMES_COLUMN)
             .column(HohenheimSlugs.INSTANCE_SNAPSHOTS, SubjectType.record(InstanceSnapshotModel.REF),
                 failureColumn(), (snapshot, request) -> WithheldFailure.of(request.conduit())
                     .shown(snapshot.get(InstanceSnapshotModel.ERROR)))
@@ -135,8 +143,11 @@ public final class InstanceBackupsPage implements RecordTab.Rendered<Row> {
         vars.put("panelSlug", request.panelSlug());
         vars.put("databasesAfter", HohenheimSlugs.INSTANCE_BACKUPS);
         vars.put("databases", held ? List.of() : attachedDatabases(request, instance.get(InstanceModel.ID)));
+        // A Borg repository's backups say where they go and what it keeps above the list themselves (FO144 4a).
+        BorgBackupsLead borg = held ? null : BorgBackupsTab.lead(instance, request.panelSlug(), request.access());
+        vars.put("borg", borg);
         vars.put("leads", Map.of(
-            HohenheimSlugs.INSTANCE_BACKUPS, lead(conduit, "backups_lead"),
+            HohenheimSlugs.INSTANCE_BACKUPS, borg != null ? "" : lead(conduit, "backups_lead"),
             HohenheimSlugs.INSTANCE_SNAPSHOTS, lead(conduit, "snapshots_lead"),
             HohenheimSlugs.INSTANCE_SCHEDULES, lead(conduit, "schedules_lead")));
         vars.put("noTarget", !held && !InstanceBackups.hasTarget(instance));

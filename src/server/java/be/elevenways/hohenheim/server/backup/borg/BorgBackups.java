@@ -30,6 +30,7 @@ import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.time.OfficeZone;
 import be.elevenways.zenit.common.validation.Violations;
@@ -59,6 +60,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -181,10 +183,14 @@ public final class BorgBackups {
         return new Repository(storage.get(BackupTargetModel.ID), name, serverName, address, pinned, guard,
             new BorgHelper.Secrets(privateKey, hostKey, passphrase,
                 BorgStorageKind.textOf(settings.get(BorgStorageKind.REPOSITORY_KEY.getName()))), id,
-            Boolean.TRUE.equals(settings.get(BorgStorageKind.APPEND_ONLY.getName())),
-            new KeepRule.Numbers(number(settings, BorgStorageKind.KEEP_DAILY.getName(), 7),
-                number(settings, BorgStorageKind.KEEP_WEEKLY.getName(), 4),
-                number(settings, BorgStorageKind.KEEP_MONTHLY.getName(), 3)));
+            Boolean.TRUE.equals(settings.get(BorgStorageKind.APPEND_ONLY.getName())), keepOf(settings));
+    }
+
+    /** @return the keep rule the storage's settings name: the one rule its runs keep by and its pages say */
+    public static KeepRule.@NonNull Numbers keepOf(@NonNull Map<String, Object> settings) {
+        return new KeepRule.Numbers(number(settings, BorgStorageKind.KEEP_DAILY.getName(), 7),
+            number(settings, BorgStorageKind.KEEP_WEEKLY.getName(), 4),
+            number(settings, BorgStorageKind.KEEP_MONTHLY.getName(), 3));
     }
 
     /**
@@ -283,6 +289,11 @@ public final class BorgBackups {
             journal.put(HELD, held);
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put(InstanceBackupModel.SUMMARY_RUN, journal);
+            // Who asked for it, when a person did: the Backups tab's Made by (FO144 4a); system work names nobody.
+            AccessContext caller = ExecutionIdentity.currentCaller();
+            if (caller != null) {
+                summary.put(InstanceBackupModel.SUMMARY_MADE_BY, caller.principal().reference().key());
+            }
             backup.set(InstanceBackupModel.REMOTE_KEY, archive);
             backup.set(InstanceBackupModel.SUMMARY, summary);
             Models.get(InstanceBackupModel.class).saveWritten(backup);
@@ -885,18 +896,26 @@ public final class BorgBackups {
 
     /**
      * Reads the repository whole and settles this storage's rows against it: the place a screen's read and a fresh
-     * Hohenheim's first read go through.
+     * Hohenheim's first read go through. What it read of the repository's size and when stand on the storage
+     * ({@link #recordRead}); a read that fails says since when the repository is silent ({@link #recordSilent}).
      *
      * @throws IOException when it could not be read whole; no row changed
      */
     public static void read(@NonNull Row storage) throws IOException {
         Repository repository = repositoryOf(storage, HostModel.LOCAL_HOST_NAME);
-        // In one reading turn, list and settle together: no writer completes a row between them, which the list
-        // would then not name and the settle would call gone.
-        BorgRuns.reading(repository.address(), () -> {
-            reconcile(repository, listWhole(repository));
-            return null;
-        });
+        try {
+            // In one reading turn, list and settle together: no writer completes a row between them, which the list
+            // would then not name and the settle would call gone.
+            BorgRuns.reading(repository.address(), () -> {
+                Listing listing = listWhole(repository);
+                reconcile(repository, listing);
+                recordRead(repository, listing.archives().size(), sizes(repository));
+                return null;
+            });
+        } catch (IOException silent) {
+            recordSilent(repository.storageId());
+            throw silent;
+        }
     }
 
     /**
@@ -904,18 +923,132 @@ public final class BorgBackups {
      * read that fails is logged and left for the next.
      */
     public static void readQuietly(int storageId) {
+        if (READING.putIfAbsent(storageId, Boolean.TRUE) != null) {
+            return;
+        }
         Datasource datasource = Db.currentOrDefault();
-        FOLLOWERS.get().fireAndForget(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.BOOT,
-            () -> HandlerSupport.inScope(datasource, () -> {
-                try {
-                    Row storage = Models.get(BackupTargetModel.class).findById(storageId);
-                    if (isBorg(storage)) {
-                        read(Objects.requireNonNull(storage));
+        try {
+            FOLLOWERS.get().fireAndForget(() -> ExecutionIdentity.runDetachedAsSystem(HohenheimSystemPurposes.BOOT,
+                () -> HandlerSupport.inScope(datasource, () -> {
+                    try {
+                        Row storage = Models.get(BackupTargetModel.class).findById(storageId);
+                        if (isBorg(storage)) {
+                            read(Objects.requireNonNull(storage));
+                        }
+                    } catch (IOException | RuntimeException unread) {
+                        Blast.log("BORG: could not read the repository of storage", storageId, "-",
+                            unread.getMessage());
+                    } finally {
+                        READING.remove(storageId);
                     }
-                } catch (IOException | RuntimeException unread) {
-                    Blast.log("BORG: could not read the repository of storage", storageId, "-", unread.getMessage());
-                }
-            })));
+                })));
+        } catch (RuntimeException notStarted) {
+            READING.remove(storageId);
+            throw notStarted;
+        }
+    }
+
+    /**
+     * Starts {@link #readQuietly} for a page that opens on the storage's backups (FO144 3a, 4a): the page draws the
+     * rows known now at once and the fresh list joins them when read. A storage read in the last minute, being
+     * read, or holding no repository yet is not read again.
+     */
+    public static void readForPage(@Nullable Row storage) {
+        if (storage == null || !isBorg(storage)) {
+            return;
+        }
+        Map<String, Object> repository = RawValues.map(storage.get(BackupTargetModel.REPOSITORY));
+        if (repository.get(BorgRepository.ID) == null) {
+            return;
+        }
+        Instant read = instantText(repository.get(BorgRepository.READ_AT));
+        if (read != null && read.isAfter(Now.instant().minus(READ_AGAIN_AFTER))) {
+            return;
+        }
+        readQuietly(storage.get(BackupTargetModel.ID));
+    }
+
+    /** How old a storage's last whole read may be before a page opening on it reads it again. */
+    private static final Duration READ_AGAIN_AFTER = Duration.ofMinutes(1);
+
+    /** The storages being read now, so two pages opening at once start one read. */
+    private static final Map<Integer, Boolean> READING = new ConcurrentHashMap<>();
+
+    /** What Borg says of the repository's size: what it stores, and what the data of all its archives adds up to. */
+    record Sizes(@Nullable Long stored, @Nullable Long data) {
+    }
+
+    /** @return the repository's sizes by {@code borg info}; each unknown that it did not answer */
+    private static @NonNull Sizes sizes(@NonNull Repository repository) throws IOException {
+        BorgHelper.Outcome info = BorgHelper.run(repository.serverName(), repository.address(), repository.pinned(),
+            repository.secrets(), List.of("info", "--json", "--lock-wait", LOCK_WAIT, BorgHelper.REPOSITORY),
+            COMMAND_WAIT);
+        if (info.exitCode() != 0) {
+            Blast.log("BORG: info of", repository.storage(), "exited", info.exitCode());
+            return new Sizes(null, null);
+        }
+        Map<String, Object> stats = RawValues.map(RawValues.map(RawValues.map(parse(info.output())).get("cache"))
+            .get("stats"));
+        return new Sizes(stats.get("unique_csize") instanceof Number stored ? stored.longValue() : null,
+            stats.get("total_size") instanceof Number data ? data.longValue() : null);
+    }
+
+    /**
+     * Keeps on the storage what a whole read found: how many archives, what they store and add up to, and when; a
+     * size Borg did not say is left out, never written as zero. The repository answers again: it is silent no more.
+     */
+    private static void recordRead(@NonNull Repository repository, int archives, @NonNull Sizes sizes) {
+        updateRepository(repository.storageId(), held -> {
+            held.put(BorgRepository.ARCHIVES, archives);
+            held.put(BorgRepository.READ_AT, Now.instant().toString());
+            held.remove(BorgRepository.SILENT_SINCE);
+            putOrRemove(held, BorgRepository.STORED_BYTES, sizes.stored());
+            putOrRemove(held, BorgRepository.DATA_BYTES, sizes.data());
+        });
+    }
+
+    /** Keeps since when the repository does not answer a read, once: the first silent read is the time. */
+    static void recordSilent(int storageId) {
+        updateRepository(storageId, held -> held.putIfAbsent(BorgRepository.SILENT_SINCE, Now.instant().toString()));
+    }
+
+    private static void putOrRemove(@NonNull Map<String, Object> held, @NonNull String key, @Nullable Long value) {
+        if (value == null) {
+            held.remove(key);
+        } else {
+            held.put(key, value);
+        }
+    }
+
+    /**
+     * Changes the storage's repository facts in one write that runs no record hook: a read is no change a person
+     * made, so it writes no line in the storage's history.
+     */
+    static synchronized void updateRepository(int storageId, @NonNull Consumer<Map<String, Object>> change) {
+        Row storage = Models.get(BackupTargetModel.class).find().noCache().where(BackupTargetModel.ID.eq(storageId))
+            .first();
+        if (storage == null) {
+            return;
+        }
+        Map<String, Object> held = new LinkedHashMap<>(RawValues.map(storage.get(BackupTargetModel.REPOSITORY)));
+        if (held.isEmpty()) {
+            return;
+        }
+        change.accept(held);
+        Models.get(BackupTargetModel.class).find().where(BackupTargetModel.ID.eq(storageId))
+            .assign(BackupTargetModel.REPOSITORY, held).updateAll();
+    }
+
+    /** @return an instant the repository's facts keep as text, null for none or unreadable */
+    public static @Nullable Instant instantText(@Nullable Object text) {
+        if (!(text instanceof String written) || written.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(written);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
     }
 
     /**

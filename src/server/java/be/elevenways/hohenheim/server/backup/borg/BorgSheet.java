@@ -60,7 +60,7 @@ public final class BorgSheet {
                 History.event(Models.get(BackupTargetModel.class), id, Change.fact(
                     ZenitActivityAction.SECRET_REVEALED, Map.of(ZenitActivityAction.FIELD_KEY, "settings." + setting)));
             }
-            shown(storage);
+            shown(storage, AccessContext.of(conduit));
             HandlerSupport.download(conduit, "text/plain; charset=utf-8",
                 "borg-" + fileNameOf(String.valueOf((Object) storage.get(BackupTargetModel.NAME))) + ".txt",
                 sheet.getBytes(StandardCharsets.UTF_8));
@@ -97,11 +97,13 @@ public final class BorgSheet {
      * repository, so its reveal leaves the attention item and the recovery archive's refusal standing.
      *
      * @param setting the kind's setting revealed
+     * @param reader  who is shown it
      */
-    public static @Nullable Object revealed(@NonNull Row storage, @NonNull String setting) {
+    public static @Nullable Object revealed(@NonNull Row storage, @NonNull String setting,
+                                            @NonNull AccessContext reader) {
         Object value = BorgStorageKind.textOf(HohenheimStorages.readableSettings(storage).get(setting));
         if (value != null && BorgStorageKind.PASSPHRASE.getName().equals(setting)) {
-            shown(storage);
+            shown(storage, reader);
         }
         return value;
     }
@@ -112,16 +114,18 @@ public final class BorgSheet {
         return !repository.isEmpty() && repository.get(BorgRepository.SHOWN_AT) == null;
     }
 
-    /** Marks the storage's passphrase shown, once: the first showing is what the attention item waits for. */
-    private static void shown(@NonNull Row storage) {
-        Row stored = Models.get(BackupTargetModel.class).findById(storage.get(BackupTargetModel.ID));
-        if (stored == null || !neverShown(stored)) {
-            return;
-        }
-        Map<String, Object> repository = new LinkedHashMap<>(RawValues.map(stored.get(BackupTargetModel.REPOSITORY)));
-        repository.put(BorgRepository.SHOWN_AT, Now.instant().toString());
-        stored.set(BackupTargetModel.REPOSITORY, repository);
-        Models.get(BackupTargetModel.class).save(stored);
+    /**
+     * Marks the storage's passphrase shown to the reader: the first showing is what the attention item waits for,
+     * the last is what the storage's page names.
+     */
+    private static void shown(@NonNull Row storage, @NonNull AccessContext reader) {
+        String at = Now.instant().toString();
+        String by = reader.principal().reference().key();
+        BorgBackups.updateRepository(storage.get(BackupTargetModel.ID), held -> {
+            held.putIfAbsent(BorgRepository.SHOWN_AT, at);
+            held.put(BorgRepository.LAST_SHOWN_AT, at);
+            held.put(BorgRepository.LAST_SHOWN_BY, by);
+        });
     }
 
     /** @return the server's key as a line of OpenSSH's known_hosts, so a person's ssh trusts it without asking */
