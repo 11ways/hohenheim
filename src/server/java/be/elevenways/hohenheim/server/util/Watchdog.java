@@ -6,6 +6,9 @@ import be.elevenways.protoblast.common.time.Now;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -54,6 +57,23 @@ public final class Watchdog {
          */
         public void touch() {
             this.touchedAt = Now.millis();
+        }
+
+        /** @return {@code out}, {@link #touch touching} this deadline on every write */
+        public @NonNull OutputStream touching(@NonNull OutputStream out) {
+            return new FilterOutputStream(out) {
+                @Override
+                public void write(int value) throws IOException {
+                    touch();
+                    this.out.write(value);
+                }
+
+                @Override
+                public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
+                    touch();
+                    this.out.write(bytes, offset, length);
+                }
+            };
         }
 
         /** Disarms it; a no-op once it fired. */

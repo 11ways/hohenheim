@@ -17,7 +17,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.ByteArrayOutputStream;
-import java.io.FilterOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -1274,19 +1273,7 @@ public class DockerClient {
         DockerStreamConnection connection = streamTransport().openStream(request, timeoutMillis);
         Watchdog.Deadline watchdog = Watchdog.idle(connection::close, LONG_OP_TIMEOUT_MS);
         DockerWire.FrameDemuxStream demux = new DockerWire.FrameDemuxStream(out, maxStdoutBytes);
-        OutputStream touching = new FilterOutputStream(demux) {
-            @Override
-            public void write(int value) throws IOException {
-                watchdog.touch();
-                this.out.write(value);
-            }
-
-            @Override
-            public void write(byte @NonNull [] bytes, int offset, int length) throws IOException {
-                watchdog.touch();
-                this.out.write(bytes, offset, length);
-            }
-        };
+        OutputStream touching = watchdog.touching(demux);
         try (InputStream in = new DockerWire.ConnectionInputStream(connection)) {
             Http11.Head head = Http11.readHead(in, DockerWire.PEER);
             if (head.status() < 200 || head.status() >= 300) {
@@ -1932,8 +1919,8 @@ public class DockerClient {
     /**
      * Stream one GET response's body straight to {@code outFile} over the transport's
      * streaming lane, with the cap enforced on the wire; see
-     * {@link DockerWire#downloadToFile}. The whole exchange rides one
-     * {@link #LONG_OP_TIMEOUT_MS} watchdog.
+     * {@link DockerWire#downloadToFile}. Only a stall of {@link #LONG_OP_TIMEOUT_MS} ends it, however long the body
+     * keeps moving.
      */
     private long streamResponseToFile(String path, Path outFile, long maxBytes)
             throws IOException {

@@ -56,6 +56,8 @@ public interface IncusTransport {
      * One exchange whose request body STREAMS from a local file (backup import): the
      * archive never sits in controller memory. The response is the ordinary small
      * envelope.
+     *
+     * @param timeoutMs how long nothing may move, either way, before the exchange is ended; never a whole-exchange limit
      */
     Http11.@NonNull Raw exchangeUpload(@NonNull String method, @NonNull String pathAndQuery,
                                        @NonNull Path bodyFile, @NonNull String contentType,
@@ -107,7 +109,8 @@ public interface IncusTransport {
      * with nothing written to {@code destination}; a binary 2xx body lands in the file
      * and the Raw's body is empty.
      *
-     * @param maxBytes hard cap on the downloaded body
+     * @param maxBytes  hard cap on the downloaded body
+     * @param timeoutMs how long nothing may arrive before the exchange is ended; never a whole-exchange limit
      */
     Http11.@NonNull Raw exchangeDownload(@NonNull String method, @NonNull String pathAndQuery,
                                          @NonNull Path destination, long maxBytes,

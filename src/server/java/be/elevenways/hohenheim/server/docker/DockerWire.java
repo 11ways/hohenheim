@@ -54,14 +54,17 @@ final class DockerWire {
      * the wire. A failed or over-cap read deletes the partial file before rethrowing, so a
      * truncated download can never pass for the payload.
      *
-     * @param deadlineMs whole-exchange deadline, enforced by closing the connection
+     * AIDEV-NOTE: the {@link #read} lane, so only a STALL ends it: an image save or a folder's archive of many
+     * gigabytes moves for longer than any fixed deadline, and a whole-exchange deadline here cut such a transfer at
+     * ten minutes however fast it still moved (found 2026-12-17 beside the proxy's same rule).
+     *
+     * @param stallMs how long nothing may arrive before the connection is closed
      * @return the number of bytes written
      */
     static long downloadToFile(@NonNull DockerStreamTransport transport, long connectTimeoutMs,
-                               long deadlineMs, @NonNull String path, @NonNull Path outFile,
+                               long stallMs, @NonNull String path, @NonNull Path outFile,
                                long maxBytes) throws IOException {
-        return download(transport, connectTimeoutMs, path, maxBytes,
-            connection -> Watchdog.schedule(connection::close, deadlineMs), deadlineMs, body -> {
+        return read(transport, connectTimeoutMs, stallMs, path, maxBytes, body -> {
             try (OutputStream file = Files.newOutputStream(outFile, StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING)) {
                 return body.transferTo(file);
@@ -80,22 +83,9 @@ final class DockerWire {
      */
     static <T> T read(@NonNull DockerStreamTransport transport, long connectTimeoutMs, long idleMs,
                       @NonNull String path, long maxBytes, @NonNull StreamRead<T> reader) throws IOException {
-        return download(transport, connectTimeoutMs, path, maxBytes,
-            connection -> Watchdog.idle(connection::close, idleMs), idleMs, reader);
-    }
-
-    /** Arms the bound of one download on its connection. */
-    private interface Bound {
-        Watchdog.@NonNull Deadline arm(@NonNull DockerStreamConnection connection);
-    }
-
-    /** The one GET whose body is streamed: its head judged, its body framed, capped and handed on. */
-    private static <T> T download(@NonNull DockerStreamTransport transport, long connectTimeoutMs,
-                                  @NonNull String path, long maxBytes, @NonNull Bound bound, long boundMs,
-                                  @NonNull StreamRead<T> reader) throws IOException {
         byte[] request = Http11.request("GET", path, "docker", null, null, null);
         DockerStreamConnection opened = transport.openStream(request, connectTimeoutMs);
-        Watchdog.Deadline watchdog = bound.arm(opened);
+        Watchdog.Deadline watchdog = Watchdog.idle(opened::close, idleMs);
         DockerStreamConnection connection = new Moving(opened, watchdog);
         try (InputStream in = new ConnectionInputStream(connection)) {
             Http11.Head head = Http11.readHead(in, PEER);
@@ -105,8 +95,7 @@ final class DockerWire {
             return reader.read(Http11.body(in, head, maxBytes, PEER));
         } catch (IOException e) {
             if (watchdog.expired()) {
-                throw new IOException("Docker archive download timed out after "
-                    + boundMs + "ms", e);
+                throw new IOException("Docker archive download timed out: nothing moved for " + idleMs + "ms", e);
             }
             throw e;
         } finally {

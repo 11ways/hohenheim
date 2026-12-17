@@ -59,10 +59,27 @@ abstract class StreamIncusTransport implements IncusTransport {
      * leaves a line naming the request it ended instead of only the caller's exception.
      */
     private Watchdog.@NonNull Deadline deadline(@NonNull Channel channel, @NonNull String request, long timeoutMs) {
-        return Watchdog.schedule(() -> {
-            Blast.log("INCUS: closing", request, "to", describe(), "at its", timeoutMs + "ms", "deadline");
+        return Watchdog.schedule(closer(channel, request, timeoutMs + "ms deadline"), timeoutMs);
+    }
+
+    /**
+     * Arm the bound of a payload exchange, which only a STALL may end: an archive of many gigabytes moves for longer
+     * than any fixed deadline.
+     *
+     * AIDEV-NOTE: until 2026-12-17 a backup export or import (IncusClient.LONG_OP_TIMEOUT_MS) was cut at ten minutes
+     * however fast it still moved, the proxy's old request timeout in another place. The wait for the head and the
+     * answer after the body are silences too, bounded the same.
+     */
+    private Watchdog.@NonNull Deadline stall(@NonNull Channel channel, @NonNull String request, long stallMs) {
+        return Watchdog.idle(closer(channel, request, stallMs + "ms without a byte"), stallMs);
+    }
+
+    /** Closes {@code channel}, saying in the log which bound ended which request. */
+    private Runnable closer(@NonNull Channel channel, @NonNull String request, @NonNull String bound) {
+        return () -> {
+            Blast.log("INCUS: closing", request, "to", describe(), "at its", bound);
             Closeables.closeQuietly(channel);
-        }, timeoutMs);
+        };
     }
 
     @Override
@@ -140,16 +157,16 @@ abstract class StreamIncusTransport implements IncusTransport {
             body.length(), extraHeaders);
 
         Channel channel = open(timeoutMs);
-        Watchdog.Deadline watchdog = deadline(channel, method + " " + pathAndQuery, timeoutMs);
+        Watchdog.Deadline watchdog = stall(channel, method + " " + pathAndQuery, timeoutMs);
         try {
-            OutputStream out = channel.out();
+            OutputStream out = watchdog.touching(channel.out());
             out.write(head);
             body.writeTo(out);
             out.flush();
             return readAnswer(channel.in(), MAX_RESPONSE_BYTES, false);
         } catch (IOException e) {
             if (watchdog.expired()) {
-                throw new IOException("Incus upload to " + describe() + " timed out after "
+                throw new IOException("Incus upload to " + describe() + " timed out: nothing moved for "
                     + timeoutMs + "ms");
             }
             throw e;
@@ -167,7 +184,7 @@ abstract class StreamIncusTransport implements IncusTransport {
             throws IOException {
         byte[] request = Http11.request(method, pathAndQuery, hostHeader(), null, null, null);
         Channel channel = open(timeoutMs);
-        Watchdog.Deadline watchdog = deadline(channel, method + " " + pathAndQuery, timeoutMs);
+        Watchdog.Deadline watchdog = stall(channel, method + " " + pathAndQuery, timeoutMs);
         try {
             OutputStream out = channel.out();
             out.write(request);
@@ -177,9 +194,9 @@ abstract class StreamIncusTransport implements IncusTransport {
             String contentType = head.header("content-type");
             boolean json = contentType != null && contentType.contains("application/json");
             if (head.status() >= 200 && head.status() < 300 && !json) {
-                try (OutputStream file = Files.newOutputStream(destination,
+                try (OutputStream file = watchdog.touching(Files.newOutputStream(destination,
                         StandardOpenOption.CREATE,
-                        StandardOpenOption.TRUNCATE_EXISTING)) {
+                        StandardOpenOption.TRUNCATE_EXISTING))) {
                     Http11.copyBody(in, head, file, maxBytes, describe());
                 }
                 return new Http11.Raw(head.status(), head.headers(), new byte[0]);
@@ -191,7 +208,7 @@ abstract class StreamIncusTransport implements IncusTransport {
         } catch (IOException e) {
             if (watchdog.expired()) {
                 throw new IOException("Incus download from " + describe()
-                    + " timed out after " + timeoutMs + "ms");
+                    + " timed out: nothing moved for " + timeoutMs + "ms");
             }
             throw e;
         } finally {
