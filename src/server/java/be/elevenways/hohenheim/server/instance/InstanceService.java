@@ -1943,6 +1943,18 @@ public final class InstanceService {
      *         (a take-back, a put back, a start) failed and its state says so
      */
     boolean settleInterrupted(int instanceId) {
+        // An application owns no container to resolve: the restore of its kept folders it records is settled by the
+        // folders' own journal, its serving release started as it stands (ApplicationFolderRestore).
+        Row stored = liveRow(instanceId);
+        // Only its folders' restore: one recording a way back of named volumes or a backup (an older lane) is settled
+        // below as it was recorded.
+        if (stored != null && InstanceKinds.isReleaseManaged(stored.get(InstanceModel.KIND))
+                && stored.get(InstanceModel.RESTORE_SETTLED) != null
+                && stored.get(InstanceModel.RESTORE_WAY_BACK) == null
+                && stored.get(InstanceModel.RESTORE_BACKUP_ID) == null) {
+            this.leases.requireFence(HostModel.canonicalHostId(stored.get(InstanceModel.HOST_ID)));
+            return ApplicationFolderRestore.settleInterrupted(stored);
+        }
         Resolved resolved = resolve(instanceId);
         Row row = resolved.row();
         if (Boolean.TRUE.equals(row.get(InstanceModel.LANDING))) {

@@ -57,7 +57,7 @@ public final class PrivilegedHelper {
      * The version of the helper this controller calls: the script's {@code HELPER_VERSION}, raised with every change
      * of what a verb does ({@code PrivilegedHelperDriftTest} binds the two, and the script's text to the number).
      */
-    public static final int VERSION = 59;
+    public static final int VERSION = 60;
 
     /** The lowest group number a shared folder is given: the helper's {@code SHARED_GROUP_FIRST}. */
     public static final int SHARED_GROUP_FIRST = 8001;
@@ -751,7 +751,14 @@ public final class PrivilegedHelper {
          * staging-own since then): nothing is made on the system disk beneath an area whose drive is away. Asked only
          * when an operator puts a storage on an area, so an older helper refuses that in words.
          */
-        BACKUPS_OWN("backups-own", 59, false, true);
+        BACKUPS_OWN("backups-own", 59, false, true),
+
+        /**
+         * {@code <copy>}: {@code btrfs qgroup show --raw -f} of one copy in the volume root's snapshot tree, read only,
+         * no file walked: what a release's copy holds (since 60). Asked only to count such copies, so an older helper
+         * leaves that count not known.
+         */
+        VOLUME_COPY_USAGE("volume-copy-usage", 60, false, true);
 
         private final String token;
         private final int since;

@@ -124,6 +124,26 @@ public interface VolumeOperations {
     }
 
     /**
+     * What one copy in the snapshot tree holds, as the filesystem counts it.
+     *
+     * @param referenced every byte the copy references
+     * @param exclusive  the bytes no other subvolume shares: about what deleting the copy frees
+     */
+    record CopyRoom(long referenced, long exclusive) {
+    }
+
+    /**
+     * Counts one copy {@link #snapshot} made, read only and without walking a file: btrfs answers from the copy's quota
+     * group through the helper (since {@link PrivilegedHelper.Verb#VOLUME_COPY_USAGE}).
+     *
+     * @return null where this kind keeps no such count, its accounting is off or still counting, or the host did not
+     *         answer (an older helper among them)
+     */
+    default @Nullable CopyRoom copyRoom(@NonNull String copyPath) {
+        return null;
+    }
+
+    /**
      * Makes the volume again as one of its {@link #snapshot}s holds it: a writable copy of the snapshot where the volume
      * stood, whatever the volume held gone. The snapshot stays; the caller applies the volume's quota again.
      *

@@ -45,7 +45,9 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.refusal.DomainRefusal;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationTold;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -55,11 +57,14 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -68,7 +73,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * An application's release over its folders: an exclusive one swaps stop-before-start, the prior release stopped while
  * it still serves, so its drain finds it already settled and still frees its port claims; one not kept is in no
  * release's snapshot, and a kept one no release could snapshot is refused before anything is built or stopped; the copy
- * a release takes of its kept folders is its way back for seven days, then swept; a folder declared, moved or taken
+ * a release takes of its kept folders is its way back for seven days, then swept, and puts the folders back in place,
+ * a failure or a controller's death at any step leaving them whole from one moment; a folder declared, moved or taken
  * away is a change the next deploy releases, its nested mount point given to the app's user; so is a graphics card
  * given or taken back, a roll back's container made with the card the app holds.
  * @author Jelle De Loecker
@@ -384,22 +390,17 @@ class ExclusiveVolumeReleaseDrainTest {
                     .as("step 2: its read names the copy")
                     .contains("1 copy of its kept folders, made before a release on")
                     .contains("deleted 7 days after it was made")
-                    .contains("Room it holds: not known");
+                    .contains("at the last daily count: not known");
 
-                // 3. Its restore is refused before anything changes, naming where the copy lies; the copy holds data as
-                //    it was before v2, the folder keeps what was written since, and the app serves on.
+                // 3. Its restore is offered, its read saying what it puts back; the copy holds data as it was before
+                //    v2, the folder keeps what was written since, and the app serves on (anAppsFoldersGoBack... restores).
                 write(marker, "written after v2");
                 String dataCopy = String.valueOf(((Map<?, ?>) inventory.get("data")).get("snapshot"));
-                Throwable refused = catchThrowable(() -> new InstanceSnapshots().restore(first.get(
-                    InstanceSnapshotModel.ID)));
-                assertThat(List.of(((Violations) refused).all().getFirst().message().key(),
-                        MicrocopyText.say(((Violations) refused).all().getFirst().message()).contains(dataCopy),
-                        InstanceSnapshotModel.isRestorable(first), read(marker),
+                assertThat(List.of(InstanceSnapshotModel.isRestorable(first), read(marker),
                         read(volumes.directoryOf(server, dataCopy).resolve("marker.txt")),
                         daemon.isRunning(FakeDockerDaemon.handleOf(servingId(applicationId)))))
-                    .as("step 3: refused naming the copy, not offered, the folder untouched, the copy as before v2")
-                    .containsExactly("snapshot_release_copy_not_restorable", true, false, "written after v2",
-                        "before v2", true);
+                    .as("step 3: offered, the folder untouched, the copy as before v2")
+                    .containsExactly(true, "written after v2", "before v2", true);
 
                 // 4. The operator's own snapshot is never pushed out by release copies: keeping the newest one, the
                 //    count retention keeps it and every copy.
@@ -487,6 +488,250 @@ class ExclusiveVolumeReleaseDrainTest {
                 setBackend(VolumeBackend.UNCHECKED);
             }
         });
+    }
+
+    /** A controller's death in the middle of an operation: thrown past every catch of the operation, as none runs. */
+    private static final class Killed extends Error {
+        Killed() {
+            super("the controller was killed here");
+        }
+    }
+
+    /**
+     * An app's kept folders go back to how they were before a release: three releases over changing content, a copy
+     * whose restore says first what it puts back and what it does not, refused before anything stops where its copy
+     * cannot be established or its storage cannot put a folder back; a failure at each step of the order undone whole,
+     * the app running on what it held; a controller killed at each step settled at the next boot from one moment; the
+     * restore before the second release puts both folders back, keeps what they held as its way back and starts the
+     * same release, and that way back, a snapshot no release made, puts them back again.
+     */
+    @Test
+    void anAppsFoldersGoBackToBeforeAReleaseJourney() {
+        Db.run(datasource, () -> {
+            setBackend(HostFixtures.btrfs());
+            String server = HostModel.nameOf(HostModel.localHostId());
+            int applicationId = application("release-restore", "v1");
+            try {
+                String dataPath = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, false, null,
+                    null, null, null, null).get(InstanceVolumeModel.HOST_PATH);
+                String logsPath = InstanceVolumes.declareOnHost(applicationId, "logs", "/logs", null, false, null,
+                    null, null, null, null).get(InstanceVolumeModel.HOST_PATH);
+                InstanceVolumes.declareOnHost(applicationId, "cache", "/cache", null, false, null, null, null, null,
+                    false);
+                Path data = volumes.directoryOf(server, dataPath).resolve("marker.txt");
+                Path logs = volumes.directoryOf(server, logsPath).resolve("log.txt");
+
+                // 1. Three releases over changing content: copy A (before v2) holds "one", copy B (before v3) "two";
+                //    "three" stands now, on v3.
+                ApplicationReleases.converge(applicationId, Map.of());
+                write(data, "one");
+                write(logs, "log one");
+                setSettings(applicationId, "v2");
+                ApplicationReleases.converge(applicationId, Map.of());
+                drained(applicationId, "step 1");
+                write(data, "two");
+                write(logs, "log two");
+                setSettings(applicationId, "v3");
+                ApplicationReleases.converge(applicationId, Map.of());
+                drained(applicationId, "step 1");
+                write(data, "three");
+                write(logs, "log three");
+                List<Row> copies = releaseCopies(applicationId);
+                int copyA = copies.get(0).get(InstanceSnapshotModel.ID);
+                int copyB = copies.get(1).get(InstanceSnapshotModel.ID);
+                int v3 = servingId(applicationId);
+                assertThat(copies).as("step 1 anchor: two copies").hasSize(2);
+
+                // 2. Said before the choice, on its read as in its confirmation: which folders, from when, before which
+                //    release; that the program stays; what does not come back: the folder not kept, shared folders,
+                //    databases.
+                String said = McpCalls.readLines(InstanceSnapshotModel.MODEL_ID, copyA, TenantConduits.operator())
+                    .get("restore_puts_back");
+                assertThat(said).as("step 2: its read says what the restore puts back and what not")
+                    .contains("Puts data, logs of release-restore back as they were on")
+                    .contains(", just before release ").contains("every file written in them since then is gone")
+                    .contains("kept first, as a snapshot of its own").contains("roll_back is the program's own way back")
+                    .contains("folders it does not hold (cache)").contains("shared folders (none)")
+                    .contains("databases (it uses none)");
+
+                // 3. Refused before anything stops: on ZFS by name, a copy whose place cannot be read, a person's
+                //    snapshot whose copy is gone. The app runs on v3 over "three" each time.
+                setBackend(HostFixtures.zfs());
+                List<String> refusals = new ArrayList<>();
+                refusals.add(refusalOf(() -> new InstanceSnapshots().restore(copyA)));
+                setBackend(HostFixtures.btrfs());
+                FakeHostVolumes.COPIES_UNREAD.add(dataPath);
+                refusals.add(refusalOf(() -> new InstanceSnapshots().restore(copyA)));
+                FakeHostVolumes.COPIES_UNREAD.clear();
+                int gone = personsSnapshot(applicationId, server, Map.of("data", dataPath + "@gone"));
+                refusals.add(refusalOf(() -> new InstanceSnapshots().restore(gone)));
+                assertThat(refusals).as("step 3: each refused by name")
+                    .containsExactly("volume_restore_in_place_unsound", "snapshot_copy_unread", "snapshot_missing");
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 3");
+
+                // 4. A failure at each step of the order is undone whole: the release that does not stop, the copy
+                //    of what stands that fails, the put back failing at its second folder, the start that fails.
+                long before = snapshotCount(applicationId);
+                daemon.refuseStopOf(FakeDockerDaemon.handleOf(v3));
+                String notStopped = refusalOf(() -> new InstanceSnapshots().restore(copyA));
+                daemon.allowStopOf(FakeDockerDaemon.handleOf(v3));
+                assertThat(notStopped).as("step 4a: a release that did not let go refuses").isNotEqualTo("restored");
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 4a");
+                FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    throw new IllegalStateException("no room for the copy of what stands");
+                });
+                String noCopy = refusalOf(() -> new InstanceSnapshots().restore(copyA));
+                FakeHostVolumes.DURING_REVERT.set(onceAt(logsPath, () -> {
+                    throw new IllegalStateException("the put back of logs failed");
+                }));
+                String halfway = refusalOf(() -> new InstanceSnapshots().restore(copyA));
+                FakeHostVolumes.DURING_REVERT.set(null);
+                assertThat(List.of(noCopy, halfway)).as("step 4b, 4c: undone, said so")
+                    .containsExactly("instance_restore_undone", "instance_restore_undone");
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 4c");
+                daemon.duringNextStart(() -> {
+                    throw new IllegalStateException("the release does not start on what was put back");
+                });
+                String notStarted = refusalOf(() -> new InstanceSnapshots().restore(copyA));
+                assertThat(notStarted).as("step 4d: undone").isEqualTo("instance_restore_undone");
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 4d");
+                assertThat(snapshotCount(applicationId)).as("step 4: no way back of an undone restore is left")
+                    .isEqualTo(before);
+
+                // 5. The controller killed at each step, the next boot settling it: during the copy of what stands
+                //    and halfway the put back, the folders come back as they stood; once every folder is back, the
+                //    restore stands, with its way back. The same release runs after each.
+                FakeHostVolumes.DURING_SNAPSHOT.set(() -> {
+                    throw new Killed();
+                });
+                bootAfterDeath(applicationId, () -> new InstanceSnapshots().restore(copyA));
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 5a");
+                FakeHostVolumes.DURING_REVERT.set(onceAt(logsPath, () -> {
+                    throw new Killed();
+                }));
+                bootAfterDeath(applicationId, () -> new InstanceSnapshots().restore(copyA));
+                FakeHostVolumes.DURING_REVERT.set(null);
+                assertStanding(applicationId, v3, data, logs, "three", "log three", "step 5b");
+                assertThat(snapshotCount(applicationId)).as("step 5b: nothing of the way back left").isEqualTo(before);
+                daemon.duringNextStart(() -> {
+                    throw new Killed();
+                });
+                bootAfterDeath(applicationId, () -> new InstanceSnapshots().restore(copyB));
+                assertStanding(applicationId, v3, data, logs, "two", "log two", "step 5c");
+                assertThat(snapshotCount(applicationId)).as("step 5c: its way back kept").isEqualTo(before + 1);
+
+                // 6. THE ASSERTION: back to before the second release. Both folders hold copy A's content, what they
+                //    held is the way back the answer names, the same release v3 runs, nothing of the restore is left.
+                List<String> told = OperationTold.around(() -> {
+                    new InstanceSnapshots().restore(copyA);
+                    return null;
+                }).told().stream().map(TenantConduits.operator()::text).toList();
+                assertStanding(applicationId, v3, data, logs, "one", "log one", "step 6");
+                Row wayBack = Models.get(InstanceSnapshotModel.class).find()
+                    .where(InstanceSnapshotModel.INSTANCE_ID.eq(applicationId))
+                    .orderBy(InstanceSnapshotModel.ID, SortOrder.DESC).first();
+                String wayBackCode = McpCalls.code(InstanceSnapshotModel.MODEL_ID,
+                    wayBack.get(InstanceSnapshotModel.ID), TenantConduits.operator());
+                assertThat(String.join("\n", told)).as("step 6: the answer, from what was read back")
+                    .contains("data, logs of release-restore are back as they were on")
+                    .contains("kept as snapshot " + wayBackCode + ": restore it to go back")
+                    .containsPattern("data (holds [^;]+, as its copy does|is there; what it holds could not be"
+                        + " counted)")
+                    .containsPattern("logs (holds [^;]+, as its copy does|is there; what it holds could not be"
+                        + " counted)")
+                    .contains("release-restore runs again, on the same release.");
+                Map<?, ?> wayBackHeld = (Map<?, ?>) wayBack.get(InstanceSnapshotModel.VOLUMES);
+                assertThat(List.of(Boolean.TRUE.equals(wayBack.get(InstanceSnapshotModel.BEFORE_RELEASE)),
+                        read(volumes.directoryOf(server, String.valueOf(((Map<?, ?>) wayBackHeld.get("data"))
+                            .get("snapshot"))).resolve("marker.txt"))))
+                    .as("step 6: the way back is a snapshot of its own holding what stood").containsExactly(false, "two");
+
+                // 7. The way back, a snapshot no release made, puts what stood back the same way.
+                new InstanceSnapshots().restore(wayBack.get(InstanceSnapshotModel.ID));
+                assertStanding(applicationId, v3, data, logs, "two", "log two", "step 7");
+            } finally {
+                FakeHostVolumes.DURING_SNAPSHOT.set(null);
+                FakeHostVolumes.DURING_REVERT.set(null);
+                FakeHostVolumes.COPIES_UNREAD.clear();
+                ApplicationReleases.destroyFor(applicationId);
+                Models.get(InstanceSnapshotModel.class).find()
+                    .where(InstanceSnapshotModel.INSTANCE_ID.eq(applicationId)).delete();
+                Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();
+                setBackend(VolumeBackend.UNCHECKED);
+            }
+        });
+    }
+
+    /** @return a revert hook running {@code work} at the first revert of that folder alone */
+    private static Consumer<String> onceAt(String folder, Runnable work) {
+        AtomicBoolean done = new AtomicBoolean();
+        return path -> {
+            if (path.equals(folder) && done.compareAndSet(false, true)) {
+                work.run();
+            }
+        };
+    }
+
+    /** @return the message key a restore was refused with; "restored" when it was not */
+    private static String refusalOf(Runnable restore) {
+        Throwable refused = catchThrowable(restore::run);
+        if (refused == null) {
+            return "restored";
+        }
+        if (refused instanceof Violations violations) {
+            return violations.all().getFirst().message().key();
+        }
+        if (refused instanceof DomainRefusal domain && domain.getCause() instanceof Violations violations) {
+            return violations.all().getFirst().message().key();
+        }
+        return refused.toString();
+    }
+
+    /**
+     * Asserts the app stands on the same release, running, its folders holding these texts, and no restore recorded
+     * on it nor any rollback copy left beside its folders but one a snapshot row names.
+     */
+    private static void assertStanding(int applicationId, int release, Path data, Path logs, String dataText,
+                                       String logsText, String step) {
+        Row app = Models.get(InstanceModel.class).findById(applicationId);
+        assertThat(List.of(servingId(applicationId), daemon.isRunning(FakeDockerDaemon.handleOf(release)),
+                read(data), read(logs), String.valueOf((Object) app.get(InstanceModel.RESTORE_SETTLED)),
+                Boolean.TRUE.equals(app.get(InstanceModel.RESTORE_PUT_BACK))))
+            .as("%s: the same release runs over the folders as one moment left them, no restore recorded", step)
+            .containsExactly(release, true, dataText, logsText, "null", false);
+    }
+
+    /** @return how many snapshot rows the app has */
+    private static long snapshotCount(int applicationId) {
+        return Models.get(InstanceSnapshotModel.class).find()
+            .where(InstanceSnapshotModel.INSTANCE_ID.eq(applicationId)).count();
+    }
+
+    /** @return a person's complete snapshot of the app naming these folder copies on the server */
+    private static int personsSnapshot(int applicationId, String server, Map<String, String> copies) {
+        Map<String, Object> inventory = new LinkedHashMap<>();
+        copies.forEach((folder, copy) -> inventory.put(folder, Map.of("path", "/" + folder, "snapshot", copy,
+            "server", server, "host", true)));
+        Row own = Models.get(InstanceSnapshotModel.class).createEmptyRow();
+        own.set(InstanceSnapshotModel.INSTANCE_ID, applicationId);
+        own.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
+        own.set(InstanceSnapshotModel.NOTE, "my own");
+        own.set(InstanceSnapshotModel.VOLUMES, inventory);
+        Models.get(InstanceSnapshotModel.class).save(own);
+        return own.get(InstanceSnapshotModel.ID);
+    }
+
+    /**
+     * Runs a restore the controller dies in, then the next boot's settle: the record left as the dead process wrote
+     * it, aged so the boot takes it for an earlier process's.
+     */
+    private static void bootAfterDeath(int applicationId, Runnable restore) {
+        assertThat(catchThrowable(restore::run)).as("the controller died").isInstanceOf(Killed.class);
+        FakeHostVolumes.DURING_SNAPSHOT.set(null);
+        Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(applicationId))
+            .assign(InstanceModel.UPDATED_AT, Instant.parse("2020-01-01T00:00:00Z")).bypassBehaviours().updateAll();
+        InstanceService.recoverInterrupted();
     }
 
     /** @return the copies releases recorded of an app, oldest first */

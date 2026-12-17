@@ -205,13 +205,12 @@ public class InstanceSnapshotModel extends Model {
     /**
      * Whether this snapshot can be restored: its status holds a verified payload; an unknown status never does.
      *
-     * AIDEV-NOTE: a release's copy ({@link #BEFORE_RELEASE}) never is: it holds an application's kept folders, and
-     * nothing puts an application's kept folders back in place yet (an application's backup restores only the folders
-     * it owns), so its restore is refused in its own words (InstanceSnapshots.restore) instead of offered.
+     * AIDEV-NOTE: a release's copy ({@link #BEFORE_RELEASE}) is, as any snapshot of an application: its restore puts
+     * the app's kept folders back in place (ApplicationFolderRestore), its program and databases staying as they are.
      */
     public static boolean isRestorable(@NonNull Row snapshot) {
         Status status = Status.parse(snapshot.get(STATUS));
-        return status != null && status.restorable() && !Boolean.TRUE.equals(snapshot.get(BEFORE_RELEASE));
+        return status != null && status.restorable();
     }
 
     private static EnumField statusField() {

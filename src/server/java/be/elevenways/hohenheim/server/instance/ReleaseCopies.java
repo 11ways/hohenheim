@@ -36,8 +36,9 @@ import java.util.regex.Pattern;
  * The copy a release takes of an app's kept folders just before it changes the app: kept for {@link #KEPT_FOR} as
  * one of the app's snapshots, read-only on its server, then deleted by {@link #sweep}.
  *
- * AIDEV-NOTE: not put back by Hohenheim yet: an application's kept folders have no in-place restore (its backup
- * restores only the folders it owns), so {@link InstanceSnapshots#restore} refuses such a copy naming where it lies.
+ * AIDEV-NOTE: put back as any snapshot of an application is ({@link InstanceSnapshots#restore}, its kept folders
+ * alone: ApplicationFolderRestore). The room each holds apart from its folders is counted by the daily sweep from its
+ * server's quota groups ({@link #countRoom}), so an app's read says it as of that count.
  *
  * AIDEV-NOTE: THE DANGER here is deleting what is not such a copy. A copy is deleted only once it is established to be
  * one: from its record ({@link InstanceSnapshotModel#BEFORE_RELEASE}, written by the release that took it), or, for a
@@ -194,6 +195,7 @@ public final class ReleaseCopies {
         InstanceSnapshots.Pruned pruned = snapshots.pruneReleaseCopies(owner, cutoff);
         tally[0] += pruned.deleted();
         tally[4] += pruned.refused();
+        countRoom(owner);
         String serverName = HostModel.nameOf(app.get(InstanceModel.HOST_ID));
         List<InstanceVolumes.FolderCopies> folders;
         try {
@@ -238,8 +240,36 @@ public final class ReleaseCopies {
     }
 
     /**
+     * Counts onto each recorded copy of an app what it holds apart from its folders now: the sum of its folder copies'
+     * exclusive bytes as their server's quota groups count them, none where one of them is not known.
+     */
+    private static void countRoom(int owner) {
+        for (Row copy : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(owner))
+                .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true)).all()) {
+            long room = 0;
+            boolean known = true;
+            for (Map<String, Object> entry : InstanceSnapshots.inventoryOf(copy).values()) {
+                if (entry.get(InstanceSnapshots.HOST_SNAPSHOT) instanceof String path
+                        && entry.get(InstanceSnapshots.HOST_SERVER) instanceof String server) {
+                    VolumeOperations.CopyRoom counted = InstanceVolumes.copyRoom(server, path);
+                    if (counted == null) {
+                        known = false;
+                        break;
+                    }
+                    room += counted.exclusive();
+                }
+            }
+            Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.ID.eq(copy.get(InstanceSnapshotModel.ID)))
+                .assign(InstanceSnapshotModel.TOTAL_BYTES, known ? (Object) room : null).updateAll();
+        }
+    }
+
+    /**
      * Per app that holds recorded release copies, the line its read says of them: how many, the oldest and the newest,
-     * how long each is kept, that Hohenheim does not put one back, and the room they hold where it is known.
+     * how long each is kept, that a restore of one puts the app's kept folders back, and the room they held at the last
+     * daily count where it is known.
      *
      * @return per key of such an app, its line in the reader's words; one read whatever the number of apps
      */

@@ -2000,7 +2000,7 @@ STAGING_FOLDER=.hohenheim-staging
 BACKUPS_FOLDER=.hohenheim-backups
 # The helper's version, PrivilegedHelper.VERSION: raised with every change of what a verb does, so the controller
 # can say a helper is older than it before it calls one (PrivilegedHelperDriftTest binds the two).
-HELPER_VERSION=59
+HELPER_VERSION=60
 # The group numbers a shared folder is given (volume-share), clear of the host's own accounts' range and of the
 # numbers an unprivileged guest's root maps to.
 SHARED_GROUP_FIRST=8001
@@ -3029,6 +3029,7 @@ usage() {
     printf '       hohenheim-helper volume-revert <path> <snapshot>\n' >&2
     printf '       hohenheim-helper volume-own <path> <uid> [<gid>]\n' >&2
     printf '       hohenheim-helper volume-read <snapshot>\n' >&2
+    printf '       hohenheim-helper volume-copy-usage <snapshot>\n' >&2
     printf '       hohenheim-helper volume-write <path> <uid|keep> [confined]\n' >&2
     printf '       hohenheim-helper nft-apply < ruleset\n' >&2
     printf '       hohenheim-helper nft-list table inet|bridge <table> | chain inet|bridge <table> <chain> | table bridge incus\n' >&2
@@ -8969,6 +8970,20 @@ case "$verb" in
         # mounted or a mounted pool.
         [ $# -eq 1 ] || usage
         own_area_folder backups-own "$1" "$BACKUPS_FOLDER"
+        ;;
+    volume-copy-usage)
+        # What one copy in the volume root's snapshot tree holds, as its btrfs quota group counts it (since 60): read
+        # only, no file walked; the place checked as volume-read checks it.
+        [ $# -eq 1 ] || usage
+        ! on_zfs || refuse "a copy on ZFS is no subvolume of the snapshot tree"
+        ! on_xfs || refuse "a copy on XFS has no quota group of its own"
+        below "$VOLUME_ROOT/.snapshots" "$1" 2 2
+        rel="$BELOW"
+        enter "$VOLUME_ROOT" ".snapshots/${rel%/*}"
+        leaf="${rel##*/}"
+        [ ! -L "$leaf" ] || refuse "'$leaf' is a symlink"
+        [ "$(stat -c %i "./$leaf" 2>/dev/null || true)" = 256 ] || refuse "'$1' is not a copy"
+        btrfs qgroup show --raw -f "./$leaf"
         ;;
     *)
         usage

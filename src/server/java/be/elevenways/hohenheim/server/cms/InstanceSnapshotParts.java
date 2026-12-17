@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.instance.ApplicationFolderRestore;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshotOperationHandlers;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.cms.common.action.ActionPlacement;
@@ -138,9 +139,17 @@ public final class InstanceSnapshotParts {
                     .withArg("name", instanceName(request.subject()))))
             .style(ActionStyle.DESTRUCTIVE)
             .confirmation(restore)
-            .dynamicConfirmation(row -> restore.withBody(HohenheimMicrocopy.INSTANCE_SNAPSHOT
-                .of("restore_confirm").withArg("name", instanceName(row)))
+            .dynamicConfirmation(row -> restore.withBody(confirmBody(row))
                 .withTypedConfirmation(instanceName(row))).build();
+    }
+    /**
+     * @return an application's snapshot's words on what its restore puts back and what it does not (its read's too),
+     *         any other snapshot's generic warning; a linked server's snapshot is that server's to word
+     */
+    private static Microcopy confirmBody(Row row) {
+        Microcopy words = row instanceof KeptRow ? null : ApplicationFolderRestore.choiceWords(row);
+        return words != null ? words : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("restore_confirm")
+            .withArg("name", instanceName(row));
     }
     /** @return the name of the snapshot's app: a linked server's snapshot's is the app that server keeps of it */
     private static String instanceName(Row row) {

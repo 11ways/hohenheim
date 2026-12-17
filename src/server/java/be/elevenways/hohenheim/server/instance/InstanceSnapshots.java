@@ -83,13 +83,13 @@ public final class InstanceSnapshots {
         InstanceSnapshotModel.STATUS_COMPLETE, HohenheimSettings.Backup.SNAPSHOT_RETENTION, "SNAPSHOT");
 
     /** The inventory key marking a declared host volume's entry ({@link InstanceVolumes}). */
-    private static final String HOST_ENTRY = "host";
+    static final String HOST_ENTRY = "host";
 
     /** The inventory key of a host volume kept as the volume backend's snapshot: its host path. */
-    private static final String HOST_SNAPSHOT = "snapshot";
+    static final String HOST_SNAPSHOT = "snapshot";
 
     /** The inventory key naming the server whose volume storage holds a kept host volume snapshot. */
-    private static final String HOST_SERVER = "server";
+    static final String HOST_SERVER = "server";
 
     private final @NonNull InstanceService instances;
 
@@ -418,20 +418,12 @@ public final class InstanceSnapshots {
      * Restore a snapshot IN PLACE: verify everything first (checksums, inventory
      * mapping, capacity), then replace the instance's volumes with the captured
      * contents -- a REPLACE, never a merge, so files created after the snapshot are
-     * gone afterwards.
+     * gone afterwards. An application's snapshot puts back its kept folders alone ({@link ApplicationFolderRestore}).
      *
      * @throws Violations naming the refusal or failure
      */
     public void restore(int snapshotId) {
         Row snapshot = Models.get(InstanceSnapshotModel.class).findById(snapshotId);
-        if (snapshot != null && Boolean.TRUE.equals(snapshot.get(InstanceSnapshotModel.BEFORE_RELEASE))) {
-            List<String> copies = new ArrayList<>();
-            keptSnapshotsOf(snapshot).forEach((server, paths) ->
-                paths.forEach(path -> copies.add(server + ":" + path)));
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_release_copy_not_restorable")
-                .withArg("id", snapshotId).withArg("copies", String.join(", ", copies))
-                .withArg("days", ReleaseCopies.KEPT_FOR.toDays()));
-        }
         if (snapshot == null || !InstanceSnapshotModel.isRestorable(snapshot)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_not_restorable")
                 .withArg("id", snapshotId));
@@ -444,6 +436,12 @@ public final class InstanceSnapshots {
 
     /** {@link #restore}'s body; the caller holds the instance's operation lock. */
     private void restoreLocked(int instanceId, int snapshotId, @NonNull Row snapshot) {
+        // An application owns no container of its own: its kept folders go back, its serving release stops for it.
+        Row stored = Models.get(InstanceModel.class).findById(instanceId);
+        if (stored != null && InstanceKinds.isReleaseManaged(stored.get(InstanceModel.KIND))) {
+            ApplicationFolderRestore.restore(this.instances, this, stored, snapshot);
+            return;
+        }
         // Read BEFORE resolve derives the environment (InstanceDatabaseLinks.credentialGenerations says why): the
         // volume lane recreates the workload from that environment, so it records what a deploy records.
         Map<Integer, Integer> credentials = InstanceDatabaseLinks.credentialGenerations(instanceId);
@@ -718,7 +716,7 @@ public final class InstanceSnapshots {
     }
 
     /** A line of the restore's journal: a folder's rollback snapshot, "folder NAME SNAPSHOT". */
-    private static final String FOLDER = "folder";
+    static final String FOLDER = "folder";
 
     /** A line of the restore's journal: a named volume's whole cold copy, "volume NAME FILE". */
     private static final String KEPT_VOLUME = "volume";
@@ -740,7 +738,7 @@ public final class InstanceSnapshots {
      * @param standIn        the stand-in a machine's replace made and did not remove, null for none
      * @param standInVolumes the volumes that stand-in made and did not remove
      */
-    private record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
+    record Journal(@NonNull Map<String, String> folders, @NonNull Map<String, Path> began,
                            @Nullable String standIn, @NonNull List<LandingSupport.MadeVolume> standInVolumes) {
 
         /** @throws IOException for a line it cannot read, or a begun volume without its whole copy */
@@ -793,7 +791,7 @@ public final class InstanceSnapshots {
      *
      * @param wayBack the machine's or named volumes' way back, null for a restore of folders alone
      */
-    private static void beginRestore(int instanceId, @Nullable String wayBack, @Nullable Integer backupBefore,
+    static void beginRestore(int instanceId, @Nullable String wayBack, @Nullable Integer backupBefore,
                                      boolean restart) {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
             .assign(InstanceModel.RESTORE_WAY_BACK, (Object) wayBack)
@@ -806,13 +804,13 @@ public final class InstanceSnapshots {
     }
 
     /** Marks on the app that its data is to be put back from the way back, or that it was. */
-    private static void markPutBack(int instanceId, boolean putBack) {
+    static void markPutBack(int instanceId, boolean putBack) {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
             .assign(InstanceModel.RESTORE_PUT_BACK, putBack).updateAll();
     }
 
     /** Clears what {@link #beginRestore} recorded. */
-    private static void endRestore(int instanceId) {
+    static void endRestore(int instanceId) {
         Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(instanceId))
             .assign(InstanceModel.RESTORE_WAY_BACK, (Object) null)
             .assign(InstanceModel.RESTORE_SETTLED, (Object) null)
@@ -833,7 +831,7 @@ public final class InstanceSnapshots {
      * @param machine  whether the way back is a whole machine's daemon-side snapshot, else a folder of cold copies
      * @param folders  the host folders' rollback snapshots that are kept with it, by folder name
      */
-    private static @NonNull String wayBackWords(@Nullable String wayBack, boolean machine,
+    static @NonNull String wayBackWords(@Nullable String wayBack, boolean machine,
                                                 @Nullable Integer backupBefore, @NonNull Map<String, String> folders) {
         List<String> words = new ArrayList<>();
         if (wayBack != null) {
@@ -1450,6 +1448,31 @@ public final class InstanceSnapshots {
      */
     public static int recordBeforeRelease(int instanceId, @NonNull String serverName, int operationId,
                                           @NonNull List<InstanceVolumes.Held.Kept> kept) {
+        return recordKept(instanceId, serverName, kept, operationId);
+    }
+
+    /**
+     * Records the rollback copies an application's folder restore took of what its folders held just before, as one
+     * complete snapshot of the app: the restore's way back, restorable and kept as any snapshot a person took.
+     *
+     * @param copies folder name to the host path of its rollback copy
+     * @return the snapshot's id
+     */
+    static int recordWayBack(int instanceId, @NonNull String serverName, @NonNull Map<String, String> copies) {
+        Map<String, String> mounted = InstanceVolumes.declaredPaths(instanceId);
+        List<InstanceVolumes.Held.Kept> kept = new ArrayList<>();
+        copies.forEach((folder, copy) -> kept.add(new InstanceVolumes.Held.Kept(folder,
+            Objects.requireNonNullElse(mounted.get(folder), ""), copy, 0)));
+        return recordKept(instanceId, serverName, kept, null);
+    }
+
+    /**
+     * One complete snapshot row of folder copies kept on a server.
+     *
+     * @param releaseOperationId the release they were taken before, null for copies no release took
+     */
+    private static int recordKept(int instanceId, @NonNull String serverName,
+                                  @NonNull List<InstanceVolumes.Held.Kept> kept, @Nullable Integer releaseOperationId) {
         Map<String, Map<String, Object>> inventory = new LinkedHashMap<>();
         for (InstanceVolumes.Held.Kept volume : kept) {
             Map<String, Object> entry = new LinkedHashMap<>();
@@ -1462,8 +1485,8 @@ public final class InstanceSnapshots {
         Row snapshot = Models.get(InstanceSnapshotModel.class).createEmptyRow();
         snapshot.set(InstanceSnapshotModel.INSTANCE_ID, instanceId);
         snapshot.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
-        snapshot.set(InstanceSnapshotModel.BEFORE_RELEASE, true);
-        snapshot.set(InstanceSnapshotModel.RELEASE_OPERATION_ID, operationId);
+        snapshot.set(InstanceSnapshotModel.BEFORE_RELEASE, releaseOperationId != null);
+        snapshot.set(InstanceSnapshotModel.RELEASE_OPERATION_ID, releaseOperationId);
         snapshot.set(InstanceSnapshotModel.VOLUMES, inventory);
         snapshot.set(InstanceSnapshotModel.CREATED_AT, Now.instant());
         Models.get(InstanceSnapshotModel.class).save(snapshot);
@@ -1500,6 +1523,13 @@ public final class InstanceSnapshots {
             }
         }
         return new Pruned(deleted, refused);
+    }
+
+    /** @return the host path of every folder copy one snapshot row names */
+    static @NonNull Set<String> keptPathsOfRow(@NonNull Row snapshot) {
+        Set<String> paths = new LinkedHashSet<>();
+        keptSnapshotsOf(snapshot).values().forEach(paths::addAll);
+        return paths;
     }
 
     /** @return the host path of every folder copy any snapshot row of the instance names, whatever its status */
@@ -1620,7 +1650,7 @@ public final class InstanceSnapshots {
      * sweep's {@code catch (Violations)} unable to tell a refusal from an unreachable
      * payload. The gate stays on every public entry point; it just is not asked twice.
      */
-    private void deleteAuthorized(int snapshotId) {
+    void deleteAuthorized(int snapshotId) {
         Row snapshot = Models.get(InstanceSnapshotModel.class).findById(snapshotId);
         if (snapshot == null) {
             return;
@@ -1812,7 +1842,7 @@ public final class InstanceSnapshots {
     }
 
     @SuppressWarnings("unchecked")
-    private static @NonNull Map<String, Map<String, Object>> inventoryOf(@NonNull Row snapshot) {
+    static @NonNull Map<String, Map<String, Object>> inventoryOf(@NonNull Row snapshot) {
         Object raw = snapshot.get(InstanceSnapshotModel.VOLUMES);
         if (raw instanceof Map<?, ?> map) {
             Map<String, Map<String, Object>> typed = new LinkedHashMap<>();

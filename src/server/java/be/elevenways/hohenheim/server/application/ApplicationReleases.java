@@ -428,6 +428,27 @@ public final class ApplicationReleases {
     }
 
     /**
+     * Starts the application's serving release again as it stands, its health probed as a converge's restart of it
+     * is: never a new release, whatever changed since (what an in-place restore of its folders hands back).
+     *
+     * @return its status once healthy, null when nothing serves
+     * @throws Violations when it does not start or answer healthy
+     */
+    public static @Nullable InstanceStatus startServing(int applicationId) {
+        Row serving = ownedServing(applicationId);
+        if (serving == null) {
+            return null;
+        }
+        int servingId = serving.get(InstanceModel.ID);
+        InstanceStatus[] started = new InstanceStatus[1];
+        inScopeUnchecked(applicationId, () -> started[0] = new InstanceService().deploy(servingId));
+        ReleaseEngine.requireHealthy(started[0], storedSettings(serving),
+            HostModel.canonicalHostId(serving.get(InstanceModel.HOST_ID)));
+        ApplicationUpstreams.invalidate(applicationId);
+        return started[0];
+    }
+
+    /**
      * Verified end of life, called by the application's delete path. EVERY release dies
      * here -- serving, retained rollback target and any in-flight candidate alike.
      *

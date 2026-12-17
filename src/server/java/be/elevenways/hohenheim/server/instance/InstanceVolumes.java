@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.server.util.EnvVars;
 import be.elevenways.hohenheim.server.util.PosixPaths;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
+import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
 import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -1173,6 +1174,111 @@ public final class InstanceVolumes {
             found.add(new FolderCopies(volume, copies));
         }
         return found;
+    }
+
+    /**
+     * Establishes, without changing anything, that each named folder's copy lies on the owner's server where its kind
+     * puts the copies of that folder, as the entry its snapshot makes: what a restore asks of every copy before
+     * anything of the owner stops.
+     *
+     * @param copies folder name to the host path of its copy
+     * @throws Violations {@code snapshot_copy_unread} for a place that could not be looked at, {@code snapshot_missing}
+     *                    for a copy that is not there as such an entry
+     */
+    public static void requireCopiesThere(int ownerInstanceId, @NonNull String serverName,
+                                          @NonNull Map<String, String> copies, @NonNull Row owner) {
+        if (copies.isEmpty()) {
+            return;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        for (Map.Entry<String, String> copy : copies.entrySet()) {
+            Located located = locate(requireDeclared(ownerInstanceId, copy.getKey()), server);
+            List<VolumeOperations.FoundCopy> found;
+            try {
+                found = operations.of(located).copies(located.hostPath());
+            } catch (RuntimeException unread) {
+                found = null;
+            }
+            if (found == null) {
+                throw Violations.ofForm(HohenheimViolations.instanceRefusalText("snapshot_copy_unread", owner, null)
+                    .withArg("volume", copy.getKey()).withArg("copy", copy.getValue()));
+            }
+            if (found.stream().noneMatch(entry -> entry.made() && entry.path().equals(copy.getValue()))) {
+                throw Violations.ofForm(HohenheimViolations.instanceRefusalText("snapshot_missing", owner, null)
+                    .withArg("snapshot", copy.getValue()));
+            }
+        }
+    }
+
+    /**
+     * One folder as read back after its put back.
+     *
+     * @param present   whether it is there; null where this controller could not tell
+     * @param bytes     what it references, -1 not read
+     * @param copyBytes what its copy references, -1 not read
+     */
+    public record FolderRead(@NonNull String name, @Nullable Boolean present, long bytes, long copyBytes) {
+
+        /** @return what was read, in words: the same bytes as its copy, other bytes, or nothing read */
+        public @NonNull Microcopy words() {
+            if (this.bytes >= 0 && this.copyBytes >= 0) {
+                return HohenheimMicrocopy.INSTANCE_SNAPSHOT.of(this.bytes == this.copyBytes ? "app_restored_folder_same"
+                    : "app_restored_folder_differs").withArg("folder", this.name)
+                    .withArg("bytes", ByteUnit.BYTE.bytes(this.bytes))
+                    .withArg("copy", ByteUnit.BYTE.bytes(this.copyBytes));
+            }
+            return HohenheimMicrocopy.INSTANCE_SNAPSHOT.of(Boolean.TRUE.equals(this.present)
+                ? "app_restored_folder_unread" : "app_restored_folder_untold").withArg("folder", this.name);
+        }
+    }
+
+    /**
+     * Reads each named folder of the owner back after its put back: whether it is there, and what it and its copy
+     * reference as the filesystem counts them; never changes anything, never throws for a read that fails.
+     *
+     * @param copies folder name to the host path of the copy it was put back from
+     */
+    public static @NonNull List<FolderRead> readBack(int ownerInstanceId, @NonNull String serverName,
+                                                     @NonNull Map<String, String> copies) {
+        List<FolderRead> read = new ArrayList<>();
+        if (copies.isEmpty()) {
+            return read;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        for (Map.Entry<String, String> copy : copies.entrySet()) {
+            Boolean present = null;
+            long bytes = -1;
+            long copyBytes = -1;
+            try {
+                Located located = locate(requireDeclared(ownerInstanceId, copy.getKey()), server);
+                VolumeOperations onArea = operations.of(located);
+                present = onArea.present(located.hostPath());
+                bytes = onArea.usage(located.hostPath());
+                VolumeOperations.CopyRoom room = onArea.copyRoom(copy.getValue());
+                copyBytes = room == null ? -1 : room.referenced();
+            } catch (RuntimeException unread) {
+                Blast.log("VOLUMES: could not read folder", copy.getKey(), "of", ownerInstanceId, "back -",
+                    unread.getMessage());
+            }
+            read.add(new FolderRead(copy.getKey(), present, bytes, copyBytes));
+        }
+        return read;
+    }
+
+    /**
+     * What one copy in a server's snapshot tree holds, as its filesystem counts it without walking a file.
+     *
+     * @return null where its kind or its server cannot say
+     */
+    public static VolumeOperations.@Nullable CopyRoom copyRoom(@NonNull String serverName, @NonNull String copyPath) {
+        try {
+            return new AreaOperations(requireHost(serverName)).ofPath(copyPath).copyRoom(copyPath);
+        } catch (RuntimeException unread) {
+            Blast.log("VOLUMES: could not count copy", copyPath, "on", serverName, "-", unread.getMessage());
+            return null;
+        }
     }
 
     /**

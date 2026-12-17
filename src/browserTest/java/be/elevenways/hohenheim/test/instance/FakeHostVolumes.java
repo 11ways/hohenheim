@@ -28,6 +28,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.function.Consumer;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +108,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The folder paths whose make the fake host refuses, as a storage that cannot make a subvolume does. */
     public static final Set<String> CREATE_FAILS = ConcurrentHashMap.newKeySet();
 
+    /** Run with the folder's path at the start of each revert, before anything of it changes: a failure or a death. */
+    public static final AtomicReference<Consumer<String>> DURING_REVERT = new AtomicReference<>();
+
     /** The folder paths whose copies the fake host cannot list, as a place this controller may not look into. */
     public static final Set<String> COPIES_UNREAD = ConcurrentHashMap.newKeySet();
 
@@ -159,6 +163,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         RESTORE_FAILS.clear();
         CREATE_FAILS.clear();
         COPIES_UNREAD.clear();
+        DURING_REVERT.set(null);
         FOLDER_FILE_GROUPS.clear();
         WALKS.clear();
         return fake;
@@ -356,9 +361,20 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
             return found;
         }
 
+        /** As btrfs's quota group of a copy: what it holds, all of it its own; none while accounting is off. */
+        @Override
+        public @Nullable CopyRoom copyRoom(@NonNull String copyPath) {
+            long used = usage(copyPath);
+            return used < 0 ? null : new CopyRoom(used, used);
+        }
+
         /** As btrfs's verb: refused while the snapshot is not there, else the volume a copy of it. */
         @Override
         public void revert(@NonNull String hostPath, @NonNull String snapshotPath) {
+            Consumer<String> during = DURING_REVERT.get();
+            if (during != null) {
+                during.accept(hostPath);
+            }
             Path from = dir(snapshotPath);
             if (!Files.isDirectory(from)) {
                 throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_revert_failed")

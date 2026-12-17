@@ -109,7 +109,7 @@ class PrivilegedHelperDriftTest {
         assertThat(PrivilegedHelper.VERSION + " " + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(body.getBytes(StandardCharsets.UTF_8))))
             .as("step 6: the helper's text is the one its version was pinned with")
-            .isEqualTo("59 335f66c39647528dfcd99d85a76ca540302d6232af481a4d5f6bf48977559a5e");
+            .isEqualTo("60 1b96e40f6f926dc7c9400011bb31f62c32189b874c12fe979fa03c792489ea00");
         assertThat(body).as("step 6: system-mirror says each step it writes in the words SystemMirrorHalf reads")
             .contains("\n    system-mirror)\n").contains("echo \"" + SystemMirrorHalf.STEP + "erase\"")
             .contains("echo \"" + SystemMirrorHalf.STEP + "add $md\"");
@@ -728,5 +728,17 @@ class PrivilegedHelperDriftTest {
             + "        || refuse \"$root is not mounted: its drive is away, so nothing is made there\"\n");
         assertThat(judged).as("step 37: a further area that is not mounted is refused").isPositive()
             .as("step 37: before the folder is made").isLessThan(body.indexOf("    ensure_dir \"$folder\"\n"));
+
+        // 38. (RS2, 2026-12-17) Helper 60: volume-copy-usage counts one copy of the snapshot tree from its quota
+        //     group, read only, the place checked as volume-read checks it and refused unless it is a subvolume. Asked
+        //     only to count a release's copies, so no server is asked for 60.
+        PrivilegedHelper.Verb copies = PrivilegedHelper.Verb.VOLUME_COPY_USAGE;
+        assertThat(List.of(copies.since(), copies.optional(), PrivilegedHelper.needed() < 60))
+            .as("step 38: volume-copy-usage is since 60, optional, and no server is asked for 60")
+            .containsExactly(60, true, true);
+        int counted = body.indexOf("    volume-copy-usage)\n");
+        assertThat(body.indexOf("        below \"$VOLUME_ROOT/.snapshots\" \"$1\" 2 2\n", counted))
+            .as("step 38: the copy lies in the snapshot tree").isPositive()
+            .isLessThan(body.indexOf("        btrfs qgroup show --raw -f \"./$leaf\"\n", counted));
     }
 }

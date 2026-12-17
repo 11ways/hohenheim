@@ -239,6 +239,40 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         return -1;
     }
 
+    /** Reads the copy's quota group: its referenced and exclusive bytes, through the helper's read-only verb. */
+    @Override
+    public @Nullable CopyRoom copyRoom(@NonNull String copyPath) {
+        HostShell.Result result = this.shell.run(privileged(PrivilegedHelper.Verb.VOLUME_COPY_USAGE,
+            this.sudo + "btrfs qgroup show --raw -f " + HostShell.quote(copyPath), copyPath));
+        if (!result.ok()) {
+            Blast.log("VOLUMES: btrfs could not count copy", copyPath, "-", result.text());
+            return null;
+        }
+        return copyRoomOf(result.text());
+    }
+
+    /**
+     * Parses the referenced and exclusive columns out of {@code btrfs qgroup show --raw -f}, as
+     * {@link #referencedBytes} reads the first; a count btrfs calls unsure is none.
+     */
+    static @Nullable CopyRoom copyRoomOf(@NonNull String output) {
+        long referenced = referencedBytes(output);
+        if (referenced < 0) {
+            return null;
+        }
+        for (String line : output.split("\n")) {
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length >= 3 && fields[0].matches("\\d+/\\d+")) {
+                try {
+                    return new CopyRoom(referenced, Long.parseLong(fields[2]));
+                } catch (NumberFormatException notANumber) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
     @Override
     protected @NonNull String snapshotAt(@NonNull String hostPath, @NonNull String target) {
         run(privileged(PrivilegedHelper.Verb.VOLUME_SNAPSHOT,
