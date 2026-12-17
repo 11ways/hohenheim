@@ -73,11 +73,16 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -808,6 +813,7 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 .isEqualTo("changes_not_live");
             assertThat(two.statements().get("instance_devices"))
                 .as("step 1: their devices in one read, the waiting ones in one more").isEqualTo(2);
+            Traced listOfTwo = traced();
 
             // 2. Beside them one holding one card and one holding three, each made from its saved configuration: the
             //    list reads the devices, the serving releases, the config files and the folders as many times as for
@@ -816,12 +822,13 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             released.add(released(cleanup, "live1", 1, false));
             released.add(released(cleanup, "live3", 3, false));
             Listed four = listed(tables);
-            // AIDEV-NOTE: the instances table is measured, not asserted flat: beside the one serving-release read the
-            //    page reads it per app elsewhere (12 reads for two apps, 20 for four, measured 2026-12-17).
+            // AIDEV-NOTE: the instances table, read per app elsewhere on the page until LE8 (12 reads for two apps, 20
+            //    for four, measured 2026-12-17), is asserted flat with every other table in step 2c.
             assertThat(four.statements()).as("step 2: THE ASSERTION, each read once for the list")
                 .containsAllEntriesOf(Map.of("instance_devices", two.statements().get("instance_devices"),
                     "instance_files", two.statements().get("instance_files"),
                     "instance_volumes", two.statements().get("instance_volumes")));
+            Traced listOfFour = traced();
             assertThat(released.stream().map(app -> "changes_not_live".equals(four.headlineOf(app))).toList())
                 .as("step 2: only the stale one waits").containsExactly(true, false, false, false);
 
@@ -850,6 +857,31 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
                 .isNotEqualTo(InstanceModel.STATUS_RUNNING);
             assertThat(readsAt.get(4)).as("step 2b: the same reads for four rows as for two")
                 .isEqualTo(readsAt.get(2));
+
+            // 2c. (LE8) THE ASSERTION: the whole Apps list, traced per table to the Hohenheim frames that asked. Four
+            //     more apps of the same shape read every table as often as four did, but the two the source check
+            //     resolves per application as a deploy does (ApplicationReleases.PendingReads): its variables and its
+            //     database links, two reads of each per app; and the catalog's generation, asked once by each of the
+            //     two words a row says (its kind, what it is made from), read here without a request's conduit.
+            //     Before LE8 the instances table was read 12 times for two apps, 20 for four, 36 for eight; deploys
+            //     under way and the serving release's variables were read per app too.
+            for (int i = 0; i < 4; i++) {
+                released(cleanup, "live-more" + i, 0, false);
+            }
+            Traced listOfEight = traced();
+            System.out.println("Apps list reads per table, two apps: " + listOfTwo.tables() + ", four: "
+                + listOfFour.tables() + ", eight: " + listOfEight.tables());
+            Map<String, Integer> perApp = Map.of("instance_variables", 2, "instance_databases", 2,
+                "zenit_model_generations", 2);
+            Map<String, Integer> expected = new TreeMap<>(listOfFour.tables());
+            perApp.forEach((table, reads) -> expected.merge(table, 4 * reads, Integer::sum));
+            assertThat(listOfEight.tables()).as("step 2c: eight apps read as four, two reads per app of variables,"
+                + " database links and the catalog's generation alone; grown: " + listOfFour.grownTo(listOfEight))
+                .isEqualTo(expected);
+            assertThat(List.of(listOfTwo.tables().get("instances"), listOfFour.tables().get("instances")))
+                .as("step 2c: the instances read as often for four apps as for two; grown: "
+                    + listOfTwo.grownTo(listOfFour)).containsExactly(listOfEight.tables().get("instances"),
+                    listOfEight.tables().get("instances"));
 
             // 3. One app at a time (its overview, a deploy's check), the same verdict reads them once for each app:
             //    what the list paid per row before it read them for the page.
@@ -1308,6 +1340,76 @@ class GroupedReadsQueryCountJourneyTest extends HohenheimTestBase {
             counts.put(table, (int) statements.stream().filter(sql -> named.matcher(sql).find()).count());
         }
         return counts;
+    }
+
+    /** A table a statement reads: each name after FROM or JOIN. */
+    private static final Pattern TABLE_NAMED = Pattern.compile("\\b(?:FROM|JOIN)\\s+\"?([A-Za-z0-9_]+)\"?",
+        Pattern.CASE_INSENSITIVE);
+
+    /**
+     * One read of the operator's Apps list traced: per table, how many statements named it, and per table and asking
+     * Hohenheim code (its first three frames outside this class), how many.
+     */
+    private record Traced(Map<String, Integer> tables, Map<String, Map<String, Integer>> callers) {
+
+        /** @return each table read more often in {@code more}, with the callers whose reads grew, from this to that */
+        String grownTo(Traced more) {
+            StringBuilder grown = new StringBuilder();
+            more.tables().forEach((table, count) -> {
+                if (!count.equals(this.tables.get(table))) {
+                    grown.append("\n  ").append(table).append(": ").append(this.tables.get(table)).append(" -> ")
+                        .append(count);
+                    Map<String, Integer> before = this.callers.getOrDefault(table, Map.of());
+                    more.callers().getOrDefault(table, Map.of()).forEach((caller, asked) -> {
+                        if (!asked.equals(before.get(caller))) {
+                            grown.append("\n    ").append(before.getOrDefault(caller, 0)).append(" -> ")
+                                .append(asked).append(" ").append(caller);
+                        }
+                    });
+                }
+            });
+            return grown.toString();
+        }
+    }
+
+    /** Reads the operator's Apps list once to warm it, then once more, tracing every statement it prepares. */
+    private static Traced traced() {
+        Panel admin = Objects.requireNonNull(PanelRegistry.getBySlug(HohenheimSlugs.ADMIN), "the admin panel");
+        // Each read for a fresh operator: one request reads the list once (AppDirectory.read's memo).
+        AppDirectory.read(admin, TenantConduits.operator());
+        DatasourceProbe probe = DatasourceProbe.on((SqlDatasource) Datasources.getDefault());
+        Map<String, Integer> tables = new TreeMap<>();
+        Map<String, Map<String, Integer>> callers = new TreeMap<>();
+        String[] asked = new String[1];
+        DatasourceProbe.Armed[] armed = new DatasourceProbe.Armed[1];
+        Predicate<String> any = sql -> {
+            asked[0] = sql;
+            return true;
+        };
+        Runnable[] trace = new Runnable[1];
+        trace[0] = () -> {
+            String caller = StackWalker.getInstance().walk(frames -> frames
+                .filter(frame -> frame.getClassName().startsWith("be.elevenways.hohenheim.")
+                    && !frame.getClassName().startsWith(GroupedReadsQueryCountJourneyTest.class.getName()))
+                .limit(3).map(frame -> frame.getClassName().substring(frame.getClassName().lastIndexOf('.') + 1)
+                    + "." + frame.getMethodName() + ":" + frame.getLineNumber())
+                .reduce((outer, inner) -> outer + " < " + inner).orElse("?"));
+            Set<String> named = new TreeSet<>();
+            Matcher matcher = TABLE_NAMED.matcher(asked[0]);
+            while (matcher.find()) named.add(matcher.group(1).toLowerCase(Locale.ROOT));
+            for (String table : named) {
+                tables.merge(table, 1, Integer::sum);
+                callers.computeIfAbsent(table, key -> new TreeMap<>()).merge(caller, 1, Integer::sum);
+            }
+            armed[0] = probe.beforeNextPrepare(any, trace[0]);
+        };
+        try (DatasourceProbe.Armed onlyThis = probe.measuringOnlyThisThread()) {
+            armed[0] = probe.beforeNextPrepare(any, trace[0]);
+            AppDirectory.read(admin, TenantConduits.operator());
+        } finally {
+            armed[0].close();
+        }
+        return new Traced(tables, callers);
     }
 
     /** Back up now, Move to shared and the delete over these dedicated databases: each rule's reads, flat. */

@@ -227,7 +227,7 @@ public final class ReleaseEngine {
         }
 
         private static @NonNull String recordedBy(@NonNull Row release) {
-            return trimmed(ApplicationReleases.storedSettings(release).get("source_fingerprint"));
+            return trimmed(InstanceModel.settingsOf(release).get("source_fingerprint"));
         }
     }
 
@@ -282,7 +282,7 @@ public final class ReleaseEngine {
      */
     static boolean filesAsMade(int applicationId, @Nullable Row release) {
         if (release == null
-                || ApplicationReleases.storedSettings(release).containsKey(ApplicationReleases.FILE_SECRET_DIGESTS)) {
+                || InstanceModel.settingsOf(release).containsKey(ApplicationReleases.FILE_SECRET_DIGESTS)) {
             return false;
         }
         Instant made = release.get(InstanceModel.CREATED_AT);

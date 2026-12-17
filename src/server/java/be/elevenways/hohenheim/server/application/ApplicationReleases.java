@@ -593,33 +593,38 @@ public final class ApplicationReleases {
                 reads.mounts().getOrDefault(id, Map.of()), devicesNow).isEmpty()) {
             return true;
         }
-        String built = trimmed(storedSettings(serving).get("source_fingerprint"));
+        // Read off the stored column: a fingerprint is never a variable, so no read of the release's variables (LE8).
+        String built = trimmed(InstanceModel.settingsOf(serving).get("source_fingerprint"));
         return !built.isEmpty() && !ReleaseEngine.sourceIdentity(id, configuredSettings(application, serving))
             .madeFrom(serving);
     }
 
     /**
      * What {@link #configPending} reads of the records of a page of applications, each in one read whatever their
-     * number: their serving releases, their config files' digests and their folders' mounts.
+     * number: their serving releases, their config files' digests, their folders' mounts and which deploy now.
      *
      * AIDEV-NOTE: the source fingerprint (settings, variables, databases) is still resolved per application asked
-     * (ReleaseEngine.sourceIdentity): a resolution, never one of these reads (LE7).
+     * (ReleaseEngine.sourceIdentity): the deploy's own resolution, two reads of its variables and two of its database
+     * links per application, never a page copy of them a deploy could disagree with (LE7, LE8).
      *
      * @param serving     per application, its serving release; one nothing serves is absent
      * @param configFiles per served application holding any, its config files' digests (ReleaseInputs)
      * @param mounts      per served application, its declared folders' mounts (InstanceVolumes.declaredMountsAmong)
+     * @param deploying   the applications with a deploy under way ({@link #deployingAmong})
      */
     public record PendingReads(@NonNull Map<Integer, Row> serving,
                                @NonNull Map<Integer, Map<String, String>> configFiles,
-                               @NonNull Map<Integer, Map<String, String>> mounts) {
+                               @NonNull Map<Integer, Map<String, String>> mounts,
+                               @NonNull Set<Integer> deploying) {
 
-        /** @return the reads of these applications: none at all for an empty page or one nothing serves */
+        /** @return the reads of these applications: none at all for an empty page */
         public static @NonNull PendingReads among(@NonNull List<Row> applications) {
             if (applications.isEmpty()) {
-                return new PendingReads(Map.of(), Map.of(), Map.of());
+                return new PendingReads(Map.of(), Map.of(), Map.of(), Set.of());
             }
             List<Integer> ids = new ArrayList<>();
             for (Row application : applications) ids.add(application.get(InstanceModel.ID));
+            Set<Integer> deploying = deployingAmong(ids);
             Map<Integer, Row> serving = servingByApplication(servingReleases()
                 .where(InstanceModel.GENERATED_FOR_ID.in(ids)));
             List<Row> served = new ArrayList<>();
@@ -627,10 +632,10 @@ public final class ApplicationReleases {
                 if (serving.containsKey((Integer) application.get(InstanceModel.ID))) served.add(application);
             }
             if (served.isEmpty()) {
-                return new PendingReads(serving, Map.of(), Map.of());
+                return new PendingReads(serving, Map.of(), Map.of(), deploying);
             }
             return new PendingReads(serving, ReleaseInputs.configFileDigestsAmong(serving.keySet()),
-                InstanceVolumes.declaredMountsAmong(served));
+                InstanceVolumes.declaredMountsAmong(served), deploying);
         }
     }
 
@@ -649,7 +654,7 @@ public final class ApplicationReleases {
         Map<String, Object> overrides = new LinkedHashMap<>();
         if (SiteSources.hasRepository(storedSettings(application))) {
             overrides.put("build_context", "");
-            overrides.put("commit_sha", storedSettings(serving).get("commit_sha"));
+            overrides.put("commit_sha", InstanceModel.settingsOf(serving).get("commit_sha"));
         }
         return resolvedSettings(application, overrides);
     }
@@ -854,7 +859,8 @@ public final class ApplicationReleases {
         }
         settings.put("command_template", trimmed(settings.get("command")));
         InstanceVariables variables = new InstanceVariables();
-        return variables.applyToSettings(settings, variables.valuesFor(applicationId),
+        // The application's own row names its environment: no second read of it per resolution (LE8).
+        return variables.applyToSettings(settings, variables.valuesFor(application),
             DatabaseEnvInjection.envForInstance(applicationId, null));
     }
 

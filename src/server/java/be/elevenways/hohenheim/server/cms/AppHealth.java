@@ -530,7 +530,7 @@ final class AppHealth {
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("install_failed_detail")));
         }
         Row runtime = facts.runtimeOf(instance);
-        if (deployingWhileStopped(instance, runtime)) {
+        if (deployingWhileStopped(instance, runtime, facts)) {
             return Verdict.notServing(RecordHealth.unknown(HohenheimMicrocopy.APP_HEALTH.of("deploying"))
                 .detail(HohenheimMicrocopy.APP_HEALTH.of("deploying_detail")));
         }
@@ -628,11 +628,12 @@ final class AppHealth {
      *
      * @param runtime the row whose status speaks for its runtime: its serving release, else its own record
      */
-    private static boolean deployingWhileStopped(@NonNull Row instance, @NonNull Row runtime) {
+    private static boolean deployingWhileStopped(@NonNull Row instance, @NonNull Row runtime,
+                                                 @NonNull InstanceFacts facts) {
         InstanceStatus status = InstanceStatus.forToken(runtime.get(InstanceModel.STATUS));
         InstanceKindHandler kind = InstanceKinds.handlerOf(instance);
         return (status == InstanceStatus.STOPPED || status == InstanceStatus.CREATED)
-            && kind != null && kind.releaseManaged() && ApplicationReleases.deploying(instance.get(InstanceModel.ID));
+            && kind != null && kind.releaseManaged() && facts.deploying(instance);
     }
 
     /**
@@ -673,7 +674,7 @@ final class AppHealth {
                         .withArg("database", facts.staleNamed().apply(database)))
                     .fixedBy(InstanceOperations.RESTART.id());
         }
-        if (ApplicationReleases.deploying(instance.get(InstanceModel.ID))
+        if (facts.deploying(instance)
                 || !ApplicationReleases.configPending(instance, facts.pendingReads().get(),
                     facts.devicesMadeWithOf(instance))) {
             return foldersWaitingOr(instance, facts, running);
@@ -1356,6 +1357,11 @@ final class AppHealth {
         /** @return what a container of this application made now is given of its server's devices, read for the page */
         @NonNull Map<String, String> devicesMadeWithOf(@NonNull Row instance) {
             return this.devicesMadeWith.get().getOrDefault((Integer) instance.get(InstanceModel.ID), Map.of());
+        }
+
+        /** @return whether a deploy of this application is under way, read once for the page's applications */
+        boolean deploying(@NonNull Row instance) {
+            return this.pendingReads.get().deploying().contains((Integer) instance.get(InstanceModel.ID));
         }
 
         /** @return the release-managed instances among these rows: the applications, which own their device rows */

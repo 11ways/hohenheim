@@ -485,9 +485,17 @@ public final class InstanceVariables {
      * key wins. Null values are omitted, and so is a value delivered as a file or kept ({@link VariableDelivery}).
      */
     public @NonNull Map<String, String> valuesFor(int instanceId) {
-        Map<String, String> values = new LinkedHashMap<>();
         // Trashed included: the boot seal of a trashed engine instance reads these too.
-        Row instance = StoredRows.byId(Models.get(InstanceModel.class), instanceId);
+        return valuesOf(instanceId, StoredRows.byId(Models.get(InstanceModel.class), instanceId));
+    }
+
+    /** {@link #valuesFor(int)} of an instance whose stored row the caller holds: its environment is read off it. */
+    public @NonNull Map<String, String> valuesFor(@NonNull Row instance) {
+        return valuesOf(instance.get(InstanceModel.ID), instance);
+    }
+
+    private @NonNull Map<String, String> valuesOf(int instanceId, @Nullable Row instance) {
+        Map<String, String> values = new LinkedHashMap<>();
         Integer environmentId = instance == null ? null
             : instance.get(InstanceModel.ENVIRONMENT_ID);
         if (environmentId != null) {
