@@ -119,6 +119,8 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             assertThat(((Number) stats.get("nfiles")).longValue()).as("step 1: one file").isEqualTo(1);
             assertThat(((Number) stats.get("original_size")).longValue()).as("step 1: THE ASSERTION, Borg holds"
                 + " exactly the dump's size").isEqualTo(firstSize);
+            assertThat(chunkerOf(info)).as("step 1: a dump's own small chunks")
+                .isEqualTo(BorgDumps.DUMP_CHUNKER);
             assertThat(BorgRepositoryJourneyTest.borg(path, passphrase, "list", "--short",
                 BorgHelper.ARCHIVE_PREFIX + firstName).output().strip()).as("step 1: the dump's file")
                 .isEqualTo(name + ".sql");
@@ -130,7 +132,8 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             assertThat((info + " " + first).replace(path, "<the repository's path>"))
                 .as("step 1: no password anywhere").doesNotContain(PASSWORD).doesNotContain(passphrase);
 
-            // 2. One row changed: the second dump adds a small part of what the first added.
+            // 2. One row changed, which PostgreSQL moves to the table's end: the dump differs in two places, and with
+            //    a dump's small chunks the second adds a few of them, never a sizeable part of the first.
             EngineHandles.psql(docker, name, PASSWORD, "UPDATE things SET note = 'changed' WHERE x = 7");
             started = System.nanoTime();
             Row second = DatabaseBackups.backUp(service, name);
@@ -139,8 +142,8 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             long secondAdded = added(second);
             System.out.println("BG5 STEP 2: dump " + firstSize + " bytes plain; first added " + firstAdded + " in "
                 + firstMs + " ms, second added " + secondAdded + " in " + secondMs + " ms");
-            assertThat(secondAdded).as("step 2: THE ASSERTION, a nearly equal dump adds little")
-                .isLessThan(firstAdded / 3);
+            assertThat(secondAdded).as("step 2: THE ASSERTION, a moved row adds a few small chunks")
+                .isLessThan(256 * 1024L).isLessThan(firstAdded / 20);
 
             // 3. The older dump's row lost, as on a fresh Hohenheim: a whole read finds its archive again as a dump
             //    row with its size and checksum, and the apps' read makes no app backup of it.
@@ -194,37 +197,23 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
     }
 
     @Test
-    void aCutOrMissizedDumpNeverCountsAndTheKeepRuleRemovesOnlyThisDatabasesOwn() throws Exception {
+    void aCutOrMissizedDumpNeverCountsAndTheNextDumpSettlesIt() throws Exception {
         BorgRepositoryJourneyTest.server();
         DockerClient docker = new HostService().clientFor(SERVER);
         LiveLane.requireImage(docker, PG_IMAGE);
-        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "kept");
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "cut");
         String path = world.path();
         String passphrase = world.passphrase();
         int storageId = world.storageId();
-        AccessContext operator = TenantConduits.operator();
         DatabaseService service = new DatabaseService();
-        String name = "bg5kp" + world.tag().toLowerCase();
+        String name = "bg5ct" + world.tag().toLowerCase();
         List<Path> scratch = new ArrayList<>();
         try {
-            // 1. Two dumps of a small database, the older one's row lost and found again: a found dump is a
-            //    person's to remove, never the keep rule's.
             Row database = database(service, docker, name, PASSWORD, storageId, 1000, true);
-            int databaseId = database.get(DatabaseModel.ID);
             String code = Objects.requireNonNull(RecordCodes.codeUnjudged(DatabaseModel.MODEL_ID,
-                String.valueOf(databaseId)));
-            Row first = DatabaseBackups.backUp(service, name);
-            Row second = DatabaseBackups.backUp(service, name);
-            String firstName = first.get(DatabaseDumpModel.REMOTE_KEY);
-            Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(
-                first.get(DatabaseDumpModel.ID))).delete();
-            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
-            assertThat(RawValues.map(Objects.requireNonNull(Models.get(DatabaseDumpModel.class).find().noCache()
-                .where(DatabaseDumpModel.REMOTE_KEY.eq(firstName)).first(), "step 1: found")
-                .get(DatabaseDumpModel.SUMMARY))).as("step 1: found").containsEntry(InstanceBackupModel.SUMMARY_FOUND,
-                true);
+                String.valueOf((Object) database.get(DatabaseModel.ID))));
 
-            // 2. A dump cut off in the middle (its source ends at half): Borg keeps nothing of it, and its row,
+            // 1. A dump cut off in the middle (its source ends at half): Borg keeps nothing of it, and its row,
             //    left sending as by a Hohenheim that stopped, is no restore's candidate.
             BorgBackups.Repository repository = BorgBackups.repositoryOf(
                 Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())), SERVER);
@@ -249,14 +238,14 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             }
             String halfName = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(halfId))
                 .get(DatabaseDumpModel.REMOTE_KEY);
-            System.out.println("BG5 KEPT 2: " + cutOff);
-            assertThat(cutOff).as("step 2: not sent").isInstanceOf(BackupStorages.Failure.class);
-            assertThat(BorgRepositoryJourneyTest.archives(path, passphrase)).as("step 2: THE ASSERTION, no part of it")
+            System.out.println("BG5 CUT 1: " + cutOff);
+            assertThat(cutOff).as("step 1: not sent").isInstanceOf(BackupStorages.Failure.class);
+            assertThat(BorgRepositoryJourneyTest.archives(path, passphrase)).as("step 1: THE ASSERTION, no part of it")
                 .noneMatch(each -> each.startsWith(halfName));
             assertThat(DatabaseDumpModel.isRestorable(Objects.requireNonNull(Models.get(DatabaseDumpModel.class)
-                .findById(halfId)))).as("step 2: never a restore's candidate").isFalse();
+                .findById(halfId)))).as("step 1: never a restore's candidate").isFalse();
 
-            // 3. An archive under a sending dump's name holding another size than the dump's.
+            // 2. An archive under a sending dump's name holding another size than the dump's.
             Row planted = sending(database, storageId);
             String plantedName = "hohenheim-" + ControllerIdentity.token() + "-" + code + "-20261217T000000Z-"
                 + planted.get(DatabaseDumpModel.ID);
@@ -266,55 +255,100 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             assertThat(BorgRepositoryJourneyTest.borg(path, passphrase, "create", BorgHelper.ARCHIVE_PREFIX
                 + plantedName, "/etc/hostname").exitCode()).as("setup: the archive of another size").isZero();
 
-            // 4. An app's backup beside them, then one daily: the next dump first settles 2 (not in the repository)
-            //    and 3 (its archive removed), then removes exactly the database's own older complete dump; the found
-            //    dump and the app's archive stay.
+            // 3. The next dump first settles 1 (not in the repository) and 2 (its archive removed), in words, then
+            //    is made whole itself.
+            Row next = DatabaseBackups.backUp(service, name);
+            Row halfSettled = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(halfId));
+            Row plantedSettled = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(
+                planted.get(DatabaseDumpModel.ID)));
+            AccessContext operator = TenantConduits.operator();
+            System.out.println("BG5 CUT 3: " + halfSettled.get(DatabaseDumpModel.ERROR) + " | "
+                + plantedSettled.get(DatabaseDumpModel.ERROR));
+            assertThat((String) halfSettled.get(DatabaseDumpModel.STATUS)).as("step 3: the cut one failed")
+                .isEqualTo("failed");
+            assertThat((String) plantedSettled.get(DatabaseDumpModel.STATUS)).as("step 3: the other size failed")
+                .isEqualTo("failed");
+            assertThat(operator.text(Objects.requireNonNull(StoredRefusalWords.read(plantedSettled.get(
+                DatabaseDumpModel.ERROR))))).as("step 3: in words").contains("not counted as made")
+                .contains("That archive was removed.");
+            assertThat((String) next.get(DatabaseDumpModel.STATUS)).as("step 3: the next dump").isEqualTo("complete");
+            assertThat(BorgRepositoryJourneyTest.archives(path, passphrase)).as("step 3: THE ASSERTION, only the whole"
+                + " dump").contains((String) next.get(DatabaseDumpModel.REMOTE_KEY)).doesNotContain(plantedName)
+                .noneMatch(each -> each.startsWith(halfName));
+        } finally {
+            try {
+                service.destroy(name, true);
+            } catch (IOException | RuntimeException ignored) {
+                // never made
+            }
+            Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.TARGET_ID.eq(storageId)).delete();
+            scratch.forEach(FileTrees::deleteQuietly);
+            BorgRepositoryJourneyTest.detach(world);
+        }
+    }
+
+    @Test
+    void theKeepRuleRemovesOnlyThisDatabasesOwnAndARemovedDatabasesStay() throws Exception {
+        BorgRepositoryJourneyTest.server();
+        DockerClient docker = new HostService().clientFor(SERVER);
+        LiveLane.requireImage(docker, PG_IMAGE);
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "kept");
+        String path = world.path();
+        String passphrase = world.passphrase();
+        int storageId = world.storageId();
+        AccessContext operator = TenantConduits.operator();
+        DatabaseService service = new DatabaseService();
+        String name = "bg5kp" + world.tag().toLowerCase();
+        try {
+            // 1. Two dumps of a small database, the older one's row lost and found again: a found dump is a
+            //    person's to remove, never the keep rule's.
+            Row database = database(service, docker, name, PASSWORD, storageId, 1000, true);
+            int databaseId = database.get(DatabaseModel.ID);
+            Row first = DatabaseBackups.backUp(service, name);
+            Row second = DatabaseBackups.backUp(service, name);
+            String firstName = first.get(DatabaseDumpModel.REMOTE_KEY);
+            Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.ID.eq(
+                first.get(DatabaseDumpModel.ID))).delete();
+            BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
+            assertThat(RawValues.map(Objects.requireNonNull(Models.get(DatabaseDumpModel.class).find().noCache()
+                .where(DatabaseDumpModel.REMOTE_KEY.eq(firstName)).first(), "step 1: found")
+                .get(DatabaseDumpModel.SUMMARY))).as("step 1: found").containsEntry(InstanceBackupModel.SUMMARY_FOUND,
+                true);
+
+            // 2. An app's backup beside them, then one daily: what the next dump removes is exactly the database's
+            //    own older complete dump; the found dump and the app's archive stay.
             int appBackup = new InstanceBackups().backupNow(world.app());
             String appArchive = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(appBackup))
                 .get(InstanceBackupModel.REMOTE_KEY);
             assertThat(world.admin().call("backup_target_set", Map.of("code", McpCalls.code(BackupTargetModel.MODEL_ID,
-                storageId, operator), "settings", Map.of("keep_daily", 1))).error()).as("step 4: set").isFalse();
+                storageId, operator), "settings", Map.of("keep_daily", 1))).error()).as("step 2: set").isFalse();
             List<Object> named = new ArrayList<>();
             for (Row row : BorgDumps.removedByNext(Objects.requireNonNull(BorgRepositoryJourneyTest.named(
                     world.name())), databaseId, Now.instant())) {
                 named.add(row.get(DatabaseDumpModel.ID));
             }
-            assertThat(named).as("step 4: what the next dump removes").containsExactly(second.get(DatabaseDumpModel.ID));
+            assertThat(named).as("step 2: what the next dump removes").containsExactly(second.get(DatabaseDumpModel.ID));
             Row third = DatabaseBackups.backUp(service, name);
-            Row halfSettled = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(halfId));
-            Row plantedSettled = Objects.requireNonNull(Models.get(DatabaseDumpModel.class).findById(
-                planted.get(DatabaseDumpModel.ID)));
-            System.out.println("BG5 KEPT 4: " + halfSettled.get(DatabaseDumpModel.ERROR) + " | "
-                + plantedSettled.get(DatabaseDumpModel.ERROR));
-            assertThat((String) halfSettled.get(DatabaseDumpModel.STATUS)).as("step 4: the cut one failed")
-                .isEqualTo("failed");
-            assertThat((String) plantedSettled.get(DatabaseDumpModel.STATUS)).as("step 4: the other size failed")
-                .isEqualTo("failed");
-            assertThat(operator.text(Objects.requireNonNull(StoredRefusalWords.read(plantedSettled.get(
-                DatabaseDumpModel.ERROR))))).as("step 4: in words").contains("not counted as made")
-                .contains("That archive was removed.");
             List<String> kept = BorgRepositoryJourneyTest.archives(path, passphrase);
-            assertThat(kept).as("step 4: THE ASSERTION, only the named one went")
+            assertThat(kept).as("step 2: THE ASSERTION, only the named one went")
                 .contains(firstName, appArchive, third.get(DatabaseDumpModel.REMOTE_KEY))
-                .doesNotContain(second.get(DatabaseDumpModel.REMOTE_KEY), plantedName);
+                .doesNotContain((String) second.get(DatabaseDumpModel.REMOTE_KEY));
             assertThat(Models.get(DatabaseDumpModel.class).findById(second.get(DatabaseDumpModel.ID)))
-                .as("step 4: and its row").isNull();
+                .as("step 2: and its row").isNull();
 
-            // 5. The database removed: its archives and rows stay.
-            List<String> withDatabase = BorgRepositoryJourneyTest.archives(path, passphrase);
+            // 3. The database removed: its archives and rows stay.
             service.destroy(name, true);
-            assertThat(BorgRepositoryJourneyTest.archives(path, passphrase)).as("step 5: its archives stay")
-                .isEqualTo(withDatabase);
+            assertThat(BorgRepositoryJourneyTest.archives(path, passphrase)).as("step 3: its archives stay")
+                .isEqualTo(kept);
             assertThat(Models.get(DatabaseDumpModel.class).findById(third.get(DatabaseDumpModel.ID)))
-                .as("step 5: and its rows").isNotNull();
+                .as("step 3: and its rows").isNotNull();
         } finally {
             try {
                 service.destroy(name, true);
             } catch (IOException | RuntimeException ignored) {
-                // gone already (step 6), or never made
+                // gone already (step 3), or never made
             }
             Models.get(DatabaseDumpModel.class).find().where(DatabaseDumpModel.TARGET_ID.eq(storageId)).delete();
-            scratch.forEach(FileTrees::deleteQuietly);
             BorgRepositoryJourneyTest.detach(world);
         }
     }
@@ -371,12 +405,15 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             assertThat(archive.key()).as("step 3: its name").matches("hohenheim-" + ControllerIdentity.token()
                 + "-recovery-[0-9]{8}T[0-9]{6}Z");
             assertThat(ControlPlaneBackups.listBackups()).as("step 3: listed").contains(archive.key());
+            assertThat(chunkerOf(archiveInfo(world.path(), world.passphrase(), archive.key())))
+                .as("step 3: sealed, never alike: Borg's default chunks").isEqualTo("buzhash,19,23,21,4095");
 
             // 4. A fresh machine: a plain Borg client with the address's path and the passphrase alone, no cache and
             //    no key, runs the sheet's two commands and holds exactly the archive Hohenheim made.
             String sheet = BorgSheet.sheetOf(storage(world), operator);
             assertThat(sheet).as("step 4: the sheet's way back").contains("--glob-archives 'hohenheim-*-recovery-*'",
-                "borg extract --stdout ", "--restore-control-plane");
+                "borg extract --stdout ", "hohenheim-offline --restore-control-plane /opt/hohenheim/tmp/recovery.zrec",
+                "echo '[" + repositories.host() + "]:" + repositories.port() + " ");
             String fresh = repositories.exec("sh", "-c", "set -e; home=$(mktemp -d); export HOME=$home"
                 + " BORG_BASE_DIR=$home BORG_PASSPHRASE=\"$1\";"
                 + " name=$(/usr/local/bin/borg list --short --glob-archives 'hohenheim-*-recovery-*' \"$2\" | tail -n 1);"
@@ -425,6 +462,15 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
             .get(InstanceBackupModel.SUMMARY_ADDED_BYTES)).longValue();
     }
 
+    /** @return the chunker an archive was made with, as {@code --chunker-params} spells it */
+    static @NonNull String chunkerOf(@NonNull Map<String, Object> info) {
+        List<String> parts = new ArrayList<>();
+        for (Object part : RawValues.list(info.get("chunker_params"))) {
+            parts.add(part instanceof Number number ? String.valueOf(number.longValue()) : String.valueOf(part));
+        }
+        return String.join(",", parts);
+    }
+
     /** @return Borg's own account of one archive, read by a client of the test's own */
     private static @NonNull Map<String, Object> archiveInfo(@NonNull String path, @NonNull String passphrase,
                                                             @NonNull String archive) throws IOException {
@@ -438,9 +484,9 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
     /**
      * @return a PostgreSQL database dumping to the storage, holding {@code rows} rows of {@code things}
      *
-     * AIDEV-NOTE: the table keeps a tenth of each page free, so an UPDATE of a row stays in its page (PostgreSQL's
-     * HOT update) and the next dump differs where that row is, not also at its end: with a full page the row moved
-     * to the table's end and two of Borg's chunks changed, which at a few chunks per dump was half of it (run 157).
+     * AIDEV-NOTE: the table's pages are full (PostgreSQL's default), so an UPDATE moves its row to the table's end and
+     * the next dump differs in two places: the case a dump's own chunker was ruled for (BorgDumps.DUMP_CHUNKER). With
+     * Borg's default chunker it added half of the first dump (run 157); a table keeping room in its pages hid it.
      */
     static @NonNull Row database(@NonNull DatabaseService service, @NonNull DockerClient docker, @NonNull String name,
                                  @NonNull String password, int storageId, int rows, boolean ephemeral)
@@ -450,9 +496,8 @@ class BorgDumpJourneyTest extends HohenheimHttpTestBase {
         Row database = Objects.requireNonNull(Models.get(DatabaseModel.class).findByName(name));
         database.set(DatabaseModel.BACKUP_TARGET_ID, storageId);
         Models.get(DatabaseModel.class).save(database);
-        EngineHandles.psql(docker, name, password, "CREATE TABLE things (x integer PRIMARY KEY, note text)"
-            + " WITH (fillfactor = 90); INSERT INTO things SELECT g, md5(g::text) FROM generate_series(1, " + rows
-            + ") g;");
+        EngineHandles.psql(docker, name, password, "CREATE TABLE things (x integer PRIMARY KEY, note text);"
+            + " INSERT INTO things SELECT g, md5(g::text) FROM generate_series(1, " + rows + ") g;");
         return database;
     }
 }

@@ -92,6 +92,25 @@ public final class BorgDumps {
     /** Borg's checkpoint interval, in seconds, for one file sent: a year, so none is written (see {@link #store}). */
     private static final String NO_CHECKPOINTS = "31536000";
 
+    /**
+     * Borg's chunker for a database dump: chunks of 16 KiB to 256 KiB, 64 KiB (2^16) as Borg's mask aims and about
+     * 80 KiB measured, where Borg's default ({@code buzhash,19,23,21,4095}) makes 512 KiB to 8 MiB, 2 MiB as it aims.
+     *
+     * AIDEV-NOTE: ruled 2026-12-17 from a measurement on PostgreSQL: an UPDATE that moves a row to the table's end
+     * changes the dump in two places, and with the default chunker each costs a whole chunk: 2.6 to 6.7 MB added per
+     * 16 MB of dump, against 19 to 44 KB with these, at about 200 chunks per 16 MB. Apps keep Borg's default (their
+     * files change whole) and so does the recovery archive (sealed, never alike twice). Memory, by Borg's own formula
+     * (internals, "Indexes / Caches memory usage"): the client's chunks index costs 44 bytes per chunk the REPOSITORY
+     * holds (the repository index, 40 per chunk, lives on the repository's server), a hash table allocating up to
+     * {@code / 0.25 load * (1 + 2 growth)}, so 528 bytes per chunk at worst; a stream read from standard input has no
+     * files cache. A 50 GB dump is about 600,000 chunks: at most 320 MB, beside Borg's own 75 to 125 MB (measured),
+     * well inside the helper's 1 GB. It ends at about 1.8 million distinct chunks in the repository at the worst
+     * allocation (7.6 million at the usual 0.75 load and 1.1 growth), apps' 2 MiB chunks counted alike: some 150 GB,
+     * or 640 GB, of distinct dump data at this chunk size; beyond that {@code backup.borg_memory_mb} is raised, and a
+     * kill for memory says so.
+     */
+    public static final String DUMP_CHUNKER = "buzhash,14,18,16,4095";
+
     /** The dump rows this process makes now, from their row to their end: never settled beside them. */
     private static final Set<Integer> MAKING = ConcurrentHashMap.newKeySet();
 
@@ -179,7 +198,7 @@ public final class BorgDumps {
         comment.put(SHA256, sha256);
         return BorgRuns.writing(repository.address(), () -> {
             settleStuck(repository);
-            Stored stored = store(repository, archive, file, comment, size, source, helper);
+            Stored stored = store(repository, archive, file, comment, size, source, helper, DUMP_CHUNKER);
             complete(dump, stored);
             if (databaseId != null) {
                 try {
@@ -274,22 +293,27 @@ public final class BorgDumps {
      * Sends one file as its own archive through {@code hohenheim-exact} and finds it again whole: the caller holds
      * the repository's turn.
      *
-     * @param handle the helper's name, null for a new one
+     * @param handle  the helper's name, null for a new one
+     * @param chunker Borg's {@code --chunker-params}, null for its default
      * @throws BackupStorages.Failure in words when it is not in the repository whole
      * @throws Unknown                when the repository could not be read after Borg ended
      */
     static @NonNull Stored store(BorgBackups.@NonNull Repository repository, @NonNull String archive,
                                  @NonNull String file, @NonNull Map<String, Object> comment, long size,
-                                 @NonNull Source source, @Nullable String handle) throws IOException {
+                                 @NonNull Source source, @Nullable String handle, @Nullable String chunker)
+            throws IOException {
         // No checkpoints: a dump that did not reach the repository whole is sent again whole by the next run, and a
         // checkpoint of a part of one could never be restored, only cost room no keep rule names.
         // AIDEV-NOTE: Borg reads {..} in a comment as its own placeholder (measured: "Invalid placeholder", exit 6),
         // so every brace of the JSON is doubled; Borg's info gives the comment back single.
-        List<String> arguments = List.of("create", "--json", "--compression", "zstd,3",
-            "--checkpoint-interval", NO_CHECKPOINTS, "--lock-wait", BorgBackups.LOCK_WAIT,
-            "--comment", new Dry().stringifyJsonTree(comment).replace("{", "{{").replace("}", "}}"),
-            "--stdin-name", file, "--content-from-command", BorgHelper.ARCHIVE_PREFIX + archive, "--",
-            BorgHelper.EXACT, String.valueOf(size));
+        List<String> arguments = new ArrayList<>(List.of("create", "--json", "--compression", "zstd,3",
+            "--checkpoint-interval", NO_CHECKPOINTS, "--lock-wait", BorgBackups.LOCK_WAIT));
+        if (chunker != null) {
+            arguments.addAll(List.of("--chunker-params", chunker));
+        }
+        arguments.addAll(List.of("--comment", new Dry().stringifyJsonTree(comment).replace("{", "{{")
+            .replace("}", "}}"), "--stdin-name", file, "--content-from-command",
+            BorgHelper.ARCHIVE_PREFIX + archive, "--", BorgHelper.EXACT, String.valueOf(size)));
         BorgHelper.Outcome sent;
         try (InputStream in = source.open()) {
             sent = BorgHelper.feed(repository.serverName(), repository.address(), repository.pinned(),
@@ -624,7 +648,7 @@ public final class BorgDumps {
         comment.put(SHA256, sha256);
         return BorgRuns.writing(repository.address(), () -> {
             Stored stored = store(repository, archive, file.getFileName().toString(), comment, size,
-                () -> Files.newInputStream(file), null);
+                () -> Files.newInputStream(file), null, null);
             keepRecovery(repository);
             return stored;
         });
