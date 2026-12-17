@@ -5,8 +5,10 @@ import be.elevenways.zenit.test.support.ServedApp;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.host.VolumeBackend;
+import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
@@ -18,8 +20,11 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.host.HostDevices;
+import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -60,7 +65,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * it still serves, so its drain finds it already settled and still frees its port claims; one not kept is in no
  * release's snapshot, and a kept one no release could snapshot is refused before anything is built or stopped; a
  * folder declared, moved or taken away is a change the next deploy releases, its nested mount point given to the app's
- * user.
+ * user; so is a graphics card given or taken back, a roll back's container made with the card the app holds.
  *
  * @author Jelle De Loecker
  * @since  0.9.0
@@ -359,7 +364,7 @@ class ExclusiveVolumeReleaseDrainTest {
                     .as("step 1: its words naming the folders among what it compared")
                     .startsWith("Nothing changed: folder-changes already runs this image with the same settings,"
                         + " variables, config files, databases, folders at their paths, shared folders, host ports")
-                    .endsWith("network role, so it was not restarted");
+                    .endsWith("network role and devices, so it was not restarted");
 
                 // 2. THE ASSERTION (VO18): analysis declared inside data after v1 is a change the next deploy releases,
                 //    and the panel reads it as a change not live yet before that deploy (the same comparison);
@@ -503,7 +508,54 @@ class ExclusiveVolumeReleaseDrainTest {
                     .as("step 9: deployed again, nothing changed").isNotNull();
                 assertThat(ApplicationReleases.configPending(Models.get(InstanceModel.class).findById(applicationId)))
                     .as("step 9: nothing reads as not live").isFalse();
+
+                // 10. A graphics card given to the app, computing (Gobelijn's AP26 beside AP2, GP1): its container was
+                //     made without it, so the next deploy releases, its log naming the devices; the new release, run as
+                //     the app's user, is made with the card's files and AMD's compute door, in the server's groups by
+                //     the numbers the server's read gave; deployed again, nothing changed.
+                drained(applicationId, "step 10");
+                int tenth = servingId(applicationId);
+                localServerReads(CARD_SHELL);
+                new InstanceDevices().give(applicationId, DeviceType.GPU, "gpu", "pci:0000:03:00.0", true);
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 10: a card given is a change").isNull();
+                int eleventh = servingId(applicationId);
+                String made = FakeDockerDaemon.handleOf(eleventh);
+                assertThat(List.of(eleventh != tenth, daemon.devicesOf(made), daemon.deviceGroupsOf(made),
+                        String.valueOf(daemon.runUserOf(made)), stepLog(applicationId).contains(
+                        "changed beside its source: devices")))
+                    .as("step 10: THE ASSERTION, released with the card, its compute door and the server's groups, as"
+                        + " its own user, its log naming why")
+                    .containsExactly(true, List.of("/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"),
+                        Set.of("105", "44"), String.valueOf(uid), true);
+                assertThat(daemon.devicesOf(FakeDockerDaemon.handleOf(tenth)))
+                    .as("step 10: the release before, draining beside it, was made without it").isEmpty();
+                drained(applicationId, "step 10, released");
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 10: deployed again, nothing changed").isNotNull();
+
+                // 11. Rolled back to the release before: its container is made again with the card the app holds now,
+                //     which the release it leaves holds beside it while it drains.
+                ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL);
+                int back = servingId(applicationId);
+                assertThat(List.of(back != eleventh, daemon.devicesOf(FakeDockerDaemon.handleOf(back)),
+                        daemon.devicesOf(FakeDockerDaemon.handleOf(eleventh))))
+                    .as("step 11: the rolled-back release keeps the card, and so did the one it leaves")
+                    .containsExactly(true, List.of("/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"),
+                        List.of("/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"));
+                drained(applicationId, "step 11");
+
+                // 12. Taken back: the next deploy releases without it.
+                new InstanceDevices().detach(applicationId, "gpu");
+                assertThat(new InstanceService().deployTelling(applicationId, DeployTrigger.MANUAL).unchanged())
+                    .as("step 12: a card taken back is a change").isNull();
+                assertThat(List.of(daemon.devicesOf(FakeDockerDaemon.handleOf(servingId(applicationId))),
+                        daemon.deviceGroupsOf(FakeDockerDaemon.handleOf(servingId(applicationId)))))
+                    .as("step 12: released without the card").containsExactly(List.of(), Set.of());
             } finally {
+                localServerReads(null);
+                new InstanceDevices().rowsFor(applicationId).forEach(row -> Models.get(InstanceDeviceModel.class)
+                    .delete(row.get(InstanceDeviceModel.ID)));
                 ApplicationReleases.destroyFor(applicationId);
                 Models.get(SharedFolderUseModel.class).find()
                     .where(SharedFolderUseModel.INSTANCE_ID.eq(applicationId)).delete();
@@ -517,6 +569,43 @@ class ExclusiveVolumeReleaseDrainTest {
                 setBackend(VolumeBackend.UNCHECKED);
             }
         });
+    }
+
+    /** What the local server's files say of its one graphics card, AMD's, each node's group numbered as Gobelijn's. */
+    private static final String CARD_SHELL = String.join("\n", "@@apart", "0", "@@pci",
+        "0000:03:00.0 0x030000 0 0x1002 0x73df amdgpu", "@@drm", "renderD128 0000:03:00.0", "card0 0000:03:00.0",
+        "@@nodes", "/dev/dri/card0 44 video", "/dev/dri/renderD128 105 render", "/dev/kfd 105 render", "@@end", "");
+
+    /** The local server's capabilities before {@link #localServerReads} first read it, put back by its null. */
+    private static Object capabilitiesBefore;
+
+    /** The shells installed before {@link #localServerReads} first read it. */
+    private static HostShell.Shells shellsBefore;
+
+    /**
+     * Reads the local server's devices from {@code shell}, its other shell work its real one's; null puts back the
+     * shells and the capabilities it had.
+     */
+    private static void localServerReads(String shell) {
+        Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
+        if (shell == null) {
+            if (shellsBefore != null) {
+                HostShell.SHELLS.restoreInstalled(shellsBefore);
+                local.set(HostModel.CAPABILITIES, capabilitiesBefore);
+                Models.get(HostModel.class).save(local);
+                shellsBefore = null;
+            }
+            return;
+        }
+        shellsBefore = HostShell.SHELLS.installed();
+        capabilitiesBefore = local.get(HostModel.CAPABILITIES);
+        HostShell.Shells real = HostShell.SHELLS.require();
+        HostShell.SHELLS.install(server -> {
+            HostShell own = real.of(server);
+            return (script, timeoutSeconds) -> script.contains("'@@nodes'") ? new HostShell.Result(0, shell)
+                : own.run(script, timeoutSeconds);
+        });
+        HostDevices.observe(local);
     }
 
     /** Waits for the latest release operation's drain: a person's deploy is refused while one holds the app. */

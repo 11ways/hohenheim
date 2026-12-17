@@ -30,8 +30,8 @@ public final class CatalogRecordWrites {
 
     /**
      * A disk or network card of an app, or a device of its server given to it: made once under its app, only a disk's
-     * size changing after. A kind another act attaches (install media: app_install_media_set) is refused in words that
-     * name that act, never offered.
+     * size and whether a graphics card computes changing after. A kind another act attaches (install media:
+     * app_install_media_set) is refused in words that name that act, never offered.
      */
     public static final PanelRecordWrites DEVICES = PanelRecordWrites.of("device", InstanceDeviceModel.MODEL_ID,
             InstanceAttachmentOperations.DEVICE, InstanceDeviceModel.ID, HohenheimSlugs.INSTANCE_DEVICES)
@@ -41,7 +41,7 @@ public final class CatalogRecordWrites {
         .createOnlyByWord(KIND, InstanceDeviceModel.TYPE, key -> DeviceType.parse(key) instanceof DeviceType type
             && type.ownAttachAction() ? HohenheimMicrocopy.VIOLATIONS.of("device_kind_own_action") : null)
         .createOnly(List.of(InstanceDeviceModel.NAME, InstanceDeviceModel.HOST_DEVICE))
-        .settings(List.of(InstanceDeviceModel.SIZE_GB))
+        .settings(List.of(InstanceDeviceModel.SIZE_GB, InstanceDeviceModel.COMPUTES))
         // Attaching and resizing reach the host's daemon under its lease, outside the receipt's transaction.
         .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)
         .build();

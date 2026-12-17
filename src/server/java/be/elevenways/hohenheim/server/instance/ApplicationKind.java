@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.app.PutOnlineGroup;
 import be.elevenways.hohenheim.HohenheimFormSections;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.instance.ConsoleKind;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.StartOrder;
 import be.elevenways.hohenheim.model.BuildOperationModel;
 import be.elevenways.hohenheim.model.InstanceModel;
@@ -516,6 +517,13 @@ public final class ApplicationKind implements InstanceKindHandler {
 
     /** The serving release's published port is what a site's {@code instance} upstream serves. */
     @Override public boolean supportsSiteUpstream() { return true; }
+
+    /**
+     * Its releases are Docker containers, the one before beside the next while it drains: it shares a graphics card
+     * and is given it at its next deploy.
+     */
+    @Override
+    public @NonNull DeviceHolder deviceHolder() { return DeviceHolder.RELEASES; }
 
     @Override
     public @NonNull InstanceRuntime runtimeFor(@NonNull String serverName) {

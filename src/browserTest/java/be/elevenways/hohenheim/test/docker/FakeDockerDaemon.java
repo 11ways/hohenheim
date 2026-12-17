@@ -144,6 +144,9 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         @Nullable String user;
         /** Whether it was made as a network's way out, as the hardening policy decides it (GatewayRole.holds). */
         boolean inRole;
+        /** The device files and their groups the create gave, as the real driver derives them. */
+        @NonNull List<String> devices = List.of();
+        @NonNull Set<String> deviceGroups = Set.of();
         boolean running;
         int hostPort;
         /** The host port the spec asked for (a pre-allocated or remembered number), 0 for the kernel's pick. */
@@ -953,6 +956,18 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
         return workload == null ? Set.of() : workload.owned.groups();
     }
 
+    /** The device files the container under this handle was created with, as its {@code Devices} name them. */
+    public @NonNull List<String> devicesOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload == null ? List.of() : workload.devices;
+    }
+
+    /** The extra groups the container under this handle runs in for its device files, as its {@code GroupAdd}. */
+    public @NonNull Set<String> deviceGroupsOf(@NonNull String handle) {
+        Workload workload = this.workloads.get(handle);
+        return workload == null ? Set.of() : workload.deviceGroups;
+    }
+
     /** The user the container under this handle was created to run as; null for its image's own user. */
     public @Nullable String runUserOf(@NonNull String handle) {
         Workload workload = this.workloads.get(handle);
@@ -1215,6 +1230,14 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
                 OwnerLabels.parse(spec.ownerLabels())));
         }
 
+        /** The device files and groups the container was created with, against those a create of the spec gives. */
+        @Override
+        public boolean createdWithDevices(@NonNull InstanceSpec spec) throws IOException {
+            Workload workload = require(spec.handle());
+            return workload.devices.equals(spec.deviceFiles())
+                && workload.deviceGroups.equals(DockerInstanceRuntime.deviceGroups(spec));
+        }
+
         /** Who the daemon says holds the spec's handle: nobody, the spec's owner, or another record. */
         @Override
         public @NonNull WorkloadClaim claimOf(@NonNull InstanceSpec spec) {
@@ -1326,6 +1349,8 @@ public final class FakeDockerDaemon implements DockerTransport, DockerStreamTran
             created.binds = new LinkedHashMap<>(spec.binds());
             created.tmpfs = Map.copyOf(spec.tmpfs());
             created.owned = DockerInstanceRuntime.ownedBinds(spec);
+            created.devices = List.copyOf(spec.deviceFiles());
+            created.deviceGroups = Set.copyOf(DockerInstanceRuntime.deviceGroups(spec));
             created.user = spec.runUser() == null ? null : String.valueOf(spec.runUser());
             created.inRole = GatewayRole.holds(OwnerLabels.instanceIdOf(owner));
             FakeDockerDaemon.this.workloads.put(spec.handle(), created);

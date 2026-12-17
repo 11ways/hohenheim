@@ -113,28 +113,34 @@ public final class AddDevice {
             .build())
         .add(Plain.of(PATH).withHelp(record -> record instanceof Row app
             ? HohenheimMicrocopy.INSTANCE_DEVICE.of("add_path_lead").withArg("server", serverName(app)) : null))
+        // Computing is the tool's choice too (app_device_set computes): a graphics card a container shares, off unless
+        // chosen; the give refuses it for anything else in words.
+        .add(InstanceDeviceModel.COMPUTES)
         .showWhen(InstanceDeviceModel.NAME.getName(), GIVE.getName(), DISK, NIC)
         .showWhen(InstanceDeviceModel.SIZE_GB.getName(), GIVE.getName(), DISK)
         .showWhen(DEVICE.getName(), GIVE.getName(), SERVER)
         .showWhen(PATH.getName(), DEVICE.getName(), FILE)
+        .showWhen(InstanceDeviceModel.COMPUTES.getName(), GIVE.getName(), SERVER)
         .build();
 
     /**
      * What the dialog answered.
      *
-     * @param give   {@link #DISK}, {@link #NIC} or {@link #SERVER}
-     * @param name   a new disk's or network card's name
-     * @param size_gb a new disk's size, named as the form's entry: the pipeline binds a record by its entries' names
-     * @param device the device of the server picked, or {@link #FILE}
-     * @param path   a device file's path
+     * @param give     {@link #DISK}, {@link #NIC} or {@link #SERVER}
+     * @param name     a new disk's or network card's name
+     * @param size_gb  a new disk's size, named as the form's entry: the pipeline binds a record by its entries' names
+     * @param device   the device of the server picked, or {@link #FILE}
+     * @param path     a device file's path
+     * @param computes whether a graphics card a container shares also computes
      */
     public record NewDevice(@Nullable String give, @Nullable String name, @Nullable Integer size_gb,
-                            @Nullable String device, @Nullable String path) {
+                            @Nullable String device, @Nullable String path, @Nullable Boolean computes) {
     }
 
     private static final OperationInput<NewDevice> INPUT = OperationInput.of(FORM, NewDevice.class,
         values -> new NewDevice(values.get(GIVE), values.get(InstanceDeviceModel.NAME),
-            values.get(InstanceDeviceModel.SIZE_GB), values.get(DEVICE), values.get(PATH)));
+            values.get(InstanceDeviceModel.SIZE_GB), values.get(DEVICE), values.get(PATH),
+            values.get(InstanceDeviceModel.COMPUTES)));
 
     /** Adds a device to the app it is asked on, answered with the new device row's id. */
     public static final Operation<Row, NewDevice, Integer> ADD = Operation.declare(HohenheimIds.id("instance_device_add"))
@@ -348,9 +354,9 @@ public final class AddDevice {
     }
 
     private record Attachment(int app, @NonNull DeviceType type, @NonNull String name, int size,
-                              @NonNull String device) {
+                              @NonNull String device, boolean computes) {
         int attach() {
-            return RawValues.intOr(InstanceAttachmentParts.attach(app, type, name, size, device), 0);
+            return RawValues.intOr(InstanceAttachmentParts.attach(app, type, name, size, device, computes), 0);
         }
     }
 
@@ -364,7 +370,7 @@ public final class AddDevice {
             if (disk) InstanceDeviceModel.requireDiskSize(input.size_gb());
             InstanceDevices.requireAbsentRow(appId, name);
             return new Attachment(appId, disk ? DeviceType.DISK : DeviceType.NIC, name,
-                disk ? Objects.requireNonNull(input.size_gb()) : 0, "");
+                disk ? Objects.requireNonNull(input.size_gb()) : 0, "", false);
         }
         if (SERVER.equals(input.give())) {
             boolean file = FILE.equals(input.device());
@@ -372,7 +378,8 @@ public final class AddDevice {
             DeviceType type = file ? DeviceType.DEVICE_FILE : listedType(app, device);
             Microcopy invalid = file ? InstanceDevices.invalidFile(device) : null;
             if (invalid != null) throw Violations.ofField(PATH.getName(), device, invalid);
-            return new Attachment(appId, type, freeName(appId, type), 0, device);
+            return new Attachment(appId, type, freeName(appId, type), 0, device,
+                Boolean.TRUE.equals(input.computes()));
         }
         throw Violations.ofField(GIVE.getName(), input.give(), HohenheimMicrocopy.VIOLATIONS.of("device_add_choice"));
     }

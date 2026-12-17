@@ -41,4 +41,12 @@ public interface CreatedBindingSupport {
      * @throws IOException when the workload is absent or the daemon unreachable
      */
     boolean createdInRole(@NonNull InstanceSpec spec) throws IOException;
+
+    /**
+     * Whether the container was created with exactly the device files a create of this spec would give it, in the
+     * groups owning them: a device given, taken back or made to compute since reaches it only when made again.
+     *
+     * @throws IOException when the workload is absent or the daemon unreachable
+     */
+    boolean createdWithDevices(@NonNull InstanceSpec spec) throws IOException;
 }

@@ -193,7 +193,7 @@ class ApplicationReleaseTest {
                 assertThat(MicrocopyText.say(again.unchanged()))
                     .startsWith("Nothing changed: shop already runs this image with the same settings, variables,"
                         + " config files, databases, folders at their paths, shared folders, host ports")
-                    .endsWith("network role, so it was not restarted");
+                    .endsWith("network role and devices, so it was not restarted");
 
                 // 2. READINESS: the release published a loopback port and the health gate
                 //    round-tripped against it (the fake really listens).

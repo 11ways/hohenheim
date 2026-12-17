@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.network.OwnNetworks;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.KeptOldVolumes;
 import be.elevenways.hohenheim.server.instance.RestoreCapacity;
@@ -3642,8 +3643,8 @@ public final class DockerInstanceRuntime
     }
 
     /**
-     * Adds the spec's Hohenheim-owned host directories as bind mounts and the groups of the shared folders its app
-     * writes in as extra groups, as {@link #ownedBinds} derives them.
+     * Adds the spec's Hohenheim-owned host directories as bind mounts, and as extra groups the groups of the shared
+     * folders its app writes in ({@link #ownedBinds}) and of the device files it is given ({@link #deviceGroups}).
      */
     private static void addOwnedBinds(@NonNull InstanceSpec spec, @NonNull List<Map<String, Object>> mounts,
                                       @NonNull Map<String, Object> hostConfig) {
@@ -3658,9 +3659,29 @@ public final class DockerInstanceRuntime
             }
             mounts.add(mount);
         }
-        if (!owned.groups().isEmpty()) {
-            hostConfig.put("GroupAdd", List.copyOf(owned.groups()));
+        Set<String> groups = new LinkedHashSet<>(owned.groups());
+        groups.addAll(deviceGroups(spec));
+        if (!groups.isEmpty()) {
+            hostConfig.put("GroupAdd", List.copyOf(groups));
         }
+    }
+
+    /**
+     * The server's groups owning the device files a create of this spec is given, by number as {@code GroupAdd} spells
+     * them: a program running as its own user opens a card's render node, and its compute door, through them.
+     *
+     * AIDEV-NOTE: Docker makes each device file in the container with the server's owner, group and mode, so the
+     * group a container must run in is the server's NUMBER, read on the server (HostDevices.Node), never a name the
+     * image may number otherwise. A file the server's read names no group of adds none.
+     */
+    public static @NonNull Set<String> deviceGroups(@NonNull InstanceSpec spec) {
+        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(spec.ownerLabels()));
+        if (instanceId == null || spec.deviceFiles().isEmpty()) {
+            return Set.of();
+        }
+        Set<String> groups = new LinkedHashSet<>();
+        InstanceDevices.deviceGroupsOf(instanceId).forEach(group -> groups.add(String.valueOf(group)));
+        return groups;
     }
 
     /**
@@ -3701,7 +3722,10 @@ public final class DockerInstanceRuntime
         return new OwnedBinds(Collections.unmodifiableSet(binds), Collections.unmodifiableSet(groups));
     }
 
-    /** The container's {@code HostConfig.Mounts} of type bind and its {@code GroupAdd}, against the spec's. */
+    /**
+     * The container's {@code HostConfig.Mounts} of type bind and its {@code GroupAdd}, against the spec's; the groups
+     * of the device files it was made with and is given now are the devices' ({@link #createdWithDevices}).
+     */
     @Override
     public boolean createdWithBinds(@NonNull InstanceSpec spec) throws IOException {
         Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
@@ -3715,11 +3739,51 @@ public final class DockerInstanceRuntime
                 }
             }
         }
+        Set<String> groups = addedGroups(hostConfig);
+        OwnedBinds owned = ownedBinds(spec);
+        Integer instanceId = OwnerLabels.instanceIdOf(OwnerLabels.parse(spec.ownerLabels()));
+        Set<String> devices = new LinkedHashSet<>(deviceGroups(spec));
+        if (instanceId != null) {
+            InstanceDevices.groupsOfFiles(instanceId, devicePaths(hostConfig))
+                .forEach(group -> devices.add(String.valueOf(group)));
+        }
+        devices.removeAll(owned.groups());
+        groups.removeAll(devices);
+        return new OwnedBinds(binds, groups).equals(owned);
+    }
+
+    /**
+     * The container's {@code HostConfig.Devices} and its {@code GroupAdd}, against what a create of the spec is given:
+     * a graphics card given, taken back or made to compute since reaches it only when made again.
+     */
+    @Override
+    public boolean createdWithDevices(@NonNull InstanceSpec spec) throws IOException {
+        Map<String, Object> inspect = this.docker.inspectContainer(spec.handle());
+        Map<?, ?> hostConfig = inspect.get("HostConfig") instanceof Map<?, ?> map ? map : Map.of();
+        return devicePaths(hostConfig).equals(new LinkedHashSet<>(spec.deviceFiles()))
+            && addedGroups(hostConfig).containsAll(deviceGroups(spec));
+    }
+
+    /** @return the host paths of a container's {@code HostConfig.Devices} */
+    private static @NonNull Set<String> devicePaths(@NonNull Map<?, ?> hostConfig) {
+        Set<String> paths = new LinkedHashSet<>();
+        if (hostConfig.get("Devices") instanceof List<?> devices) {
+            for (Object each : devices) {
+                if (each instanceof Map<?, ?> device && device.get("PathOnHost") != null) {
+                    paths.add(String.valueOf(device.get("PathOnHost")));
+                }
+            }
+        }
+        return paths;
+    }
+
+    /** @return a container's {@code HostConfig.GroupAdd} */
+    private static @NonNull Set<String> addedGroups(@NonNull Map<?, ?> hostConfig) {
         Set<String> groups = new LinkedHashSet<>();
         if (hostConfig.get("GroupAdd") instanceof List<?> added) {
             added.forEach(group -> groups.add(String.valueOf(group)));
         }
-        return new OwnedBinds(binds, groups).equals(ownedBinds(spec));
+        return groups;
     }
 
     /** The container's {@code HostConfig} against what a network's way out is given ({@link GatewayRole}). */

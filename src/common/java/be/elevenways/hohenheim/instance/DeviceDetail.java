@@ -23,7 +23,10 @@ public enum DeviceDetail {
     SOURCE_MEDIA(InstanceDeviceModel.SOURCE_MEDIA),
 
     /** The device of the server a given row names, as the server's read prints it (a path for a device file). */
-    HOST_DEVICE(InstanceDeviceModel.HOST_DEVICE);
+    HOST_DEVICE(InstanceDeviceModel.HOST_DEVICE),
+
+    /** Whether a shared graphics card also computes: its holder is given the door its maker's compute programs use. */
+    COMPUTES(InstanceDeviceModel.COMPUTES);
 
     private final Field<?, ?> field;
 

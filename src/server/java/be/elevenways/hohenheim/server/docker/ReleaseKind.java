@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
+import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
@@ -228,6 +229,9 @@ public final class ReleaseKind implements InstanceKindHandler {
             .workdir(trimmed(settings.get("workdir")))
             .runUser(RawValues.parsedInt(settings.get(RUN_USER.getName())))
             .binds(binds)
+            // Its application's devices as its rows say now, never as a release stored them: a roll back's container
+            // is made with the card the app holds, and the release before holds it beside the next while it drains.
+            .deviceFiles(InstanceDevices.deviceFilesOf(instanceId))
             .publication(publication)
             .build();
     }

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.host.DeviceApp;
 import be.elevenways.hohenheim.host.DeviceView;
 import be.elevenways.hohenheim.host.DevicesView;
+import be.elevenways.hohenheim.instance.DeviceHolder;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
@@ -14,6 +15,8 @@ import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.server.RecordNames;
 import be.elevenways.hohenheim.server.incus.IncusClient;
 import be.elevenways.hohenheim.server.incus.IncusClients;
+import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
+import be.elevenways.hohenheim.server.instance.InstanceKinds;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
@@ -219,6 +222,13 @@ public final class HostDevices {
         public boolean part() {
             return this.type == DeviceType.CARD && "bridge".equals(this.detail);
         }
+
+        /** @return the maker's PCI id of a card's first function (four hex digits), null where the read did not say */
+        public @Nullable String vendor() {
+            String ids = this.addresses.isEmpty() ? null : this.idsAt(this.addresses.getFirst());
+            return ids == null || !ids.contains(":") ? null
+                : ids.substring(0, ids.indexOf(':')).toLowerCase(Locale.ROOT);
+        }
     }
 
     /**
@@ -278,6 +288,16 @@ public final class HostDevices {
     }
 
     /**
+     * One device node of a server as its last read found it: the group that owns it, by number and by name, both the
+     * server's own. A container is given that NUMBER as an extra group, so a program running as its own user opens it.
+     *
+     * @param group     the owning group's number on the server
+     * @param groupName its name there, as {@code stat} names it; the number where the server knows no name
+     */
+    public record Node(int group, @NonNull String groupName) {
+    }
+
+    /**
      * A server's devices as its last read found them.
      *
      * @param apart    whether the server can keep a card apart from the rest of itself (it has IOMMU groups); null
@@ -287,9 +307,12 @@ public final class HostDevices {
      * @param readAt   when it was read
      * @param lost     each device an app holds that the read no longer lists, as an earlier read listed it
      * @param prepared what its own start does for its cards
+     * @param nodes    its graphics cards' device files and /dev/kfd, by path, each with its group; empty for a read
+     *                 kept before nodes were read, which says no group
      */
     public record Reading(@Nullable Boolean apart, @NonNull List<Listed> devices, @NonNull Map<String, Instant> gone,
-                          @Nullable Instant readAt, @NonNull List<Listed> lost, @NonNull Prepared prepared) {
+                          @Nullable Instant readAt, @NonNull List<Listed> lost, @NonNull Prepared prepared,
+                          @NonNull Map<String, Node> nodes) {
 
         /** @return the device listed under {@code identity}, null when the read did not list it */
         public @Nullable Listed find(@NonNull String identity) {
@@ -475,6 +498,8 @@ public final class HostDevices {
             + "echo '" + MARK + "start'; grep -o '" + PrivilegedHelper.DEVICES_START_PARAMETER + "' "
             + PrivilegedHelper.DEVICES_START_FILE + " 2>/dev/null | head -n 1; "
             + "echo '" + MARK + "names'; lspci -D -mm 2>/dev/null; "
+            + "echo '" + MARK + "nodes'; for f in /dev/dri/* " + KFD + "; do [ -c \"$f\" ] || continue; "
+            + "echo \"$f $(stat -c '%g %G' \"$f\" 2>/dev/null)\"; done; "
             + "echo '" + MARK + "end'";
     }
 
@@ -660,7 +685,24 @@ public final class HostDevices {
             }
         }
         devices.addAll(listed);
-        return new Reading(apart, devices, Map.of(), Now.instant(), List.of(), prepared(parts, functions));
+        return new Reading(apart, devices, Map.of(), Now.instant(), List.of(), prepared(parts, functions),
+            nodesOf(parts.getOrDefault("nodes", List.of())));
+    }
+
+    /** The door AMD's compute programs (ROCm) go through, made by the amdgpu driver. */
+    public static final String KFD = "/dev/kfd";
+
+    /** @return the nodes part of the shell read: each path with its group's number and name */
+    private static @NonNull Map<String, Node> nodesOf(@NonNull List<String> lines) {
+        Map<String, Node> nodes = new TreeMap<>();
+        for (String line : lines) {
+            String[] fields = line.split("\\s+");
+            Integer group = fields.length >= 2 ? RawValues.parsedInt(fields[1]) : null;
+            if (group != null && fields[0].startsWith("/dev/")) {
+                nodes.put(fields[0], new Node(group, fields.length >= 3 ? fields[2] : fields[1]));
+            }
+        }
+        return nodes;
     }
 
     /** @return what the server's own start does for its cards, from the shell read's parts */
@@ -728,6 +770,10 @@ public final class HostDevices {
         kept.put("gone", missing);
         kept.put("lost", lost);
         kept.put("prepared", reading.prepared().toMap());
+        Map<String, Object> nodes = new LinkedHashMap<>();
+        reading.nodes().forEach((path, node) -> nodes.put(path, Map.of("group", node.group(), "name",
+            node.groupName())));
+        kept.put("nodes", nodes);
         HostPreflight.recordKeyed(server, Map.of(KEY, kept), now);
         Models.get(HostModel.class).save(server);
     }
@@ -749,9 +795,18 @@ public final class HostDevices {
                 }
             });
         }
+        Map<String, Node> nodes = new TreeMap<>();
+        if (kept.get("nodes") instanceof Map<?, ?> stored) {
+            stored.forEach((path, node) -> {
+                if (node instanceof Map<?, ?> each && each.get("group") instanceof Number group) {
+                    nodes.put(String.valueOf(path), new Node(group.intValue(),
+                        Objects.toString(each.get("name"), String.valueOf(group))));
+                }
+            });
+        }
         return new Reading(kept.get("apart") instanceof Boolean apart ? apart : null, devices, gone,
             HostPreflight.factMeasuredAt(server, KEY), listedOf(kept.get("lost")),
-            Prepared.fromMap(kept.get("prepared")));
+            Prepared.fromMap(kept.get("prepared")), nodes);
     }
 
     private static @NonNull List<Listed> listedOf(@Nullable Object stored) {
@@ -869,7 +924,7 @@ public final class HostDevices {
                                           @NonNull Map<Integer, String> appNames, @NonNull Reading reading) {
         List<Microcopy> apps = new ArrayList<>();
         for (Row row : held.rows()) {
-            apps.add(Microcopy.literal(appNames.getOrDefault(row.get(InstanceDeviceModel.INSTANCE_ID), "-")));
+            apps.add(holderOf(appNames.getOrDefault(row.get(InstanceDeviceModel.INSTANCE_ID), "-"), row));
         }
         Listed device = held.device();
         if (!apps.isEmpty()) {
@@ -965,7 +1020,7 @@ public final class HostDevices {
         DeviceApp shownOnScreen = ServerScreens.readOf(server) == null ? null
             : new DeviceApp(ServerScreens.chosen(server).words(screenName).resolve(locales, resolver),
                 CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, server.get(HostModel.ID),
-                    HohenheimSlugs.Tab.SCREEN).toUrl());
+                    HohenheimSlugs.Tab.SCREEN).toUrl(), null);
         for (Held each : held) {
             Listed device = each.device();
             // A drive is said under Drives, above: what it holds is said there.
@@ -976,7 +1031,9 @@ public final class HostDevices {
             for (Row row : each.rows()) {
                 Integer appId = row.get(InstanceDeviceModel.INSTANCE_ID);
                 apps.add(new DeviceApp(appNames.getOrDefault(appId, "-"),
-                    CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, appId).toUrl()));
+                    CmsRoutes.detail(HohenheimSlugs.ADMIN, HohenheimSlugs.INSTANCES, appId).toUrl(),
+                    computes(row) ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_holder_computing_note")
+                        .resolve(locales, resolver) : null));
             }
             Instant since = reading.gone().get(device.identity());
             Microcopy mark = null;
@@ -1011,7 +1068,7 @@ public final class HostDevices {
                     lead = HohenheimMicrocopy.SERVER_OVERVIEW.of("device_held_screen_shows").withArg("server", holder);
                 }
                 holderText = lead.resolve(locales, resolver);
-                screen = new DeviceApp(linked, shownOnScreen.href());
+                screen = new DeviceApp(linked, shownOnScreen.href(), null);
             }
             Microcopy tail = apps.isEmpty() ? null : tailOf(name, screenName, device, reading);
             String together = tail == null ? null : tail.resolve(locales, resolver);
@@ -1313,7 +1370,8 @@ public final class HostDevices {
 
     /**
      * The read lines of apps' devices of their servers: one per given row, by its code, saying its kind, model, server
-     * and state; two queries however many apps and devices.
+     * and state, and for an app whose container Docker makes, one saying what that container sees of them (the device
+     * files and the server's groups it runs in); two queries however many apps and devices.
      */
     public static @NonNull Map<String, List<RecordReadLines.Line>> appLines(@NonNull List<Row> apps,
                                                                            @NonNull AccessContext access) {
@@ -1340,8 +1398,10 @@ public final class HostDevices {
             }
         }
         Map<Integer, Reading> readings = new LinkedHashMap<>();
+        Map<Integer, List<Row>> byApp = new LinkedHashMap<>();
         for (Row row : rows) {
             Integer appId = row.get(InstanceDeviceModel.INSTANCE_ID);
+            byApp.computeIfAbsent(appId, unused -> new ArrayList<>()).add(row);
             Row server = servers.get(serverOf.get(appId));
             Reading reading = server == null ? null
                 : readings.computeIfAbsent(server.get(HostModel.ID), unused -> storedOf(server));
@@ -1351,7 +1411,97 @@ public final class HostDevices {
                 READ_LINE + Objects.toString(code, String.valueOf((Object) row.get(InstanceDeviceModel.ID))),
                 access.text(rowWords(row, server, reading))));
         }
+        for (Row app : apps) {
+            Integer appId = app.get(InstanceModel.ID);
+            InstanceKindHandler kind = InstanceKinds.handlerOf(app);
+            DeviceHolder holder = kind == null ? null : kind.deviceHolder();
+            Row server = servers.get(serverOf.get(appId));
+            if (holder == null || !holder.givenFiles() || server == null || !byApp.containsKey(appId)) {
+                continue;
+            }
+            Seen seen = seen(byApp.get(appId), readings.get((Integer) server.get(HostModel.ID)));
+            if (seen.files().isEmpty()) {
+                continue;
+            }
+            List<Microcopy> groups = new ArrayList<>();
+            seen.groups().forEach((number, name) -> groups.add(HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_group")
+                .withArg("number", String.valueOf(number)).withArg("name", name)));
+            Microcopy said = groups.isEmpty()
+                ? HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_line_no_groups")
+                    .withArg("files", String.join(", ", seen.files())).withArg("server", String.valueOf(
+                        (Object) server.get(HostModel.NAME)))
+                : HohenheimMicrocopy.INSTANCE_DEVICE.of("sees_line")
+                    .withArg("files", String.join(", ", seen.files())).withArg("groups", Microcopy.list(groups))
+                    .withArg("server", String.valueOf((Object) server.get(HostModel.NAME)));
+            lines.computeIfAbsent(String.valueOf(appId), unused -> new ArrayList<>())
+                .add(new RecordReadLines.Line(SEES_LINE, access.text(said)));
+        }
         return lines;
+    }
+
+    /** The read line saying what an app's container sees of its server's devices. */
+    public static final String SEES_LINE = "sees";
+
+    /**
+     * What a container Docker makes for an app is given of its server's devices.
+     *
+     * @param files  the device files, in the order the rows were given, each once: a device file by its path, a
+     *               graphics card's own files as the read lists them, and for a card that computes the door its maker's
+     *               compute programs go through ({@link CardCompute}), where the read lists it
+     * @param groups the server's groups owning those files, by number, each with its name there; a file the read names
+     *               no group of (a device file by its path) adds none, which is never assumed
+     */
+    public record Seen(@NonNull List<String> files, @NonNull Map<Integer, String> groups) {
+
+        public Seen {
+            files = List.copyOf(files);
+            groups = Collections.unmodifiableMap(new LinkedHashMap<>(groups));
+        }
+    }
+
+    /**
+     * THE derivation of what an app's container is given of its server's devices, from its given rows and its
+     * server's last read: what a create makes it with, what the hardening policy admits and what its read says.
+     */
+    public static @NonNull Seen seen(@NonNull List<Row> rows, @Nullable Reading reading) {
+        Set<String> files = new LinkedHashSet<>();
+        for (Row row : rows) {
+            DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+            String identity = row.get(InstanceDeviceModel.HOST_DEVICE);
+            if (identity == null) {
+                continue;
+            }
+            if (type == DeviceType.DEVICE_FILE) {
+                files.add(identity);
+            } else if (type == DeviceType.GPU) {
+                Listed listed = reading == null ? null : reading.find(identity);
+                if (listed != null) {
+                    files.addAll(listed.files());
+                    if (computes(row)) {
+                        files.addAll(CardCompute.of(listed, reading, "-").files());
+                    }
+                }
+            }
+        }
+        Map<Integer, String> groups = new LinkedHashMap<>();
+        for (String file : files) {
+            Node node = reading == null ? null : reading.nodes().get(file);
+            if (node != null) {
+                groups.putIfAbsent(node.group(), node.groupName());
+            }
+        }
+        return new Seen(List.copyOf(files), groups);
+    }
+
+    /** @return whether a given row's card computes ({@link InstanceDeviceModel#COMPUTES}) */
+    public static boolean computes(@NonNull Row row) {
+        return Boolean.TRUE.equals(row.get(InstanceDeviceModel.COMPUTES));
+    }
+
+    /** @return an app holding a device, by name, said as computing where its row computes */
+    private static @NonNull Microcopy holderOf(@NonNull String app, @NonNull Row row) {
+        return computes(row) ? HohenheimMicrocopy.SERVER_OVERVIEW.of("device_holder_computing").withArg("app", app)
+            : Microcopy.literal(app);
     }
 
     /** @return the names of the apps that hold any of these devices, by id, in one query */

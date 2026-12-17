@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.instance.DeviceType;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.field.BooleanField;
 import be.elevenways.zenit.common.orm.field.DateTimeField;
 import be.elevenways.zenit.common.orm.field.EnumField;
 import be.elevenways.zenit.common.orm.field.Field;
@@ -157,6 +158,16 @@ public class InstanceDeviceModel extends Model {
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("device_host_device"))
             .help(HohenheimMicrocopy.HELP.of("device_host_device"))
             .build());
+
+    /**
+     * Whether a graphics card a container shares also computes: off, it plays video through its render node; on, an
+     * AMD card's holder is also given /dev/kfd, the door its compute programs (ROCm) go through, which reaches more of
+     * the card (InstanceDevices.computeFiles). False for every other row.
+     */
+    public static final BooleanField COMPUTES = SCHEMA.addField(BooleanField.builder("computes").defaultValue(false)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("device_computes"))
+        .help(HohenheimMicrocopy.HELP.of("device_computes"))
+        .build());
 
     /** The ledger bucket this row's reservation was charged to (reserve hook stamps it). */
     public static final StringField QUOTA_BUCKET = SCHEMA.addField(

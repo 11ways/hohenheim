@@ -428,8 +428,9 @@ public final class ContainerHardening {
         "Dns", "the name server of a network of one's own: only its own address, and only for a member whose"
             + " connection that network is (checked against the member rows below); every packet it sends there still"
             + " passes the network's own rules.",
-        "GroupAdd", "the groups of the shared folders the app may write in, exactly those, read from its use rows"
-            + " below: a group of the shared window, never the docker group or any other group of the host.",
+        "GroupAdd", "the groups of the shared folders the app may write in and the server's groups owning the device"
+            + " files its device rows give it, exactly those, read from its use and device rows below: a group of the"
+            + " shared window or of a device it holds, never the docker group or any other group of the host.",
         "Devices", "the device files of the server its app holds by its own device rows (a device file, a shared"
             + " graphics card's files), exactly those, each at its own path, read from the rows below; the device a"
             + " network's way out is given is stamped by this policy (GatewayRole), never passed."));
@@ -834,8 +835,9 @@ public final class ContainerHardening {
     }
 
     /**
-     * Extra groups are exactly the groups of the shared folders the owner's use rows say it writes in: never the
-     * docker group, the disk group or any group the caller names.
+     * Extra groups are exactly the groups of the shared folders the owner's use rows say it writes in and the server's
+     * groups owning the device files its device rows give it: never the docker group, the disk group or any group the
+     * caller names.
      */
     private static void requireOwnGroups(@Nullable Object groupAdd, OwnerLabels.@Nullable Owner owner) {
         if (groupAdd == null) {
@@ -847,16 +849,20 @@ public final class ContainerHardening {
             for (Integer group : SharedFolders.writerGroupsOf(instanceId)) {
                 allowed.add(String.valueOf(group));
             }
+            for (Integer group : InstanceDevices.deviceGroupsOf(instanceId)) {
+                allowed.add(String.valueOf(group));
+            }
         }
         if (!(groupAdd instanceof List<?> groups) || groups.isEmpty()) {
-            throw new Refused("REFUSED to create container: HostConfig.GroupAdd " + groupAdd + " is permitted only"
-                + " as a list of the groups of the shared folders its app writes in.");
+            throw new Refused("REFUSED to create container: HostConfig.GroupAdd " + groupAdd + " is permitted only as"
+                + " a list of the groups of the shared folders its app writes in and of the device files it holds.");
         }
         for (Object group : groups) {
             if (!allowed.contains(String.valueOf(group).trim())) {
                 throw new Refused("REFUSED to create container: HostConfig.GroupAdd names group '" + group
-                    + "', which is no group of a shared folder its app (" + instanceId + ") writes in " + allowed
-                    + ". An extra group is how a workload reaches what the group may; the docker group is root.");
+                    + "', which is no group of a shared folder its app (" + instanceId + ") writes in nor of a device"
+                    + " file it holds " + allowed + ". An extra group is how a workload reaches what the group may;"
+                    + " the docker group is root.");
             }
         }
     }

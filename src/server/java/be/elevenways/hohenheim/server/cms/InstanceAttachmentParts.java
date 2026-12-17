@@ -295,19 +295,25 @@ public final class InstanceAttachmentParts {
         String name = String.valueOf(values.get(InstanceDeviceModel.NAME.getName()));
         DeviceType type = DeviceType.require(values.get(InstanceDeviceModel.TYPE.getName()));
         return attach(instanceId, type, name, type == DeviceType.DISK ? sizeOf(call.merged()) : 0,
-            String.valueOf(values.getOrDefault(InstanceDeviceModel.HOST_DEVICE.getName(), "")));
+            String.valueOf(values.getOrDefault(InstanceDeviceModel.HOST_DEVICE.getName(), "")),
+            RawValues.isOn(values, InstanceDeviceModel.COMPUTES));
     }
 
     /**
      * Attaches a disk or network card to an app, or gives it a device of its server: THE write of the device form, the
      * tool and the Devices tab's Add a device dialog alike, recorded in the app's history.
      *
-     * @param sizeGb a disk's size, ignored for any other kind
-     * @param device a device of the server as its read prints it, or a device file's path; ignored for the app's own
+     * @param sizeGb   a disk's size, ignored for any other kind
+     * @param device   a device of the server as its read prints it, or a device file's path; ignored for the app's own
+     * @param computes whether a graphics card a container shares also computes; refused for anything else
      * @return the new device row's id
      */
     static @NonNull Object attach(int instanceId, @NonNull DeviceType type, @NonNull String name, int sizeGb,
-                                  @NonNull String device) {
+                                  @NonNull String device, boolean computes) {
+        if (computes && !type.fromServer()) {
+            throw Violations.ofField(InstanceDeviceModel.COMPUTES.getName(), true, HohenheimMicrocopy.VIOLATIONS
+                .of("device_compute_kind").withArg("kind", type.words()));
+        }
         InstanceDevices devices = new InstanceDevices();
         switch (type) {
             case DISK -> devices.attachDisk(instanceId, name, sizeGb);
@@ -316,7 +322,7 @@ public final class InstanceAttachmentParts {
             case CDROM -> throw new IllegalStateException("install media is attached through "
                 + "attach_install_media, never the device form");
             // A device of the server, named as its read prints it or by its path; operator-only (InstanceDevices.give).
-            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> devices.give(instanceId, type, name, device);
+            case GPU, CARD, USB, DRIVE, DEVICE_FILE -> devices.give(instanceId, type, name, device, computes);
         }
         History.event(Models.get(InstanceModel.class), instanceId, Change.fact(HohenheimActivityAction.DEVICE_ATTACHED,
             Map.of(HohenheimActivityAction.DEVICE_KEY, name)));
@@ -333,8 +339,9 @@ public final class InstanceAttachmentParts {
     }
 
     /**
-     * The only editable dimension is a disk's SIZE: a device's name, type and owning instance are its identity at the
-     * daemon, and there is no rename or re-home operation to honour a change of them with.
+     * The editable dimensions are a disk's SIZE and whether a graphics card COMPUTES: a device's name, type and owning
+     * instance are its identity at the daemon, and there is no rename or re-home operation to honour a change of them
+     * with.
      *
      * AIDEV-NOTE: the identity reads take the MERGED record, where a key the write does not carry is the stored value,
      * which means "unchanged" and passes: the inline cell lane writes a map holding exactly one entry. The media read
@@ -366,6 +373,19 @@ public final class InstanceAttachmentParts {
             // ISO stayed in the drive until the next deploy.
             throw Violations.ofField("source_media", submittedMedia,
                 HohenheimMicrocopy.VIOLATIONS.of("device_media_change_unsupported"));
+        }
+        if (DeviceType.parse(type) == DeviceType.GPU
+                && call.values().get(InstanceDeviceModel.SIZE_GB.getName()) == null) {
+            // A graphics card's one changing fact: whether it computes, which reaches the app as the card did; the
+            // device row's own history records the change.
+            new InstanceDevices().setComputes(instanceId, name,
+                Boolean.TRUE.equals(merged.get(InstanceDeviceModel.COMPUTES.getName())));
+            return null;
+        }
+        if (DeviceType.parse(type) != DeviceType.GPU
+                && Boolean.TRUE.equals(call.values().get(InstanceDeviceModel.COMPUTES.getName()))) {
+            throw Violations.ofField(InstanceDeviceModel.COMPUTES.getName(), true, HohenheimMicrocopy.VIOLATIONS
+                .of("device_compute_kind").withArg("kind", DeviceType.require(type).words()));
         }
         if (DeviceType.parse(type) != DeviceType.DISK) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("device_resize_not_a_disk"));

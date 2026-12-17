@@ -120,9 +120,11 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
  * machine (IOMMU groups, a graphics card with its sound output beside the screen's, a wireless card, the controller
  * behind the system disk, the network card it is reached over and one grouped with it, USB devices, a spare drive)
  * and a virtual machine (no groups) listed with each holder by tool and on the page; each kind given to the kind of
- * app that can hold it and seen in the daemon's definition (a Docker app's device files in its spec); each refusal in
- * its words; a USB device gone and back, a gone drive refusing the start; take back; the move's words; a copy without
- * devices; a restore that takes off what its snapshot still held and leaves a device under a row's name as brought,
+ * app that can hold it and seen in the daemon's definition (a Docker app's device files in its spec); one card
+ * shared by a Docker app and an application computing on it, with what its container sees and each refusal of
+ * computing; each refusal in its words; a USB device gone and back, a gone drive refusing the start; take back; the
+ * move's words; a copy without devices; a restore that takes off what its snapshot still held and leaves a device
+ * under a row's name as brought,
  * says what it could not check and keeps a device another app holds off two machines until it is restored again; a
  * machine that did not start naming its device;
  * and the server read's queries flat as apps and devices grow. The screens of board FO157 (the server's
@@ -186,6 +188,17 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
         "@@drm", "card0 0000:00:02.0",
         "@@end", "");
 
+    /**
+     * What the Docker server's files say: the office machine's, with an NVIDIA card beside the AMD one, and each
+     * graphics device node and AMD's compute door with the server's own group (stat), numbered as Gobelijn's.
+     */
+    private static final String DOCKER_SHELL = OFFICE_SHELL
+        .replace("@@route", "0000:07:00.0 0x030000 0 0x10de 0x2204\n@@route")
+        .replace("card1 0000:01:00.0", "card1 0000:01:00.0\nrenderD130 0000:07:00.0\ncard2 0000:07:00.0")
+        .replace("@@end", String.join("\n", "@@nodes", "/dev/dri/card0 44 video", "/dev/dri/card1 44 video",
+            "/dev/dri/card2 44 video", "/dev/dri/renderD128 105 render", "/dev/dri/renderD129 105 render",
+            "/dev/dri/renderD130 105 render", "/dev/kfd 105 render", "@@end"));
+
     @Test
     void aServersDevicesAreListedGivenTakenBackAndKeptToOneHolder() throws Exception {
         AccessContext operator = TenantConduits.operator();
@@ -211,7 +224,7 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
             drive(officeId, "C02D4270PN5T", "[{\"kind\":\"system\"}]");
             drive(officeId, "S7KXNS0W401182", "[]");
             Map<Integer, String> answers = Map.of(officeId, OFFICE_SHELL, machineHostId, MACHINE_SHELL,
-                dockerHostId, OFFICE_SHELL);
+                dockerHostId, DOCKER_SHELL);
             HostShell.SHELLS.install(server -> server != null && answers.containsKey(server.get(HostModel.ID))
                 ? (script, timeoutSeconds) -> new HostShell.Result(0, answers.get(server.get(HostModel.ID)))
                 : real.of(server));
@@ -350,6 +363,83 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 4: the container is made with these files")
                 .containsExactlyInAnyOrder("/dev/dri/renderD128", "/dev/dri/card0", "/dev/ttyUSB1");
 
+            // 4a. A graphics card several apps use (Gobelijn's AP2 and AP26, GP1): the AMD card shared by a Docker app
+            //     and given by tool to an application running as its own user, computing. Each gets it at its own
+            //     time; the application's read says what its container sees (the card's files, the compute door, the
+            //     server's group numbers); the server's read names both holders and which one computes.
+            int jellyId = app("jelly", "hohenheim:docker_container", dockerHostId, Map.of("image", "fake/image"),
+                null, null, apps);
+            Map<String, Object> ownUser = new LinkedHashMap<>(Map.of("image", "fake/app", "tag", "v1",
+                "container_port", 8080));
+            ownUser.put("runs_as_own_user", true);
+            int ampId = app("amp", "hohenheim:application", dockerHostId, ownUser, null, null, apps);
+            String amp = McpCalls.code(InstanceModel.MODEL_ID, ampId, operator);
+            assertThat(devices.give(jellyId, DeviceType.GPU, "gpu", "pci:0000:01:00.0"))
+                .as("step 4a: the Docker app at its next restart").isEqualTo(DeviceType.Arrival.NEXT_RESTART);
+            McpHttpSession.Answer computing = admin.call("app_device_set", Map.of("app", amp, "kind", "gpu",
+                "name", "gpu", "device", "pci:0000:01:00.0", "computes", true));
+            assertThat(computing.error()).as("step 4a: given beside it, computing: " + computing.text()).isFalse();
+            assertThat(computing.text()).as("step 4a: the application at its next deploy")
+                .contains("reaches: at its next deploy");
+            assertThat(InstanceDevices.deviceFilesOf(ampId)).as("step 4a: its releases are made with these files")
+                .containsExactly("/dev/dri/renderD129", "/dev/dri/card1", "/dev/kfd");
+            assertThat(InstanceDevices.deviceFilesOf(jellyId)).as("step 4a: the Docker app plays video only")
+                .containsExactly("/dev/dri/renderD129", "/dev/dri/card1");
+            String dockerCode = McpCalls.code(HostModel.MODEL_ID, dockerHostId, operator);
+            String dockerName = PREFIX + "docker";
+            assertThat(admin.call("read", Map.of("codes", List.of(amp))).text())
+                .as("step 4a: THE ASSERTION, what the application's container sees, in the server's numbers")
+                .contains("sees: Its container sees /dev/dri/renderD129, /dev/dri/card1, /dev/kfd of " + dockerName
+                    + " and runs in its groups 105 (render) and 44 (video)");
+            assertThat(admin.call("read", Map.of("codes", List.of(dockerCode))).text())
+                .as("step 4a: every holder of the card, and which one computes")
+                .contains("device pci:0000:01:00.0: Graphics card, 1002:731f (no name known), at 01:00. Held by: "
+                    + PREFIX + "jelly and " + PREFIX + "amp (computing)");
+            assertThat(adminGet("/admin/hosts/" + dockerHostId + "/page/overview").body())
+                .as("step 4a: its page links both holders, the one computing said so")
+                .contains(PREFIX + "amp").contains("(computing)");
+
+            // 4b. Each refusal in its words, nothing written: a device file is not for an application (two of its
+            //     releases would hold it at once), computing on a card whose maker's door is not proven here (Intel:
+            //     nothing more to give; NVIDIA: its own runtime), on anything but a graphics card, and for a container
+            //     whose devices Incus writes.
+            assertThat(words(() -> devices.give(ampId, DeviceType.DEVICE_FILE, "tty", "/dev/ttyUSB2")))
+                .as("step 4b: no device file for an application")
+                .isEqualTo(PREFIX + "amp cannot hold a device of this kind: Device file. An application runs each"
+                    + " release in a container of its own, the one before still running beside it while it drains: it"
+                    + " shares the graphics card and is given it at its next deploy. A device file, a USB device, a"
+                    + " card or a whole drive is not for it: two of its containers would hold it at once.");
+            assertThat(words(() -> devices.give(jellyId, DeviceType.GPU, "screen", "pci:0000:00:02.0", true)))
+                .as("step 4b: an Intel card computes through what it has")
+                .isEqualTo("CoffeeLake-S GT2 [UHD Graphics 630] is an Intel card: its compute programs go through the"
+                    + " render node it is given for video already, so there is nothing more to give. Give it without"
+                    + " computing");
+            assertThat(words(() -> devices.give(jellyId, DeviceType.GPU, "nvidia", "pci:0000:07:00.0", true)))
+                .as("step 4b: an NVIDIA card needs its own runtime")
+                .isEqualTo("10de:2204 (no name known) is an NVIDIA card: computing on it needs NVIDIA's container"
+                    + " runtime on " + dockerName + ", which Hohenheim does not set up, so it is not offered");
+            assertThat(words(() -> devices.give(jellyId, DeviceType.DEVICE_FILE, "radio", "/dev/ttyUSB3", true)))
+                .as("step 4b: only a graphics card computes")
+                .isEqualTo("Only a graphics card computes, not this kind: Device file");
+            assertThat(words(() -> devices.give(photosId, DeviceType.GPU, "screen2", "pci:0000:00:02.0", true)))
+                .as("step 4b: not where Incus writes the devices").startsWith(PREFIX + "photos is given no door to"
+                    + " computing");
+            assertThat(rows(jellyId)).as("step 4b: none of the refusals left a row").hasSize(1);
+
+            // 4c. Computing is switched off by tool on the device's code, and the next deploy's files drop the door;
+            //     taken back, the application holds nothing and the Docker app alone holds the card.
+            String ampGpu = McpCalls.code(InstanceDeviceModel.MODEL_ID, rows(ampId).getFirst()
+                .get(InstanceDeviceModel.ID), operator);
+            McpHttpSession.Answer off = admin.call("app_device_set", Map.of("code", ampGpu, "computes", false));
+            assertThat(off.error()).as("step 4c: switched off: " + off.text()).isFalse();
+            assertThat(InstanceDevices.deviceFilesOf(ampId)).as("step 4c: video only")
+                .containsExactly("/dev/dri/renderD129", "/dev/dri/card1");
+            devices.detach(ampId, "gpu");
+            assertThat(rows(ampId)).as("step 4c: taken back").isEmpty();
+            assertThat(admin.call("read", Map.of("codes", List.of(dockerCode))).text())
+                .as("step 4c: the Docker app alone holds it")
+                .contains("at 01:00. Held by: " + PREFIX + "jelly").doesNotContain(PREFIX + "amp");
+
             // 5. The holders are said where the devices are listed, by tool and on the page.
             String held = admin.call("read", Map.of("codes", List.of(officeCode))).text();
             assertThat(held).as("step 5: the office read names the holders: " + held)
@@ -445,8 +535,8 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 InstanceModel.MODEL_ID, otherId, operator), "kind", "gpu", "name", "gpu", "device",
                 "pci:0000:01:00.0"));
             assertThat(taken.text()).as("step 6: by tool: " + taken.text())
-                .contains("Radeon Pro 5700 XT is held by " + PREFIX + "win. A device has one holder: take it back"
-                    + " there first");
+                .contains("Radeon Pro 5700 XT is held whole by " + PREFIX + "win: a device given whole has no other"
+                    + " holder. Take it back there first");
             assertThat(words(() -> devices.give(otherId, DeviceType.DEVICE_FILE, "tty", "/dev/ttyS1")))
                 .as("step 6: a device file is not for a machine")
                 .isEqualTo(PREFIX + "other cannot hold a device of this kind: Device file. A virtual machine brings its"
@@ -456,16 +546,16 @@ class ServerDevicesJourneyTest extends HohenheimTestBase {
                 .as("step 6: a card is not for a container").startsWith(PREFIX + "films cannot hold a device of this"
                     + " kind: Controller or card. A container uses the server's own drivers.");
             assertThat(words(() -> devices.give(otherId, DeviceType.GPU, "screen", "pci:0000:00:02.0")))
-                .as("step 6: the server's own screen, shared with containers, is not given whole beside them")
-                .isEqualTo("UHD Graphics 630 is held by " + PREFIX + "films. A device has one holder: take it back"
-                    + " there first");
+                .as("step 6: THE ASSERTION, the server's own screen, shared with containers, is not given whole beside"
+                    + " them, naming every one of them")
+                .isEqualTo("UHD Graphics 630 is shared by " + PREFIX + "films and " + PREFIX + "photos: a virtual"
+                    + " machine takes a device whole, never beside them. Take it back from them first");
             assertThat(words(() -> devices.give(otherId, DeviceType.CARD, "lan", "pci:0000:04:00.0")))
                 .as("step 6: nor the card it is reached over")
                 .isEqualTo("Ethernet 10G cannot be given: " + officeName + " itself: it is reached over it");
             assertThat(words(() -> devices.give(filmsId, DeviceType.GPU, "screen2", "pci:0000:00:02.0")))
                 .as("step 6: one app holds a device once")
-                .isEqualTo("UHD Graphics 630 is held by " + PREFIX + "films. A device has one holder: take it back"
-                    + " there first");
+                .isEqualTo(PREFIX + "films holds UHD Graphics 630 already");
             // A new row's name never holds the separator a card's further functions are written under (gpu--1).
             Row dashed = Models.get(InstanceDeviceModel.class).createEmptyRow();
             dashed.set(InstanceDeviceModel.INSTANCE_ID, otherId);

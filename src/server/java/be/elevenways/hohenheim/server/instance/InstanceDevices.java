@@ -10,7 +10,10 @@ import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.HohenheimRefusalReason;
+import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
+import be.elevenways.hohenheim.server.docker.ReleaseKind;
+import be.elevenways.hohenheim.server.host.CardCompute;
 import be.elevenways.hohenheim.server.host.CardsApart;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService.Resolved;
@@ -42,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -214,41 +218,52 @@ public final class InstanceDevices {
         return name;
     }
 
+    /** {@link #give(int, DeviceType, String, String, boolean)} of a device that does not compute. */
+    public DeviceType.@NonNull Arrival give(int instanceId, @NonNull DeviceType type, @NonNull String name,
+                                            @NonNull String device) {
+        return this.give(instanceId, type, name, device, false);
+    }
+
     /**
      * Give a device of the instance's server to it: a graphics card, another card, a USB device or a whole drive
      * named as the server's read prints it, or a device file by its path. OPERATOR-ONLY: it reaches past the app's
-     * own boundary into its server. One device has one holder: a device the server keeps or another app holds is
-     * refused in words, as is a kind this kind of app cannot hold and a whole card on a server that cannot keep one
-     * apart. A give that reaches the app at once is written to its daemon now; one that waits for its next start or
-     * restart is the row alone, which that start's reconcile writes.
+     * own boundary into its server. A device held whole has no other holder, and a shared one is held by every app
+     * sharing it ({@link DeviceType.Holding}): a device the server keeps, one another app holds in a way this give
+     * cannot stand beside, a kind this kind of app cannot hold and a whole card on a server that cannot keep one apart
+     * are refused in words naming every holder. A give that reaches the app at once is written to its daemon now; one
+     * that waits for its next start, restart or deploy is the row alone, which that start's reconcile, its container's
+     * create or its next release writes. An application owns no container, so it is never resolved here.
      *
-     * @param device what the server's read prints for it, or a device file's path
+     * @param device   what the server's read prints for it, or a device file's path
+     * @param computes whether a graphics card a container Docker makes shares also computes
+     *                 ({@link InstanceDeviceModel#COMPUTES})
      * @return when the device reaches the app
      * @throws Violations {@code instance_not_permitted}, {@code device_exists}, {@code device_attach_failed}, plus
      *                    the model's invariants
      * @throws DomainRefusal {@code device_refused}, in the words of why
      */
     public DeviceType.@NonNull Arrival give(int instanceId, @NonNull DeviceType type, @NonNull String name,
-                                            @NonNull String device) {
+                                            @NonNull String device, boolean computes) {
         HohenheimAccess.requireOperatorOperation();
         HohenheimAccess.requireOperationCapability(instanceId, DEVICE_CAPABILITY);
-        Resolved resolved = this.instances.resolve(instanceId);
-        InstanceOperationGuard.requireOperable(resolved.row());
-        this.instances.leases().requireFence(resolved.serverId());
+        Holder holder = holderOf(instanceId);
+        InstanceOperationGuard.requireOperable(holder.row());
+        this.instances.leases().requireFence(holder.serverId());
         requireAbsentRow(instanceId, name);
-        Row server = Models.get(HostModel.class).findById(resolved.serverId());
-        Given given = given(resolved, server, type, device.trim());
+        Row server = Models.get(HostModel.class).findById(holder.serverId());
+        Given given = given(holder, server, type, device.trim(), computes);
         if (server != null && !given.aside().isEmpty()) {
             // A card given whole is left alone by its server from then on, also across its restarts: written, and the
             // server read again, before the row exists, so a refusal leaves nothing given.
             CardsApart.setAside(server, given.aside(), given.setting());
             HostDevices.observe(server);
             // The read just kept is on the stored row, never on the one loaded before it.
-            server = Models.get(HostModel.class).findById(resolved.serverId());
+            server = Models.get(HostModel.class).findById(holder.serverId());
         }
 
         Row row = newDevice(instanceId, type, name);
         row.set(InstanceDeviceModel.HOST_DEVICE, given.identity());
+        row.set(InstanceDeviceModel.COMPUTES, computes);
         HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
         if (HostDevices.waitsForRestart(reading, given.identity())) {
             // Until its server restarted, the app runs as before: the row alone, which the start after it writes.
@@ -256,17 +271,104 @@ public final class InstanceDevices {
             return DeviceType.Arrival.AFTER_SERVER_RESTART;
         }
         DeviceType.Arrival arrival = type.arrives(given.holder());
+        if (arrival != DeviceType.Arrival.AT_ONCE && arrival != DeviceType.Arrival.NEXT_START) {
+            // It reaches the app at its next restart or deploy, whose container's create writes it.
+            Models.get(InstanceDeviceModel.class).save(row);
+            return arrival;
+        }
+        Resolved resolved = this.instances.resolve(instanceId);
         // A virtual machine that is not running takes a card at once too: only a running one waits for its start.
-        boolean now = arrival == DeviceType.Arrival.AT_ONCE || arrival == DeviceType.Arrival.NEXT_START
-            && resolved.liveStatus().state() != ContainerState.RUNNING;
+        boolean now = arrival == DeviceType.Arrival.AT_ONCE
+            || resolved.liveStatus().state() != ContainerState.RUNNING;
         if (!now || !(resolved.runtime() instanceof DeviceAttachSupport support)) {
-            // It reaches the app at its next start or restart, whose reconcile (or create) writes it.
+            // It reaches the app at its next start, whose reconcile writes it.
             Models.get(InstanceDeviceModel.class).save(row);
             return arrival;
         }
         this.attach(new Target(resolved, support), row, name,
             () -> support.ensureServerDevice(resolved.spec(), name, given.device()));
         return arrival;
+    }
+
+    /**
+     * An app as a device of its server is given to it, read without resolving its runtime: an application owns no
+     * container to resolve.
+     *
+     * @param serverId its canonical server
+     */
+    private record Holder(@NonNull Row row, @NonNull InstanceKindHandler handler, int serverId) {
+    }
+
+    /** @return the app {@code instanceId} as a holder of its server's devices */
+    private static @NonNull Holder holderOf(int instanceId) {
+        Row row = Models.get(InstanceModel.class).findById(instanceId);
+        InstanceKindHandler handler = row == null ? null : InstanceKinds.handlerOf(row);
+        if (row == null || handler == null) {
+            throw Violations.ofField("instance_id", instanceId, HohenheimMicrocopy.VIOLATIONS.of("unknown_instance"));
+        }
+        return new Holder(row, handler, HostModel.canonicalHostId(row.get(InstanceModel.HOST_ID)));
+    }
+
+    /**
+     * Sets whether a graphics card the app shares computes: judged as a give judges it, written to the row alone, so
+     * it reaches the app as the card did (its next restart or deploy).
+     *
+     * @return when it reaches the app
+     * @throws Violations {@code device_not_found}
+     * @throws DomainRefusal {@code device_refused}, in the words of why computing is not offered
+     */
+    public DeviceType.@NonNull Arrival setComputes(int instanceId, @NonNull String name, boolean computes) {
+        HohenheimAccess.requireOperatorOperation();
+        HohenheimAccess.requireOperationCapability(instanceId, DEVICE_CAPABILITY);
+        Holder holder = holderOf(instanceId);
+        InstanceOperationGuard.requireOperable(holder.row());
+        Row row = rowOf(instanceId, name);
+        DeviceType type = row == null ? null : DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
+        if (row == null || type == null || !type.fromServer()) {
+            throw Violations.ofField("name", name, HohenheimMicrocopy.VIOLATIONS.of("device_not_found")
+                .withArg("device", name));
+        }
+        DeviceHolder kind = holder.handler().deviceHolder();
+        if (computes) {
+            Row server = Models.get(HostModel.class).findById(holder.serverId());
+            HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+            HostDevices.Listed listed = reading == null ? null
+                : reading.find(Objects.toString(row.get(InstanceDeviceModel.HOST_DEVICE), ""));
+            requireComputes(holder, kind, type, kind == null ? DeviceType.Holding.NONE : type.holding(kind), listed,
+                reading, server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME)));
+        }
+        row.set(InstanceDeviceModel.COMPUTES, computes);
+        Models.get(InstanceDeviceModel.class).save(row);
+        return kind == null ? DeviceType.Arrival.NEXT_RESTART : type.arrives(kind);
+    }
+
+    /**
+     * Refuses computing where it is not offered: on any device but a graphics card, on a card held whole or by a kind
+     * of app whose container Docker does not make with the files Hohenheim lists, and on a card whose maker's door is
+     * not proven ({@link CardCompute}).
+     *
+     * @throws DomainRefusal {@code device_refused}, in the words of why
+     */
+    private static void requireComputes(@NonNull Holder holder, @Nullable DeviceHolder kind, @NonNull DeviceType type,
+                                        DeviceType.@NonNull Holding holding, HostDevices.@Nullable Listed listed,
+                                        HostDevices.@Nullable Reading reading, @NonNull String serverName) {
+        String app = String.valueOf((Object) holder.row().get(InstanceModel.NAME));
+        if (type != DeviceType.GPU) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_compute_kind").withArg("kind", type.words()));
+        }
+        if (kind == null || holding != DeviceType.Holding.SHARED || !kind.givenFiles()) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_compute_not_for").withArg("app", app));
+        }
+        if (reading == null) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_compute_unread").withArg("server", serverName));
+        }
+        if (listed == null) {
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_compute_gone").withArg("server", serverName));
+        }
+        Microcopy refusal = CardCompute.of(listed, reading, serverName).refusal();
+        if (refusal != null) {
+            throw refused(refusal);
+        }
     }
 
     /**
@@ -304,21 +406,24 @@ public final class InstanceDevices {
     }
 
     /** @return the device {@code device} names, checked for this app; refused in words otherwise */
-    private static @NonNull Given given(@NonNull Resolved resolved, @Nullable Row server, @NonNull DeviceType type,
-                                       @NonNull String device) {
-        String app = String.valueOf((Object) resolved.row().get(InstanceModel.NAME));
+    private static @NonNull Given given(@NonNull Holder app, @Nullable Row server, @NonNull DeviceType type,
+                                       @NonNull String device, boolean computes) {
+        String appName = String.valueOf((Object) app.row().get(InstanceModel.NAME));
         String serverName = server == null ? "-" : String.valueOf((Object) server.get(HostModel.NAME));
-        DeviceHolder holder = resolved.handler().deviceHolder();
+        DeviceHolder holder = app.handler().deviceHolder();
         if (!type.fromServer()) {
             throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_not_of_server").withArg("kind", type.words()));
         }
         DeviceType.Holding holding = holder == null ? DeviceType.Holding.NONE : type.holding(holder);
         if (holding == DeviceType.Holding.NONE) {
-            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_kind_not_held").withArg("app", app)
+            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_kind_not_held").withArg("app", appName)
                 .withArg("kind", type.words()).withArg("why", holder == null
                     ? HohenheimMicrocopy.INSTANCE_DEVICE.of("holder_none") : holder.words()));
         }
         boolean shared = holding == DeviceType.Holding.SHARED;
+        if (computes && type != DeviceType.GPU) {
+            requireComputes(app, holder, type, holding, null, null, serverName);
+        }
         if (type == DeviceType.DEVICE_FILE) {
             Microcopy invalid = invalidFile(device);
             if (invalid != null) throw refused(invalid);
@@ -338,6 +443,9 @@ public final class InstanceDevices {
                 .withArg("device", listed.modelWords())
                 .withArg("why", HostDevices.notWhole(serverName, listed, reading)));
         }
+        if (computes) {
+            requireComputes(app, holder, type, holding, listed, reading, serverName);
+        }
         boolean whole = !shared && (type == DeviceType.GPU || type == DeviceType.CARD);
         if (whole && !reading.wholeCards()) {
             // A machine that could keep it apart with the kernel setting, but does not start through GRUB, says so.
@@ -353,11 +461,10 @@ public final class InstanceDevices {
         if (!shared) {
             reading.mates(listed).forEach(mate -> addresses.addAll(mate.addresses()));
         }
-        String heldBy = refusingHolder(resolved.serverId(), resolved.row().get(InstanceModel.ID), together,
-            listed.identity(), shared);
+        Microcopy heldBy = refusingHolders(app.serverId(), app.row().get(InstanceModel.ID), together,
+            listed.identity(), shared, listed.modelWords(), appName);
         if (heldBy != null) {
-            throw refused(HohenheimMicrocopy.VIOLATIONS.of("device_held_by_app")
-                .withArg("device", listed.modelWords()).withArg("holder", heldBy));
+            throw refused(heldBy);
         }
         Map<String, String> aside = new LinkedHashMap<>();
         if (whole) {
@@ -407,33 +514,61 @@ public final class InstanceDevices {
 
     /**
      * The device files a container made by Docker is created with: each device file the app holds, and each shared
-     * graphics card's own files as its server's read named them.
+     * graphics card's own files as its server's read named them, its compute door with them where it computes. A
+     * release's container is made with its application's (HostDevices.seen).
      *
      * @return host paths, in the order the rows were given
      */
     public static @NonNull List<String> deviceFilesOf(int instanceId) {
-        List<String> files = new ArrayList<>();
-        Row server = null;
-        HostDevices.Reading reading = null;
-        for (Row row : devicesOf(instanceId)) {
-            DeviceType type = DeviceType.parse(row.get(InstanceDeviceModel.TYPE));
-            String identity = row.get(InstanceDeviceModel.HOST_DEVICE);
-            if (type == DeviceType.DEVICE_FILE && identity != null) {
-                files.add(identity);
-            } else if (type == DeviceType.GPU && identity != null) {
-                if (server == null) {
-                    Row app = Models.get(InstanceModel.class).findById(instanceId);
-                    Integer serverId = app == null ? null : app.get(InstanceModel.HOST_ID);
-                    server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
-                    reading = server == null ? null : HostDevices.storedOf(server);
-                }
-                HostDevices.Listed listed = reading == null ? null : reading.find(identity);
-                if (listed != null) {
-                    files.addAll(listed.files());
+        return seenBy(instanceId).files();
+    }
+
+    /**
+     * @return the server's groups owning the device files a container made by Docker is created with, by number: the
+     *         extra groups it runs in, so a program running as its own user opens them
+     */
+    public static @NonNull Set<Integer> deviceGroupsOf(int instanceId) {
+        return seenBy(instanceId).groups().keySet();
+    }
+
+    /**
+     * @return the server's groups owning {@code files}, as the last read of the server of {@code instanceId} names
+     *         them: what a container made with those files was given to run in
+     */
+    public static @NonNull Set<Integer> groupsOfFiles(int instanceId, @NonNull Collection<String> files) {
+        Set<Integer> groups = new LinkedHashSet<>();
+        Row instance = files.isEmpty() ? null : Models.get(InstanceModel.class).findById(instanceId);
+        Integer serverId = instance == null ? null : instance.get(InstanceModel.HOST_ID);
+        Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+        HostDevices.Reading reading = server == null ? null : HostDevices.storedOf(server);
+        if (reading != null) {
+            for (String file : files) {
+                HostDevices.Node node = reading.nodes().get(file);
+                if (node != null) {
+                    groups.add(node.group());
                 }
             }
         }
-        return files;
+        return groups;
+    }
+
+    /** @return what the container of {@code instanceId} is given of its server's devices: a release its application's */
+    private static HostDevices.@NonNull Seen seenBy(int instanceId) {
+        Row instance = Models.get(InstanceModel.class).findById(instanceId);
+        if (instance == null) {
+            return new HostDevices.Seen(List.of(), Map.of());
+        }
+        // A release runs its application's devices; any other container generated for an app (its database) none.
+        int owner = ReleaseKind.ID.toString().equals(instance.get(InstanceModel.KIND))
+            ? ApplicationReleases.linkOwnerOf(instance) : instanceId;
+        Row app = owner == instanceId ? instance : Models.get(InstanceModel.class).findById(owner);
+        List<Row> rows = devicesOf(owner);
+        if (app == null || rows.isEmpty()) {
+            return new HostDevices.Seen(List.of(), Map.of());
+        }
+        Integer serverId = app.get(InstanceModel.HOST_ID);
+        Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
+        return HostDevices.seen(rows, server == null ? null : HostDevices.storedOf(server));
     }
 
     /**
@@ -690,6 +825,16 @@ public final class InstanceDevices {
     public void detach(int instanceId, @NonNull String name) {
         Row given = rowOf(instanceId, name);
         DeviceType givenType = given == null ? null : DeviceType.parse(given.get(InstanceDeviceModel.TYPE));
+        Holder holder = givenType != null && givenType.fromServer() ? holderOf(instanceId) : null;
+        if (holder != null && holder.handler().deviceHolder() == DeviceHolder.RELEASES) {
+            // An application owns no container: taken back from its row alone, it leaves at its next deploy.
+            HohenheimAccess.requireOperatorOperation();
+            HohenheimAccess.requireOperationCapability(instanceId, DEVICE_CAPABILITY);
+            InstanceOperationGuard.requireOperable(holder.row());
+            this.instances.leases().requireFence(holder.serverId());
+            Models.get(InstanceDeviceModel.class).delete(given.get(InstanceDeviceModel.ID));
+            return;
+        }
         // A device of the server taken back from a container Docker made leaves it at its next restart: the row alone.
         Target target = givenType != null && givenType.fromServer() ? this.reach(instanceId) : this.target(instanceId);
         Resolved resolved = target.resolved();
@@ -807,7 +952,7 @@ public final class InstanceDevices {
      * origin's and keep a device they do not know. Nothing of a check that could not finish is remembered.
      * Hohenheim's own doubt (an unreadable definition, a refused removal, any other failure of the check) never keeps
      * the guest stopped; only knowledge does: a device still on the definition that another app's row holds now by the
-     * give-time one-holder rule ({@link #refusingHolder}). Its words point at restoring the snapshot again, which
+     * give-time holder rule ({@link #holdersAgainst}). Its words point at restoring the snapshot again, which
      * checks again; a plain Start of that guest later is origin's start, which checks nothing.
      *
      * AIDEV-NOTE: a device carrying a row's name is left exactly as the restore brought it, whatever its shape (an
@@ -895,7 +1040,7 @@ public final class InstanceDevices {
 
     /**
      * @return by device name, the app that holds now, by its row, a device of the server the definition still holds
-     *         without a row, where a give of it to this app would be refused ({@link #refusingHolder}); empty where
+     *         without a row, where a give of it to this app would be refused ({@link #holdersAgainst}); empty where
      *         that cannot be read, which is doubt
      */
     private static @NonNull Map<String, String> heldElsewhere(@NonNull Resolved resolved,
@@ -917,10 +1062,10 @@ public final class InstanceDevices {
                 if (listed == null || type.holding(holder) == DeviceType.Holding.NONE) {
                     continue;
                 }
-                String other = refusingHolder(resolved.serverId(), appId, togetherWith(reading, listed),
+                Against against = holdersAgainst(resolved.serverId(), appId, togetherWith(reading, listed),
                     listed.identity(), type.holding(holder) == DeviceType.Holding.SHARED);
-                if (other != null) {
-                    holders.put(held.device().name(), other);
+                if (against != null) {
+                    holders.put(held.device().name(), String.join(", ", against.holders()));
                 }
             }
         } catch (RuntimeException unread) {
@@ -966,16 +1111,28 @@ public final class InstanceDevices {
     }
 
     /**
-     * THE one-holder rule of a device of a server: a whole holding beside any other of the same cards, a shared one
-     * beside a whole one, or the same device twice in one app is refused.
+     * The apps whose rows refuse a give, and why.
+     *
+     * @param holders their names, every one ({@code -} for one gone)
+     * @param twice   whether the app itself holds the very device already
+     * @param whole   whether one of them holds it whole; else they share it and this app would hold it whole
+     */
+    private record Against(@NonNull List<String> holders, boolean twice, boolean whole) {
+    }
+
+    /**
+     * THE holder rule of a device of a server ({@link DeviceType.Holding}): a whole holding has no other holder beside
+     * it, any number share one, and one app holds a device once. Every holder that refuses is named.
      *
      * @param together the identities of the device and its group's mates
      * @param identity the device's own identity
      * @param shared   whether this app would hold it shared
-     * @return the name of the app whose row refuses it ({@code -} for one gone), null where it may be given
+     * @return who refuses it, null where it may be given
      */
-    private static @Nullable String refusingHolder(int serverId, int appId, @NonNull Set<String> together,
-                                                   @NonNull String identity, boolean shared) {
+    private static @Nullable Against holdersAgainst(int serverId, int appId, @NonNull Set<String> together,
+                                                    @NonNull String identity, boolean shared) {
+        List<String> whole = new ArrayList<>();
+        List<String> sharing = new ArrayList<>();
         for (Row other : HostDevices.givenRowsOn(List.of(serverId))) {
             Object named = other.get(InstanceDeviceModel.HOST_DEVICE);
             if (!together.contains(named)) {
@@ -985,14 +1142,36 @@ public final class InstanceDevices {
             InstanceKindHandler handler = holderApp == null ? null : InstanceKinds.handlerOf(holderApp);
             DeviceHolder otherHolder = handler == null ? null : handler.deviceHolder();
             DeviceType otherType = DeviceType.parse(other.get(InstanceDeviceModel.TYPE));
+            // A holder or a type this build does not know holds whole: unknown fails closed.
             boolean otherShared = otherHolder != null && otherType != null
                 && otherType.holding(otherHolder) == DeviceType.Holding.SHARED;
-            boolean twice = appId == other.get(InstanceDeviceModel.INSTANCE_ID) && identity.equals(named);
-            if (!shared || !otherShared || twice) {
-                return holderApp == null ? "-" : String.valueOf((Object) holderApp.get(InstanceModel.NAME));
+            String name = holderApp == null ? "-" : String.valueOf((Object) holderApp.get(InstanceModel.NAME));
+            if (appId == other.get(InstanceDeviceModel.INSTANCE_ID) && identity.equals(named)) {
+                return new Against(List.of(name), true, false);
+            }
+            if (!otherShared) {
+                whole.add(name);
+            } else if (!shared) {
+                sharing.add(name);
             }
         }
-        return null;
+        return !whole.isEmpty() ? new Against(whole, false, true)
+            : !sharing.isEmpty() ? new Against(sharing, false, false) : null;
+    }
+
+    /** @return the words refusing a give of {@code device} to {@code app} for its holders, null where none refuses */
+    private static @Nullable Microcopy refusingHolders(int serverId, int appId, @NonNull Set<String> together,
+                                                       @NonNull String identity, boolean shared,
+                                                       @NonNull Microcopy device, @NonNull String app) {
+        Against against = holdersAgainst(serverId, appId, together, identity, shared);
+        if (against == null) {
+            return null;
+        }
+        List<Microcopy> names = against.holders().stream().map(Microcopy::literal).toList();
+        return against.twice()
+            ? HohenheimMicrocopy.VIOLATIONS.of("device_given_twice").withArg("app", app).withArg("device", device)
+            : HohenheimMicrocopy.VIOLATIONS.of(against.whole() ? "device_held_by_app" : "device_shared_by_apps")
+                .withArg("device", device).withArg("holder", Microcopy.list(names));
     }
 
     /**

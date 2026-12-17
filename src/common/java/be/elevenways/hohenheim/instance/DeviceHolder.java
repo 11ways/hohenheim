@@ -23,7 +23,25 @@ public enum DeviceHolder {
     SYSTEM_CONTAINER,
 
     /** A single program in a container (Docker): the server's drivers, given device files at its create. */
-    PROGRAM_CONTAINER;
+    PROGRAM_CONTAINER,
+
+    /**
+     * A program built from releases (an application): each release a container Docker makes, the one before still
+     * running beside it while it drains, so whatever it holds two containers may hold at once.
+     */
+    RELEASES;
+
+    /**
+     * @return whether its container is made with exactly the device files Hohenheim lists for it (Docker), so a
+     *         graphics card it shares can also be given the door its maker's compute programs go through
+     *         (HostDevices.seen), and its read says what that container sees
+     */
+    public boolean givenFiles() {
+        return switch (this) {
+            case PROGRAM_CONTAINER, RELEASES -> true;
+            case VIRTUAL_MACHINE, SYSTEM_CONTAINER -> false;
+        };
+    }
 
     /** @return the stored token, as a read names it */
     public @NonNull String token() {
@@ -31,6 +49,7 @@ public enum DeviceHolder {
             case VIRTUAL_MACHINE -> "virtual_machine";
             case SYSTEM_CONTAINER -> "system_container";
             case PROGRAM_CONTAINER -> "program_container";
+            case RELEASES -> "release_containers";
         };
     }
 

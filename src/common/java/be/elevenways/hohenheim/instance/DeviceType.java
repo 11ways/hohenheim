@@ -37,8 +37,12 @@ public enum DeviceType {
     /** Operator-published install media; charges nothing and owns no volume. Attached through its own action. */
     CDROM(InstanceDeviceModel.TYPE_CDROM, QuotaCharge.NONE, false, true, true, List.of(DeviceDetail.SOURCE_MEDIA)),
 
-    /** The server's graphics card with every function of its slot (its sound output): whole, or shared. */
-    GPU(InstanceDeviceModel.TYPE_GPU, QuotaCharge.NONE, false, true, false, List.of(DeviceDetail.HOST_DEVICE)),
+    /**
+     * The server's graphics card with every function of its slot (its sound output): whole, or shared; shared with a
+     * container Docker makes, it may also compute ({@link DeviceDetail#COMPUTES}).
+     */
+    GPU(InstanceDeviceModel.TYPE_GPU, QuotaCharge.NONE, false, true, false,
+        List.of(DeviceDetail.HOST_DEVICE, DeviceDetail.COMPUTES)),
 
     /** Any other card of the server (a disk controller, a network card): whole, to a virtual machine. */
     CARD(InstanceDeviceModel.TYPE_CARD, QuotaCharge.NONE, false, true, false, List.of(DeviceDetail.HOST_DEVICE)),
@@ -53,7 +57,15 @@ public enum DeviceType {
     DEVICE_FILE(InstanceDeviceModel.TYPE_DEVICE_FILE, QuotaCharge.NONE, false, true, false,
         List.of(DeviceDetail.HOST_DEVICE));
 
-    /** How an app holds a device of a kind: all to itself, beside the server and other apps, or not at all. */
+    /**
+     * How an app holds a device of a kind: all to itself, beside the server and other apps, or not at all.
+     *
+     * AIDEV-NOTE: "one holder" is the truth of a WHOLE holding only (GP1, 2026-12-17): a virtual machine's own drivers
+     * take a card, a controller, a USB device or a drive from the server's kernel, so nothing else may use it
+     * meanwhile; a container uses the server's own driver, and the kernel lets any number of processes and containers
+     * open one card's render node at once. So a SHARED holding has as many holders as share it, and a whole one none
+     * beside it (InstanceDevices.refusingHolders). A token that is no member holds whole: unknown fails closed.
+     */
     public enum Holding {
 
         /** The app alone: no other app and not the server may use it meanwhile. */
@@ -82,7 +94,10 @@ public enum DeviceType {
          * Once its server has restarted: a card given whole that its server's own driver holds until then (its own
          * screen's), or that needs the kernel setting written for that start; the app runs as before meanwhile.
          */
-        AFTER_SERVER_RESTART;
+        AFTER_SERVER_RESTART,
+
+        /** At its next deploy: an application's next release is made with it, a roll back too. */
+        NEXT_DEPLOY;
 
         /** @return when it reaches the app, in words */
         public @NonNull Microcopy words() {
@@ -91,6 +106,7 @@ public enum DeviceType {
                 case NEXT_START -> "arrives_next_start";
                 case NEXT_RESTART -> "arrives_next_restart";
                 case AFTER_SERVER_RESTART -> "arrives_after_restart";
+                case NEXT_DEPLOY -> "arrives_next_deploy";
             });
         }
 
@@ -101,6 +117,7 @@ public enum DeviceType {
                 case NEXT_START -> "waits_next_start";
                 case NEXT_RESTART -> "waits_next_restart";
                 case AFTER_SERVER_RESTART -> "waits_after_restart";
+                case NEXT_DEPLOY -> "waits_next_deploy";
             });
         }
     }
@@ -201,15 +218,20 @@ public enum DeviceType {
     }
 
     /**
-     * @return how a kind of app holds a device of this type; NONE refuses the give in {@link DeviceHolder#words}
+     * @return how a kind of app holds a device of this type; NONE refuses the give in {@link DeviceHolder#words}. An
+     *         application's releases overlap while the one before drains, so it holds only what two containers may
+     *         share: a graphics card, never a device file, which may be a port one program alone may open
      */
     public @NonNull Holding holding(@NonNull DeviceHolder holder) {
         return switch (this) {
-            case DISK, NIC -> holder == DeviceHolder.PROGRAM_CONTAINER ? Holding.NONE : Holding.WHOLE;
+            case DISK, NIC -> holder == DeviceHolder.VIRTUAL_MACHINE || holder == DeviceHolder.SYSTEM_CONTAINER
+                ? Holding.WHOLE : Holding.NONE;
             case CDROM, CARD, DRIVE -> holder == DeviceHolder.VIRTUAL_MACHINE ? Holding.WHOLE : Holding.NONE;
             case GPU -> holder == DeviceHolder.VIRTUAL_MACHINE ? Holding.WHOLE : Holding.SHARED;
-            case USB -> holder == DeviceHolder.PROGRAM_CONTAINER ? Holding.NONE : Holding.WHOLE;
-            case DEVICE_FILE -> holder == DeviceHolder.VIRTUAL_MACHINE ? Holding.NONE : Holding.SHARED;
+            case USB -> holder == DeviceHolder.VIRTUAL_MACHINE || holder == DeviceHolder.SYSTEM_CONTAINER
+                ? Holding.WHOLE : Holding.NONE;
+            case DEVICE_FILE -> holder == DeviceHolder.SYSTEM_CONTAINER || holder == DeviceHolder.PROGRAM_CONTAINER
+                ? Holding.SHARED : Holding.NONE;
         };
     }
 
@@ -221,6 +243,7 @@ public enum DeviceType {
     public @NonNull Arrival arrives(@NonNull DeviceHolder holder) {
         return switch (holder) {
             case PROGRAM_CONTAINER -> Arrival.NEXT_RESTART;
+            case RELEASES -> Arrival.NEXT_DEPLOY;
             case SYSTEM_CONTAINER -> Arrival.AT_ONCE;
             case VIRTUAL_MACHINE -> switch (this) {
                 case GPU, CARD -> Arrival.NEXT_START;

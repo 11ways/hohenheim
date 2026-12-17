@@ -85,9 +85,13 @@ public final class ReleaseInputs {
     public static final Input NETWORK_ROLE = new Input("network_role",
         HohenheimMicrocopy.DEPLOYMENTS.of("release_input_network_role"));
 
+    /** The devices of its server its container was made with: a graphics card's files, its compute door, groups. */
+    public static final Input DEVICES = new Input("devices",
+        HohenheimMicrocopy.DEPLOYMENTS.of("release_input_devices"));
+
     /** Every input, in the order a deploy's answer names them. */
     public static final List<Input> ALL = List.of(SETTINGS, VARIABLES, CONFIG_FILES, DATABASES, FOLDERS, SHARED_FOLDERS,
-        HOST_PORTS, NETWORK_ROLE);
+        HOST_PORTS, NETWORK_ROLE, DEVICES);
 
     /** The inputs of how the serving container was made, each with the words its remake tells (InstanceService). */
     private static final Map<Input, Microcopy> MADE_AGAIN = madeAgain();
@@ -100,6 +104,7 @@ public final class ReleaseInputs {
         made.put(SHARED_FOLDERS, InstanceService.MADE_AGAIN_FOLDERS);
         made.put(HOST_PORTS, InstanceService.MADE_AGAIN_PORTS);
         made.put(NETWORK_ROLE, InstanceService.MADE_AGAIN_GATEWAY);
+        made.put(DEVICES, InstanceService.MADE_AGAIN_DEVICES);
         return made;
     }
 

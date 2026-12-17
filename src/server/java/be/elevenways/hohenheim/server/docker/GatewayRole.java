@@ -93,6 +93,8 @@ public final class GatewayRole {
         }
         return switch (holder) {
             case VIRTUAL_MACHINE, SYSTEM_CONTAINER, PROGRAM_CONTAINER -> true;
+            // An application's release container holds no network capability (ContainerHardening.SERVICE).
+            case RELEASES -> false;
         };
     }
 

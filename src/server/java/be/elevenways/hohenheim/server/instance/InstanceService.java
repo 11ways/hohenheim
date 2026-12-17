@@ -960,12 +960,15 @@ public final class InstanceService {
     /** Why a container is made again: its app became or stopped being a network's way out since it was made. */
     public static final Microcopy MADE_AGAIN_GATEWAY = HohenheimMicrocopy.INSTANCE.of("container_made_again_gateway");
 
+    /** Why a container is made again: a device of its server was given, taken back or made to compute since. */
+    public static final Microcopy MADE_AGAIN_DEVICES = HohenheimMicrocopy.INSTANCE.of("container_made_again_devices");
+
     /**
      * {@link #madeOtherwise} of an instance's container, its host ports as it holds them now: what a caller deciding
      * whether it may be left running as it is reads.
      *
-     * @return the words of each difference, among {@link #MADE_AGAIN_PORTS}, {@link #MADE_AGAIN_FOLDERS} and
-     *         {@link #MADE_AGAIN_GATEWAY}; empty when none
+     * @return the words of each difference, among {@link #MADE_AGAIN_PORTS}, {@link #MADE_AGAIN_FOLDERS},
+     *         {@link #MADE_AGAIN_GATEWAY} and {@link #MADE_AGAIN_DEVICES}; empty when none
      * @throws IOException when the daemon could not tell
      */
     public @NonNull List<Microcopy> madeOtherwiseThanDeclared(int instanceId) throws IOException {
@@ -976,8 +979,9 @@ public final class InstanceService {
     /**
      * What an unmoved app's own container was made otherwise than it is declared now, each as the words its remake
      * tells: its host ports (an older build's {@code "HostPort":""}, R16 B1), its host folders and groups (a
-     * shared folder given, changed or taken away since it was made, SharedFolders), and what a network's way out is
-     * given (it became or stopped being one since, GatewayRole).
+     * shared folder given, changed or taken away since it was made, SharedFolders), what a network's way out is
+     * given (it became or stopped being one since, GatewayRole), and its devices (a graphics card given, taken back or
+     * made to compute since, InstanceDevices).
      *
      * @return empty when it can be started as it is
      */
@@ -992,6 +996,9 @@ public final class InstanceService {
         }
         if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdInRole(spec)) {
             otherwise.add(MADE_AGAIN_GATEWAY);
+        }
+        if (resolved.runtime() instanceof CreatedBindingSupport created && !created.createdWithDevices(spec)) {
+            otherwise.add(MADE_AGAIN_DEVICES);
         }
         return otherwise;
     }
