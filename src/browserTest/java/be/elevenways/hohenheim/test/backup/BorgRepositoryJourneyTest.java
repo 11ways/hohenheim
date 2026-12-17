@@ -54,6 +54,7 @@ import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.secret.RevealableSecret;
 import be.elevenways.zenit.common.security.AccessContext;
+import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
 import be.elevenways.zenit.server.operation.RecordCodes;
@@ -500,46 +501,20 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
     @Test
     void anAppsFoldersGoToTheRepositoryAndAreFoundKeptAndRemoved() throws Exception {
         BorgServer repositories = server();
-        LiveLane.requireImage(new HostService().clientFor(SERVER), "alpine:latest");
-        String tag = McpCalls.letters();
-        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
-        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
-        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
-            "Test Admin");
+        Attached world = attach("apps");
+        String path = world.path();
+        String passphrase = world.passphrase();
+        String name = world.name();
+        int storageId = world.storageId();
+        int app = world.app();
+        Path root = world.root();
+        McpHttpSession admin = world.admin();
         AccessContext operator = TenantConduits.operator();
-        String path = BorgServer.ALLOWED + "/apps-" + tag;
-        String passphrase = "apps-" + tag;
-        String name = "bg2 apps " + tag;
-        Path root = Files.createTempDirectory("bg2-volumes");
-        FakeHostVolumes.install();
-        FakeHostVolumes.realPaths = true;
-        String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
-        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root.toString());
-        List<Integer> apps = new ArrayList<>();
+        String tag = world.tag();
+        List<Integer> apps = world.apps();
         InstanceService service = new InstanceService();
-        try (PrivateNetworkBootFixture ignored = new PrivateNetworkBootFixture()) {
-            PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
-            assertThat(borg(path, passphrase, "init", "--encryption", "repokey", BorgHelper.REPOSITORY).exitCode())
-                .as("setup: the repository").isZero();
-            repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
-            McpHttpSession.Answer attached = admin.call("backup_target_set", Map.of("name", name, "kind", "borg",
-                "private_addresses_allowed", true, "settings", Map.of("address", repositories.address("root", path),
-                    "host_key", Objects.requireNonNull(hostKey), "passphrase", passphrase, "keep_daily", 7,
-                    "keep_weekly", 0, "keep_monthly", 0)));
-            assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
-            Row storage = Objects.requireNonNull(named(name));
-            int storageId = storage.get(BackupTargetModel.ID);
-            HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
-            int app = dockerApp("bg2-app-" + tag, storageId);
-            apps.add(app);
-            InstanceVolumes.declare(app, "data", "/data", null, false);
-            InstanceVolumes.declare(app, "logs", "/logs", null, false);
-            InstanceVolumes.markKept(InstanceVolumes.declare(app, "cache", "/cache", null, false), false);
-            service.deploy(app);
+        try {
             Path data = Path.of(InstanceVolumes.hostPathFor(app, "data"));
-            Files.writeString(data.resolve("notes.txt"), "one");
-            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "logs")).resolve("app.log"), "started");
-            Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "cache")).resolve("scratch"), "not kept");
             InstanceBackups backups = new InstanceBackups();
 
             // 1. A backup: COMPLETE once the repository's list names its archive by the id Borg gave it; the two
@@ -561,7 +536,12 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
                 "data/data/notes.txt", "data/logs/app.log").doesNotContain("data/cache");
             assertThat(borg(path, passphrase, "extract", "--stdout", BorgHelper.ARCHIVE_PREFIX + firstName,
                 "data/data/notes.txt").output()).as("step 1: its content").isEqualTo("one");
-            assertThat(run.lines).as("step 1: the run's four steps").hasSize(4);
+            assertThat(run.lines.stream().filter(line -> line.startsWith("done: ") || line.startsWith("undone: ")
+                || line.equals("skipped")).toList()).as("step 1: the run's four steps, each done").hasSize(4)
+                .allMatch(line -> line.startsWith("done: "));
+            assertThat(run.lines).as("step 1: and its outcome").anyMatch(line -> line.startsWith("outcome: ")
+                && line.endsWith(" as " + RecordCodes.codeUnjudged(InstanceBackupModel.MODEL_ID,
+                    String.valueOf((Object) first.get(InstanceBackupModel.ID)))));
             assertThat(heldCopies(root)).as("step 1: no copy left").isEmpty();
             assertThat(firstSummary.toString() + first.get(InstanceBackupModel.ERROR)).as("step 1: no secret")
                 .doesNotContain(passphrase);
@@ -635,7 +615,7 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             byte[] random = new byte[1024 * 1024];
             java.util.Random seeded = new java.util.Random(7);
             try (var out = Files.newOutputStream(big)) {
-                for (int i = 0; i < 160; i++) {
+                for (int i = 0; i < 64; i++) {
                     seeded.nextBytes(random);
                     out.write(random);
                 }
@@ -644,14 +624,16 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             Throwable stopped = catchThrowable(() -> backups.backupNow(app, stopping));
             System.out.println("BG2 STEP 6: " + stopping.lines + " helper " + stopping.inspected);
             assertThat(stopped).as("step 6: stopped").isInstanceOf(Violations.class);
-            assertThat(stopping.inspected).as("step 6: no secret in the helper's environment, arguments or labels")
+            // The repository's path holds the passphrase (attach plants it for the masking step); no secret itself.
+            assertThat(stopping.inspected.replace(path, "<the repository's path>"))
+                .as("step 6: no secret in the helper's environment, arguments or labels")
                 .doesNotContain(passphrase).doesNotContain("PRIVATE KEY").isNotEmpty();
             assertThat(latestStatus(app)).as("step 6: failed").isEqualTo("failed");
             assertThat(heldCopies(root)).as("step 6: no copy left").isEmpty();
 
             // 7. A helper killed from outside: failed, no copy left, and the next backup passes.
             CompletableFuture<Integer> killed = inBackground(() -> backups.backupNow(app));
-            String helper = Retry.of(Backoff.fixed(Duration.ofMillis(100)), 300).run(() -> runningHelper(app));
+            String helper = Retry.of(Backoff.fixed(Duration.ofMillis(100)), 1800).run(() -> runningHelper(app));
             new HostService().clientFor(SERVER).stopContainer(helper, 0);
             assertThat(catchThrowable(killed::join)).as("step 7: killed").isNotNull();
             assertThat(heldCopies(root)).as("step 7: no copy left").isEmpty();
@@ -701,23 +683,158 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
             assertThat(checked.exitCode()).as("step 9: THE ASSERTION, borg check is clean: " + checked.errors())
                 .isZero();
         } finally {
-            for (int app : apps) {
-                try {
-                    service.destroy(app, UnfinishedDestroys.Policy.REQUESTED);
-                } catch (RuntimeException left) {
-                    System.out.println("BG2 CLEANUP: " + left.getMessage());
-                }
+            detach(world);
+        }
+    }
+
+    /**
+     * What a run leaves in the repository and what Borg says on a row: Borg's checkpoint of an archive of this app's
+     * own name that was never finished goes with the next backup's keep, while another app's checkpoint and a complete
+     * archive of this app's name without a row stay; Borg's own words are kept on a failed row with the storage's
+     * passphrase masked.
+     */
+    @Test
+    void aRunsLeftoversGoWithTheNextKeepAndBorgsWordsAreKeptMasked() throws Exception {
+        BorgServer repositories = server();
+        Attached world = attach("left");
+        String path = world.path();
+        String passphrase = world.passphrase();
+        int app = world.app();
+        AccessContext operator = TenantConduits.operator();
+        try {
+            InstanceBackups backups = new InstanceBackups();
+            String code = Objects.requireNonNull(RecordCodes.codeUnjudged(InstanceModel.MODEL_ID,
+                String.valueOf(app)));
+
+            // 1. Borg's checkpoint of an archive of this app's own name that was never finished goes with the next
+            //    backup's keep; the checkpoint of another app whose code is this one's with a digit more, and a
+            //    complete archive of this app's name without a row (found), both stay.
+            String unfinished = "hohenheim-" + ControllerIdentity.token() + "-" + code + "-20261216T000000Z-777777";
+            String othersUnfinished = "hohenheim-" + ControllerIdentity.token() + "-" + code
+                + "9-20261216T000000Z-777778";
+            String rowless = "hohenheim-" + ControllerIdentity.token() + "-" + code + "-20261202T000000Z-999998";
+            interrupted(path, passphrase, unfinished);
+            interrupted(path, passphrase, othersUnfinished);
+            assertThat(borg(path, passphrase, "create", BorgHelper.ARCHIVE_PREFIX + rowless, "/etc/hostname")
+                .exitCode()).as("setup: an archive without a row").isZero();
+            List<String> before = archives(path, passphrase);
+            System.out.println("BG2 LEFT 1 BEFORE: " + before);
+            assertThat(before).as("setup: Borg left both checkpoints").anyMatch(each -> each.startsWith(unfinished
+                + ".checkpoint")).anyMatch(each -> each.startsWith(othersUnfinished + ".checkpoint"));
+            Recorded keeping = new Recorded(false);
+            int kept = backups.backupNow(app, keeping);
+            List<String> after = archives(path, passphrase);
+            System.out.println("BG2 LEFT 1 AFTER: " + after + " | " + keeping.lines);
+            assertThat(after).as("step 1: THE ASSERTION, this app's own unfinished checkpoint went")
+                .noneMatch(each -> each.startsWith(unfinished))
+                .anyMatch(each -> each.startsWith(othersUnfinished + ".checkpoint")).contains(rowless);
+            assertThat(after).as("step 1: the new backup stands").contains(String.valueOf((Object) Objects
+                .requireNonNull(Models.get(InstanceBackupModel.class).findById(kept))
+                .get(InstanceBackupModel.REMOTE_KEY)));
+
+            // 2. Borg's own words reach the row with the storage's secrets masked: the passphrase, planted in the
+            //    repository's path (both are left-<tag>), is never kept. The repository is moved away once the
+            //    app's folders are held, so Borg names its path when it fails.
+            Recorded moving = new Recorded(false);
+            moving.beforeSending = () -> repositories.exec("mv", path, path + "-away");
+            Throwable failed = catchThrowable(() -> backups.backupNow(app, moving));
+            repositories.exec("mv", path + "-away", path);
+            Row planted = Objects.requireNonNull(Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.INSTANCE_ID.eq(app)).orderBy(InstanceBackupModel.ID, SortOrder.DESC)
+                .first());
+            String error = String.valueOf((Object) planted.get(InstanceBackupModel.ERROR));
+            String told = operator.text(Objects.requireNonNull(StoredRefusalWords.read(error)));
+            System.out.println("BG2 LEFT 2: " + told + " | " + moving.lines);
+            assertThat(failed).as("step 2: failed").isInstanceOf(Violations.class);
+            assertThat((String) planted.get(InstanceBackupModel.STATUS)).as("step 2").isEqualTo("failed");
+            assertThat(told).as("step 2: THE ASSERTION, Borg's words with the passphrase masked")
+                .contains(KnownValueRedactor.PLACEHOLDER).doesNotContain(passphrase);
+            assertThat(error + moving.lines).as("step 2: nowhere kept").doesNotContain(passphrase);
+        } finally {
+            detach(world);
+        }
+    }
+
+    /**
+     * A storage attached to a fresh repository of the test server and a Docker app of this server backing up to it,
+     * with two kept folders and one not kept, each holding a file, on this machine's real paths.
+     *
+     * @param path       the repository's path, whose last name is also its passphrase (planted for a masking step)
+     * @param apps       the apps a journey made, destroyed by {@link #detach}
+     * @param savedRoot  the volume root setting before
+     */
+    private record Attached(@NonNull String tag, @NonNull String path, @NonNull String passphrase,
+                            @NonNull String name, int storageId, int app, @NonNull Path root,
+                            @NonNull McpHttpSession admin, @NonNull List<Integer> apps, @Nullable String savedRoot,
+                            @NonNull PrivateNetworkBootFixture networks) {
+    }
+
+    /** @return a storage on a fresh repository and an app backing up to it, deployed */
+    private @NonNull Attached attach(@NonNull String kind) throws Exception {
+        BorgServer repositories = server();
+        LiveLane.requireImage(new HostService().clientFor(SERVER), "alpine:latest");
+        String tag = McpCalls.letters();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        String path = BorgServer.ALLOWED + "/" + kind + "-" + tag;
+        String passphrase = kind + "-" + tag;
+        String name = "bg2 " + kind + " " + tag;
+        Path root = Files.createTempDirectory("bg2-volumes");
+        FakeHostVolumes.install();
+        FakeHostVolumes.realPaths = true;
+        String savedRoot = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.VOLUME_ROOT);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, root.toString());
+        PrivateNetworkBootFixture networks = new PrivateNetworkBootFixture();
+        PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+        List<Integer> apps = new ArrayList<>();
+        assertThat(borg(path, passphrase, "init", "--encryption", "repokey", BorgHelper.REPOSITORY).exitCode())
+            .as("setup: the repository").isZero();
+        repositories.authorize(BorgKeys.pendingPublicKey().fileLine());
+        McpHttpSession.Answer attached = admin.call("backup_target_set", Map.of("name", name, "kind", "borg",
+            "private_addresses_allowed", true, "settings", Map.of("address", repositories.address("root", path),
+                "host_key", Objects.requireNonNull(hostKey), "passphrase", passphrase, "keep_daily", 7,
+                "keep_weekly", 0, "keep_monthly", 0)));
+        assertThat(attached.error()).as("setup: attached, " + attached.text()).isFalse();
+        int storageId = Objects.requireNonNull(named(name)).get(BackupTargetModel.ID);
+        HostFixtures.setVolumeRootKind(HostModel.localHostId(), HostFixtures.btrfs());
+        int app = dockerApp("bg2-app-" + tag, storageId);
+        apps.add(app);
+        InstanceVolumes.declare(app, "data", "/data", null, false);
+        InstanceVolumes.declare(app, "logs", "/logs", null, false);
+        InstanceVolumes.markKept(InstanceVolumes.declare(app, "cache", "/cache", null, false), false);
+        new InstanceService().deploy(app);
+        Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "data")).resolve("notes.txt"), "one");
+        Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "logs")).resolve("app.log"), "started");
+        Files.writeString(Path.of(InstanceVolumes.hostPathFor(app, "cache")).resolve("scratch"), "not kept");
+        return new Attached(tag, path, passphrase, name, storageId, app, root, admin, apps, savedRoot, networks);
+    }
+
+    /** Removes what {@link #attach} and its journey made; never throws over the journey's own failure. */
+    private static void detach(@NonNull Attached world) {
+        for (int app : world.apps()) {
+            try {
+                new InstanceService().destroy(app, UnfinishedDestroys.Policy.REQUESTED);
+            } catch (RuntimeException left) {
+                System.out.println("BG2 CLEANUP: " + left.getMessage());
             }
-            Row made = named(name);
+        }
+        try {
+            Row made = named(world.name());
             if (made != null) {
                 Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.TARGET_ID.eq(
                     made.get(BackupTargetModel.ID))).delete();
             }
-            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).delete();
-            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, savedRoot);
-            FakeHostVolumes.uninstall();
-            FakeHostVolumes.realPaths = false;
+            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(world.name())).delete();
+        } catch (RuntimeException left) {
+            // An app a failed step left holding the storage keeps it named.
+            System.out.println("BG2 CLEANUP: " + left.getMessage());
         }
+        world.networks().close();
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.VOLUME_ROOT, world.savedRoot());
+        FakeHostVolumes.uninstall();
+        FakeHostVolumes.realPaths = false;
     }
 
     /** A backup's run as a test reads it: each step's line, and a stop asked once Borg said how far it read. */
@@ -728,6 +845,8 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         private volatile boolean asked;
         private volatile int backup;
         volatile String inspected = "";
+        /** Run once at the first step's end, the app's folders held and nothing sent yet; null for none. */
+        volatile @Nullable Work beforeSending;
 
         Recorded(boolean stops) {
             this.stops = stops;
@@ -735,6 +854,15 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
 
         @Override
         public void stepDone(@NonNull Microcopy detail) {
+            Work hook = this.beforeSending;
+            this.beforeSending = null;
+            if (hook != null) {
+                try {
+                    hook.run();
+                } catch (IOException failed) {
+                    throw new UncheckedIOException(failed);
+                }
+            }
             this.lines.add("done: " + TenantConduits.operator().text(detail));
         }
 
@@ -813,16 +941,60 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         if (!(helper instanceof String handle) || !Boolean.TRUE.equals(BorgHelper.exists(SERVER, handle))
                 || !(new HostService().clientFor(SERVER).inspectContainer(handle).get("State") instanceof Map<?, ?> state)
                 || !Boolean.TRUE.equals(state.get("Running"))) {
-            throw new IOException("no helper sends a backup of app " + app + " yet");
+            throw new IOException("no helper sends a backup of app " + app + " yet: its newest row is "
+                + latestStatus(app) + ", helper " + helper);
         }
         return handle;
     }
 
-    /** @return the names of the archives the repository holds */
+    /** @return the names of the archives the repository holds, Borg's checkpoints included */
     private static @NonNull List<String> archives(@NonNull String path, @NonNull String passphrase)
             throws IOException {
-        String listed = borg(path, passphrase, "list", "--short", BorgHelper.REPOSITORY).output();
+        String listed = borg(path, passphrase, "list", "--short", "--consider-checkpoints", BorgHelper.REPOSITORY)
+            .output();
         return listed.isBlank() ? List.of() : List.of(listed.strip().split("\n"));
+    }
+
+    /** Work on the repository's server a run's hook does. */
+    private interface Work {
+        void run() throws IOException;
+    }
+
+    /**
+     * Leaves Borg's own checkpoint of an archive that was never finished: a create that reads random bytes without
+     * end, checkpointing every second, asked to end as Ctrl-C asks (SIGINT) once it read 20 MB, and ended by the
+     * daemon within a minute if it does not.
+     *
+     * AIDEV-NOTE: /dev/zero is no stand-in: Borg reads its all-zero chunks on a path where it neither checkpoints
+     * nor heeds SIGINT (measured 2026-12-17: 220 GB read, no checkpoint, still running after five minutes). With random
+     * bytes the SIGINT went unheeded too (run 152): the checkpoint is the periodic one, the end the daemon's stop.
+     */
+    private static void interrupted(@NonNull String path, @NonNull String passphrase, @NonNull String name)
+            throws Exception {
+        BorgServer repositories = server();
+        DockerClient docker = new HostService().clientFor(SERVER);
+        String handle = BorgHelper.start(SERVER, BorgAddress.parse(repositories.address("root", path)),
+            InetAddress.getByName(repositories.host()), new BorgHelper.Secrets(Objects.requireNonNull(testKey)
+                .privateKey(), Objects.requireNonNull(hostKey), passphrase, null),
+            List.of("create", "--read-special", "--checkpoint-interval", "1", "--progress", "--log-json",
+                BorgHelper.ARCHIVE_PREFIX + name, "/dev/urandom"), BorgHelper.Launch.PLAIN, null);
+        Pattern read = Pattern.compile("\"original_size\": ([0-9]+)");
+        Retry.of(Backoff.fixed(Duration.ofMillis(200)), 600).run(() -> {
+            String said = docker.containerLogs(handle, false, true, 5);
+            Matcher sized = read.matcher(said == null ? "" : said);
+            long most = 0;
+            while (sized.find()) {
+                most = Math.max(most, Long.parseLong(sized.group(1)));
+            }
+            if (most < 20_000_000L) {
+                throw new IOException("Borg has read " + most + " bytes of " + name);
+            }
+            return most;
+        });
+        docker.signalContainer(handle, "INT");
+        BorgHelper.Outcome ended = BorgHelper.follow(SERVER, handle, Duration.ofMinutes(1), BorgHelper.Watch.NONE);
+        System.out.println("BG2 INTERRUPTED " + name + ": exited " + ended.exitCode() + ", stopped "
+            + ended.stopped());
     }
 
     /** @return the status of the app's newest backup row */

@@ -1155,14 +1155,6 @@ public class InstanceModel extends Model {
         // A record whose app moved to another server of the cluster is never untrashed here: its code lives there.
         SCHEMA.addBeforeValidateHook(context -> StoredRows.refuseRestore(context, Models.get(InstanceModel.class),
             DELETED_AT, InstanceModel::movedAway));
-        // Its backups go to a storage that keeps them as files; one that keeps none (a Borg repository) is refused
-        // in words until apps back up to it.
-        SCHEMA.addBeforeValidateHook(context -> {
-            Row row = context.getRow();
-            if (row != null) {
-                BackupTargetModel.refuseKeepsNoFiles(row, BACKUP_TARGET_ID, "storage_keeps_no_files_apps");
-            }
-        });
     }
 
     /** @return the words an app that moved to another server of the cluster ({@link #MOVE_TO}) stays in the trash in */

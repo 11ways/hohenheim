@@ -20,8 +20,10 @@ import be.elevenways.hohenheim.AttentionSubject;
 import be.elevenways.hohenheim.server.cms.InstanceAttention;
 import be.elevenways.hohenheim.HohenheimActivityAction;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.UnfinishedDestroys;
 import be.elevenways.hohenheim.model.DatabaseEngineModel;
+import be.elevenways.hohenheim.model.InstanceBackupModel;
 import be.elevenways.hohenheim.model.StackModel;
 import be.elevenways.hohenheim.model.StackServiceModel;
 import be.elevenways.hohenheim.server.database.DatabaseInstances;
@@ -80,7 +82,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * One instance record, one operation at a time: a second deploy or stop is REFUSED while a
- * deploy runs, and a protected capture/restore window always ends, even when the work in
+ * deploy runs, a backup WAITS for it, and a protected capture/restore window always ends, even when the work in
  * it fails with a named refusal instead of an IO error.
  *
  * AIDEV-NOTE: the overlap is FORCED, never hoped for. The rival operations run on another
@@ -96,6 +98,7 @@ class InstanceOperationSerializationTest {
 
     private static SqlDatasource datasource;
     private static int hostId;
+    private static BackupLaneFixture fixture;
 
     /**
      * The journeys' second operations, opened per test: a Racers is single-use after close().
@@ -107,7 +110,7 @@ class InstanceOperationSerializationTest {
 
     @BeforeAll
     static void setUp() throws Exception {
-        BackupLaneFixture fixture = BackupLaneFixture.install(APP.database());
+        fixture = BackupLaneFixture.install(APP.database());
         datasource = fixture.datasource;
         hostId = fixture.hostId;
     }
@@ -136,11 +139,12 @@ class InstanceOperationSerializationTest {
             int id = BackupLaneFixture.instanceRecord("serial-overlap", hostId);
             AtomicReference<Throwable> rivalDeploy = new AtomicReference<>();
             AtomicReference<Throwable> rivalStop = new AtomicReference<>();
+            AtomicReference<Racers.Running<Integer>> backup = new AtomicReference<>();
             boolean[] fired = {false};
 
-            // 1. A deploy runs, and between its daemon work and its outcome write two
-            //    rival operations arrive from another thread: a second deploy (the double
-            //    click, the webhook beside the button) and a stop.
+            // 1. A deploy runs, and between its daemon work and its outcome write three
+            //    rival operations arrive from other threads: a second deploy (the double
+            //    click, the webhook beside the button), a stop, and a backup to a file storage (a schedule's).
             InstanceService driving = new InstanceService(HostLeases.production(), () -> {
                 if (fired[0]) {
                     return;
@@ -153,6 +157,15 @@ class InstanceOperationSerializationTest {
                     });
                     return null;
                 }).await(Duration.ofSeconds(60)).value();
+                Racers.Running<Integer> waiting = this.operations.start("the backup meeting the deploy", () -> {
+                    int[] made = new int[1];
+                    Db.run(datasource, () -> made[0] = new InstanceBackups().backupNow(id, fixture.targetId,
+                        fixture.target));
+                    return made[0];
+                });
+                backup.set(waiting);
+                Poll.until("step 1: the backup waits for the deploy's claim", Duration.ofSeconds(30),
+                    () -> InstanceOperationLock.production().isQueued(id, waiting.thread()));
             });
             driving.deploy(id);
 
@@ -169,7 +182,10 @@ class InstanceOperationSerializationTest {
                     assertThat(violations.all()).anySatisfy(violation ->
                         assertThat(violation.message().key())
                             .isEqualTo("instance_operation_in_progress")));
-
+            int waited = backup.get().await(Duration.ofSeconds(60)).value();
+            assertThat((String) Models.get(InstanceBackupModel.class).findById(waited).get(InstanceBackupModel.STATUS))
+                .as("step 1: THE ASSERTION, the backup was never refused: it ran once the deploy let go")
+                .isEqualTo(InstanceBackupModel.STATUS_COMPLETE);
             // 2. The first deploy's outcome is the one that stands, with ONE workload.
             assertThat(statusOf(id))
                 .as("step 2: the deploy that held the record stamped running")

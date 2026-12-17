@@ -127,6 +127,11 @@ final class BorgServer implements AutoCloseable {
         return this.address;
     }
 
+    /** @return its container's name */
+    @NonNull String container() {
+        return this.container;
+    }
+
     int port() {
         return this.port;
     }

@@ -20,6 +20,7 @@ import be.elevenways.protoblast.diagnostic.DigestAlgorithm;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.KnownValueRedactor;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -145,6 +146,38 @@ public final class BorgHelper {
         public @NonNull String toString() {
             return "Secrets[withheld]";
         }
+
+        /**
+         * Masks every secret here in raw text Borg or ssh printed, each line of a key on its own too.
+         *
+         * AIDEV-NOTE: FAILS CLOSED: a passphrase shorter than KnownValueRedactor.MIN_LENGTH cannot be masked by
+         * value, so the whole text is masked instead, line by line.
+         *
+         * @return the text as it may be stored and shown; null for null
+         */
+        public @Nullable String redact(@Nullable String text) {
+            if (text == null || text.isEmpty()) {
+                return text;
+            }
+            String passphrase = this.passphrase;
+            if (passphrase != null && !passphrase.isBlank() && !KnownValueRedactor.accepts(passphrase)) {
+                return KnownValueRedactor.maskingAll().redactWhole(text);
+            }
+            List<String> values = new ArrayList<>();
+            for (String secret : new String[]{this.privateKey, this.passphrase, this.keyFile}) {
+                if (secret == null || secret.isBlank()) {
+                    continue;
+                }
+                values.add(secret);
+                values.add(secret.strip());
+                for (String line : secret.split("\n")) {
+                    if (KnownValueRedactor.accepts(line.strip())) {
+                        values.add(line.strip());
+                    }
+                }
+            }
+            return KnownValueRedactor.of(values).redactWhole(text);
+        }
     }
 
     /**
@@ -153,13 +186,19 @@ public final class BorgHelper {
      * @param exitCode        Borg's exit code (modern codes), -1 when the daemon named none
      * @param output          what Borg printed on its standard output, the last lines
      * @param errors          what ssh wrote to its own log, then what Borg and ssh printed on standard error, the last
-     *                        lines; never a secret, which no command prints
+     *                        lines; raw text, masked by {@link #redactedBy} before anything keeps or shows it
      * @param killedForMemory whether the kernel ended it for memory
      * @param exported        what the command exported to {@link #EXPORT_FILE}, null when it exported nothing
      * @param stopped         whether it was ended before its own end: a person's stop or its deadline
      */
     public record Outcome(int exitCode, @NonNull String output, @NonNull String errors, boolean killedForMemory,
                           @Nullable String exported, boolean stopped) {
+
+        /** @return this outcome with every secret of {@code secrets} masked in what Borg and ssh said */
+        public @NonNull Outcome redactedBy(@NonNull Secrets secrets) {
+            return new Outcome(this.exitCode, this.output, Objects.requireNonNull(secrets.redact(this.errors)),
+                this.killedForMemory, this.exported, this.stopped);
+        }
 
         @Override
         public @NonNull String toString() {
@@ -215,6 +254,7 @@ public final class BorgHelper {
      * @param pinned     the repository server's address as the storage's guard resolved it
      * @param arguments  Borg's arguments, the repository spelled {@link #REPOSITORY}
      * @param waitAtMost how long the command may run before it is ended
+     * @return how it ended, every secret masked in what it said
      * @throws IOException when the server has no Docker, the image cannot be built, the network cannot be enforced or
      *                     the daemon refuses: Borg did not run
      */
@@ -224,7 +264,7 @@ public final class BorgHelper {
             throws IOException {
         String handle = start(serverName, address, pinned, secrets, arguments, Launch.PLAIN, null);
         try {
-            return follow(serverName, handle, waitAtMost, Watch.NONE);
+            return follow(serverName, handle, waitAtMost, Watch.NONE).redactedBy(secrets);
         } catch (InterruptedException stopping) {
             Thread.currentThread().interrupt();
             stop(serverName, handle);
@@ -338,9 +378,24 @@ public final class BorgHelper {
         boolean stopped = false;
         String lastSaid = null;
         try {
+            if (watch == Watch.NONE) {
+                // Nobody watches: the daemon's own wait for its end, never a paced poll (a Test and a Save run inside
+                // a transaction, where Pace refuses to wait). Past the deadline the loop below ends it.
+                try {
+                    docker.waitContainer(handle, Math.max(1000L, waitAtMost.toMillis()));
+                } catch (IOException outwaited) {
+                    Blast.log("BORG: the daemon's wait for helper", handle, "ended without its end -",
+                        outwaited.getMessage());
+                }
+            }
             while (true) {
                 Map<String, Object> inspected = docker.inspectContainer(handle);
                 Map<?, ?> state = inspected.get("State") instanceof Map<?, ?> found ? found : Map.of();
+                if ("created".equals(String.valueOf(state.get("Status")))) {
+                    // Made but never started: a process killed between its create and its start. Nothing ran.
+                    ended = true;
+                    return new Outcome(-1, "", "the helper was made but never started", false, null, false);
+                }
                 if (EXITED.contains(String.valueOf(state.get("Status")))) {
                     int exit = state.get("ExitCode") instanceof Number code ? code.intValue() : -1;
                     boolean killedForMemory = Boolean.TRUE.equals(state.get("OOMKilled"));
@@ -461,7 +516,10 @@ public final class BorgHelper {
             "BORG_CHECK_I_KNOW_WHAT_I_AM_DOING=NO",
             "BORG_DELETE_I_KNOW_WHAT_I_AM_DOING=NO",
             // Its cache is rebuilt from the repository's own index when lost, never from every archive (design 2b).
-            "BORG_USE_CHUNKS_ARCHIVE=no"));
+            "BORG_USE_CHUNKS_ARCHIVE=no",
+            // A key Borg writes (init of a keyfile repository) stays in this container, never in the shared cache
+            // volume: a later helper must be given the storage's own key, never find one left there.
+            "BORG_KEYS_DIR=/" + SECRETS + "keys"));
         if (secrets.keyFile() != null) {
             env.add("BORG_KEY_FILE=/" + SECRETS + "repository_key");
         }

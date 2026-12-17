@@ -70,13 +70,15 @@ import java.util.regex.Pattern;
  * Hohenheim left.
  *
  * AIDEV-NOTE: what must not go wrong, each a rule here. A row goes COMPLETE only once a list read whole from the
- * repository with the stored id names its archive, with the id Borg gave it when it gave one ({@link #find}); a
+ * repository with the stored id names its archive, with the id Borg gave it when it gave one ({@link #finish}); a
  * Borg that ended well is not enough. Only {@link #keep} and a person's {@link #delete} remove archives, and each
  * names them: the keep rule's (KeepRule) of this app's own complete rows of this controller, never a found one, and
- * never the last; checkpoints of this app's own name once a newer complete one stands. {@code borg prune},
+ * never the last; Borg's own checkpoints ({@code <archive>.checkpoint[.N]}) of an archive of this app's own name that
+ * was never finished and is not being sent, once a newer complete one stands. {@code borg prune},
  * {@code break-lock} and {@code --repair} are never run. An append-only storage removes and compacts nothing. A list
  * changes rows only when it was read whole with the lock, from the repository whose id the storage holds
- * ({@link #reconcile}).
+ * ({@link #reconcile}). Raw text Borg, ssh or a daemon gave reaches a row or a run only masked by the storage's
+ * secrets (BorgHelper.Secrets#redact, {@link #literal}).
  *
  * AIDEV-NOTE: a run is followed by its helper, never by a process of Hohenheim: the row is UPLOADING with its journal
  * (BORG_RUN: the server, the helper's name, each held copy's path) written before each exists, so a stopped or
@@ -219,7 +221,7 @@ public final class BorgBackups {
             StorageProblem problem = checked.check().problem();
             throw Violations.ofForm(words("borg_backup_unanswered").withArg("storage", repository.storage())
                 .withArg("reason", failed != null ? failed.words() : problem != null ? problem.copy()
-                    : Microcopy.literal(checked.check().diagnostic())).withArg("name",
+                    : literal(repository, checked.check().diagnostic())).withArg("name",
                     String.valueOf((Object) app.get(InstanceModel.NAME))));
         }
     }
@@ -365,8 +367,7 @@ public final class BorgBackups {
             } catch (IOException notStarted) {
                 capture.held().close();
                 throw ended(id, keepsFailed, run, words("borg_backup_not_started").withArg("server",
-                    repository.serverName()).withArg("reason", Microcopy.literal(String.valueOf(
-                        notStarted.getMessage()))));
+                    repository.serverName()).withArg("reason", literal(repository, notStarted.getMessage())));
             } finally {
                 // What was put into the helper is no longer needed here, whatever came of it.
                 deleteStaging(capture.staging());
@@ -375,7 +376,7 @@ public final class BorgBackups {
             run.onStop(() -> BorgHelper.stop(repository.serverName(), capture.begun().helper()));
             try {
                 outcome = BorgHelper.follow(repository.serverName(), capture.begun().helper(), SEND_WAIT,
-                    watch(reporting, capture.dataBytes()));
+                    watch(reporting, capture.dataBytes())).redactedBy(repository.secrets());
             } catch (InterruptedException stopping) {
                 // This server stops: its helper goes on with the copies it reads; the next process follows it.
                 Thread.currentThread().interrupt();
@@ -386,7 +387,7 @@ public final class BorgBackups {
                 letGo = true;
                 refollow = true;
                 throw Violations.ofForm(words("borg_backup_unfollowed").withArg("reason",
-                    Microcopy.literal(String.valueOf(unread.getMessage()))));
+                    literal(repository, unread.getMessage())));
             }
             capture.held().close();
             removeHeld(Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(id)));
@@ -482,7 +483,7 @@ public final class BorgBackups {
         } catch (IOException unread) {
             // Neither made nor failed: told as unknown, looked for again at the next backup to this storage.
             Microcopy unknown = words("borg_backup_unfound_yet").withArg("reason",
-                Microcopy.literal(String.valueOf(unread.getMessage())));
+                literal(repository, unread.getMessage()));
             Models.get(InstanceBackupModel.class).find().where(InstanceBackupModel.ID.eq(id))
                 .assign(InstanceBackupModel.ERROR, StoredRefusalWords.line(unknown)).updateAll();
             run.stepUndone(unknown);
@@ -631,10 +632,10 @@ public final class BorgBackups {
         }
         String ownPrefix = ownPrefix(instanceId);
         Instant newest = made.stream().map(KeepRule.Made::at).max(Instant::compareTo).orElse(null);
+        Set<String> sending = sendingNames(repository.storageId());
         for (Listing.Archive archive : listing.archives().values()) {
-            Matcher checkpoint = CHECKPOINT.matcher(archive.name());
-            if (checkpoint.matches() && archive.name().startsWith(ownPrefix) && newest != null
-                    && archive.start() != null && archive.start().isBefore(newest)) {
+            if (newest != null && archive.start() != null && archive.start().isBefore(newest)
+                    && ownUnfinishedCheckpoint(archive.name(), ownPrefix, listing, sending)) {
                 names.add(archive.name());
             }
         }
@@ -722,6 +723,35 @@ public final class BorgBackups {
     }
 
     /**
+     * @return whether a name is Borg's checkpoint of an archive of Hohenheim's whole name form for this app, an
+     *         archive the list does not hold (never finished) and no row is sending now
+     */
+    private static boolean ownUnfinishedCheckpoint(@NonNull String name, @NonNull String ownPrefix,
+                                                   @NonNull Listing listing, @NonNull Set<String> sending) {
+        Matcher checkpoint = CHECKPOINT.matcher(name);
+        if (!checkpoint.matches()) {
+            return false;
+        }
+        String archive = checkpoint.group(1);
+        return archive.startsWith(ownPrefix) && OUR_NAME.matcher(archive).matches()
+            && !listing.archives().containsKey(archive) && !sending.contains(archive);
+    }
+
+    /** @return the archive names of this storage's rows still sending */
+    private static @NonNull Set<String> sendingNames(int storageId) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Row row : Models.get(InstanceBackupModel.class).find().noCache()
+                .where(InstanceBackupModel.TARGET_ID.eq(storageId))
+                .where(InstanceBackupModel.STATUS.eq(InstanceBackupModel.STATUS_UPLOADING)).all()) {
+            String name = row.get(InstanceBackupModel.REMOTE_KEY);
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    /**
      * Deletes exactly the named archives: the caller holds the repository's turn, and gives their room back after
      * ({@link #compact}).
      *
@@ -740,7 +770,7 @@ public final class BorgBackups {
             return null;
         } catch (IOException notRun) {
             return words("borg_keep_failed").withArg("names", String.join(", ", names))
-                .withArg("reason", Microcopy.literal(String.valueOf(notRun.getMessage())));
+                .withArg("reason", literal(repository, notRun.getMessage()));
         }
     }
 
@@ -753,8 +783,7 @@ public final class BorgBackups {
             return compacted.exitCode() == 0 || compacted.exitCode() == 1 ? null
                 : words("borg_compact_failed").withArg("reason", failureWords(compacted));
         } catch (IOException notRun) {
-            return words("borg_compact_failed").withArg("reason",
-                Microcopy.literal(String.valueOf(notRun.getMessage())));
+            return words("borg_compact_failed").withArg("reason", literal(repository, notRun.getMessage()));
         }
     }
 
@@ -841,14 +870,19 @@ public final class BorgBackups {
     }
 
     /**
-     * Lists the repository with its lock, read whole: the only read that may change rows.
+     * Lists the repository with its lock, read whole, Borg's checkpoints included: the only read that may change
+     * rows.
+     *
+     * AIDEV-NOTE: {@code --consider-checkpoints}: since Borg 1.2 a list hides checkpoint archives, and the keep rule
+     * removes this app's own unfinished ones from it.
      *
      * @throws IOException when Borg did not run, did not answer whole, or another repository answered
      */
     static @NonNull Listing listWhole(@NonNull Repository repository) throws IOException {
         BorgHelper.Outcome listed = BorgRuns.reading(repository.address(), () -> BorgHelper.run(
             repository.serverName(), repository.address(), repository.pinned(), repository.secrets(),
-            List.of("list", "--json", "--lock-wait", LOCK_WAIT, BorgHelper.REPOSITORY), COMMAND_WAIT));
+            List.of("list", "--json", "--consider-checkpoints", "--lock-wait", LOCK_WAIT, BorgHelper.REPOSITORY),
+            COMMAND_WAIT));
         if (listed.exitCode() != 0) {
             throw new IOException("borg list exited " + listed.exitCode() + ": "
                 + BorgHelper.lastLine(messagesOf(listed.errors())));
@@ -1075,7 +1109,7 @@ public final class BorgBackups {
             run.onStop(() -> BorgHelper.stop(server, helper));
             try {
                 outcome = BorgHelper.follow(server, helper, SEND_WAIT, watch(REPORTING.computeIfAbsent(backupId,
-                    ignored -> new AtomicReference<>(run)), 0));
+                    ignored -> new AtomicReference<>(run)), 0)).redactedBy(repository.secrets());
             } catch (InterruptedException stopping) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1155,6 +1189,11 @@ public final class BorgBackups {
         public void following(int backupId) {
             this.to.get().following(backupId);
         }
+    }
+
+    /** @return raw text Borg, ssh or the server's daemon gave, every secret of the repository masked, as words */
+    private static @NonNull Microcopy literal(@NonNull Repository repository, @Nullable String text) {
+        return Microcopy.literal(Objects.requireNonNullElse(repository.secrets().redact(String.valueOf(text)), ""));
     }
 
     // -- Borg's words ------------------------------------------------------------------------------------------------

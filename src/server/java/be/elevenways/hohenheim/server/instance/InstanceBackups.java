@@ -371,15 +371,7 @@ public final class InstanceBackups {
         Row owner = requireRow(instanceId);
         Attempt attempt = new Attempt(keepsFailed);
         attempt.run = run;
-        int backupId = recorded(instanceId, attempt, () -> InstanceKinds.isReleaseManaged(
-            owner.get(InstanceModel.KIND))
-            // QUEUED behind a running deploy, as the converge lock it replaces did: the
-            // serving release a backup captures must be the one a finished converge left.
-            ? this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
-                () -> backupApplication(instanceId, targetId, target, attempt))
-            : this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-                () -> backupResolved(instanceId, targetId, target, requireRow(instanceId),
-                    this.instances.resolve(instanceId), false, attempt)));
+        int backupId = recorded(instanceId, attempt, () -> captured(instanceId, owner, targetId, target, attempt));
         // The count the storage keeps ran once the claim was let go (pruneForRetention).
         run.stepDone(HohenheimMicrocopy.INSTANCE.of("back_up_file_kept"));
         run.outcome(HohenheimMicrocopy.INSTANCE.of("back_up_app_now_done").withArg("backup", Objects.requireNonNullElse(
@@ -411,18 +403,30 @@ public final class InstanceBackups {
         return recorded(instanceId, attempt, () -> BorgRuns.writing(repository.address(), () -> {
             BorgBackups.settleStuck(repository);
             BorgBackups.requireAnswers(repository, owner);
-            if (InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))) {
-                this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
-                    () -> backupApplication(instanceId, repository.storageId(), null, attempt));
-            } else {
-                this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.REFUSE,
-                    () -> backupResolved(instanceId, repository.storageId(), null, requireRow(instanceId),
-                        this.instances.resolve(instanceId), false, attempt));
-            }
+            captured(instanceId, owner, repository.storageId(), null, attempt);
             // The claim is let go: a deploy may run while the copies are sent.
             return BorgBackups.send(Objects.requireNonNull(attempt.borg, "the capture handed its copies"), run,
                 keepsFailed);
         }));
+    }
+
+    /**
+     * Runs a backup's capture holding the app's claim, QUEUED behind an operation that holds it now (a deploy).
+     *
+     * AIDEV-NOTE: QUEUED for every kind since a backup's command is no longer the app's claim
+     * (InstanceOperations.BACKUP_COMMAND): a schedule's backup that meets a deploy waits for it, as it did while the
+     * command's lease waited for that claim, never refused. An application's serving release must moreover be the one
+     * a finished converge left.
+     *
+     * @return the backup's row id
+     */
+    private int captured(int instanceId, @NonNull Row owner, @Nullable Integer targetId,
+                         @Nullable StorageAdapter target, @NonNull Attempt attempt) {
+        return this.instances.operations().exclusive(instanceId, InstanceOperationLock.Contention.QUEUE,
+            () -> InstanceKinds.isReleaseManaged(owner.get(InstanceModel.KIND))
+                ? backupApplication(instanceId, targetId, target, attempt)
+                : backupResolved(instanceId, targetId, target, requireRow(instanceId),
+                    this.instances.resolve(instanceId), false, attempt));
     }
 
     /**
