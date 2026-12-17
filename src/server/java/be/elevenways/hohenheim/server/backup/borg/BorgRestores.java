@@ -256,7 +256,8 @@ public final class BorgRestores {
 
     /**
      * @return the filler writing each folder the app owns, as the archive holds it, into an empty folder on the
-     *         folders' server, by a helper of its own there, owners kept by number and its entries counted back
+     *         folders' server, by a helper of its own there, owners kept by number, no file keeping a set-id bit (a
+     *         file storage's confined put back) and its entries counted back
      */
     public static InstanceVolumes.@NonNull Filler ownedFiller(@NonNull Opened opened, int instanceId,
                                                              @NonNull String serverName) {
@@ -280,9 +281,10 @@ public final class BorgRestores {
                     .withArg("archive", opened.archive()).withArg("folder", name));
             }
             List<String> arguments = new ArrayList<>(List.of("hohenheim-extract",
-                BorgHelper.ARCHIVE_PREFIX + opened.archive(), prefix + name, String.valueOf(expected)));
-            if (ownerUid != null) {
-                arguments.add(String.valueOf(ownerUid));
+                BorgHelper.ARCHIVE_PREFIX + opened.archive(), prefix + name, String.valueOf(expected),
+                ownerUid != null ? String.valueOf(ownerUid) : "keep"));
+            if (SHARED.equals(prefix)) {
+                arguments.add("confined");
             }
             BorgHelper.Outcome extracted;
             try {

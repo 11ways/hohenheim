@@ -96,12 +96,28 @@ hohenheim-files)
     exit 0
     ;;
 hohenheim-extract)
-    # hohenheim-extract REPO::ARCHIVE PATH ENTRIES [UID]: PATH extracted into the empty folder bound at /PATH, its
-    # entries counted back against ENTRIES, every entry given to UID when one is named.
+    # hohenheim-extract REPO::ARCHIVE PATH ENTRIES OWNER [confined]: PATH extracted into the empty folder bound at
+    # /PATH, its entries counted back against ENTRIES, every entry given to OWNER unless it is "keep". Owners are kept
+    # by number either way, as a file storage's restore keeps them (the helper's volume-write arm). A declared folder
+    # keeps its set-id bits as archived; a folder an app owns, its tenant's writing, is put back "confined" as that
+    # arm puts a shared folder back: no file keeps a set-user or set-group bit, a directory keeps its set-group bit.
+    # No helper may make a device node (ContainerHardening): one in the archive is Borg's warning, so refused.
+    if [ $# -ne 5 ] && { [ $# -ne 6 ] || [ "$6" != confined ]; }; then
+        echo "hohenheim-read-back: hohenheim-extract takes ARCHIVE PATH ENTRIES OWNER [confined]" >&2
+        exit 2
+    fi
     archive="$2"
     path="$3"
     expected="$4"
-    owner="${5:-}"
+    owner="$5"
+    confined="${6:-}"
+    case "$owner" in
+        keep) ;;
+        ''|*[!0-9]*)
+            echo "hohenheim-read-back: '$owner' is not a numeric uid or keep" >&2
+            exit 2
+            ;;
+    esac
     cd /
     if [ ! -d "/$path" ]; then
         echo "hohenheim-read-back: /$path is not there" >&2
@@ -111,13 +127,19 @@ hohenheim-extract)
         echo "hohenheim-read-back: /$path is not empty" >&2
         exit 2
     fi
-    /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse "$archive" "$path"
+    status=0
+    /usr/local/bin/borg extract --lock-wait 600 --numeric-ids --sparse "$archive" "$path" || status=$?
+    if [ "$confined" = confined ]; then
+        # What an extract that failed part way left keeps no such bit either; its failure is said after.
+        find "/$path" -xdev ! -type d ! -type l -perm /6000 -exec chmod ug-s -- {} +
+    fi
+    [ "$status" -eq 0 ] || exit "$status"
     found="$(find "$path" -print0 | tr -cd '\000' | wc -c)"
     if [ "$found" != "$expected" ]; then
         echo "hohenheim-read-back: $found of $expected entries of $path are there" >&2
         exit 2
     fi
-    if [ -n "$owner" ]; then
+    if [ "$owner" != keep ]; then
         chown -R -h "$owner:$owner" "/$path"
     fi
     echo "hohenheim-read-back: $found entries of $path are there"

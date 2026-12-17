@@ -13,14 +13,14 @@ import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
-import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.test.HohenheimHttpTestBase;
-import be.elevenways.hohenheim.test.McpCalls;
 import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.protoblast.common.dry.Dry;
 import be.elevenways.protoblast.common.time.Backoff;
 import be.elevenways.protoblast.common.time.Retry;
+import be.elevenways.protoblast.diagnostic.FileTrees;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.refusal.StoredRefusalWords;
@@ -45,6 +45,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -53,9 +55,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * A backup in a Borg repository restored (design BG0 module 3), against the real {@code borg serve} of
  * BorgRepositoryJourneyTest's server, every fetch a real helper of Hohenheim's Borg image: an older backup as a new
  * app, its files as its archive lists them; in place with the fetch killed half way and the app found as it was, then
- * one folder alone and all of them; hostile manifests refused before anything is made, and an archive Borg warns of
- * while it fetches refused in Borg's lines; and a world that knows only
- * the repository's address and passphrase finding every backup and restoring it.
+ * one folder alone beside the app's scheduled backup, and all of them; hostile manifests refused before anything is
+ * made, an archive Borg warns of while it fetches refused in Borg's lines, foreign owners and set-id bits put back as
+ * a file storage puts them back; and a world that knows only the repository's address and passphrase finding every
+ * backup and restoring it.
  *
  * AIDEV-NOTE: the folders here lie on FakeHostVolumes' real paths, whose copies are Java file copies (no owners,
  * links followed): owners, modes, times, links and sparse files are compared between Borg's own list of the archive
@@ -157,9 +160,13 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
         }
     }
 
-    /** In place, one folder alone: logs back as backed up, data as it stands. */
+    /**
+     * In place, one folder alone: logs back as backed up, data as it stands; a scheduled backup of the same app that
+     * arrives while the restore holds the app waits for the app holding no turn of the repository, so the restore's
+     * fresh backup takes the turn and neither waits for the other.
+     */
     @Test
-    void inPlaceOneFolderAloneComesBack() throws Exception {
+    void inPlaceOneFolderAloneComesBackBesideAScheduledBackup() throws Exception {
         BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "onefolder");
         InstanceBackups backups = new InstanceBackups();
         try {
@@ -168,11 +175,34 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             int first = backups.backupNow(app);
             inApp(app, "printf new > /data/notes.txt && printf new > /logs/app.log");
 
-            // 1. One folder alone: logs back, data as it is; how long it took.
+            // 1. One folder alone; once the restore holds the app (its check passed), the app's scheduled backup
+            //    arrives and waits for the app with the turn given back. The restore's fresh backup then takes the
+            //    turn under the restore's own claim: both end, the scheduled one made after the restore.
+            AtomicReference<CompletableFuture<Integer>> scheduled = new AtomicReference<>();
             long started = System.nanoTime();
-            backups.restoreInPlace(first, "logs", () -> { });
+            CompletableFuture<Integer> restoring = BorgRepositoryJourneyTest.inBackground(() ->
+                backups.restoreInPlace(first, "logs", () -> {
+                    scheduled.set(BorgRepositoryJourneyTest.inBackground(() -> backups.backupNow(app)));
+                    try {
+                        Retry.of(Backoff.fixed(Duration.ofMillis(100)), 1200).run(() -> {
+                            if (!InstanceOperationLock.production().isQueued(app) || scheduled.get().isDone()) {
+                                throw new IOException("the scheduled backup does not wait for the app yet; done "
+                                    + scheduled.get().isDone());
+                            }
+                            return true;
+                        });
+                    } catch (Exception notWaiting) {
+                        throw new IllegalStateException(notWaiting);
+                    }
+                }).before());
+            int before = restoring.get(WAIT.toSeconds(), TimeUnit.SECONDS);
             System.out.println("BG3 STEP 1: one folder in " + (System.nanoTime() - started) / 1_000_000 + " ms");
-            assertThat(inApp(app, "cat /data/notes.txt /logs/app.log")).as("step 1: THE ASSERTION, logs alone")
+            int made = scheduled.get().get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            Row madeRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(made));
+            assertThat(List.of((String) madeRow.get(InstanceBackupModel.STATUS), made > before))
+                .as("step 1: THE ASSERTION, no lock: the scheduled backup made after the restore's fresh one")
+                .isEqualTo(List.of("complete", true));
+            assertThat(inApp(app, "cat /data/notes.txt /logs/app.log")).as("step 1: logs alone")
                 .isEqualTo("newold");
             assertThat(BorgRepositoryJourneyTest.heldCopies(world.root())).as("step 1: nothing beside").isEmpty();
         } finally {
@@ -209,8 +239,9 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
 
     /**
      * Archives no row made: a hostile manifest (a name upwards, an absolute one, a name twice) is refused before
-     * anything is made and a size that lies is Borg's own; then a world knowing only the repository's address and
-     * passphrase lists every backup and restores it as a new app.
+     * anything is made and a size that lies is Borg's own; Borg's warnings refuse a fetch; owners this Hohenheim never
+     * gave and a set-user-id file come back as a file storage's restore puts them back; then a world knowing only the
+     * repository's address and passphrase lists every backup and restores it as a new app.
      */
     @Test
     void foundArchivesAreCheckedAndAFreshWorldRestoresFromAddressAndPassphrase() throws Exception {
@@ -243,7 +274,27 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             String warns = "hohenheim-" + ControllerIdentity.token() + "-AP" + (++serial) + "-20261201T000000Z-"
                 + serial;
             names.put("warns", warns);
-            plantTar(repositories, world, warns, new Dry().toJson(manifest));
+            plantTar(repositories, world, warns, new Dry().toJson(manifest), List.of(
+                new TarItem("data/data/notes.txt", '0', 0644, 0, 0, "x"),
+                new TarItem("data/data/null", '3', 0644, 0, 0, "")));
+            // Archives of owners this Hohenheim never gave and a set-user-id file: one with kept folders alone, one
+            // with a folder the app owns too (its folder here this process's, so it can be removed again).
+            Path ownedInto = Files.createDirectories(world.root().resolve("bg3-owned-" + world.tag()).resolve("files"));
+            int me = (Integer) Files.getAttribute(ownedInto, "unix:uid");
+            int myGroup = (Integer) Files.getAttribute(ownedInto, "unix:gid");
+            String foreign = "hohenheim-" + ControllerIdentity.token() + "-AP" + (++serial) + "-20261201T000000Z-"
+                + serial;
+            names.put("foreign", foreign);
+            TarItem setUserId = new TarItem("data/data/suid", '0', 04755, 4242, 4243, "#!/bin/sh\n");
+            plantTar(repositories, world, foreign, new Dry().toJson(manifest), List.of(setUserId));
+            String owning = "hohenheim-" + ControllerIdentity.token() + "-AP" + (++serial) + "-20261201T000000Z-"
+                + serial;
+            names.put("owning", owning);
+            plantTar(repositories, world, owning, new Dry().toJson(BackupManifest.fromMap(manifest).withFolders(
+                List.of(new BackupManifest.FolderEntry("files", null, null, List.of(),
+                    new BackupManifest.PayloadEntry("files", "", 1L), null))).toMap()), List.of(setUserId,
+                new TarItem("shared/files/", '5', 0755, me, myGroup, ""),
+                new TarItem("shared/files/suid", '0', 04755, 4242, 4243, "#!/bin/sh\n")));
             BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
             for (String kind : List.of("upwards", "absolute", "twice")) {
                 Row found = row(names.get(kind));
@@ -269,6 +320,24 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(List.of("borg_restore_warned", "null"));
             assertThat(TenantConduits.operator().text(StoredRefusalWords.wordsOf((Violations) warned)))
                 .as("step 1b: naming what Borg warned of").contains("data/data/null");
+
+            // 1c. Owners by number and set-id bits as a file storage's restore puts them back (the helper's
+            //     volume-write arm): a kept folder as archived; a folder an app owns, its tenant's writing, confined,
+            //     no file keeping a set-user or set-group bit.
+            InstanceBackups.Restored kept = backups.restoreToNew(row(foreign).get(InstanceBackupModel.ID),
+                "bg3-foreign-" + world.tag(), null);
+            world.apps().add(kept.instanceId());
+            // A Borg filler writes through a helper of its own, never through the area's operations.
+            BorgRestores.ownedFiller(BorgRestores.open(row(owning)), app, SERVER).fill("files", ownedInto.toString(),
+                null);
+            Path ownedFile = ownedInto.resolve("suid");
+            String owned = Integer.toOctalString((Integer) Files.getAttribute(ownedFile, "unix:mode") & 07777) + " "
+                + Files.getAttribute(ownedFile, "unix:uid") + ":" + Files.getAttribute(ownedFile, "unix:gid");
+            System.out.println("BG3 STEP 1c: kept " + inApp(kept.instanceId(), "stat -c '%a %u:%g' /data/suid")
+                + ", owned " + owned);
+            assertThat(List.of(inApp(kept.instanceId(), "stat -c '%a %u:%g' /data/suid"), owned))
+                .as("step 1c: THE ASSERTION, kept as archived, owned without its set-user-id bit")
+                .isEqualTo(List.of("4755 4242:4243", "755 4242:4243"));
 
             // 2. A fresh world: the app, its rows and the storage gone; only the address and passphrase given.
             String folder = inApp(app, "cat /data/notes.txt");
@@ -306,6 +375,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
         } catch (Violations told) {
             throw new AssertionError(TenantConduits.operator().text(StoredRefusalWords.wordsOf(told)), told);
         } finally {
+            FileTrees.deleteQuietly(world.root().resolve("bg3-owned-" + world.tag()));
             BorgRepositoryJourneyTest.detach(world);
         }
     }
@@ -430,36 +500,45 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * Makes an archive of that name on the repository's own server from a tar written here: the manifest given, a
-     * data folder holding a file and a character device (no capability makes one: the tar is imported), and a
-     * logs folder.
+     * One entry of a planted tar: a directory ({@code 5}), a file ({@code 0}) or the character device 1:3
+     * ({@code 3}), with its permission bits and owners by number.
+     */
+    private record TarItem(@NonNull String name, char type, int mode, int uid, int gid, @NonNull String content) {
+    }
+
+    /**
+     * Makes an archive of that name on the repository's own server from a tar written here (no capability is needed
+     * for a device or a foreign owner: the tar is imported): the manifest given, a data folder holding the items
+     * given, and a logs folder.
      */
     private static void plantTar(@NonNull BorgServer repositories, BorgRepositoryJourneyTest.@NonNull Attached world,
-                                 @NonNull String name, @NonNull String manifest) throws IOException {
+                                 @NonNull String name, @NonNull String manifest, @NonNull List<TarItem> items)
+            throws IOException {
         ByteArrayOutputStream tar = new ByteArrayOutputStream();
-        tarEntry(tar, "hohenheim/", '5', new byte[0]);
-        tarEntry(tar, "hohenheim/manifest.json", '0', manifest.getBytes(StandardCharsets.UTF_8));
-        tarEntry(tar, "data/", '5', new byte[0]);
-        tarEntry(tar, "data/data/", '5', new byte[0]);
-        tarEntry(tar, "data/data/notes.txt", '0', "x".getBytes(StandardCharsets.UTF_8));
-        tarEntry(tar, "data/data/null", '3', new byte[0]);
-        tarEntry(tar, "data/logs/", '5', new byte[0]);
-        tarEntry(tar, "data/logs/app.log", '0', "x".getBytes(StandardCharsets.UTF_8));
+        List<TarItem> all = new ArrayList<>(List.of(new TarItem("hohenheim/", '5', 0755, 0, 0, ""),
+            new TarItem("hohenheim/manifest.json", '0', 0644, 0, 0, manifest),
+            new TarItem("data/", '5', 0755, 0, 0, ""), new TarItem("data/data/", '5', 0755, 0, 0, ""),
+            new TarItem("data/logs/", '5', 0755, 0, 0, ""), new TarItem("data/logs/app.log", '0', 0644, 0, 0, "x")));
+        all.addAll(items);
+        for (TarItem item : all) {
+            tarEntry(tar, item);
+        }
         tar.write(new byte[1024], 0, 1024);
         repositories.exec("sh", "-c", "set -e; printf '%s' \"$1\" | base64 -d > /tmp/bg3.tar"
             + " && BORG_PASSPHRASE=\"$2\" /usr/local/bin/borg import-tar \"$3::$4\" /tmp/bg3.tar && rm /tmp/bg3.tar",
             "plant", Base64.getEncoder().encodeToString(tar.toByteArray()), world.passphrase(), world.path(), name);
     }
 
-    /** Writes one ustar entry: a directory ({@code 5}), a file ({@code 0}) or the character device 1:3 ({@code 3}). */
-    private static void tarEntry(@NonNull ByteArrayOutputStream tar, @NonNull String name, char type,
-                                 byte @NonNull [] content) {
+    /** Writes one ustar entry. */
+    private static void tarEntry(@NonNull ByteArrayOutputStream tar, @NonNull TarItem item) {
+        byte[] content = item.content().getBytes(StandardCharsets.UTF_8);
+        char type = item.type();
         byte[] header = new byte[512];
-        byte[] named = name.getBytes(StandardCharsets.UTF_8);
+        byte[] named = item.name().getBytes(StandardCharsets.UTF_8);
         System.arraycopy(named, 0, header, 0, named.length);
-        octal(header, 100, 8, type == '5' ? 0755 : 0644);
-        octal(header, 108, 8, 0);
-        octal(header, 116, 8, 0);
+        octal(header, 100, 8, item.mode());
+        octal(header, 108, 8, item.uid());
+        octal(header, 116, 8, item.gid());
         octal(header, 124, 12, content.length);
         octal(header, 136, 12, 1764547200L);
         header[156] = (byte) type;
