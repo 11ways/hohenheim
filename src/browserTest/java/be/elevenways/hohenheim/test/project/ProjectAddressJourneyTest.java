@@ -76,6 +76,7 @@ import be.elevenways.protoblast.testsupport.time.Poll;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServer;
 import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
+import be.elevenways.zenit.ai.server.mcp.host.McpScopes;
 import be.elevenways.zenit.auth.CapabilityScopes;
 import be.elevenways.zenit.auth.cms.SubjectTag;
 import be.elevenways.zenit.auth.model.EmailVerificationModel;
@@ -84,6 +85,8 @@ import be.elevenways.zenit.auth.model.GroupMembershipToken;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.Accounts;
+import be.elevenways.zenit.auth.server.AdministratorRole;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.auth.server.AuthMail;
 import be.elevenways.zenit.auth.server.GrantService;
@@ -127,6 +130,7 @@ import be.elevenways.zenit.common.routing.Door;
 import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.CallerChannel;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
+import be.elevenways.zenit.common.task.record.RecordScheduleModel;
 import be.elevenways.zenit.common.ui.ColorHue;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.delivery.server.DeliveryModel;
@@ -1412,9 +1416,11 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         //     inside itself over two lines and holds its column at the title's floor, so at 1280 the list is a table
         //     (its 950 px card needed 985 with that name held whole). Each width prints the list laid out whole as the
         //     stack measures it (every share whole) and every column at its least; 1024 is printed, not judged.
+        //     The list is searched for these two alone, so the people the class's other journeys make never push
+        //     them off its first page (run 114: 28 rows, these two on page 2).
         UUID nobodyId = ApiSupport.user(PREFIX + "rehearsal-nobody@example.invalid");
         ProjectPeople.setRole(TenantConduits.operator(), other, user(nobodyId), ProjectRoles.MANAGER, List.of());
-        UUID tenantId = ApiSupport.user(PREFIX + "tenant@door.test", PREFIX + "Test Tenant");
+        UUID tenantId = ApiSupport.user(PREFIX + "rehearsal-tenant@door.test", PREFIX + "Rehearsal Tenant");
         for (String right : List.of(HohenheimCapabilities.CONSOLE, HohenheimCapabilities.POWER,
                 HohenheimCapabilities.CONFIG, HohenheimCapabilities.EXEC)) {
             RecordGrants.grant(GrantSubjectType.USER, tenantId, InstanceModel.MODEL_ID, feenyServer, right, true);
@@ -1423,7 +1429,7 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         tenant.set(UserModel.LAST_LOGIN_AT, Now.instant().minus(Duration.ofDays(22).plusHours(23)));
         Models.get(UserModel.class).save(tenant);
         inBrowser(null, "", sessionToken, new int[] {1440, 1280, 1024, 390}, (shown, width) -> {
-            shown.navigate(url(null, "", "/admin/users?text=" + PREFIX));
+            shown.navigate(url(null, "", "/admin/users?text=" + PREFIX + "rehearsal-"));
             settled(shown);
             shown.locator("pl-table-row[data-row-key='" + tenantId + "']").waitFor();
             shown.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))");
@@ -2660,6 +2666,252 @@ class ProjectAddressJourneyTest extends HohenheimHttpTestBase {
         assertThat(TenantDatabases.canAllocate(doorOf(creatorId, mine, through))).as("step 9: New database again")
             .isTrue();
         HardDeletes.row(Models.get(DatabaseModel.class), kept);
+    }
+
+    /**
+     * A service account holds a role in one project as a person does (Gobelijn, 2026-12-16: the Ampcove install's
+     * account had to be an administrator of the whole server): the operator gives it one by tool, it is shown as a
+     * service account, its key reads exactly what a person's key with that role reads, it does the install's work in
+     * its project and is refused, in words naming who may, what is the server's manager's; taken out or switched off,
+     * its access ends at once.
+     */
+    @Test
+    void aServiceAccountHoldsARoleInOneProjectAndReadsWhatAPersonWithItReads() throws Exception {
+        new FakeDockerDaemon().install();
+        FakeHostVolumes.install();
+        try {
+            serviceAccountInOneProject();
+        } finally {
+            DatabaseService.awaitProvisioningIdle(Duration.ofSeconds(30));
+            FakeDockerDaemon.restore();
+            FakeHostVolumes.uninstall();
+        }
+    }
+
+    private void serviceAccountInOneProject() throws Exception {
+        String serviceName = PREFIX + "Ampcove install";
+        Row ampcove = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Ampcove"));
+        Row elsewhere = Models.get(ProjectModel.class).findById(ApiSupport.project(PREFIX + "Elsewhere"));
+        String ampcoveCode = codeOf(ProjectModel.MODEL_ID, ampcove.get(ProjectModel.ID));
+        String elsewhereCode = codeOf(ProjectModel.MODEL_ID, elsewhere.get(ProjectModel.ID));
+        int ampcoveApp = ApiSupport.instance(PREFIX + "ampcove-app");
+        int elsewhereApp = ApiSupport.instance(PREFIX + "elsewhere-app");
+        Projects.adoptRecord(ampcove, InstanceModel.MODEL_ID, ampcoveApp);
+        Projects.adoptRecord(elsewhere, InstanceModel.MODEL_ID, elsewhereApp);
+        String ampcoveAppCode = codeOf(InstanceModel.MODEL_ID, ampcoveApp);
+        String elsewhereAppCode = codeOf(InstanceModel.MODEL_ID, elsewhereApp);
+        int ampcoveDatabase = projectDatabase(PREFIX + "ampcove_dumped", ampcove);
+        projectDatabase(PREFIX + "elsewhere_db", elsewhere);
+        int host = HostFixtures.admittedDockerHost(PREFIX + "ampcove-host", 16384);
+        HostFixtures.giveVolumeQuota(host);
+        Row postgres = databaseServer(PREFIX + "ampcove-postgres", "postgres", host);
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        assertThat(admin.call("project_allowance_set", Map.of("code", ampcoveCode, "database_servers_postgres",
+            List.of(serverCode(postgres)), "request", UUID.randomUUID().toString())).error())
+            .as("step 0: Ampcove may make databases on its server").isFalse();
+        // Gobelijn's shape: the offline command's service, seated as an administrator, its key "*,cap:*,mcp:hohenheim";
+        // a person of the same role, and one of no role, hold keys of the same scopes.
+        List<String> scopes = List.of("*", "cap:*", McpScopes.server(HohenheimMcpModule.SERVER_NAME));
+        UUID serviceId = Accounts.createService(serviceName);
+        AdministratorRole.ROLE.seat(serviceId);
+        String serviceKey = ApiKeyService.issueToService(serviceId, serviceName, scopes, null).plaintext();
+        McpHttpSession service = McpHttpSession.open(endpoint, McpCalls.bearer(serviceKey));
+        UUID personId = ApiSupport.user(PREFIX + "ampcove-creator@door.test", PREFIX + "Ampcove Creator");
+        ProjectPeople.setRole(TenantConduits.operator(), ampcove, user(personId), ProjectRoles.CREATOR, List.of());
+        McpHttpSession person = McpHttpSession.open(endpoint, McpCalls.bearer(ApiKeyService.create(personId,
+            PREFIX + "creator-key", scopes, null).plaintext()));
+        UUID strangerId = ApiSupport.user(PREFIX + "ampcove-stranger@door.test", PREFIX + "Ampcove Stranger");
+        McpHttpSession stranger = McpHttpSession.open(endpoint, McpCalls.bearer(ApiKeyService.create(strangerId,
+            PREFIX + "stranger-key", scopes, null).plaintext()));
+        UUID managerId = ApiSupport.user(PREFIX + "ampcove-manager@door.test", PREFIX + "Ampcove Manager");
+        ProjectPeople.setRole(TenantConduits.operator(), ampcove, user(managerId), ProjectRoles.MANAGER, List.of());
+        McpHttpSession manager = McpCalls.presetSession(mcp, endpoint, managerId, PREFIX + "Ampcove Manager");
+
+        // 1. As an administrator the service reads every project's app; a Manager of Ampcove gives it no role, and a
+        //    set naming both an address and a service, or a service no account is, is refused.
+        assertThat(service.call("list", Map.of("kind", "app")).text()).as("step 1: the administrator's reach")
+            .contains(PREFIX + "ampcove-app").contains(PREFIX + "elsewhere-app");
+        McpHttpSession.Answer byManager = manager.call("project_person_set", Map.of("project", ampcoveCode,
+            "service", serviceName, "role", ProjectRoles.CREATOR.key(), "request", UUID.randomUUID().toString()));
+        assertThat(byManager.error()).as("step 1: a Manager gives a service account no role: " + byManager.text())
+            .isTrue();
+        assertThat(ProjectPeople.personOf(ampcove, user(serviceId))).as("step 1: it holds none").isNull();
+        for (Map<String, Object> wrong : List.of(
+                Map.<String, Object>of("email", PREFIX + "ampcove-stranger@door.test", "service", serviceName),
+                Map.<String, Object>of("service", PREFIX + "No such tool"))) {
+            Map<String, Object> call = new LinkedHashMap<>(wrong);
+            call.putAll(Map.of("project", ampcoveCode, "role", ProjectRoles.CREATOR.key(),
+                "request", UUID.randomUUID().toString()));
+            assertThat(admin.call("project_person_set", call).error()).as("step 1: refused: " + wrong).isTrue();
+        }
+
+        // 2. THE CALLS: the operator gives it Creator in Ampcove by its name and takes its administrator seat away by
+        //    its code, the People list's row action on it (or on a host: --unseat-administrator --name "Ampcove
+        //    install"). The answer, the project's read and its People tab say it is a service account, made on the
+        //    server, never a person.
+        McpHttpSession.Answer given = admin.call("project_person_set", Map.of("project", ampcoveCode,
+            "service", serviceName, "role", ProjectRoles.CREATOR.key(), "request", UUID.randomUUID().toString()));
+        assertThat(given.error()).as("step 2: " + given.text()).isFalse();
+        assertThat(given.text()).as("step 2: the answer names it as a service account")
+            .contains(serviceName + ", a service account, is in the project as Creator");
+        assertThat(adminGet("/admin/users?text=" + URLEncoder.encode(serviceName, StandardCharsets.UTF_8)).body())
+            .as("step 2: the People list offers its seat's removal on its row")
+            .contains("/admin/users/invoke/zenit.unseat_administrator?ids=" + serviceId);
+        McpHttpSession.Answer unseated = admin.call("person_reset", Map.of("code",
+            codeOf(UserModel.MODEL_ID, serviceId), "what", "administrator"));
+        assertThat(unseated.text()).as("step 2: THE ASSERTION -- its seat taken away")
+            .startsWith("Taken out of the Administrator role");
+        assertThat(AdministratorRole.ROLE.seatedAmong(List.of(serviceId))).as("step 2: no seat left").isEmpty();
+        assertThat(Objects.requireNonNull(ProjectPeople.personOf(ampcove, user(serviceId))).role())
+            .as("step 2: Creator of Ampcove").isEqualTo(ProjectRoles.CREATOR);
+        assertThat(admin.call("read", Map.of("codes", List.of(ampcoveCode))).text())
+            .as("step 2: THE ASSERTION -- the project's read says it as a service account")
+            .contains(serviceName + " (service account): Creator");
+        String peopleTab = adminGet("/admin/projects/" + ampcove.get(ProjectModel.ID) + "/page/"
+            + HohenheimSlugs.Tab.MEMBERS).body();
+        assertThat(peopleTab).as("step 2: People shows it marked, with who made it, never as a person")
+            .contains(serviceName).contains("Service account").contains("Made with a command on the server")
+            .doesNotContain("Not a person");
+
+        // 3. Every read answers it exactly what it answers a person who is Creator of Ampcove: its lists, a record of
+        //    its project and one of another, their history and an app's log; nothing of Elsewhere is named.
+        Map<String, Map<String, Object>> reads = new LinkedHashMap<>();
+        reads.put("list apps", Map.of("kind", "app"));
+        reads.put("list apps found by name", Map.of("kind", "app", "search", PREFIX + "elsewhere"));
+        reads.put("list databases", Map.of("kind", "database"));
+        reads.put("list projects", Map.of("kind", "project"));
+        reads.put("list servers", Map.of("kind", "server"));
+        reads.put("list database servers", Map.of("kind", "database_server"));
+        reads.put("list accounts", Map.of("kind", "user"));
+        reads.put("read its app", Map.of("codes", List.of(ampcoveAppCode)));
+        reads.put("read another project's app", Map.of("codes", List.of(elsewhereAppCode)));
+        reads.put("history of its app", Map.of("code", ampcoveAppCode));
+        reads.put("history of another project's app", Map.of("code", elsewhereAppCode));
+        reads.put("log of another project's app", Map.of("code", elsewhereAppCode));
+        Map<String, String> unlike = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Object>> read : reads.entrySet()) {
+            String tool = read.getKey().startsWith("list") ? "list" : read.getKey().startsWith("read") ? "read"
+                : read.getKey().startsWith("history") ? "history" : "logs";
+            McpHttpSession.Answer answered = service.call(tool, read.getValue());
+            String asService = answered.text();
+            // A read of its own project's app answers, so the comparison is no two equal refusals.
+            if (read.getKey().endsWith("its app")) {
+                assertThat(answered.error()).as("step 3: " + read.getKey() + " answers: " + asService).isFalse();
+            }
+            String asPerson = person.call(tool, read.getValue()).text();
+            if (!asService.equals(asPerson)) {
+                unlike.put(read.getKey(), "service: " + asService + "\nperson: " + asPerson);
+            }
+            assertThat(asService).as("step 3: " + read.getKey() + " names nothing of Elsewhere")
+                .doesNotContain(PREFIX + "elsewhere");
+        }
+        assertThat(unlike).as("step 3: THE ASSERTION -- every read answers it as it answers the person").isEmpty();
+        assertThat(service.call("list", Map.of("kind", "app")).text()).as("step 3: its project's app")
+            .contains(PREFIX + "ampcove-app");
+
+        // 4. The install's calls: inside Ampcove it makes a database on the server Ampcove may use and a schedule of
+        //    its app (run as itself); what is the server's manager's (an address, an
+        //    app without a template, a folder, a database's dump, a database server) is refused naming who may;
+        //    nothing of Elsewhere is its.
+        Map<String, McpHttpSession.Answer> walk = new LinkedHashMap<>();
+        walk.put("database_set: a database in Ampcove", service.call("database_set", Map.of("name",
+            PREFIX + "ampcove_db", "engine", "postgres", "project", ampcoveCode, "request", uuid())));
+        walk.put("schedule_set: a schedule of its app", service.call("schedule_set", Map.of("app", ampcoveAppCode,
+            "name", PREFIX + "ampcove-nightly", "cron", "0 4 * * *", "steps", List.of(Map.of("action", "stop")),
+            "request", uuid())));
+        walk.put("address_app_set: an address of its app", service.call("address_app_set", Map.of("name",
+            PREFIX + "ampcove-site", "app", ampcoveAppCode, "request", uuid())));
+        walk.put("app_application_set: an app built from its repository", service.call("app_application_set",
+            Map.of("name", PREFIX + "ampcove-built", "project", ampcoveCode, "repository_url",
+                "https://example.invalid/ampcove.git", "request", uuid())));
+        walk.put("volume_set: a folder of its app", service.call("volume_set", Map.of("owner", ampcoveAppCode,
+            "name", "analysis", "container_path", "/data/analysis", "request", uuid())));
+        walk.put("back_up: a dump of its database", service.call("back_up", Map.of("code",
+            codeOf(DatabaseModel.MODEL_ID, ampcoveDatabase), "request", uuid())));
+        walk.put("database_server_set: a database server", service.call("database_server_set", Map.of("name",
+            PREFIX + "ampcove-own-pg", "engine", "postgres", "request", uuid())));
+        walk.put("schedule_set: on another project's app", service.call("schedule_set", Map.of("app",
+            elsewhereAppCode, "cron", "0 4 * * *", "steps", List.of(Map.of("action", "stop")), "request", uuid())));
+        walk.put("database_set: a database in another project", service.call("database_set", Map.of("name",
+            PREFIX + "elsewhere_new", "engine", "postgres", "project", elsewhereCode, "request", uuid())));
+        Map<String, String> outcomes = new LinkedHashMap<>();
+        StringBuilder said = new StringBuilder();
+        walk.forEach((call, answer) -> {
+            outcomes.put(call, answer.error() ? "refused" : "done");
+            said.append('\n').append(call).append(": ").append(answer.text());
+        });
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("database_set: a database in Ampcove", "done");
+        expected.put("schedule_set: a schedule of its app", "done");
+        expected.put("address_app_set: an address of its app", "refused");
+        expected.put("app_application_set: an app built from its repository", "refused");
+        expected.put("volume_set: a folder of its app", "refused");
+        expected.put("back_up: a dump of its database", "refused");
+        expected.put("database_server_set: a database server", "refused");
+        expected.put("schedule_set: on another project's app", "refused");
+        expected.put("database_set: a database in another project", "refused");
+        assertThat(outcomes).as("step 4: THE ASSERTION -- what it may do in Ampcove, and nothing more" + said)
+            .isEqualTo(expected);
+        List<String> unnamed = new ArrayList<>();
+        for (String managers : List.of("address_app_set: an address of its app",
+                "app_application_set: an app built from its repository", "volume_set: a folder of its app",
+                "back_up: a dump of its database", "database_server_set: a database server")) {
+            if (!walk.get(managers).text().contains("administrator")) {
+                unnamed.add(managers + ": " + walk.get(managers).text());
+            }
+        }
+        assertThat(unnamed).as("step 4: THE ASSERTION -- the manager's work is refused naming who may").isEmpty();
+        Row schedule = Objects.requireNonNull(Models.get(RecordScheduleModel.class).find().noCache()
+            .where(RecordScheduleModel.NAME.eq(PREFIX + "ampcove-nightly")).first(), "step 4: its schedule");
+        assertThat((Object) schedule.get(RecordScheduleModel.RUN_AS)).as("step 4: its schedule runs as itself")
+            .isEqualTo(serviceId);
+        // Stored under its owner's prefix (run 116: "o94766cc2-door-ampcove_db"), so found by what it contains.
+        Row database = Objects.requireNonNull(Models.get(DatabaseModel.class).find()
+            .where(DatabaseModel.NAME.contains(PREFIX + "ampcove_db")).first(), "step 4: its database");
+        assertThat(Projects.projectOf(DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID)))
+            .as("step 4: the database is Ampcove's").extracting(row -> (Object) row.get(ProjectModel.ID))
+            .isEqualTo(ampcove.get(ProjectModel.ID));
+
+        // 5. Taken out of Ampcove by its name, it reads what an account of no role reads and changes nothing there at
+        //    once; its schedule stays, running as it, so its next run finds it may no longer do the work.
+        McpHttpSession.Answer out = admin.call("project_person_set", Map.of("project", ampcoveCode,
+            "service", serviceName, "remove", true, "request", uuid()));
+        assertThat(out.error()).as("step 5: " + out.text()).isFalse();
+        assertThat(service.call("list", Map.of("kind", "app")).text())
+            .as("step 5: THE ASSERTION -- it reads what an account of no role reads")
+            .isEqualTo(stranger.call("list", Map.of("kind", "app")).text()).doesNotContain(PREFIX + "ampcove-app");
+        assertThat(service.call("schedule_set", Map.of("app", ampcoveAppCode, "cron", "0 5 * * *",
+            "steps", List.of(Map.of("action", "stop")), "request", uuid())).error())
+            .as("step 5: and changes nothing there").isTrue();
+        assertThat((Object) Objects.requireNonNull(Models.get(RecordScheduleModel.class).findById(
+            schedule.get(RecordScheduleModel.ID))).get(RecordScheduleModel.RUN_AS))
+            .as("step 5: its schedule stays, running as it").isEqualTo(serviceId);
+
+        // 6. Switched off, its key signs nothing in.
+        Accounts.disable(Objects.requireNonNull(Models.get(UserModel.class).find().noCache()
+            .where(UserModel.ID.eq(serviceId)).first()));
+        assertThat(ApiKeyService.authenticate(serviceKey)).as("step 6: THE ASSERTION -- its key signs nothing in")
+            .isNull();
+    }
+
+    /** @return a database of the project's, its container never run */
+    private static int projectDatabase(String name, Row project) {
+        Row database = Models.get(DatabaseModel.class).createEmptyRow();
+        Map.<String, Object>of(DatabaseModel.NAME.getName(), name, DatabaseModel.ENGINE.getName(), "mysql",
+            DatabaseModel.PLACEMENT.getName(), DatabaseModel.PLACEMENT_DEDICATED, DatabaseModel.HOST_ID.getName(),
+            HostModel.localHostId(), DatabaseModel.DB_NAME.getName(), name, DatabaseModel.DB_USER.getName(), name,
+            DatabaseModel.DB_PASSWORD.getName(), "a-database-password-long-enough", DatabaseModel.STATUS.getName(),
+            DatabaseModel.STATUS_ACTIVE).forEach(database::set);
+        Models.get(DatabaseModel.class).save(database);
+        Projects.adoptRecord(project, DatabaseModel.MODEL_ID, database.get(DatabaseModel.ID));
+        return database.get(DatabaseModel.ID);
+    }
+
+    private static String uuid() {
+        return UUID.randomUUID().toString();
     }
 
     /** @return where the funnel puts a database the caller makes into the project (TenantDatabases.allocate's rule) */

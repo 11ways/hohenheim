@@ -25,6 +25,7 @@ import be.elevenways.zenit.auth.model.GrantSubjectType;
 import be.elevenways.zenit.auth.model.PermissionGroupModel;
 import be.elevenways.zenit.auth.model.RecordGrantModel;
 import be.elevenways.zenit.auth.model.UserModel;
+import be.elevenways.zenit.auth.server.Accounts;
 import be.elevenways.zenit.auth.server.GroupDoors;
 import be.elevenways.zenit.auth.server.AuthMail;
 import be.elevenways.zenit.auth.server.cms.AuthAdminParts;
@@ -175,9 +176,13 @@ public final class ProjectMembershipParts {
     private static final FormEntry PROJECT_INPUT = OperationForms.recordChoice(PROJECT_ARGUMENT,
         HohenheimMicrocopy.HOHENHEIM_FIELD.of("project"), HohenheimMicrocopy.PROJECT.of("person_project_help"),
         ProjectModel.MODEL_ID, OptionSource.dynamic(context -> projectOptions(context.accessContext())), false);
-    private static final StringField EMAIL = StringField.builder("email").required()
+    private static final StringField EMAIL = StringField.builder("email")
         .label(HohenheimMicrocopy.PROJECT.of("person_email"))
         .help(HohenheimMicrocopy.PROJECT.of("person_email_help")).build();
+    /** A service account in a person's place, by its name: offered to an administrator alone, who alone gives one. */
+    private static final StringField SERVICE = StringField.builder(ProjectPeople.SERVICE_ENTRY_NAME)
+        .label(HohenheimMicrocopy.PROJECT.of("person_service"))
+        .help(HohenheimMicrocopy.PROJECT.of("person_service_help")).build();
     private static final EnumField ROLE_INPUT = roleField(EnumField.builder("role")
         .label(HohenheimMicrocopy.PROJECT.of("role"))
         .help(HohenheimMicrocopy.PROJECT.of("role_help")));
@@ -195,6 +200,8 @@ public final class ProjectMembershipParts {
     // The Add dialog says the chosen role's words under its choice, the role card's own (ProjectRoles.Role
     // .description), in its help's place on screen; a tool keeps the help. A change keeps its own short help.
     private static final FormSpec SET_FORM = withRights(FormSpec.builder().add(PROJECT_INPUT).add(EMAIL)
+        .add(Select.of(SERVICE).options(OptionSource.dynamic(context -> serviceOptions(context.accessContext())))
+            .build())
         .add(roleChoice(ROLE_INPUT, true))).add(REMOVE_INPUT).build();
     private static final FormSpec ROLE_FORM = withRights(FormSpec.builder().add(roleChoice(ROLE_CHANGE, false)))
         .build();
@@ -204,10 +211,12 @@ public final class ProjectMembershipParts {
      * {@link ProjectRoles#CHOICES}, by their keys: the boot check holds the two together).
      *
      * @param project the project's id, none at a project's address (the address's own)
+     * @param service the name of a service account, named instead of a person's address
      */
-    public record SetInput(@Nullable String project, @Nullable String email, @Nullable String role,
-                           @Nullable Boolean console_power, @Nullable String files, @Nullable Boolean backups,
-                           @Nullable Boolean config, @Nullable Boolean shell, @Nullable Boolean remove) {
+    public record SetInput(@Nullable String project, @Nullable String email, @Nullable String service,
+                           @Nullable String role, @Nullable Boolean console_power, @Nullable String files,
+                           @Nullable Boolean backups, @Nullable Boolean config, @Nullable Boolean shell,
+                           @Nullable Boolean remove) {
     }
 
     /** The role form, one component per form entry. */
@@ -215,7 +224,10 @@ public final class ProjectMembershipParts {
                             @Nullable Boolean backups, @Nullable Boolean config, @Nullable Boolean shell) {
     }
 
-    /** Gives the person an address names a role in a project, adding him when he is not in it yet, or removes him. */
+    /**
+     * Gives the person an address names, or a service account its name names, a role in a project, adding him when he
+     * is not in it yet, or removes him.
+     */
     public static final Operation<Void, SetInput, Microcopy> SET = Operation.declare(
             HohenheimIds.id("project_person_set"))
         .happened(HohenheimActivityAction.PROJECT_PERSON_CHANGED.happened())
@@ -227,6 +239,7 @@ public final class ProjectMembershipParts {
         .input(OperationInput.of(SET_FORM, SetInput.class, values -> new SetInput(
             values.get(PROJECT_ARGUMENT) == null ? null : String.valueOf(values.get(PROJECT_ARGUMENT)),
             values.get(EMAIL.getName()) instanceof String email ? email : null,
+            values.get(SERVICE.getName()) instanceof String service ? service : null,
             values.get(ROLE_INPUT.getName()) instanceof String role ? role : null,
             picked(values, "console_power"), chosen(values, "files"), picked(values, "backups"),
             picked(values, "config"), picked(values, "shell"), picked(values, REMOVE_ARGUMENT))))
@@ -288,6 +301,14 @@ public final class ProjectMembershipParts {
                 SetInput input = Objects.requireNonNull(call.input(), "the set form is the input");
                 AccessContext access = Objects.requireNonNull(call.access(), "a set has its caller");
                 Row project = Objects.requireNonNull(projectOf(input.project(), access), "authorized above");
+                boolean byAddress = input.email() != null && !input.email().isBlank();
+                boolean byService = input.service() != null && !input.service().isBlank();
+                if (byAddress == byService) {
+                    throw Violations.ofForm(HohenheimMicrocopy.PROJECT.of("person_or_service"));
+                }
+                if (byService) {
+                    return setService(input, access, project);
+                }
                 String email = String.valueOf(input.email());
                 // The act names the person and the project before the write, so it heads the act's lines (S5.6).
                 told(project, email, Boolean.TRUE.equals(input.remove()));
@@ -297,12 +318,8 @@ public final class ProjectMembershipParts {
                 }
                 // A patch for someone already listed: a role or a right the call does not name stays as it is.
                 ProjectPeople.Person listed = ProjectPeople.personByAddress(project, input.email());
-                ProjectRoles.Role role = input.role() == null && listed != null && listed.role() != null
-                    ? listed.role() : roleOf(input.role());
-                List<ProjectRoles.Right> held = listed == null ? List.of() : listed.picks();
-                boolean invited = ProjectPeople.set(access, project, input.email(), role, picks(
-                    kept(input.console_power(), 0, held), kept(input.files(), 1, held),
-                    kept(input.backups(), 2, held), kept(input.config(), 3, held), kept(input.shell(), 4, held)));
+                ProjectRoles.Role role = roleKept(input, listed);
+                boolean invited = ProjectPeople.set(access, project, input.email(), role, picksKept(input, listed));
                 // How the person gets in is said alike for an address with an account and one without (the answer
                 // never tells them apart): an invitation mail, or, where none can reach the address, an
                 // administrator's resend.
@@ -361,6 +378,77 @@ public final class ProjectMembershipParts {
     }
 
     private ProjectMembershipParts() {}
+
+    /**
+     * The set naming a service account by its name instead of a person's address: given its role at once by an
+     * administrator, or taken out by whoever manages the project's people.
+     *
+     * @throws Violations {@code service_admin_only} giving one as no administrator, {@code service_unknown} for a name
+     *                    no service carries or several do, {@code service_not_in} taking out one not in the project
+     */
+    private static @NonNull Microcopy setService(@NonNull SetInput input, @NonNull AccessContext access,
+                                                 @NonNull Row project) {
+        String name = Objects.requireNonNull(input.service()).strip();
+        boolean remove = Boolean.TRUE.equals(input.remove());
+        // Who may give one is judged before the name is looked up, so a refusal says nothing of which names exist.
+        if (!remove && !HohenheimAccess.isAdmin(access)) {
+            throw Violations.ofField(SERVICE.getName(), name, HohenheimMicrocopy.PROJECT.of("service_admin_only"));
+        }
+        // A switched-off service is no service any more yet keeps what it held: its removal finds it among the
+        // accounts standing for no person that the project lists.
+        List<SubjectTag> named = new ArrayList<>();
+        for (Row account : Models.get(UserModel.class).find().noCache().where(UserModel.DISPLAY_NAME.eq(name))
+                .and(UserModel.PERSON.eq(Boolean.FALSE)).all()) {
+            SubjectTag tag = new SubjectTag(GrantSubjectType.USER, account.get(UserModel.ID));
+            if (remove ? ProjectPeople.personOf(project, tag) != null : UserModel.actsAsService(account)) {
+                named.add(tag);
+            }
+        }
+        SubjectTag subject = named.size() == 1 ? named.getFirst() : null;
+        ProjectPeople.Person listed = subject == null ? null : ProjectPeople.personOf(project, subject);
+        if (remove) {
+            if (listed == null) {
+                throw Violations.ofField(SERVICE.getName(), name, HohenheimMicrocopy.PROJECT.of("service_not_in"));
+            }
+            told(project, name, true);
+            ProjectPeople.remove(access, project, subject);
+            return HohenheimMicrocopy.PROJECT.of("person_removed").withArg("name", name);
+        }
+        if (subject == null) {
+            throw Violations.ofField(SERVICE.getName(), name, HohenheimMicrocopy.PROJECT.of("service_unknown"));
+        }
+        told(project, name, false);
+        ProjectRoles.Role role = roleKept(input, listed);
+        ProjectPeople.setService(access, project, subject.id(), role, picksKept(input, listed));
+        return HohenheimMicrocopy.PROJECT.of("service_set").withArg("name", name).withArg("role", role.label());
+    }
+
+    /** @return the role the set names, else the one the listed person holds: a patch keeps what it does not name */
+    private static ProjectRoles.@NonNull Role roleKept(@NonNull SetInput input,
+                                                      ProjectPeople.@Nullable Person listed) {
+        return input.role() == null && listed != null && listed.role() != null ? listed.role() : roleOf(input.role());
+    }
+
+    /** @return the rights the set picks, each choice it does not name kept as the listed person holds it */
+    private static @NonNull List<ProjectRoles.Right> picksKept(@NonNull SetInput input,
+                                                              ProjectPeople.@Nullable Person listed) {
+        List<ProjectRoles.Right> held = listed == null ? List.of() : listed.picks();
+        return picks(kept(input.console_power(), 0, held), kept(input.files(), 1, held),
+            kept(input.backups(), 2, held), kept(input.config(), 3, held), kept(input.shell(), 4, held));
+    }
+
+    /** @return the service accounts a set may name, by their names: an administrator's alone, who alone gives one */
+    private static @NonNull List<FieldOption<String>> serviceOptions(@NonNull AccessContext access) {
+        if (!HohenheimAccess.isAdmin(access)) {
+            return List.of();
+        }
+        List<FieldOption<String>> options = new ArrayList<>();
+        for (Row service : Accounts.services()) {
+            String name = UserModel.personName(service);
+            options.add(FieldOption.of(name, Microcopy.literal(name)));
+        }
+        return options;
+    }
 
     /** Records on the project that the person was given a role in it, or taken out of it ({@code taken}). */
     private static void told(@NonNull Row project, @NonNull String person, boolean taken) {
@@ -730,9 +818,14 @@ public final class ProjectMembershipParts {
             }
             Microcopy role = person.role() == null ? HohenheimMicrocopy.PROJECT.of("role_none")
                 : roleOf(person.role()).label();
+            // An account standing for no person in a project is a service account (a switched-off one too): said as
+            // one, never read as a person.
+            Microcopy who = person.person().noPerson()
+                ? HohenheimMicrocopy.PROJECT.of("service_named").withArg("name", person.member())
+                : Microcopy.literal(person.member());
             Microcopy said = person.may() == null
-                ? HohenheimMicrocopy.PROJECT.of("person_line").withArg("name", person.member()).withArg("role", role)
-                : HohenheimMicrocopy.PROJECT.of("person_line_may").withArg("name", person.member())
+                ? HohenheimMicrocopy.PROJECT.of("person_line").withArg("name", who).withArg("role", role)
+                : HohenheimMicrocopy.PROJECT.of("person_line_may").withArg("name", who)
                     .withArg("role", role).withArg("may", person.may());
             lines.computeIfAbsent(project, ignored -> new ArrayList<>())
                 .add(new RecordReadLines.Line("person", access.text(said)));
@@ -899,7 +992,7 @@ public final class ProjectMembershipParts {
                     : String.valueOf(labels.getOrDefault(subject, subject));
                 Row user = person.invited() ? null : users.get(person.subject().id());
                 AuthPersonCell face = user != null && person.subject().type() == GrantSubjectType.USER
-                    ? AuthAdminParts.personCell(user) : new AuthPersonCell(label, "", "", false, false);
+                    ? AuthAdminParts.personCell(user) : new AuthPersonCell(label, "", "", false, false, false);
                 rows.add(new Membership(person.projectId() + ":" + subject, person.projectId(), person.groupId(), name,
                     person.subject().type().key(), person.subject().id(), label, face,
                     person.role() == null ? null : person.role().key(), says,

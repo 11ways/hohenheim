@@ -82,6 +82,9 @@ public final class ProjectPeople {
     /** The entry a refusal of a people change lands on. */
     public static final String ENTRY_NAME = "role";
 
+    /** The entry a refusal of giving a service account a role lands on. */
+    public static final String SERVICE_ENTRY_NAME = "service";
+
     /** One fence per project: every change of its people holds it until its transaction ends. */
     private static final LeaseKeys FENCE = LeaseKeys.declareLeaf(HohenheimIds.id("project_people"),
         "hohenheim_project_people_");
@@ -372,6 +375,43 @@ public final class ProjectPeople {
     }
 
     /**
+     * Gives a service account a role in the project at once, as a person of it holds one: a service accepts no
+     * invitation, so only an administrator gives it one; its Manager or an administrator takes it out
+     * ({@link #remove}).
+     *
+     * AIDEV-NOTE: a service holds grants as a person does (GrantSubjectType.USER.mayHoldGrants), so the role is the
+     * same rights on the project group's row and the same membership, read by every gate a person's role is; nothing
+     * reads it as a service. A switched-off account is no service and is refused here.
+     *
+     * @throws Violations {@code service_admin_only} for an actor who is no administrator, {@code service_unknown} for
+     *                    an account that is no service, or as {@link #setRole} refuses
+     */
+    public static void setService(@NonNull AccessContext actor, @NonNull Row project, @NonNull UUID service,
+                                  ProjectRoles.@NonNull Role role, @NonNull List<ProjectRoles.Right> picks) {
+        if (!HohenheimAccess.isAdmin(actor)) {
+            throw Violations.ofField(SERVICE_ENTRY_NAME, service.toString(),
+                HohenheimMicrocopy.PROJECT.of("service_admin_only"));
+        }
+        Row account = Models.get(UserModel.class).find().noCache().where(UserModel.ID.eq(service)).first();
+        if (account == null || !UserModel.actsAsService(account)) {
+            throw Violations.ofField(SERVICE_ENTRY_NAME, service.toString(),
+                HohenheimMicrocopy.PROJECT.of("service_unknown"));
+        }
+        fenced(project, () -> {
+            writeRole(actor, project, new SubjectTag(GrantSubjectType.USER, service), role, picks);
+            return null;
+        });
+    }
+
+    /** @return the person of the project the subject is, as People lists him; null when he is none of them */
+    public static @Nullable Person personOf(@NonNull Row project, @NonNull SubjectTag subject) {
+        for (Person person : peopleOf(List.of(project)).getFirst()) {
+            if (person.subject().equals(subject)) return person;
+        }
+        return null;
+    }
+
+    /**
      * Removes a person from the project: its rights and its membership, or an invited one's invitation.
      *
      * @throws Violations when it is the project's last Manager, or GrantAdministration refuses the change
@@ -403,11 +443,8 @@ public final class ProjectPeople {
     /** @return the person of the project an address names, as People lists him; null when he is none of them */
     public static @Nullable Person personByAddress(@NonNull Row project, @Nullable String email) {
         Row account = AccountAddresses.holder(email);
-        SubjectTag subject = account == null ? null : new SubjectTag(GrantSubjectType.USER, account.get(UserModel.ID));
-        for (Person person : peopleOf(List.of(project)).getFirst()) {
-            if (person.subject().equals(subject)) return person;
-        }
-        return null;
+        return account == null ? null
+            : personOf(project, new SubjectTag(GrantSubjectType.USER, account.get(UserModel.ID)));
     }
 
     /**

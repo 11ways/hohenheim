@@ -136,7 +136,9 @@ public final class SiteOperationHandlers {
             .availability(Availability.batch((sites, access) -> rollbackRefusals(sites)))
             .handle(SiteOperationHandlers::rollback);
         // The panel's create and every site kind's tool (SiteKindWrites) post this one operation: a first address it
-        // makes gets its certificate by itself, as an address the Domains list adds does (AddressWrites).
+        // makes gets its certificate by itself, as an address the Domains list adds does (AddressWrites). Its refusal
+        // only hides the create offer: a caller it refuses is answered by the resource's create (ResourceWrites) in
+        // core's FORBIDDEN words, which a tool's caller reads with who may.
         OperationHandlers.attach(SiteWrites.CREATE)
             .authorize((none, input, access) -> HohenheimAccess.isAdmin(access) ? null
                 : new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "creating a site is installation administration"))

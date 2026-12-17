@@ -21,9 +21,12 @@ public final class KeptFromAssistants {
     public static final String BAN = "a ban has no code, as a never-reused number per ban would be wasted;"
         + " ban_set names it by its address and lifts every ban of it in force";
 
-    /** A project's person, who carries no code: project_person_set names him by the project and his address. */
+    /**
+     * A project's person, who carries no code: project_person_set names him by the project and his address, a service
+     * account by its name.
+     */
     public static final String PROJECT_PERSON = "a project's person has no code; project_person_set names him by the"
-        + " project's code and his address, removal included";
+        + " project's code and his address, a service account by its name, removal included";
 
     /** A project's address, which carries no code: project_address_set names it by the project and its host name. */
     public static final String PROJECT_ADDRESS = "a project's address has no code; project_address_set names it by the"

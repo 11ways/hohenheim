@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.activity.OperationSentences;
 import be.elevenways.hohenheim.HohenheimIds;
 import be.elevenways.hohenheim.HohenheimMicrocopy;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.server.api.ApiConduits;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -664,7 +665,7 @@ public final class PanelRecordWrites {
             if (found == null) return this.word + " absent: nothing removed";
             Panel panel = panelOf(caller);
             Row doomed = found;
-            Runnable delete = () -> ResourceWrites.delete(panel, offering(resourceOf(panel, this.slug),
+            Runnable delete = () -> ResourceWrites.delete(panel, offering(panel, resourceOf(panel, this.slug),
                 ResourceVerb.DELETE), doomed, caller);
             if (this.removal != null) {
                 this.removal.around(input, delete);
@@ -982,7 +983,7 @@ public final class PanelRecordWrites {
         @Nullable Consumer<Integer> after = handled.isEmpty() || this.alsoCreated == null ? null
             : this.alsoCreated.judge(input, handled, caller);
         Panel panel = panelOf(caller);
-        PanelResource<Row> resource = offering(this.resource(panel), ResourceVerb.CREATE);
+        PanelResource<Row> resource = offering(panel, this.resource(panel), ResourceVerb.CREATE);
         // Filled once the caller's panel offers the create, inside the create's command, so a refused create
         // rolls back what the fill wrote.
         if (this.fill != null) {
@@ -1068,7 +1069,7 @@ public final class PanelRecordWrites {
             : this.also.judge(record, input, handled, caller);
         Set<String> held = Set.of();
         if (!raw.isEmpty()) {
-            offering(resource, ResourceVerb.UPDATE);
+            offering(panel, resource, ResourceVerb.UPDATE);
             Map<String, Object> posted = edited(resource, record, this.posted(resource, raw));
             Runnable write = () -> KindSettingsWrites.speaking(() -> {
                 ResourceWrites.update(panel, resource, Objects.requireNonNull(record.get(this.idField.getName())),
@@ -1154,7 +1155,7 @@ public final class PanelRecordWrites {
     /**
      * @return the panel's resource of this slug
      * @throws DomainRefusal {@link HohenheimPanel#roleOff} for a resource this server's roles left out, else forbidden
-     *                       for a caller whose panel declares none (an operator-only resource on /manage)
+     *                       for a caller whose panel declares none (an operator-only resource on /manage, said so)
      */
     private static @NonNull PanelResource<Row> resourceOf(@NonNull Panel panel, @NonNull String slug) {
         PanelResource<Row> resource = CmsSupport.declaredRowEntry(panel, slug);
@@ -1163,7 +1164,7 @@ public final class PanelRecordWrites {
             if (roleOff != null) {
                 throw roleOff;
             }
-            throw new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "the caller's panel declares no " + slug);
+            throw notOffered(panel, "the caller's panel declares no " + slug);
         }
         return resource;
     }
@@ -1191,7 +1192,7 @@ public final class PanelRecordWrites {
     /** Deletes a record of the resource through the caller's panel, as its delete button does. */
     public static void deleteChild(@NonNull String slug, @NonNull Row record, @NonNull AccessContext caller) {
         Panel panel = panelOf(caller);
-        ResourceWrites.delete(panel, offering(resourceOf(panel, slug), ResourceVerb.DELETE), record, caller);
+        ResourceWrites.delete(panel, offering(panel, resourceOf(panel, slug), ResourceVerb.DELETE), record, caller);
     }
 
     /**
@@ -1204,7 +1205,7 @@ public final class PanelRecordWrites {
     public static @NonNull Object createThrough(@NonNull String slug, @NonNull Map<String, Object> stored,
                                                 @NonNull AccessContext caller) {
         Panel panel = panelOf(caller);
-        PanelResource<Row> resource = offering(resourceOf(panel, slug), ResourceVerb.CREATE);
+        PanelResource<Row> resource = offering(panel, resourceOf(panel, slug), ResourceVerb.CREATE);
         Map<String, Object> posted = KindSettingsWrites.posted(List.of(), ApiConduits.formValues(resource, stored));
         return ResourceWrites.create(panel, resource, posted, caller);
     }
@@ -1219,7 +1220,7 @@ public final class PanelRecordWrites {
     public static void updateThrough(@NonNull String slug, @NonNull Object key, @NonNull Row record,
                                      @NonNull Map<String, Object> stored, @NonNull AccessContext caller) {
         Panel panel = panelOf(caller);
-        PanelResource<Row> resource = offering(resourceOf(panel, slug), ResourceVerb.UPDATE);
+        PanelResource<Row> resource = offering(panel, resourceOf(panel, slug), ResourceVerb.UPDATE);
         Map<String, Object> posted = edited(resource, record,
             KindSettingsWrites.posted(List.of(), ApiConduits.formValues(resource, stored)));
         ResourceWrites.update(panel, resource, key, record, posted, caller);
@@ -1229,13 +1230,28 @@ public final class PanelRecordWrites {
      * @return the resource, once it offers the caller's panel the verb
      * @throws DomainRefusal forbidden where it does not (a read-only /manage twin), as its missing button says
      */
-    private static @NonNull PanelResource<Row> offering(@NonNull PanelResource<Row> resource,
+    private static @NonNull PanelResource<Row> offering(@NonNull Panel panel, @NonNull PanelResource<Row> resource,
                                                         @NonNull ResourceVerb verb) {
         if (!resource.offers(verb)) {
-            throw new DomainRefusal(ZenitRefusalReason.FORBIDDEN, "resource " + resource.id() + " offers this caller"
-                + " no " + verb);
+            throw notOffered(panel, "resource " + resource.id() + " offers this caller no " + verb);
         }
         return resource;
+    }
+
+    /**
+     * The refusal of a write the caller's panel does not take: on /manage it is an administrator's, and says so (a
+     * project's people are told who may, Gobelijn 2026-12-16); the operator's panel's own says nothing more.
+     *
+     * AIDEV-NOTE: every write lives on the operator's panel; the /manage twin takes a part of them, so a write it lacks
+     * is one only an administrator makes. A resource a server's role left out is refused before
+     * (HohenheimPanel.roleOff).
+     */
+    private static @NonNull DomainRefusal notOffered(@NonNull Panel panel, @NonNull String diagnostic) {
+        if (!HohenheimSlugs.MANAGE.equals(panel.slug())) {
+            return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, diagnostic);
+        }
+        Microcopy words = HohenheimMicrocopy.VIOLATIONS.of("administrator_only");
+        return new DomainRefusal(ZenitRefusalReason.FORBIDDEN, diagnostic, words);
     }
 
     /** Declares a resource's settings, links and change entries in the order a form lists them. */
