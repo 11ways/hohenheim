@@ -49,6 +49,7 @@ HEAP="$(sed -n 's/.*MemTotal [0-9]*MB -> \(-Xmx[0-9]*m\)$/\1/p' <<<"$PLAN")"
 MIGRATION_LINE="$(grep -m1 -F -- '--run-migrations' <<<"$PLAN" || true)"
 expect "the heap rule names its -Xmx" "$HEAP" "-Xmx"
 expect "the migration JVM gets the unit's options" "$MIGRATION_LINE" "env JAVA_TOOL_OPTIONS='-Xms128m $HEAP -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC"
+expect "a person's offline command is written root-owned 0755" "$PLAN" "write /usr/local/sbin/hohenheim-offline (mode 0755, owner root:root"
 expect "prints the setup step" "$PLAN" "redirects to /setup"
 expect "no docker without a docker role" "$PLAN" "docker-ce" no
 expect "no volume root without the flag" "$PLAN" "neither --volume-root nor --volume-root-size given"
@@ -98,7 +99,7 @@ expect "and the log says so, which it did not (R13 N2)" "$PLAN" "btrfs quota acc
 expect "the next steps name the loop file and the real disk" "$PLAN" "mount a btrfs partition or disk at"
 expect "the next steps use the server tools" "$PLAN" "host_set posture" no
 expect "no retired host tool names" "$PLAN" "host_admission_set" no
-expect "SFTP stays off without --sftp" "$PLAN" "SFTP for app files is off"
+expect "SFTP stays off without --sftp" "$PLAN" "SFTP for app files and shared folders is off"
 PLAN="$(plan_of --roles instances --volume-root /srv/volumes --volume-root-size 4)"
 expect "--volume-root is baked into the helper plan" "$PLAN" "write /usr/local/libexec/hohenheim/hohenheim-helper"
 expect "a loop file goes at the given root" "$PLAN" "mount /srv/volumes"

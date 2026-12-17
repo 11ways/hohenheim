@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.model.BackupTargetModel;
 import be.elevenways.hohenheim.server.HandlerSupport;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
+import be.elevenways.hohenheim.server.host.HostKeys;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.text.SlugText;
 import be.elevenways.protoblast.common.time.Now;
@@ -79,6 +80,7 @@ public final class BorgSheet {
             .withArg("address", address.spelled())
             .withArg("host_key", hostKey == null ? "" : hostKey)
             .withArg("fingerprint", hostKey == null ? "" : BorgRepository.fingerprintOf(hostKey))
+            .withArg("known_host", hostKey == null ? "" : knownHostOf(address, hostKey))
             .withArg("id", String.valueOf(repository.get(BorgRepository.ID)))
             .withArg("passphrase", String.valueOf(BorgStorageKind.textOf(
                 settings.get(BorgStorageKind.PASSPHRASE.getName()))))
@@ -120,6 +122,12 @@ public final class BorgSheet {
         repository.put(BorgRepository.SHOWN_AT, Now.instant().toString());
         stored.set(BackupTargetModel.REPOSITORY, repository);
         Models.get(BackupTargetModel.class).save(stored);
+    }
+
+    /** @return the server's key as a line of OpenSSH's known_hosts, so a person's ssh trusts it without asking */
+    static @NonNull String knownHostOf(@NonNull BorgAddress address, @NonNull String hostKey) {
+        String host = address.port() == 22 ? address.host() : "[" + address.host() + "]:" + address.port();
+        return host + " " + HostKeys.keyLineOf(hostKey);
     }
 
     /** @return the storage's name as a file name: letters, digits and dashes */

@@ -9626,6 +9626,22 @@ else
     CHANGED_UNIT="yes"
 fi
 
+# THE way a person runs one of the jar's offline commands on this host (a restore of the recovery archive, which the
+# Borg storage's sheet spells as `hohenheim-offline --restore-control-plane <file>`): as the service user, in its
+# directory, with the JVM options the service runs with.
+# AIDEV-NOTE: a bare `java -jar` takes the JVM's default heap, a quarter of RAM, which on a 1 GB host ran out of memory
+# in the boot scan (2026-12-07); so a command typed by hand goes through this, rewritten with the options each run.
+OFFLINE_COMMAND="/usr/local/sbin/hohenheim-offline"
+OFFLINE_BODY="#!/bin/sh
+# Runs one of Hohenheim's offline commands as $SERVICE_USER with the service's JVM options (install-host.sh writes it).
+$OFFLINE_JAVA \"\$@\"
+"
+if [ -f "$OFFLINE_COMMAND" ] && [ "$(cat "$OFFLINE_COMMAND" 2>/dev/null)" = "$(printf '%s' "$OFFLINE_BODY")" ]; then
+    skip "$OFFLINE_COMMAND up to date"
+else
+    write_file "$OFFLINE_COMMAND" 0755 root:root "$OFFLINE_BODY"
+fi
+
 # --- 14. migrations ---------------------------------------------------------
 
 step "Database migrations"
