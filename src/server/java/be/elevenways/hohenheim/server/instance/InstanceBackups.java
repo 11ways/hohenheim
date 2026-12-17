@@ -2136,7 +2136,10 @@ public final class InstanceBackups {
             .withArg("name", name).withArg("kept", keptWords(backup, summary))
             .withArg("not_kept", ApplicationFolderRestore.listOrNone(InstanceBackupModel.notKeptOf(backup)))
             .withArg("shared", ApplicationFolderRestore.listOrNone(InstanceBackupModel.foldersOf(backup)))
-            .withArg("databases", databases);
+            .withArg("databases", databases)
+            // A backup no row of this Hohenheim made runs the program it holds: said before the choice.
+            .withArg("found", Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND))
+                ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_found") : Microcopy.literal(""));
     }
 
     /**
@@ -2329,7 +2332,7 @@ public final class InstanceBackups {
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored backup", backupId, "in place onto instance", instanceId,
                 "after backup", before);
-            return new InPlace(before, live.running(), null, List.of(), null, List.of());
+            return new InPlace(before, live.running(), null, List.of(), null);
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -2370,7 +2373,7 @@ public final class InstanceBackups {
             HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
         Blast.log("BACKUP: restored the folders", copies.keySet(), "of Borg backup", backupId, "in place onto",
             instanceId, "after backup", before);
-        return new InPlace(before, live.running(), null, List.of(), null, List.of());
+        return new InPlace(before, live.running(), null, List.of(), null);
     }
 
     /**
@@ -2436,14 +2439,9 @@ public final class InstanceBackups {
                 throw unsupportedInPlace(backupId, "its archive carries no folder of the " + kind);
             }
             List<BackupManifest.HostVolumeEntry> chosen = chosenFolders(manifest, folder);
-            // The folders the app owns go back with a whole restore of an archive file; one folder alone leaves them
-            // standing, and a Borg archive's are not put back yet (said on the run): they stand as they are.
-            List<BackupManifest.FolderEntry> owned = folder != null || repository != null ? List.of()
-                : manifest.folders();
-            List<String> ownedLeft = new ArrayList<>();
-            if (folder == null && repository != null) {
-                manifest.folders().forEach(entry -> ownedLeft.add(entry.name()));
-            }
+            // The folders the app owns go back with a whole restore, each fetched beside it first; one folder alone
+            // leaves them standing.
+            List<BackupManifest.FolderEntry> owned = folder != null ? List.of() : manifest.folders();
             // Each kept folder lands where its declaration still mounts it, or the restore refuses before anything.
             Map<String, String> declared = InstanceVolumes.declaredPaths(instanceId);
             Map<String, Long> unpacked = new LinkedHashMap<>();
@@ -2506,44 +2504,95 @@ public final class InstanceBackups {
             }
             Row beforeRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(before),
                 "the backup taken just before");
+            Row incus = owned.isEmpty() ? null : Computers.incusOf(app);
+            InstanceVolumes.Filler ownedFiller = repository != null && incus != null
+                ? BorgRestores.ownedFiller(repository, instanceId, HostModel.nameOf(incus.get(HostModel.ID)))
+                : (name, path, onArea) -> onArea.restore(path, Objects.requireNonNull(tars.get(name),
+                    "a tar of each owned folder"), null, true);
             ApplicationFolderRestore.PutBack kept = null;
             List<SandboxFolders.PutBackFolders> put = new ArrayList<>(1);
-            Runnable ownedBack = owned.isEmpty() ? null : () -> put.add(SandboxFolders.restore(
-                instanceId, owned, tars, InstanceBackupModel.title(beforeRow)));
+            List<SandboxFolders.Swapped> swapped = new ArrayList<>();
+            Map<String, String> ownedCopies = new LinkedHashMap<>();
+            String stamp = UtcStamp.now();
+            Runnable ownedBack = owned.isEmpty() ? null : () -> put.add(SandboxFolders.restore(instanceId, owned,
+                ownedFiller, ownedCopies, stamp, swapped));
             Map<String, String> copies = Map.of();
-            if (!unpacked.isEmpty()) {
-                // Recorded BEFORE anything is unpacked, so each unpacked folder and its copy is a line of its journal
-                // before it exists and a restart removes them (ApplicationFolderRestore.settleInterrupted). Unpacked
-                // or fetched beside the folders while the app still runs: the app stops for the swap alone.
-                InstanceSnapshots.beginRestore(instanceId, null, before,
-                    this.instances.liveStatus(serving.get(InstanceModel.ID)).running());
+            // Recorded BEFORE anything is fetched, so each fetched folder and its copy is a line of its journal before
+            // it exists and a restart removes them (ApplicationFolderRestore.settleInterrupted). Fetched beside the
+            // folders while the app still runs: the app stops for the swap alone.
+            InstanceSnapshots.beginRestore(instanceId, null, before,
+                this.instances.liveStatus(serving.get(InstanceModel.ID)).running());
+            try {
                 try {
                     copies = repository != null ? InstanceVolumes.unpackBeside(instanceId, serverName,
                         unpacked.keySet(), BorgRestores.filler(repository, instanceId, serverName, null))
                         : InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
-                } catch (RuntimeException notUnpacked) {
+                    if (!owned.isEmpty()) {
+                        ownedCopies.putAll(SandboxFolders.fetch(instanceId, owned, ownedFiller, stamp));
+                    }
+                } catch (RuntimeException notFetched) {
                     // It removed what it made; nothing of the app changed.
+                    InstanceVolumes.deleteSnapshots(serverName, copies.values());
                     InstanceSnapshots.endRestore(instanceId);
-                    throw notUnpacked;
+                    throw notFetched;
                 }
-                // The folders it owns go back in the same stop, after its kept ones: one step, or the kept ones not
-                // at all (putBack removes the unpacked copies before the restore's record ends, on every way out).
-                kept = ApplicationFolderRestore.putBack(this.instances, new InstanceSnapshots(this.instances), app,
-                    copies, true, ownedBack);
-                ApplicationFolderRestore.tellRestored(app, backup.get(InstanceBackupModel.STARTED_AT),
-                    copies.keySet(), kept);
-            } else if (ownedBack != null) {
-                ownedBack.run();
+                if (!copies.isEmpty()) {
+                    // The folders it owns go back in the same stop, after its kept ones: one step, or none at all
+                    // (putBack removes the kept copies before the restore's record ends, on every way out).
+                    try {
+                        kept = ApplicationFolderRestore.putBack(this.instances, new InstanceSnapshots(this.instances),
+                            app, copies, true, ownedBack);
+                    } catch (RuntimeException undone) {
+                        // A start that failed on both: the owned folders go back as they were too.
+                        List<String> notBack = SandboxFolders.swapBack(swapped, undone);
+                        if (!notBack.isEmpty()) {
+                            // Never "undone" while one of them is not: each named, its way back kept on its server.
+                            Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS
+                                .of("backup_folder_not_put_back").withArg("name", notBack.getFirst())
+                                .withArg("reason", HohenheimViolations.reasonOf(undone)).withArg("left", "")
+                                .withArg("stuck", HohenheimMicrocopy.VIOLATIONS.of("backup_folders_not_back")
+                                    .withArg("names", String.join(", ", notBack))));
+                            refused.initCause(undone);
+                            throw refused;
+                        }
+                        throw undone;
+                    }
+                    ApplicationFolderRestore.tellRestored(app, backup.get(InstanceBackupModel.STARTED_AT),
+                        copies.keySet(), kept);
+                } else if (ownedBack != null) {
+                    // Owned folders alone: none of their computers runs, the app goes on running.
+                    InstanceSnapshots.markPutBack(instanceId, true);
+                    try {
+                        ownedBack.run();
+                        InstanceSnapshots.markPutBack(instanceId, false);
+                    } finally {
+                        InstanceSnapshots.endRestore(instanceId);
+                    }
+                } else {
+                    InstanceSnapshots.endRestore(instanceId);
+                }
+                // The restore stands: what the owned folders held goes; the backup taken first holds it.
+                for (SandboxFolders.Swapped each : swapped) {
+                    try {
+                        SharedFolders.dropWayBack(each.folder(), each.back());
+                    } catch (RuntimeException left) {
+                        Blast.log("BACKUP: could not remove the way back", each.back(), "of an owned folder -",
+                            left.getMessage());
+                    }
+                }
+            } finally {
+                SandboxFolders.dropCopies(instanceId, ownedCopies);
             }
             SandboxFolders.PutBackFolders folders = put.isEmpty() ? null : put.getFirst();
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
             Blast.log("BACKUP: restored the folders", copies.keySet(), folders == null ? List.of() : folders.folders(),
-                "of backup", backupId, "onto app", instanceId, "after backup", before);
+                "of backup", backupId, "onto app", instanceId, "after backup", before, "- the way back is backup",
+                InstanceBackupModel.title(beforeRow));
             // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
             boolean proven = kept == null || kept.started() != null && kept.started().running();
             return new InPlace(before, proven, folders, List.copyOf(copies.keySet()),
-                kept == null ? null : kept.wayBack(), List.copyOf(ownedLeft));
+                kept == null ? null : kept.wayBack());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
@@ -2559,10 +2608,9 @@ public final class InstanceBackups {
      * @param folders what a restore of an application's owned folders put back, null for every other in-place restore
      * @param kept    the kept folders of an application put back, none for every other in-place restore
      * @param wayBack the snapshot holding what those kept folders held until then, null when none was put back
-     * @param ownedLeft the folders the app owns that a Borg backup carries and this restore left standing
      */
     public record InPlace(int before, boolean proven, SandboxFolders.@Nullable PutBackFolders folders,
-                          @NonNull List<String> kept, @Nullable Integer wayBack, @NonNull List<String> ownedLeft) {
+                          @NonNull List<String> kept, @Nullable Integer wayBack) {
     }
 
     private static @NonNull DomainRefusal unsupportedInPlace(int backupId, @NonNull String why) {

@@ -277,10 +277,6 @@ public final class InstanceBackupOperationHandlers {
         int before = restored.before();
         Row taken = Models.get(InstanceBackupModel.class).findById(before);
         Microcopy beforeTitle = taken != null ? InstanceBackupModel.title(taken) : Microcopy.literal("#" + before);
-        if (!restored.ownedLeft().isEmpty()) {
-            call.reportStepDone(HohenheimMicrocopy.INSTANCE_BACKUP.of("restored_in_place_owned_left")
-                .withArg("folders", String.join(", ", restored.ownedLeft())));
-        }
         if (!restored.kept().isEmpty()) {
             Integer wayBack = restored.wayBack();
             String code = wayBack == null ? null

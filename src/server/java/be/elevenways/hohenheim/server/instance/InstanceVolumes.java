@@ -32,6 +32,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -41,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
 /**
  * THE volume mechanism of the instance tier: Hohenheim-owned host directories under
@@ -1368,6 +1370,15 @@ public final class InstanceVolumes {
     static final String UNPACKED = "unpacked";
 
     /**
+     * {@link #UNPACKING} of a folder on another server than its owner's (a folder the app owns), "unpacking-on NAME
+     * SERVER PATH": the server is journaled, so a settle removes it there.
+     */
+    static final String UNPACKING_ON = "unpacking-on";
+
+    /** {@link #UNPACKED} of such a folder, "unpacked-on NAME SERVER PATH". */
+    static final String UNPACKED_ON = "unpacked-on";
+
+    /**
      * Unpacks each named folder's archive beside it and keeps what it unpacked as a read-only copy where the folder's
      * copies lie ({@link VolumeOperations#copies}), as a release's copy of it lies: what an in-place restore of a
      * backup puts the folder back from (ApplicationFolderRestore.putBack). Nothing of the folder itself changes.
@@ -1436,27 +1447,8 @@ public final class InstanceVolumes {
         try {
             for (String name : names) {
                 Located folder = located.get(name);
-                VolumeOperations onArea = operations.of(folder);
-                String unpacked = folder.hostPath() + "@unpack-" + stamp;
-                RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, name, unpacked);
-                if (!onArea.create(unpacked)) {
-                    // Not this call's: it leaves the journal before anything could remove it.
-                    RecordJournal.withdraw(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, name, unpacked);
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_standing")
-                        .withArg("folder", name).withArg("path", unpacked));
-                }
-                try {
-                    filler.fill(name, unpacked, onArea);
-                    String copy = onArea.holdPath(unpacked, UNPACKED);
-                    RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKED, name, copy);
-                    copies.put(name, onArea.hold(unpacked, UNPACKED));
-                } finally {
-                    try {
-                        onArea.destroy(unpacked);
-                    } catch (RuntimeException left) {
-                        Blast.log("VOLUMES: could not remove the unpacked folder", unpacked, "-", left.getMessage());
-                    }
-                }
+                copies.put(name, fillBeside(ownerInstanceId, null, name, folder.hostPath() + "@unpack-" + stamp,
+                    operations.of(folder), filler, null));
             }
         } catch (RuntimeException failed) {
             for (String copy : copies.values()) {
@@ -1472,37 +1464,99 @@ public final class InstanceVolumes {
     }
 
     /**
+     * Makes {@code unpacked} empty beside a folder, fills it and keeps what it holds as a read-only copy where the
+     * folder's copies lie; the writable folder goes on every way out. Each is a line of the owner's restore journal
+     * before it exists (the class of {@link #unpackBeside}).
+     *
+     * @param serverName the folder's server when it is not the owner's (journaled with it), null for the owner's
+     * @param prepare    what the empty folder is given before it is filled (a size limit), null for nothing
+     * @return the host path of the copy
+     * @throws Violations {@code volume_unpack_standing} for a folder standing under that name, or the filler's or
+     *                    backend's own; what this made is removed then
+     */
+    static @NonNull String fillBeside(int ownerInstanceId, @Nullable String serverName, @NonNull String name,
+                                      @NonNull String unpacked, @NonNull VolumeOperations onArea,
+                                      @NonNull Filler filler, @Nullable Consumer<String> prepare) {
+        String[] making = journaled(serverName == null ? UNPACKING : UNPACKING_ON, name, serverName, unpacked);
+        RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, making[0],
+            Arrays.copyOfRange(making, 1, making.length));
+        if (!onArea.create(unpacked)) {
+            // Not this call's: it leaves the journal before anything could remove it.
+            RecordJournal.withdraw(ownerInstanceId, InstanceModel.RESTORE_MADE, making[0],
+                Arrays.copyOfRange(making, 1, making.length));
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_standing")
+                .withArg("folder", name).withArg("path", unpacked));
+        }
+        try {
+            if (prepare != null) {
+                prepare.accept(unpacked);
+            }
+            filler.fill(name, unpacked, onArea);
+            String copy = onArea.holdPath(unpacked, UNPACKED);
+            String[] kept = journaled(serverName == null ? UNPACKED : UNPACKED_ON, name, serverName, copy);
+            RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, kept[0],
+                Arrays.copyOfRange(kept, 1, kept.length));
+            return onArea.hold(unpacked, UNPACKED);
+        } finally {
+            try {
+                onArea.destroy(unpacked);
+            } catch (RuntimeException left) {
+                Blast.log("VOLUMES: could not remove the unpacked folder", unpacked, "-", left.getMessage());
+            }
+        }
+    }
+
+    /** @return a journal line's kind and values; the path last, as it may hold spaces */
+    private static @NonNull String[] journaled(@NonNull String kind, @NonNull String name,
+                                               @Nullable String serverName, @NonNull String path) {
+        return serverName == null ? new String[]{kind, name, path} : new String[]{kind, name, serverName, path};
+    }
+
+    /**
      * Removes what an interrupted in-place restore's journal names as unpacked beside its folders ({@link #UNPACKING},
-     * {@link #UNPACKED}): copies of a backup's archive, never a folder's content nor its way back.
+     * {@link #UNPACKED}, and their {@code -on} forms on a folder's own server): copies of a backup's archive, never a
+     * folder's content nor its way back.
      *
      * @return the paths that could not be removed (one a restart cut off before it was made included), each logged
      */
     static @NonNull List<String> removeUnpacked(int ownerInstanceId, @NonNull String serverName,
                                                 @Nullable String journal) {
         List<String> left = new ArrayList<>();
-        List<RecordJournal.Line> lines = RecordJournal.lines(journal);
-        if (lines.stream().noneMatch(line -> UNPACKING.equals(line.kind()) || UNPACKED.equals(line.kind()))) {
-            return left;
-        }
-        // A writer a restart left filling one (a Borg extract goes on without its process) is ended first: nothing
-        // is removed while something still writes there.
-        if (!BorgHelper.endRestores(serverName, ownerInstanceId)) {
-            Blast.log("VOLUMES: a writer of what an interrupted restore of", ownerInstanceId, "unpacked could not be"
-                + " ended; removed anyway");
-        }
-        AreaOperations operations = new AreaOperations(requireHost(serverName));
-        for (RecordJournal.Line line : lines) {
-            List<String> values = line.values(2);
-            boolean copy = UNPACKED.equals(line.kind());
-            if ((!copy && !UNPACKING.equals(line.kind())) || values.size() != 2) {
+        // Per line: its server, its path, and whether it is a copy (a snapshot) or the writable folder.
+        List<String[]> made = new ArrayList<>();
+        for (RecordJournal.Line line : RecordJournal.lines(journal)) {
+            boolean on = UNPACKING_ON.equals(line.kind()) || UNPACKED_ON.equals(line.kind());
+            boolean copy = UNPACKED.equals(line.kind()) || UNPACKED_ON.equals(line.kind());
+            if (!on && !copy && !UNPACKING.equals(line.kind())) {
                 continue;
             }
-            String path = values.get(1);
+            List<String> values = line.values(on ? 3 : 2);
+            if (values.size() != (on ? 3 : 2)) {
+                continue;
+            }
+            made.add(new String[]{on ? values.get(1) : serverName, values.getLast(), String.valueOf(copy)});
+        }
+        Map<String, AreaOperations> servers = new LinkedHashMap<>();
+        for (String[] each : made) {
+            if (servers.containsKey(each[0])) {
+                continue;
+            }
+            // A writer a restart left filling one (a Borg extract goes on without its process) is ended first:
+            // nothing is removed while something still writes there.
+            if (!BorgHelper.endRestores(each[0], ownerInstanceId)) {
+                Blast.log("VOLUMES: a writer of what an interrupted restore of", ownerInstanceId, "unpacked on",
+                    each[0], "could not be ended; removed anyway");
+            }
+            servers.put(each[0], new AreaOperations(requireHost(each[0])));
+        }
+        for (String[] each : made) {
+            String path = each[1];
             try {
-                if (copy) {
-                    operations.ofPath(path).deleteSnapshot(path);
+                VolumeOperations onArea = servers.get(each[0]).ofPath(path);
+                if (Boolean.parseBoolean(each[2])) {
+                    onArea.deleteSnapshot(path);
                 } else {
-                    operations.ofPath(path).destroy(path);
+                    onArea.destroy(path);
                 }
             } catch (RuntimeException notRemoved) {
                 left.add(path);

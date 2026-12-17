@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * A backup in a Borg repository read for its restore (design BG0 module 3): its manifest, what Borg says each of its
@@ -57,11 +58,17 @@ public final class BorgRestores {
     /** The most folders, folders not kept, variables or config files one manifest may name. */
     static final int MOST_NAMED = 1024;
 
+    /** What a folder an app owns may be called in an archive's manifest. */
+    private static final Pattern OWNED_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,62}");
+
     /** How long one folder's extract may run: terabytes over a slow line take days. */
     static final Duration EXTRACT_WAIT = Duration.ofDays(3);
 
     /** Where an archive holds the app's kept folders: {@code data/<folder>}. */
     private static final String DATA = "data/";
+
+    /** Where an archive holds the folders the app owns: {@code shared/<folder>}. */
+    private static final String SHARED = "shared/";
 
     /** Where an archive holds the program files: {@code hohenheim/application/<file>}. */
     private static final String PROGRAM = "hohenheim/" + BackupArchive.APPLICATION_PREFIX;
@@ -78,9 +85,11 @@ public final class BorgRestores {
      * @param entries  per kept folder, the entries Borg lists under it: what its extract must count back
      * @param bytes    per kept folder and program file, the bytes Borg lists for it
      * @param found    whether no row of this Hohenheim recorded making it
+     * @param owned    per folder the app owns, the entries Borg lists under it
      */
     public record Opened(@NonNull Row storage, @NonNull String archive, @NonNull BackupManifest manifest,
-                         @NonNull Map<String, Long> entries, @NonNull Map<String, Long> bytes, boolean found) {
+                         @NonNull Map<String, Long> entries, @NonNull Map<String, Long> bytes, boolean found,
+                         @NonNull Map<String, Long> owned) {
     }
 
     /** @return whether the backup lies in a Borg repository */
@@ -109,6 +118,7 @@ public final class BorgRestores {
         requireSafe(manifest, storageName, archive);
         List<String> paths = new ArrayList<>();
         manifest.hostVolumes().forEach(volume -> paths.add(DATA + volume.declaration().name()));
+        manifest.folders().forEach(owned -> paths.add(SHARED + owned.name()));
         if (manifest.application() != null) {
             paths.add(PROGRAM + manifest.application().artifact().file());
             paths.add(PROGRAM + manifest.application().image().file());
@@ -166,6 +176,14 @@ public final class BorgRestores {
             sized.add(new BackupManifest.HostVolumeEntry(volume.declaration(),
                 new BackupManifest.PayloadEntry(volume.payload().file(), "", held)));
         }
+        Map<String, Long> ownedEntries = new LinkedHashMap<>();
+        List<BackupManifest.FolderEntry> ownedSized = new ArrayList<>();
+        for (BackupManifest.FolderEntry owned : manifest.folders()) {
+            ownedEntries.put(owned.name(), entries.get(SHARED + owned.name()));
+            ownedSized.add(new BackupManifest.FolderEntry(owned.name(), owned.quotaBytes(), owned.group(),
+                owned.uses(), new BackupManifest.PayloadEntry(owned.payload().file(), "",
+                    bytes.get(SHARED + owned.name())), owned.usedBytes()));
+        }
         if (manifest.application() != null) {
             for (BackupManifest.PayloadEntry program : List.of(manifest.application().artifact(),
                     manifest.application().image())) {
@@ -177,9 +195,9 @@ public final class BorgRestores {
             manifest.settings(), manifest.imageReference(), manifest.imageId(), manifest.installMedia(),
             manifest.extraNics(), manifest.ownership(), manifest.containerPort(), manifest.portProtocol(),
             manifest.volumes(), manifest.disks(), List.copyOf(sized), manifest.profile(), manifest.application(),
-            manifest.folders(), manifest.moved(), manifest.notKept());
+            List.copyOf(ownedSized), manifest.moved(), manifest.notKept());
         return new Opened(storage, archive, measuredManifest, folderEntries, folderBytes,
-            Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)));
+            Boolean.TRUE.equals(summary.get(InstanceBackupModel.SUMMARY_FOUND)), ownedEntries);
     }
 
     /**
@@ -233,16 +251,36 @@ public final class BorgRestores {
      */
     public static InstanceVolumes.@NonNull Filler filler(@NonNull Opened opened, int instanceId,
                                                         @NonNull String serverName, @Nullable Integer ownerUid) {
+        return filler(opened, instanceId, serverName, ownerUid, DATA, opened.entries());
+    }
+
+    /**
+     * @return the filler writing each folder the app owns, as the archive holds it, into an empty folder on the
+     *         folders' server, by a helper of its own there, owners kept by number and its entries counted back
+     */
+    public static InstanceVolumes.@NonNull Filler ownedFiller(@NonNull Opened opened, int instanceId,
+                                                             @NonNull String serverName) {
+        return filler(opened, instanceId, serverName, null, SHARED, opened.owned());
+    }
+
+    /**
+     * AIDEV-NOTE: Borg's warnings (exit 1, or 100 to 127 with modern codes) are no success for an extract: a file it
+     * could not write as archived is missing or different, so the folder is refused with every line Borg warned
+     * of, and what it wrote goes with the folder it was written into (InstanceVolumes.fillBeside).
+     */
+    private static InstanceVolumes.@NonNull Filler filler(@NonNull Opened opened, int instanceId,
+                                                         @NonNull String serverName, @Nullable Integer ownerUid,
+                                                         @NonNull String prefix, @NonNull Map<String, Long> listed) {
         BorgBackups.Repository repository = BorgBackups.repositoryOf(opened.storage(), serverName);
         String storageName = repository.storage();
         return (name, hostPath, onArea) -> {
-            Long expected = opened.entries().get(name);
+            Long expected = listed.get(name);
             if (expected == null) {
                 throw Violations.ofForm(words("borg_restore_folder_missing").withArg("storage", storageName)
                     .withArg("archive", opened.archive()).withArg("folder", name));
             }
             List<String> arguments = new ArrayList<>(List.of("hohenheim-extract",
-                BorgHelper.ARCHIVE_PREFIX + opened.archive(), DATA + name, String.valueOf(expected)));
+                BorgHelper.ARCHIVE_PREFIX + opened.archive(), prefix + name, String.valueOf(expected)));
             if (ownerUid != null) {
                 arguments.add(String.valueOf(ownerUid));
             }
@@ -250,13 +288,18 @@ public final class BorgRestores {
             try {
                 extracted = BorgRuns.reading(repository.address(), () -> BorgHelper.run(serverName,
                     repository.address(), repository.pinned(), repository.secrets(), arguments,
-                    BorgHelper.Launch.writing(instanceId, hostPath, "/" + DATA + name), EXTRACT_WAIT));
+                    BorgHelper.Launch.writing(instanceId, hostPath, "/" + prefix + name), EXTRACT_WAIT));
             } catch (IOException notRun) {
                 throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", name)
                     .withArg("storage", storageName).withArg("reason", Microcopy.literal(Objects.requireNonNullElse(
                         repository.secrets().redact(notRun.getMessage()), ""))));
             }
-            if (extracted.exitCode() != 0 || extracted.stopped() || extracted.killedForMemory()) {
+            int exit = extracted.exitCode();
+            if (!extracted.stopped() && !extracted.killedForMemory() && (exit == 1 || exit >= 100 && exit <= 127)) {
+                throw Violations.ofForm(words("borg_restore_warned").withArg("folder", name)
+                    .withArg("storage", storageName).withArg("said", Microcopy.literal(warningsOf(extracted))));
+            }
+            if (exit != 0 || extracted.stopped() || extracted.killedForMemory()) {
                 String readBack = readBack(extracted.errors());
                 throw Violations.ofForm(words("borg_restore_not_fetched").withArg("folder", name)
                     .withArg("storage", storageName).withArg("reason", extracted.killedForMemory()
@@ -264,6 +307,17 @@ public final class BorgRestores {
                         : readBack != null ? Microcopy.literal(readBack) : BorgBackups.failureWords(extracted)));
             }
         };
+    }
+
+    /** @return the last lines Borg warned of, joined; masked already (BorgHelper.run) */
+    private static @NonNull String warningsOf(BorgHelper.@NonNull Outcome outcome) {
+        List<String> lines = new ArrayList<>();
+        for (String line : BorgBackups.messagesOf(outcome.errors()).split("\n")) {
+            if (!line.isBlank() && !line.strip().startsWith("hohenheim-")) {
+                lines.add(line.strip());
+            }
+        }
+        return String.join("; ", lines.subList(Math.max(0, lines.size() - 20), lines.size()));
     }
 
     /** @return the manifest an archive carries, read up to its limit and parsed strictly */
@@ -341,6 +395,16 @@ public final class BorgRestores {
             declared.add(volume.declaration());
             if (why == null && !volume.payload().file().equals(volume.declaration().name())) {
                 why = "folder " + volume.declaration().name() + " is held under another name";
+            }
+        }
+        // A folder the app owns is held under its own plain name (BackupManifest.folderPayloadFrom checks the file's),
+        // and that name becomes a folder's stored name and its place on a server: letters, digits, dot, dash and
+        // underscore alone, as an app names one.
+        Set<String> ownedNames = new LinkedHashSet<>();
+        for (BackupManifest.FolderEntry owned : manifest.folders()) {
+            if (why == null && (!owned.payload().file().equals(owned.name()) || !ownedNames.add(owned.name())
+                    || !OWNED_NAME.matcher(owned.name()).matches())) {
+                why = "folder " + owned.name() + " it owns is held under another name, named twice or not plainly";
             }
         }
         for (BackupManifest.VolumeDeclaration volume : declared) {

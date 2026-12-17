@@ -17,6 +17,8 @@ import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.HohenheimSystemPurposes;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.instance.MoveWork;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
@@ -31,7 +33,6 @@ import be.elevenways.zenit.server.operation.RecordCodes;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -386,38 +387,132 @@ public final class SandboxFolders {
      * @throws Violations {@code backup_folders_no_incus}, {@code backup_folder_quota_unenforced},
      *                    {@code backup_folder_in_use}, {@code backup_folder_too_large}, {@code backup_folder_group_taken},
      *                    {@code backup_folder_left_standing}, {@code backup_folders_past_allowance} or the helper's
-     *                    too-old words ({@link PrivilegedHelper#CONFINED_WRITE_SINCE})
+     *                    too-old words ({@link PrivilegedHelper#CONFINED_WRITE_SINCE}); {@code volume_unpack_no_room}
+     *                    or {@code volume_unpack_room_unknown} for an area that cannot hold a folder beside it
      */
     public static void requireRestorable(@NonNull Row app, @NonNull List<BackupManifest.FolderEntry> carried) {
-        planned(app, carried);
+        // Each standing folder's content is fetched beside it first: its area holds both until the swap.
+        Map<String, Long> needed = new LinkedHashMap<>();
+        Map<String, List<String>> names = new LinkedHashMap<>();
+        Map<String, Row> anyOn = new LinkedHashMap<>();
+        for (PutBack put : planned(app, carried)) {
+            if (put.standing() == null) {
+                continue;
+            }
+            String path = SharedFolders.hostPathOf(put.standing());
+            String root = path.substring(0, Math.max(0, path.lastIndexOf('/')));
+            needed.merge(root, Math.max(0, put.entry().payload().size()), Math::addExact);
+            names.computeIfAbsent(root, ignored -> new ArrayList<>()).add(put.entry().name());
+            anyOn.putIfAbsent(root, put.standing());
+        }
+        for (Map.Entry<String, Long> root : needed.entrySet()) {
+            String folders = String.join(", ", names.get(root.getKey()));
+            long free = SharedFolders.freeBeside(anyOn.get(root.getKey()));
+            if (free < 0) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_room_unknown")
+                    .withArg("folders", folders).withArg("root", root.getKey()));
+            }
+            long want = Math.addExact(root.getValue(), DatabaseBackups.DUMP_FREE_RESERVE_BYTES);
+            if (want > free) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_no_room")
+                    .withArg("folders", folders).withArg("root", root.getKey()).withArg("needed", want)
+                    .withArg("reserve", DatabaseBackups.DUMP_FREE_RESERVE_BYTES).withArg("free", free));
+            }
+        }
+    }
+
+    /** One standing folder a put back replaced, and the copy of what it held: its way back until let go of. */
+    public record Swapped(@NonNull Row folder, @NonNull String back) {
     }
 
     /**
-     * Puts the app's folders back as its backup holds them, under the app's lease, everything judged first
-     * ({@link #requireRestorable}): each folder deleted since is made again first, by the gate of a make
-     * ({@link #gate}), asking back the group it had, so a number its machine holds for another folder refuses the
-     * restore there with the folders made so far removed again and no standing folder touched; then each folder made
-     * again is filled, and only then each standing one replaced by its archived content (none of its computers may
-     * run), so a folder made again that cannot be filled (its directory held something) takes every folder made again
-     * away with it before a standing one is touched; last the uses of the ones made again are attached to the app's
-     * computers that still exist, by the rule the API's change of a computer's folders uses ({@link #attach}): a
-     * running one takes it at its next start. A folder the app made after the backup stays as it is.
+     * Fetches each standing folder's archived content beside it (SharedFolders.fetchBeside), everything judged
+     * first ({@link #requireRestorable}); nothing of the app changes, and a failure removes what was fetched.
      *
-     * AIDEV-NOTE: a standing folder is replaced the way a declared volume is (InstanceVolumes.replaceAll): destroyed,
-     * made again with its size limit, then unpacked, never unpacked beside and swapped, so a failure part way loses
-     * what it held; every check that can be made is made before (the content fits its size limit, the machine keeps
-     * size limits, its helper unpacks confined), and the refusal names the backup taken just before as the way back.
+     * AIDEV-NOTE: the caller began the app's restore (InstanceSnapshots.beginRestore): each copy is a line of its
+     * journal before it exists. A folder deleted since is not fetched: {@link #restore} makes it again and fills it.
      *
-     * @param contents each folder's tar by the app's own name for it (BackupArchive.extractFolders)
-     * @param before   the title of the backup taken just before this restore, which a refusal names as the way back
+     * @param stamp the restore's own, naming each folder beside
+     * @return each standing folder's copy by the app's own name for it; the caller removes them ({@link #dropCopies})
+     * @throws Violations as {@link #requireRestorable}, or {@code backup_folder_not_fetched} naming the folder and
+     *                    why, nothing of the app changed
+     */
+    public static @NonNull Map<String, String> fetch(int appId, @NonNull List<BackupManifest.FolderEntry> carried,
+                                                     InstanceVolumes.@NonNull Filler filler, @NonNull String stamp) {
+        Row app = Objects.requireNonNull(Sandboxes.liveApp(appId), "the app whose folders are restored");
+        Map<String, String> copies = new LinkedHashMap<>();
+        Map<String, Row> standing = new LinkedHashMap<>();
+        for (PutBack put : planned(app, carried)) {
+            if (put.standing() == null) {
+                continue;
+            }
+            String name = put.entry().name();
+            standing.put(name, put.standing());
+            try {
+                copies.put(name, SharedFolders.fetchBeside(appId, put.standing(), name, stamp, filler));
+            } catch (RuntimeException failed) {
+                dropCopies(standing, copies);
+                Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_not_fetched")
+                    .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(failed)));
+                refused.initCause(failed);
+                throw refused;
+            }
+        }
+        return copies;
+    }
+
+    /** Removes the copies {@link #fetch} made, each of the folder of that name standing now. */
+    public static void dropCopies(int appId, @NonNull Map<String, String> copies) {
+        Map<String, Row> standing = new LinkedHashMap<>();
+        Row incus = copies.isEmpty() ? null : Computers.incusOf(Objects.requireNonNull(
+            Models.get(InstanceModel.class).findById(appId), "the app whose folders are restored"));
+        for (String name : copies.keySet()) {
+            Row folder = incus == null ? null : Models.get(SharedFolderModel.class).findNamed(
+                incus.get(HostModel.ID), SharedFolders.ownedName(appId, name));
+            if (folder != null) {
+                standing.put(name, folder);
+            } else {
+                Blast.log("SANDBOX: the fetched copy", copies.get(name), "of a folder no longer there stays");
+            }
+        }
+        dropCopies(standing, copies);
+    }
+
+    private static void dropCopies(@NonNull Map<String, Row> standing, @NonNull Map<String, String> copies) {
+        copies.forEach((name, copy) -> {
+            Row folder = standing.get(name);
+            if (folder != null) {
+                SharedFolders.dropCopy(folder, copy);
+            }
+        });
+    }
+
+    /**
+     * Puts the app's folders back as its backup holds them, under the app's lease, everything judged again first
+     * ({@link #requireRestorable}): each folder deleted since is made again by the gate of a make ({@link #gate}),
+     * asking back the group it had, and filled, so a number its machine holds for another folder or a fill that fails
+     * refuses the restore with the folders made so far removed again and no standing folder touched; then each
+     * standing one becomes the copy {@link #fetch} made of its content (none of its computers may run), its way back
+     * the copy of what it held; last the uses of the ones made again are attached to the app's computers that still
+     * exist, by the rule the API's change of a computer's folders uses ({@link #attach}): a running one takes it at
+     * its next start. A folder the app made after the backup stays as it is.
+     *
+     * AIDEV-NOTE: a standing folder is never emptied before its content stands whole beside it: fetched beside
+     * (SharedFolders.fetchBeside), then swapped in (SharedFolders.swapIn). A failure part way puts back every folder
+     * swapped so far from its way back and removes the ones made again: the app's folders stand as they were.
+     *
+     * @param copies  what {@link #fetch} made, by the app's own name for each folder
+     * @param swapped receives each standing folder replaced and its way back, which the caller lets go of
+     *                (SharedFolders.dropWayBack) once the restore stands, or puts back (SharedFolders.swapBack)
      * @throws Violations as {@link #requireRestorable}; {@code backup_folder_not_made} naming the folder its machine
      *                    could not make again or fill, every folder made again removed and nothing of the app changed;
-     *                    {@code backup_folder_restore_failed} naming the standing folder its server could not fill,
-     *                    the folders put back before it and the backup taken before; or {@code backup_folder_gone} for
-     *                    one its server emptied and could not make again
+     *                    or {@code backup_folder_not_put_back} naming the standing folder that could not be replaced,
+     *                    every folder as it was
      */
     public static @NonNull PutBackFolders restore(int appId, @NonNull List<BackupManifest.FolderEntry> carried,
-                                                  @NonNull Map<String, Path> contents, @NonNull Microcopy before) {
+                                                  InstanceVolumes.@NonNull Filler filler,
+                                                  @NonNull Map<String, String> copies, @NonNull String stamp,
+                                                  @NonNull List<Swapped> swapped) {
         return Sandboxes.holdingApp(appId, Sandboxes.MAKE_WAIT_SECONDS, () -> {
             Row app = Objects.requireNonNull(Sandboxes.liveApp(appId), "the app whose folders are restored");
             List<PutBack> plan = planned(app, carried);
@@ -433,31 +528,39 @@ public final class SandboxFolders {
                     throw notMade(put.entry().name(), failed, remade.values(), incus);
                 }
             }
-            List<String> folders = new ArrayList<>();
             for (PutBack put : plan) {
                 if (put.standing() != null) {
                     continue;
                 }
                 try {
-                    SharedFolders.putBack(remade.get(put.entry().name()), contentOf(contents, put.entry()), false);
+                    SharedFolders.fill(remade.get(put.entry().name()), put.entry().name(), filler);
                 } catch (RuntimeException failed) {
                     throw notMade(put.entry().name(), failed, remade.values(), incus);
                 }
-                folders.add(put.entry().name());
             }
             for (PutBack put : plan) {
                 if (put.standing() == null) {
                     continue;
                 }
-                BackupManifest.FolderEntry entry = put.entry();
+                String name = put.entry().name();
                 try {
-                    SharedFolders.putBack(put.standing(), contentOf(contents, entry), true);
-                } catch (SharedFolders.GoneAfterEmptying gone) {
-                    throw notPutBack("backup_folder_gone", entry, (RuntimeException) gone.getCause(), folders, before);
+                    String copy = copies.get(name);
+                    if (copy == null) {
+                        throw new IllegalStateException("its content was not fetched beside it: it stood since");
+                    }
+                    swapped.add(new Swapped(put.standing(), SharedFolders.swapIn(appId, put.standing(), copy, stamp)));
                 } catch (RuntimeException failed) {
-                    throw notPutBack("backup_folder_restore_failed", entry, failed, folders, before);
+                    List<String> notBack = swapBack(swapped, failed);
+                    List<String> stayed = removeRemade(remade.values(), failed, incus);
+                    Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("backup_folder_not_put_back")
+                        .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(failed))
+                        .withArg("left", stayed.isEmpty() ? Microcopy.literal("") : HohenheimMicrocopy.VIOLATIONS
+                            .of("backup_folders_made_again_left").withArg("names", String.join(", ", stayed)))
+                        .withArg("stuck", notBack.isEmpty() ? Microcopy.literal("") : HohenheimMicrocopy.VIOLATIONS
+                            .of("backup_folders_not_back").withArg("names", String.join(", ", notBack))));
+                    refused.initCause(failed);
+                    throw refused;
                 }
-                folders.add(entry.name());
             }
             List<String> usesLeft = new ArrayList<>();
             for (PutBack put : plan) {
@@ -469,9 +572,23 @@ public final class SandboxFolders {
         });
     }
 
-    private static @NonNull Path contentOf(@NonNull Map<String, Path> contents,
-                                           BackupManifest.@NonNull FolderEntry entry) {
-        return Objects.requireNonNull(contents.get(entry.name()), "a folder's contents");
+    /**
+     * Puts every folder of {@code swapped} back from its way back, last first, and empties the list.
+     *
+     * @return the names of those that could not be put back, each failure added to {@code failed}
+     */
+    public static @NonNull List<String> swapBack(@NonNull List<Swapped> swapped, @NonNull RuntimeException failed) {
+        List<String> notBack = new ArrayList<>();
+        for (Swapped each : swapped.reversed()) {
+            try {
+                SharedFolders.swapBack(each.folder(), each.back());
+            } catch (RuntimeException kept) {
+                failed.addSuppressed(kept);
+                notBack.add(nameOf(each.folder()));
+            }
+        }
+        swapped.clear();
+        return notBack;
     }
 
     /** @return the refusal of a folder that could not be made again or filled, every folder made again removed */
@@ -482,19 +599,6 @@ public final class SandboxFolders {
             .withArg("name", name).withArg("reason", HohenheimViolations.reasonOf(failed))
             .withArg("left", stayed.isEmpty() ? Microcopy.literal("") : HohenheimMicrocopy.VIOLATIONS
                 .of("backup_folders_made_again_left").withArg("names", String.join(", ", stayed))));
-        refused.initCause(failed);
-        return refused;
-    }
-
-    /** @return the refusal of a standing folder its server could not fill, naming the way back */
-    private static @NonNull Violations notPutBack(@NonNull String key, BackupManifest.@NonNull FolderEntry entry,
-                                                  @NonNull RuntimeException failed, @NonNull List<String> done,
-                                                  @NonNull Microcopy before) {
-        Violations refused = Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of(key).withArg("name", entry.name())
-            .withArg("reason", HohenheimViolations.reasonOf(failed))
-            .withArg("done", done.isEmpty() ? HohenheimMicrocopy.VIOLATIONS.of("backup_folders_none")
-                : Microcopy.literal(String.join(", ", done)))
-            .withArg("before", before));
         refused.initCause(failed);
         return refused;
     }

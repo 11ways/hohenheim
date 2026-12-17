@@ -422,6 +422,12 @@ public final class ApplicationFolderRestore {
             if (owed) {
                 InstanceVolumes.RollbackPoint.recorded(appId, serverName, folders).putBack();
             }
+            // The folders it owns that a put back replaced go back from their way back when one is owed, before the
+            // record may end; handed back, those copies go.
+            List<String> notBack = SharedFolders.settleSwaps(appId, app.get(InstanceModel.RESTORE_MADE), owed);
+            if (owed && !notBack.isEmpty()) {
+                throw new IllegalStateException("the folders it owns were not put back from " + notBack);
+            }
         } catch (IOException | RuntimeException unsettled) {
             if (owed) {
                 strand(app, folders, unsettled instanceof RuntimeException runtime ? runtime

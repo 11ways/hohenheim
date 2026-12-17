@@ -317,9 +317,15 @@ public final class BorgHelper {
                                        @NonNull InetAddress pinned, @NonNull Secrets secrets,
                                        @NonNull List<String> arguments, @NonNull Launch launch,
                                        @NonNull Duration waitAtMost) throws IOException {
+        Now.Stopwatch took = Now.stopwatch();
         String handle = start(serverName, address, pinned, secrets, arguments, launch, null);
+        long started = took.realNanos() / 1_000_000;
         try {
-            return follow(serverName, handle, waitAtMost, Watch.NONE, launch).redactedBy(secrets);
+            Outcome outcome = follow(serverName, handle, waitAtMost, Watch.NONE, launch).redactedBy(secrets);
+            // What each command costs, its helper's making apart: what a slow restore or read is read from.
+            Blast.log("BORG:", arguments.getFirst(), "on", serverName, "exit", outcome.exitCode(), "in",
+                took.realNanos() / 1_000_000, "ms, its helper made in", started, "ms");
+            return outcome;
         } catch (InterruptedException stopping) {
             Thread.currentThread().interrupt();
             stop(serverName, handle);
@@ -434,6 +440,12 @@ public final class BorgHelper {
      * @return whether none is left; false when the server's daemon could not be asked or one could not be removed
      */
     public static boolean endRestores(@NonNull String serverName, int instanceId) {
+        // A server that declares the incus runtime addresses no Docker daemon, so no helper can run there: a fact
+        // of its row, never a daemon that did not answer.
+        Row declared = Models.get(HostModel.class).findByName(serverName);
+        if (declared != null && HostModel.isIncus(declared)) {
+            return true;
+        }
         try {
             DockerClient docker = dockerOf(serverName);
             WorkloadNetworkPolicy policy = WorkloadNetworkPolicy.forHost(serverName);

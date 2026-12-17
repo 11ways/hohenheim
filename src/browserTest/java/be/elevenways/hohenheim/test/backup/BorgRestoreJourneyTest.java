@@ -31,11 +31,15 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,7 +53,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * A backup in a Borg repository restored (design BG0 module 3), against the real {@code borg serve} of
  * BorgRepositoryJourneyTest's server, every fetch a real helper of Hohenheim's Borg image: an older backup as a new
  * app, its files as its archive lists them; in place with the fetch killed half way and the app found as it was, then
- * one folder alone and all of them; hostile manifests refused before anything is made; and a world that knows only
+ * one folder alone and all of them; hostile manifests refused before anything is made, and an archive Borg warns of
+ * while it fetches refused in Borg's lines; and a world that knows only
  * the repository's address and passphrase finding every backup and restoring it.
  *
  * AIDEV-NOTE: the folders here lie on FakeHostVolumes' real paths, whose copies are Java file copies (no owners,
@@ -66,10 +71,13 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
 
     private static final Duration WAIT = Duration.ofMinutes(3);
 
-    /** What the app's kept folder holds before its first backup: owners, modes, times, links and a sparse file. */
+    /**
+     * What the app's kept folder holds before its first backup: owners, modes, times, links and a sparse file; every
+     * mode readable by others, as the fake host's copies are read by this process.
+     */
     private static final String RICH = "cd /data && printf one > notes.txt && chown 1234:5678 notes.txt"
-        + " && chmod 0640 notes.txt && touch -d '2020-01-02 03:04:05' notes.txt && mkdir -p sub && printf deep"
-        + " > sub/deep.txt && chmod 0700 sub && ln notes.txt hard.txt && ln -s notes.txt soft.txt"
+        + " && chmod 0604 notes.txt && touch -d '2020-01-02 03:04:05' notes.txt && mkdir -p sub && printf deep"
+        + " > sub/deep.txt && chmod 0705 sub && ln notes.txt hard.txt && ln -s notes.txt soft.txt"
         + " && dd if=/dev/zero of=sparse.bin bs=1 count=0 seek=8388608 2>/dev/null && printf end >> sparse.bin";
 
     @AfterAll
@@ -113,26 +121,27 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     }
 
     /**
-     * In place: a fetch killed half way leaves the app as it was, running, nothing beside its folders; one folder
-     * alone comes back with the other untouched; then every folder.
+     * In place: a fetch killed half way leaves the app as it was, running, nothing beside its folders; a folder the
+     * backup keeps none of is refused naming the ones it keeps.
      */
     @Test
-    void inPlaceAKilledFetchLeavesTheAppAsItWasThenOneFolderAndAllComeBack() throws Exception {
-        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "inplace");
+    void inPlaceAKilledFetchLeavesTheAppAsItWasAndAnUnknownFolderIsRefused() throws Exception {
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "killed");
         InstanceBackups backups = new InstanceBackups();
         try {
             int app = world.app();
-            inApp(app, "head -c 67108864 /dev/urandom > /data/big.bin && printf old > /logs/app.log");
+            inApp(app, "head -c 33554432 /dev/urandom > /data/big.bin && printf old > /logs/app.log");
             int first = backups.backupNow(app);
             inApp(app, "printf new > /data/notes.txt && printf new > /logs/app.log");
 
             // 1. A fetch killed half way: refused, the app as it was and running, nothing left beside its folders.
+            long started = System.nanoTime();
             CompletableFuture<Integer> killed = BorgRepositoryJourneyTest.inBackground(() ->
                 backups.restoreInPlace(first, () -> { }).before());
             String helper = Retry.of(Backoff.fixed(Duration.ofMillis(100)), 1800).run(() -> fetching(app));
             new HostService().clientFor(SERVER).stopContainer(helper, 0);
             Throwable failed = catchThrowable(killed::join);
-            System.out.println("BG3 STEP 1: " + failed);
+            System.out.println("BG3 STEP 1: " + failed + " after " + (System.nanoTime() - started) / 1_000_000 + " ms");
             assertThat(failed).as("step 1: killed").isNotNull();
             assertThat(inApp(app, "cat /data/notes.txt /logs/app.log")).as("step 1: THE ASSERTION, as it was")
                 .isEqualTo("newnew");
@@ -140,22 +149,59 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             Row stood = Objects.requireNonNull(Models.get(InstanceModel.class).findById(app));
             assertThat((Object) stood.get(InstanceModel.RESTORE_SETTLED)).as("step 1: no restore recorded").isNull();
 
-            // 2. One folder alone: logs back, data as it is.
+            // 2. A folder it keeps none of by that name is refused in words naming the ones it keeps.
+            Throwable unknown = catchThrowable(() -> backups.restoreInPlace(first, "nothing", () -> { }));
+            assertThat(String.valueOf(unknown)).as("step 2: refused").contains("nothing");
+        } finally {
+            BorgRepositoryJourneyTest.detach(world);
+        }
+    }
+
+    /** In place, one folder alone: logs back as backed up, data as it stands. */
+    @Test
+    void inPlaceOneFolderAloneComesBack() throws Exception {
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "onefolder");
+        InstanceBackups backups = new InstanceBackups();
+        try {
+            int app = world.app();
+            inApp(app, "printf old > /logs/app.log");
+            int first = backups.backupNow(app);
+            inApp(app, "printf new > /data/notes.txt && printf new > /logs/app.log");
+
+            // 1. One folder alone: logs back, data as it is; how long it took.
             long started = System.nanoTime();
             backups.restoreInPlace(first, "logs", () -> { });
-            System.out.println("BG3 STEP 2: one folder in " + (System.nanoTime() - started) / 1_000_000 + " ms");
-            assertThat(inApp(app, "cat /data/notes.txt /logs/app.log")).as("step 2: logs alone").isEqualTo("newold");
+            System.out.println("BG3 STEP 1: one folder in " + (System.nanoTime() - started) / 1_000_000 + " ms");
+            assertThat(inApp(app, "cat /data/notes.txt /logs/app.log")).as("step 1: THE ASSERTION, logs alone")
+                .isEqualTo("newold");
+            assertThat(BorgRepositoryJourneyTest.heldCopies(world.root())).as("step 1: nothing beside").isEmpty();
+        } finally {
+            BorgRepositoryJourneyTest.detach(world);
+        }
+    }
 
-            // 3. A folder it keeps none of by that name is refused in words naming the ones it keeps.
-            Throwable unknown = catchThrowable(() -> backups.restoreInPlace(first, "nothing", () -> { }));
-            assertThat(String.valueOf(unknown)).as("step 3: refused").contains("nothing");
+    /** In place, every folder: what the folders held since is gone, the bytes as the backup held them. */
+    @Test
+    void inPlaceEveryFolderComesBack() throws Exception {
+        BorgRepositoryJourneyTest.Attached world = BorgRepositoryJourneyTest.attach(baseUrl(), "inplace");
+        InstanceBackups backups = new InstanceBackups();
+        try {
+            int app = world.app();
+            inApp(app, "head -c 8388608 /dev/urandom > /data/big.bin && printf old > /logs/app.log");
+            int first = backups.backupNow(app);
+            String backedUp = inApp(app, "ls /data && cat /data/notes.txt /logs/app.log"
+                + " && sha256sum /data/big.bin | cut -c1-64");
+            inApp(app, "printf new > /data/notes.txt && printf new > /logs/app.log && touch /data/since.txt"
+                + " && head -c 1024 /dev/urandom > /data/big.bin");
 
-            // 4. Every folder, its bytes as the backup held them, nothing left beside.
-            String before = inApp(app, "sha256sum /data/big.bin | cut -c1-64");
+            // 1. Every folder, its bytes as the backup held them, nothing left beside; how long it took.
+            long started = System.nanoTime();
             backups.restoreInPlace(first, () -> { });
-            assertThat(inApp(app, "cat /data/notes.txt /logs/app.log")).as("step 4: all back").isEqualTo("oneold");
-            assertThat(inApp(app, "sha256sum /data/big.bin | cut -c1-64")).as("step 4: the bytes").isEqualTo(before);
-            assertThat(BorgRepositoryJourneyTest.heldCopies(world.root())).as("step 4: nothing beside").isEmpty();
+            System.out.println("BG3 STEP 1: every folder in " + (System.nanoTime() - started) / 1_000_000 + " ms");
+            assertThat(inApp(app, "ls /data && cat /data/notes.txt /logs/app.log"
+                + " && sha256sum /data/big.bin | cut -c1-64")).as("step 1: THE ASSERTION, all as backed up")
+                .isEqualTo(backedUp);
+            assertThat(BorgRepositoryJourneyTest.heldCopies(world.root())).as("step 1: nothing beside").isEmpty();
         } finally {
             BorgRepositoryJourneyTest.detach(world);
         }
@@ -193,6 +239,11 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
                 names.put(each.getKey(), name);
                 plant(repositories, world, name, each.getValue());
             }
+            // An archive whose data folder holds a character device, which a helper may not make: Borg warns.
+            String warns = "hohenheim-" + ControllerIdentity.token() + "-AP" + (++serial) + "-20261201T000000Z-"
+                + serial;
+            names.put("warns", warns);
+            plantTar(repositories, world, warns, new Dry().toJson(manifest));
             BorgBackups.read(Objects.requireNonNull(BorgRepositoryJourneyTest.named(world.name())));
             for (String kind : List.of("upwards", "absolute", "twice")) {
                 Row found = row(names.get(kind));
@@ -207,6 +258,17 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             assertThat(lies.manifest().hostVolumes().getFirst().payload().size())
                 .as("step 1: THE ASSERTION, a size that lies is Borg's own").isEqualTo(lies.bytes().get("data"))
                 .isGreaterThan(2_000_000L);
+            // 1b. Borg's warnings are no success: the new app is refused in the lines Borg warned of, nothing made.
+            Throwable warned = catchThrowable(() -> backups.restoreToNew(row(warns).get(InstanceBackupModel.ID),
+                "bg3-warns-" + world.tag(), null));
+            System.out.println("BG3 STEP 1b: " + warned);
+            assertThat(List.of(warned instanceof Violations told ? told.all().getFirst().message().key()
+                    : String.valueOf(warned), String.valueOf(Models.get(InstanceModel.class).find()
+                    .where(InstanceModel.NAME.eq("bg3-warns-" + world.tag())).first())))
+                .as("step 1b: THE ASSERTION, refused as warned, no app made")
+                .isEqualTo(List.of("borg_restore_warned", "null"));
+            assertThat(TenantConduits.operator().text(StoredRefusalWords.wordsOf((Violations) warned)))
+                .as("step 1b: naming what Borg warned of").contains("data/data/null");
 
             // 2. A fresh world: the app, its rows and the storage gone; only the address and passphrase given.
             String folder = inApp(app, "cat /data/notes.txt");
@@ -226,7 +288,7 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
             List<Row> listed = Retry.of(Backoff.fixed(Duration.ofMillis(500)), 240).run(() -> {
                 List<Row> rows = Models.get(InstanceBackupModel.class).find().noCache()
                     .where(InstanceBackupModel.TARGET_ID.eq(again)).all();
-                if (rows.size() < 1 + hostile.size()) {
+                if (rows.size() < 1 + names.size()) {
                     throw new IOException("read " + rows.size() + " backups so far");
                 }
                 return rows;
@@ -365,5 +427,62 @@ class BorgRestoreJourneyTest extends HohenheimHttpTestBase {
     private static @NonNull Row row(@NonNull String archive) {
         return Objects.requireNonNull(Models.get(InstanceBackupModel.class).find().noCache()
             .where(InstanceBackupModel.REMOTE_KEY.eq(archive)).first(), "a row of " + archive);
+    }
+
+    /**
+     * Makes an archive of that name on the repository's own server from a tar written here: the manifest given, a
+     * data folder holding a file and a character device (no capability makes one: the tar is imported), and a
+     * logs folder.
+     */
+    private static void plantTar(@NonNull BorgServer repositories, BorgRepositoryJourneyTest.@NonNull Attached world,
+                                 @NonNull String name, @NonNull String manifest) throws IOException {
+        ByteArrayOutputStream tar = new ByteArrayOutputStream();
+        tarEntry(tar, "hohenheim/", '5', new byte[0]);
+        tarEntry(tar, "hohenheim/manifest.json", '0', manifest.getBytes(StandardCharsets.UTF_8));
+        tarEntry(tar, "data/", '5', new byte[0]);
+        tarEntry(tar, "data/data/", '5', new byte[0]);
+        tarEntry(tar, "data/data/notes.txt", '0', "x".getBytes(StandardCharsets.UTF_8));
+        tarEntry(tar, "data/data/null", '3', new byte[0]);
+        tarEntry(tar, "data/logs/", '5', new byte[0]);
+        tarEntry(tar, "data/logs/app.log", '0', "x".getBytes(StandardCharsets.UTF_8));
+        tar.write(new byte[1024], 0, 1024);
+        repositories.exec("sh", "-c", "set -e; printf '%s' \"$1\" | base64 -d > /tmp/bg3.tar"
+            + " && BORG_PASSPHRASE=\"$2\" /usr/local/bin/borg import-tar \"$3::$4\" /tmp/bg3.tar && rm /tmp/bg3.tar",
+            "plant", Base64.getEncoder().encodeToString(tar.toByteArray()), world.passphrase(), world.path(), name);
+    }
+
+    /** Writes one ustar entry: a directory ({@code 5}), a file ({@code 0}) or the character device 1:3 ({@code 3}). */
+    private static void tarEntry(@NonNull ByteArrayOutputStream tar, @NonNull String name, char type,
+                                 byte @NonNull [] content) {
+        byte[] header = new byte[512];
+        byte[] named = name.getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(named, 0, header, 0, named.length);
+        octal(header, 100, 8, type == '5' ? 0755 : 0644);
+        octal(header, 108, 8, 0);
+        octal(header, 116, 8, 0);
+        octal(header, 124, 12, content.length);
+        octal(header, 136, 12, 1764547200L);
+        header[156] = (byte) type;
+        System.arraycopy("ustar\00000".getBytes(StandardCharsets.US_ASCII), 0, header, 257, 8);
+        octal(header, 329, 8, type == '3' ? 1 : 0);
+        octal(header, 337, 8, type == '3' ? 3 : 0);
+        Arrays.fill(header, 148, 156, (byte) ' ');
+        long sum = 0;
+        for (byte each : header) {
+            sum += each & 0xff;
+        }
+        byte[] checksum = String.format("%06o\0 ", sum).getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(checksum, 0, header, 148, 8);
+        tar.write(header, 0, 512);
+        tar.write(content, 0, content.length);
+        int pad = (512 - content.length % 512) % 512;
+        tar.write(new byte[pad], 0, pad);
+    }
+
+    /** Writes {@code value} as a tar header's octal field of {@code length} bytes, its last a NUL. */
+    private static void octal(byte @NonNull [] header, int at, int length, long value) {
+        byte[] digits = String.format("%0" + (length - 1) + "o", value).getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(digits, 0, header, at, length - 1);
+        header[at + length - 1] = 0;
     }
 }

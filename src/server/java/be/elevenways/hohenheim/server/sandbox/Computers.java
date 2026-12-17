@@ -310,7 +310,7 @@ public final class Computers {
     }
 
     /** @return the Incus host row of the app's own machine, null when that machine runs no Incus Hohenheim knows */
-    static @Nullable Row incusOf(@NonNull Row app) {
+    public static @Nullable Row incusOf(@NonNull Row app) {
         Integer serverId = app.get(InstanceModel.HOST_ID);
         Row server = serverId == null ? null : Models.get(HostModel.class).findById(serverId);
         return server == null ? null : OwnNetworkMachine.of(server).incus();

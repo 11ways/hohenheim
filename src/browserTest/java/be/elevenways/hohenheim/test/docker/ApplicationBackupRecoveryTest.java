@@ -114,6 +114,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -443,52 +445,47 @@ class ApplicationBackupRecoveryTest {
                             tooOldWords)
                         .isEqualTo(List.of(true, "changed since", backupsBefore));
 
-                    // 7e. (review of 2026-12-08) The second folder its server fails part way: the first is put back,
-                    //     and the refusal names the failed one, the one put back and the backup taken first, which
-                    //     holds both as they were.
+                    // 7e. (orchestrator's review of 2026-12-17) The second folder's fetch fails half way, after its
+                    //     first file: refused before anything of the app changed, both folders whole as they were and
+                    //     nothing left beside them.
                     Files.writeString(logsDir.resolve("log.txt"), "logged since");
                     FakeHostVolumes.RESTORE_FAILS.add(SharedFolders.hostPathOf(notes));
                     Throwable midway = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
                     FakeHostVolumes.RESTORE_FAILS.clear();
-                    Row taken = Models.get(InstanceBackupModel.class).find()
-                        .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).all().stream()
-                        .max(Comparator.comparingInt(row -> (Integer) row.get(InstanceBackupModel.ID)))
-                        .orElseThrow();
-                    assertThat(midway instanceof Violations refused ? refused.all().getFirst().message().key()
-                        : String.valueOf(midway)).as("step 7e: refused part way").isEqualTo(
-                            "backup_folder_restore_failed");
-                    assertThat(MicrocopyText.say(((Violations) midway).all().getFirst().message()))
-                        .as("step 7e: THE ASSERTION, naming the failed folder, the one put back and the way back")
-                        .contains("The folder notes").contains("put back before it: logs")
-                        .contains(MicrocopyText.say(InstanceBackupModel.title(taken)))
-                        .contains("Cannot mknod");
-                    assertThat(List.of(Files.readString(logsDir.resolve("log.txt")),
-                            InstanceBackupModel.foldersOf(taken)))
-                        .as("step 7e: logs put back, and the backup taken first holds both folders")
-                        .isEqualTo(List.of("logged", List.of("logs", "notes")));
-                    // 7f. (second review of 2026-12-08) A standing folder its server empties and cannot make again is
-                    //     refused in words saying its server holds no folder for it now, the way back named; the
-                    //     restore in place that follows makes it again (its row stands).
-                    FakeHostVolumes.CREATE_FAILS.add(SharedFolders.hostPathOf(notes));
-                    Throwable gone = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
-                    FakeHostVolumes.CREATE_FAILS.clear();
-                    Row takenGone = Models.get(InstanceBackupModel.class).find()
-                        .where(InstanceBackupModel.INSTANCE_ID.eq(appId)).all().stream()
-                        .max(Comparator.comparingInt(row -> (Integer) row.get(InstanceBackupModel.ID)))
-                        .orElseThrow();
-                    assertThat(List.of(gone instanceof Violations refused ? refused.all().getFirst().message().key()
-                            : String.valueOf(gone), Files.exists(notesDir), ownedNamed(appId, "notes").get(
-                            SharedFolderModel.ID)))
-                        .as("step 7f: refused as gone, its directory gone, its row standing")
-                        .isEqualTo(List.of("backup_folder_gone", false, notes.get(SharedFolderModel.ID)));
-                    assertThat(said(gone)).as("step 7f: THE ASSERTION, saying so, the one put back and the way back")
-                        .contains("its server holds no folder for it now").contains("put back before it: logs")
-                        .contains(MicrocopyText.say(InstanceBackupModel.title(takenGone))).contains("No space left");
+                    assertThat(List.of(midway instanceof Violations refused ? refused.all().getFirst().message().key()
+                            : String.valueOf(midway), Files.readString(logsDir.resolve("log.txt")),
+                            Files.readString(notesDir.resolve("kept.txt")), Files.readString(notesDir.resolve("new.txt")),
+                            beside(logsDir), beside(notesDir)))
+                        .as("step 7e: THE ASSERTION, refused, the old folders whole, nothing beside them")
+                        .isEqualTo(List.of("backup_folder_not_fetched", "logged since", "changed since",
+                            "written since", List.of(), List.of()));
+                    assertThat(said(midway)).as("step 7e: naming the folder and why")
+                        .contains("The folder notes").contains("nothing of the app changed").contains("Cannot mknod");
+
+                    // 7f. The second folder's swap fails: the first, swapped already, goes back from its way back;
+                    //     every folder stands as it was and nothing is left beside them.
+                    String notesPath = SharedFolders.hostPathOf(notes);
+                    AtomicBoolean once = new AtomicBoolean(true);
+                    FakeHostVolumes.DURING_REVERT.set(path -> {
+                        if (path.equals(notesPath) && once.getAndSet(false)) {
+                            throw new IllegalStateException("ERROR: cannot snapshot: No space left on device");
+                        }
+                    });
+                    Throwable swap = catchThrowable(() -> backups.restoreInPlace(withFolders, () -> { }));
+                    FakeHostVolumes.DURING_REVERT.set(null);
+                    assertThat(List.of(swap instanceof Violations refused ? refused.all().getFirst().message().key()
+                            : String.valueOf(swap), Files.readString(logsDir.resolve("log.txt")),
+                            Files.readString(notesDir.resolve("kept.txt")), Files.readString(notesDir.resolve("new.txt")),
+                            beside(logsDir), beside(notesDir)))
+                        .as("step 7f: THE ASSERTION, refused, logs swapped back, both as they were, nothing beside")
+                        .isEqualTo(List.of("backup_folder_not_put_back", "logged since", "changed since",
+                            "written since", List.of(), List.of()));
+                    assertThat(said(swap)).as("step 7f: naming the folder, that every folder stands as it was")
+                        .contains("The folder notes").contains("stands as it was").contains("No space left");
 
                     // 7f2. Restored in place: what the folders held since is gone, what they held is back, and the
                     //      backup taken first is the way back.
                     Files.writeString(logsDir.resolve("log.txt"), "logged since");
-                    Files.createDirectories(notesDir);
                     Files.writeString(notesDir.resolve("kept.txt"), "changed since");
                     Files.writeString(notesDir.resolve("new.txt"), "written since");
                     InstanceBackups.InPlace back = backups.restoreInPlace(withFolders, () -> { });
@@ -1020,6 +1017,14 @@ class ApplicationBackupRecoveryTest {
             release.set(InstanceModel.SETTINGS, settings);
             InstanceModel.saveConfiguration(release);
         });
+    }
+
+    /** @return what lies beside a folder of the fake host: its copies, fetched or way back, by their names */
+    private static List<String> beside(Path folder) throws IOException {
+        try (Stream<Path> entries = Files.list(folder.getParent())) {
+            return entries.map(entry -> entry.getFileName().toString())
+                .filter(name -> name.startsWith(folder.getFileName() + "@")).sorted().toList();
+        }
     }
 
     /** @return what a refusal says in English, or the throwable as it prints */

@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
+import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.sandbox.Computers;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
@@ -39,6 +40,7 @@ import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.test.support.ServedApp;
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -512,8 +514,8 @@ class ComputerLiveTest {
         }
         remote.hostCommand("sh", "-c", "'echo changed > " + hostPath + "/from-a; touch " + hostPath + "/since'");
         Now.Stopwatch putting = Now.stopwatch();
-        SandboxFolders.PutBackFolders replaced = Db.supply(datasource, () -> SandboxFolders.restore(appId, carried,
-            contents, Microcopy.literal("cc3-live")));
+        SandboxFolders.PutBackFolders replaced = Db.supply(datasource, () -> putBack(appId, carried,
+            contents));
         System.out.println("=== folders step 7c: put back in " + putting.realNanos() / 1_000_000 + " ms: " + replaced
             + "; on the host " + remote.hostCommand("ls", "-lan", hostPath));
         assertThat(remote.hostCommand("sh", "-c", "'cat " + hostPath + "/from-a; test -e " + hostPath
@@ -535,8 +537,8 @@ class ComputerLiveTest {
         }
         assertThat(call("DELETE", "/api/v1/sandbox-folders/" + folder, null, LONG_CALL).statusCode())
             .as("folders step 7d: the folder removed").isEqualTo(200);
-        SandboxFolders.PutBackFolders remade = Db.supply(datasource, () -> SandboxFolders.restore(appId, carried,
-            contents, Microcopy.literal("cc3-live")));
+        SandboxFolders.PutBackFolders remade = Db.supply(datasource, () -> putBack(appId, carried,
+            contents));
         System.out.println("=== folders step 7d: " + remade + "; on the host " + remote.hostCommand("ls", "-lan",
             hostPath));
         assertThat(List.of(remade.folders(), remade.usesLeft().size()))
@@ -756,5 +758,23 @@ class ComputerLiveTest {
             .header("Content-Type", "application/json")
             .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Puts the folders back as an in-place restore does: fetched beside first, then swapped, the copies let go. */
+    private static SandboxFolders.@NonNull PutBackFolders putBack(int appId,
+                                                                  @NonNull List<BackupManifest.FolderEntry> carried,
+                                                                  @NonNull Map<String, Path> contents) {
+        InstanceVolumes.Filler fromTars = (name, path, onArea) -> onArea.restore(path, contents.get(name), null, true);
+        String stamp = "cc3-" + Now.instant().toEpochMilli();
+        Map<String, String> copies = SandboxFolders.fetch(appId, carried, fromTars, stamp);
+        try {
+            List<SandboxFolders.Swapped> swapped = new ArrayList<>();
+            SandboxFolders.PutBackFolders put = SandboxFolders.restore(appId, carried, fromTars, copies, stamp,
+                swapped);
+            swapped.forEach(each -> SharedFolders.dropWayBack(each.folder(), each.back()));
+            return put;
+        } finally {
+            SandboxFolders.dropCopies(appId, copies);
+        }
     }
 }

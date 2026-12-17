@@ -410,58 +410,183 @@ public final class SharedFolders {
     }
 
     /**
-     * Puts a folder's content back as a backup holds it, under the directory's lock: a folder that stood is destroyed
-     * and made again empty with its size limit first (a replace, never a merge), one just made is filled as it is;
-     * the tar is unpacked confined to the folder (VolumeOperations.restore) keeping its owners, refused into a folder
-     * that holds anything, and the folder is given its group again, as its make gives it.
-     *
-     * AIDEV-NOTE: the tar carries owners, groups and modes, never ACLs: the folder itself gets its default ACL back
-     * here, a directory inside it keeps its setgid bit and group but not the default ACL it inherited.
-     *
-     * @param replace whether the folder stood before the restore, so what it holds now goes first
-     * @throws GoneAfterEmptying when a folder that stood was destroyed and its server could not make it again
-     * @throws Violations {@code shared_folder_place_taken} replacing a folder whose place another record's folder holds
+     * A line of an app's restore journal: the read-only copy a put back took of a folder it owns before it became its
+     * backup's content, "folder-back-on FOLDERID SERVER PATH", journaled before the copy exists.
      */
-    public static void putBack(@NonNull Row folder, @NonNull Path tar, boolean replace) {
+    static final String FOLDER_BACK = "folder-back-on";
+
+    /** The label of that copy: fixed by the restore's stamp, so its place is known before it exists. */
+    private static final String BACK_LABEL = "restore-back-";
+
+    /**
+     * Fills a folder made just now with its archived content, under the directory's lock, refused into a folder that
+     * holds anything; the folder is given its group again, as its make gives it.
+     *
+     * AIDEV-NOTE: an archive file's tar carries owners, groups and modes, never ACLs: the folder itself gets its
+     * default ACL back here, a directory inside it keeps its setgid bit and group but not the default ACL it inherited.
+     */
+    public static void fill(@NonNull Row folder, @NonNull String own, InstanceVolumes.@NonNull Filler filler) {
         Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
         StorageAreas.Area area = areaOf(folder, server);
         VolumeOperations operations = StorageAreas.operations(server, area);
         String path = pathOn(area, folder.get(SharedFolderModel.NAME));
         try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server, path))) {
-            if (replace) {
-                // A place another record's folder of the machine holds too (rows from before places were the
-                // machine's) is never emptied for this one's backup.
-                Row holder = holderOnMachine(server, path, folder.get(SharedFolderModel.ID));
-                if (holder != null) {
-                    throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_place_taken")
-                        .withArg("path", path).withArg("folder", named(holder)).withArg("server", serverNameOf(holder)));
-                }
-                operations.destroy(path);
-                try {
-                    operations.create(path);
-                } catch (RuntimeException failed) {
-                    throw new GoneAfterEmptying(failed);
-                }
-                Long limit = limitOf(folder);
-                if (limit != null) {
-                    operations.setQuota(path, limit);
-                }
-            }
-            operations.restore(path, tar, null, true);
+            filler.fill(own, path, operations);
             operations.share(path, folder.get(SharedFolderModel.GROUP_ID));
         }
     }
 
     /**
-     * A put-back of a folder that stood, which destroyed it and whose server could not make it again: its row names a
-     * folder its server does not hold until a restore in place makes it again (the row stands, so that restore
-     * replaces it as one that stood, its destroy finding nothing).
+     * Fetches a standing folder's archived content beside it, with the folder's size limit, and keeps it as a
+     * read-only copy where the folder's copies lie: what {@link #swapIn} puts the folder back from. Nothing of the
+     * folder changes; what this made is removed when it fails.
+     *
+     * AIDEV-NOTE: journaled on the owning app's restore with the folder's server (InstanceVolumes.UNPACKING_ON,
+     * UNPACKED_ON) before each exists, so the caller began the restore (InstanceSnapshots.beginRestore) and a restart
+     * removes them (InstanceVolumes.removeUnpacked).
+     *
+     * @param stamp the restore's own, naming the folder beside: {@code <path>@unpack-<stamp>}
+     * @return the host path of the copy, on the folder's server
      */
-    public static final class GoneAfterEmptying extends RuntimeException {
+    public static @NonNull String fetchBeside(int appId, @NonNull Row folder, @NonNull String own,
+                                              @NonNull String stamp, InstanceVolumes.@NonNull Filler filler) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        StorageAreas.Area area = areaOf(folder, server);
+        VolumeOperations operations = StorageAreas.operations(server, area);
+        String path = pathOn(area, folder.get(SharedFolderModel.NAME));
+        Long limit = limitOf(folder);
+        return InstanceVolumes.fillBeside(appId, server.get(HostModel.NAME), own, path + "@unpack-" + stamp,
+            operations, filler, beside -> {
+                if (limit != null) {
+                    operations.setQuota(beside, limit);
+                }
+            });
+    }
 
-        GoneAfterEmptying(@NonNull RuntimeException cause) {
-            super(cause.getMessage(), cause);
+    /**
+     * Replaces a standing folder's content by the copy {@link #fetchBeside} made, under the directory's lock: what it
+     * holds now is copied first (its way back, journaled on the app's restore before it exists), then the folder
+     * becomes the copy's content and gets its size limit and group again.
+     *
+     * @return the copy of what the folder held, kept until {@link #dropWayBack} or {@link #swapBack}
+     * @throws Violations {@code shared_folder_place_taken} for a place another record's folder of the machine holds,
+     *                    before anything changes; a failure after the folder's copy stands puts it back from that copy
+     */
+    public static @NonNull String swapIn(int appId, @NonNull Row folder, @NonNull String copy, @NonNull String stamp) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        StorageAreas.Area area = areaOf(folder, server);
+        VolumeOperations operations = StorageAreas.operations(server, area);
+        String path = pathOn(area, folder.get(SharedFolderModel.NAME));
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server, path))) {
+            // A place another record's folder of the machine holds too (rows from before places were the machine's)
+            // is never replaced for this one's backup.
+            Row holder = holderOnMachine(server, path, folder.get(SharedFolderModel.ID));
+            if (holder != null) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("shared_folder_place_taken")
+                    .withArg("path", path).withArg("folder", named(holder)).withArg("server", serverNameOf(holder)));
+            }
+            String back = operations.holdPath(path, BACK_LABEL + stamp);
+            RecordJournal.append(appId, InstanceModel.RESTORE_MADE, FOLDER_BACK,
+                String.valueOf((Object) folder.get(SharedFolderModel.ID)), server.get(HostModel.NAME), back);
+            operations.hold(path, BACK_LABEL + stamp);
+            try {
+                becomes(folder, operations, path, copy);
+            } catch (RuntimeException failed) {
+                try {
+                    becomes(folder, operations, path, back);
+                    operations.deleteSnapshot(back);
+                } catch (RuntimeException notBack) {
+                    failed.addSuppressed(notBack);
+                }
+                throw failed;
+            }
+            return back;
         }
+    }
+
+    /** Puts a folder {@link #swapIn} replaced back as its way back holds it and lets go of that copy. */
+    public static void swapBack(@NonNull Row folder, @NonNull String back) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        StorageAreas.Area area = areaOf(folder, server);
+        VolumeOperations operations = StorageAreas.operations(server, area);
+        String path = pathOn(area, folder.get(SharedFolderModel.NAME));
+        try (KeyedLocks.Held held = DIRECTORY_LOCKS.hold(directoryKey(server, path))) {
+            becomes(folder, operations, path, back);
+            operations.deleteSnapshot(back);
+        }
+    }
+
+    /** Lets go of a way back {@link #swapIn} kept: the folder's put back stands. */
+    public static void dropWayBack(@NonNull Row folder, @NonNull String back) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        StorageAreas.operations(server, areaOf(folder, server)).deleteSnapshot(back);
+    }
+
+    /** @return the bytes free on a folder's area for what is fetched beside it, -1 where it cannot be read */
+    public static long freeBeside(@NonNull Row folder) {
+        Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+        StorageAreas.Area area = areaOf(folder, server);
+        return StorageAreas.operations(server, area).availableBytes(pathOn(area, folder.get(SharedFolderModel.NAME)));
+    }
+
+    /** Removes a copy {@link #fetchBeside} made, logged when its server keeps it. */
+    public static void dropCopy(@NonNull Row folder, @NonNull String copy) {
+        try {
+            Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+            StorageAreas.operations(server, areaOf(folder, server)).deleteSnapshot(copy);
+        } catch (RuntimeException left) {
+            Blast.log("SHARED: could not remove the fetched copy", copy, "-", left.getMessage());
+        }
+    }
+
+    /** The folder becomes what {@code from} holds, with its size limit and group again. */
+    private static void becomes(@NonNull Row folder, @NonNull VolumeOperations operations, @NonNull String path,
+                                @NonNull String from) {
+        operations.revert(path, from);
+        Long limit = limitOf(folder);
+        if (limit != null) {
+            operations.setQuota(path, limit);
+        }
+        operations.share(path, folder.get(SharedFolderModel.GROUP_ID));
+    }
+
+    /**
+     * Settles the folders an interrupted restore of the app replaced ({@link #FOLDER_BACK}): with a put back owed,
+     * each folder whose way back stands is put back from it; either way those copies go.
+     *
+     * @return the paths that could not be put back or removed, each logged
+     */
+    static @NonNull List<String> settleSwaps(int appId, @Nullable String journal, boolean owed) {
+        List<String> left = new ArrayList<>();
+        for (RecordJournal.Line line : RecordJournal.lines(journal)) {
+            List<String> values = line.values(3);
+            if (!FOLDER_BACK.equals(line.kind()) || values.size() != 3) {
+                continue;
+            }
+            String back = values.get(2);
+            try {
+                Row folder = Models.get(SharedFolderModel.class).findById(Integer.valueOf(values.get(0)));
+                if (folder == null) {
+                    continue;
+                }
+                Row server = Objects.requireNonNull(serverOf(folder), "a shared folder's server");
+                VolumeOperations operations = StorageAreas.operations(server, areaOf(folder, server));
+                if (!Boolean.TRUE.equals(operations.present(back))) {
+                    // Cut off before its copy stood: the folder was never replaced.
+                    continue;
+                }
+                if (owed) {
+                    swapBack(folder, back);
+                } else {
+                    operations.deleteSnapshot(back);
+                }
+            } catch (RuntimeException unsettled) {
+                left.add(back);
+                Blast.log("SHARED: could not settle the way back", back, "of app", appId, "-",
+                    unsettled.getMessage());
+            }
+        }
+        return left;
     }
 
 

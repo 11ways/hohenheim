@@ -2077,12 +2077,13 @@ public final class InstanceService {
         // An application owns no container to resolve: the restore of its kept folders it records is settled by the
         // folders' own journal, its serving release started as it stands (ApplicationFolderRestore).
         Row stored = liveRow(instanceId);
-        // Only its folders' restore: one recording a way back of named volumes or a backup (an older lane) is settled
-        // below as it was recorded.
+        // Only its folders' restore: one recording a way back of named volumes (an older lane) is settled below as it
+        // was recorded. The backup a restore took first is no way back of its own: its folders' journal settles it.
+        // AIDEV-NOTE: until 2026-12-17 a recorded backup sent an app's restore of a backup below, the lane of a
+        // container's volumes, so the journal of what it fetched and put back was never read after a restart.
         if (stored != null && InstanceKinds.isReleaseManaged(stored.get(InstanceModel.KIND))
                 && stored.get(InstanceModel.RESTORE_SETTLED) != null
-                && stored.get(InstanceModel.RESTORE_WAY_BACK) == null
-                && stored.get(InstanceModel.RESTORE_BACKUP_ID) == null) {
+                && stored.get(InstanceModel.RESTORE_WAY_BACK) == null) {
             this.leases.requireFence(HostModel.canonicalHostId(stored.get(InstanceModel.HOST_ID)));
             return ApplicationFolderRestore.settleInterrupted(stored);
         }

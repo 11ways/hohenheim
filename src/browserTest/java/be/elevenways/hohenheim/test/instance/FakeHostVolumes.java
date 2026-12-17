@@ -601,7 +601,8 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
 
         /**
          * As the helper's volume-write: only into an empty folder, confined or not alike here; a path of
-         * {@link #RESTORE_FAILS} fails part way.
+         * {@link #RESTORE_FAILS}, or a folder fetched beside one ({@code <path>@unpack-..}), fails part way: after its
+         * first entry is written.
          */
         @Override
         public void restore(@NonNull String hostPath, @NonNull Path source, @Nullable Integer ownerUid,
@@ -617,12 +618,15 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                     throw new UncheckedIOException(e);
                 }
             }
-            boolean fails = RESTORE_FAILS.remove(hostPath);
+            boolean fails = RESTORE_FAILS.removeIf(path -> hostPath.equals(path)
+                || hostPath.startsWith(path + "@unpack-"));
+            int written = 0;
             try (InputStream in = Files.newInputStream(source); ZipInputStream zip = new ZipInputStream(in)) {
                 for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
-                    if (fails) {
+                    if (fails && written > 0) {
                         throw new IllegalStateException("tar: ./dev/null: Cannot mknod: Operation not permitted");
                     }
+                    written++;
                     Path file = directory.resolve(entry.getName()).normalize();
                     Files.createDirectories(file.getParent());
                     byte[] content = zip.readAllBytes();
@@ -630,6 +634,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
                         content[0] ^= 1;
                     }
                     Files.write(file, content, StandardOpenOption.CREATE_NEW);
+                }
+                if (fails) {
+                    throw new IllegalStateException("tar: ./dev/null: Cannot mknod: Operation not permitted");
                 }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
