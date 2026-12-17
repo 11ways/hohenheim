@@ -3,6 +3,7 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DriveTemperature;
+import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
@@ -44,18 +45,41 @@ import java.util.regex.Pattern;
  */
 final class CoolingWorld {
 
-    /** Gobelijn's hwmon temperatures as the minute's script prints them, the processor's Tccd1 left to each minute. */
+    /**
+     * Gobelijn's hwmon temperatures as the minute's script prints them (chip, millidegrees, limit, critical, device,
+     * label), its processor's Tccd1 and its RX 6700 XT left to each minute; its Raphael graphics states no limit.
+     */
     private static final String GOBELIJN_SENSORS = String.join("\n",
-        "nvme 57850 82850 84850 Composite", "nvme 48850 82850 84850 Composite", "k10temp 59625 - - Tctl",
-        "spd5118 44500 55000 85000 -", "spd5118 43250 55000 85000 -", "amdgpu 45000 - 110000 edge",
-        "amdgpu 52000 - 110000 junction", "amdgpu 42000 - 105000 mem", "amdgpu 56000 - - edge",
-        "nct6799 0 - - PCH_CHIP_CPU_MAX_TEMP", "nct6799 0 - - PCH_CHIP_TEMP", "nct6799 59625 - - TSI0_TEMP",
-        "nct6799 42000 80000 80000 SYSTIN", "nct6799 47000 80000 80000 CPUTIN", "nct6799 25000 127000 0 AUXTIN0",
-        "nct6799 59500 80000 - SMBUSMASTER 0", "nct6799 92000 - - AUXTIN5", "");
+        "nvme 57850 82850 84850 nvme0 Composite", "nvme 48850 82850 84850 nvme1 Composite",
+        "k10temp 59625 - - 0000:00:18.3 Tctl", "spd5118 44500 55000 85000 1-0051 -",
+        "spd5118 43250 55000 85000 1-0053 -",
+        "amdgpu 56000 - - 0000:12:00.0 edge", "nct6799 0 - - nct6775.656 PCH_CHIP_CPU_MAX_TEMP",
+        "nct6799 0 - - nct6775.656 PCH_CHIP_TEMP", "nct6799 59625 - - nct6775.656 TSI0_TEMP",
+        "nct6799 42000 80000 80000 nct6775.656 SYSTIN", "nct6799 47000 80000 80000 nct6775.656 CPUTIN",
+        "nct6799 25000 127000 0 nct6775.656 AUXTIN0", "nct6799 59500 80000 - nct6775.656 SMBUSMASTER 0",
+        "nct6799 92000 - - nct6775.656 AUXTIN5", "");
+
+    /**
+     * Gobelijn's devices as its heartbeat's shell read finds them (HostDevices): the RX 6700 XT and the processor's
+     * own Raphael graphics, each named by the machine's id database.
+     */
+    private static final String GOBELIJN_DEVICES = String.join("\n", "@@apart", "20", "@@pci",
+        "0000:03:00.0 0x030000 0 0x1002 0x73df amdgpu", "0000:12:00.0 0x030000 1 0x1002 0x164e amdgpu",
+        "@@route", "@@drm", "renderD128 0000:03:00.0", "card0 0000:03:00.0", "renderD129 0000:12:00.0",
+        "card1 0000:12:00.0", "@@names",
+        "0000:03:00.0 \"VGA compatible controller\" \"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Navi 22 [Radeon RX"
+            + " 6700/6700 XT/6750 XT / 6800M/6850M XT]\" -rc1 \"Sapphire Technology Limited\" \"Device e445\"",
+        "0000:12:00.0 \"VGA compatible controller\" \"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Raphael\" -rc6"
+            + " \"ASUSTeK Computer Inc.\" \"Device 8877\"",
+        "@@end", "");
+
+    /** The RX 6700 XT's name as Gobelijn's devices read gives it. */
+    static final String RX_6700_XT = "Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT]";
 
     /** Lambik, an iMac: its processor's coretemp and the Apple sensors no source claims; no fan chip it may drive. */
-    private static final String LAMBIK_SENSORS = String.join("\n", "coretemp 47000 100000 100000 Package id 0",
-        "coretemp 45000 100000 100000 Core 0", "applesmc 39000 - - TA0P", "@@hh fan", "applesmc 1 1200 - -", "");
+    private static final String LAMBIK_SENSORS = String.join("\n",
+        "coretemp 47000 100000 100000 coretemp.0 Package id 0", "coretemp 45000 100000 100000 coretemp.0 Core 0",
+        "applesmc 39000 - - applesmc.768 TA0P", "@@hh fan", "applesmc 1 1200 - -", "");
 
     private static final long GIB = 1024L * 1024 * 1024;
 
@@ -77,7 +101,8 @@ final class CoolingWorld {
 
     /**
      * Gobelijn's four drives the inventory read, by serial: botany and argon by their one filesystem, an empty one in
-     * enclosure slot 2, and the system drive; removed when the journey ends.
+     * enclosure slot 2, and the system drive; removed when the journey ends. Its devices are read as its heartbeat
+     * reads them, through its shell (a {@link Helper} installed for it), which names its two graphics cards.
      */
     static void gobelijnDrives(int serverId, Deque<Runnable> cleanUp) {
         drive(serverId, "ZA19CECT", "[{\"kind\":\"filesystem\",\"name\":\"botany\"}]", null);
@@ -86,6 +111,7 @@ final class CoolingWorld {
         drive(serverId, "MS150100TTS000023091", "[{\"kind\":\"system\"}]", null);
         cleanUp.push(() -> Models.get(HostDriveModel.class).find()
             .where(HostDriveModel.SERVER_ID.eq(serverId)).all().forEach(Models.get(HostDriveModel.class)::delete));
+        HostDevices.observe(server(serverId), null);
     }
 
     /** Adds a drive the inventory read, by serial (its identity), with what it holds and its enclosure slot. */
@@ -137,6 +163,9 @@ final class CoolingWorld {
         /** What Gobelijn's boost files say each minute ({@code global 1}), null for a minute that reads none. */
         volatile String boost;
 
+        /** The RX 6700 XT's junction each minute, in degrees; its edge reads 45 of 110 and its memory 42 of 105. */
+        volatile int junction = 52;
+
         Minutes(Instant base) {
             this.base = base;
         }
@@ -151,8 +180,10 @@ final class CoolingWorld {
          * seen the processor at {@code peak} since the fans were last set; null for no guard reading.
          */
         void read(int serverId, int k, int processor, Integer peak, String fans) {
-            this.settle(serverId, k, GOBELIJN_SENSORS + "k10temp " + processor * 1000 + " - - Tccd1\n"
-                + (peak == null ? "" : "@@hh temp_peak\nk10temp " + peak * 1000 + " - - Tccd1\n")
+            this.settle(serverId, k, GOBELIJN_SENSORS + "amdgpu 45000 - 110000 0000:03:00.0 edge\namdgpu "
+                + this.junction * 1000 + " - 110000 0000:03:00.0 junction\namdgpu 42000 - 105000 0000:03:00.0 mem\n"
+                + "k10temp " + processor * 1000 + " - - 0000:00:18.3 Tccd1\n"
+                + (peak == null ? "" : "@@hh temp_peak\nk10temp " + peak * 1000 + " - - 0000:00:18.3 Tccd1\n")
                 + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans
                 + (this.boost == null ? "" : "@@hh boost\n" + this.boost + "\n"));
         }
@@ -180,7 +211,8 @@ final class CoolingWorld {
     /**
      * Gobelijn's privileged helper as its arms answer: each fan-control call kept as its arguments, each other call
      * as its verb and arguments; the processor-boost arm sets and prints its global boost file, the drive-stop arm
-     * answers {@link #stop} for each drive, and the boost files read as they stand; a refusal when one is set.
+     * answers {@link #stop} for each drive, and the boost files and its devices read as they stand; a refusal when one
+     * is set.
      */
     static final class Helper implements HostShell {
 
@@ -207,6 +239,9 @@ final class CoolingWorld {
         public Result run(String script, long timeoutSeconds) {
             if (script.equals(ProcessorBoost.READ)) {
                 return new Result(0, "@@hh boost\nglobal " + (this.boostOn ? 1 : 0) + "\n");
+            }
+            if (script.contains("lspci -D -mm")) {
+                return new Result(0, GOBELIJN_DEVICES);
             }
             Matcher call = CALL.matcher(script);
             if (!call.find()) {

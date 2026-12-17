@@ -48,7 +48,8 @@ import static be.elevenways.hohenheim.server.cms.CoolingWorld.server;
  * A machine's temperatures and fans (board FO187) walked minute by minute on Gobelijn's own hwmon tree (CoolingWorld):
  * read as found, its fans given to the drives through server_set, set by the rule through the privileged helper's
  * fan-control arm, a fan that stands still, a helper that refuses, the fans given back, a helper too old to drive them,
- * and Lambik, whose fans run themselves.
+ * Lambik, whose fans run themselves, and Gobelijn's two graphics cards: the RX 6700 XT over its limit for one sample,
+ * then near it for minutes (the evidence of 2026-12-17 10:01 to 10:04), and Raphael, which states no limit.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -81,17 +82,20 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             String name = "cooling-gobelijn-" + tag;
 
             // 1. Gobelijn as found on 2026-12-16 at 12:40, the case fans set to full by hand (pwm 255, mode 0): one row
-            //    per thing at its hottest, the processor by its Tccd1 against AMD's 95, each drive against its own
-            //    limit, AUXTIN5's 92 nowhere; the processor is the server's one temperature. Three fans: connector 2
-            //    the mainboard's, 5 and 7 at one speed set outside Hohenheim; 1, 3 and 4 counted, never listed. Nothing
-            //    chosen, so the helper is never called.
+            //    per thing at its reading closest to its own limit, the processor by its Tccd1 against AMD's 95, each
+            //    drive against its own limit, AUXTIN5's 92 nowhere; the processor is the server's one temperature. Its
+            //    two graphics cards are two rows by the names its devices read gives them: the RX 6700 XT at its
+            //    junction, 58 under its 110 (its edge 45 and memory 42 of 105 are farther), and Raphael, which states
+            //    no limit, at its reading alone. Three fans: connector 2 the mainboard's, 5 and 7 at one speed set
+            //    outside Hohenheim; 1, 3 and 4 counted, never listed. Nothing chosen, so the helper is never called.
             drives(gobelijn, Now.instant(), gobelijnHeat(60, 48, 49));
             minutes.read(gobelijn, 0, 62, "nct6799 2 994 125 5\nnct6799 5 1229 255 0\nnct6799 7 1235 255 0\n");
             ServerCooling.Cooling found = ServerCooling.of(server(gobelijn));
             assertThat(found.temperatures().stream().map(temperature -> say(temperature.name()) + " "
                 + temperature.celsius() + "/" + temperature.limit()).toList()).as("step 1: what is how hot")
-                .containsExactly("Processor 62/95", "Mainboard 42/null", "Graphics card 56/null", "Memory 45/null",
-                    "botany 60/70", "argon 48/55", "Bay 2 49/60", "System drive 58/85");
+                .containsExactly("Processor 62/95", "Mainboard 42/null", CoolingWorld.RX_6700_XT + " 52/110",
+                    "Raphael 56/null", "Memory 45/null", "botany 60/70", "argon 48/55", "Bay 2 49/60",
+                    "System drive 58/85");
             assertThat(Objects.requireNonNull(HostReadings.usageOf(server(gobelijn))).temperature())
                 .as("step 1: the server's temperature is the processor's, not the 92 of AUXTIN5").isEqualTo(62.0);
             assertThat(found.fans().stream().map(fan -> fan.connector().number() + " " + fan.connector().rpm() + " "
@@ -105,9 +109,10 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             assertThat(read(gobelijn, operator)).as("step 1: the read says it all, AUXTIN5 not at all")
                 .contains("temperatures: Nothing is close to its limit, all 3 fans turn. Processor 62 of 95 degrees")
                 .contains("fans: connector 2 at 994 rpm, The mainboard decides (2=mainboard)")
-                .contains("A fan that cools the drives or the processor never turns slower than the processor asks,"
-                    + " by the highest temperature it read since the last minute, and turns at full whenever Hohenheim"
-                    + " does not know a temperature, is not running, or " + name + " is starting.")
+                .contains("A fan that cools the drives or the processor never turns slower than the processor or a"
+                    + " graphics card asks, by the highest temperature each read since the last minute, and turns at"
+                    + " full whenever Hohenheim does not know a temperature, is not running, or " + name
+                    + " is starting.")
                 .doesNotContain("92");
             assertThat(helper.calls).as("step 1: ships off: nothing written").isEmpty();
 
@@ -259,6 +264,60 @@ class ServerCoolingJourneyTest extends HohenheimHttpTestBase {
             both.run();
             rowReads(probe.statementsOf(one)).requireFlat(rowReads(probe.statementsOf(both)),
                 "step 11: the read, flat as servers grow");
+
+            // 12. The fans given to the drives again, the RX 6700 XT cool: argon, 15 under its 55, asks the most:
+            //     60%, pwm 153; the card's 52 of 110 asks nothing more.
+            helper.take();
+            assertThat(admin.call("server_set", Map.of("code", code, "fans", "5=drives,7=drives")).error())
+                .as("step 12: given to the drives").isFalse();
+            minutes.read(gobelijn, 18, 62, "nct6799 2 994 125 5\nnct6799 5 640 90 5\nnct6799 7 631 88 5\n");
+            assertThat(helper.take()).as("step 12: argon's line").containsExactly("set nct6799 5:153 7:153");
+            assertThat(read(gobelijn, operator)).as("step 12: both cards, each by its name")
+                .contains(CoolingWorld.RX_6700_XT + " 52 of 110 degrees").contains("Raphael 56 degrees")
+                .contains("follow argon now: at 40 degrees");
+
+            // 13. Its junction at 112 for one minute's sample: over its own limit, so every fan the drives have turns
+            //     at full and the fans' sentence says they follow the card; but one sample is no alert and no mark.
+            minutes.junction = 112;
+            minutes.read(gobelijn, 19, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            assertThat(helper.take()).as("step 13: full for the card").containsExactly("set nct6799 5:255 7:255");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 13: one sample, no warning").isEmpty();
+            assertThat(read(gobelijn, operator)).as("step 13: the reading now, no mark; whom the fans follow")
+                .contains("Nothing is close to its limit").contains(CoolingWorld.RX_6700_XT + " 112 of 110 degrees,")
+                .contains("The fans that cool the drives follow " + CoolingWorld.RX_6700_XT + " now: at 112 degrees it"
+                    + " is closer to its own limit, 110, than any drive.");
+
+            // 14. Back at 70 the next minute: 40 under, the card asks nothing more; argon's 60% again.
+            minutes.junction = 70;
+            minutes.read(gobelijn, 20, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(helper.take()).as("step 14: argon's line again").containsExactly("set nct6799 5:153 7:153");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 14: still none").isEmpty();
+
+            // 15. At 108 for minutes: full at once by the fans; the first minute held at 70 says nothing, the second
+            //     holds 108 across the minute and warns as a drive's heat does, naming the card as the temperatures do.
+            minutes.junction = 108;
+            minutes.read(gobelijn, 21, 62, "nct6799 2 994 125 5\nnct6799 5 900 153 1\nnct6799 7 880 153 1\n");
+            assertThat(helper.take()).as("step 15: full, 2 under").containsExactly("set nct6799 5:255 7:255");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 15: not held a minute yet").isEmpty();
+            minutes.read(gobelijn, 22, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(helper.take()).as("step 15: still full").containsExactly("set nct6799 5:255 7:255");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 15: the warning").singleElement()
+                .asString().isEqualTo("warning A graphics card of " + name + " is close to its temperature limit | "
+                    + CoolingWorld.RX_6700_XT + " at 108 degrees, close to its own limit of 110. A few degrees more"
+                    + " take the card over its limit, where it slows itself down; a few more after that make it switch"
+                    + " itself off. Give the card air: check that the case fans turn and that nothing blocks the"
+                    + " airflow around it.");
+            assertThat(HostAlerts.of(server(gobelijn)).judged("drive_heat")).as("step 15: its latch")
+                .isEqualTo("warning");
+            assertThat(say(ServerCooling.of(server(gobelijn)).summary())).as("step 15: the quiet line counts it")
+                .isEqualTo("1 thing is close to its limit, all 3 fans turn");
+
+            // 16. Cooled to 60: 50 under, more than 10 under its warning line: the warning leaves, its latch clears.
+            minutes.junction = 60;
+            minutes.read(gobelijn, 23, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            assertThat(lines(UsageTrouble.Rule.DRIVE_HEAT, gobelijn)).as("step 16: cooled").isEmpty();
+            assertThat(HostAlerts.of(server(gobelijn)).judged("drive_heat")).as("step 16: latch left")
+                .isEqualTo("clear");
         } finally {
             while (!cleanUp.isEmpty()) {
                 cleanUp.pop().run();

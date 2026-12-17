@@ -35,7 +35,7 @@
                 {% each data.temperatures as heat %}
                 <pl-table-body fold={% heat.choice != null %} untinted={% true %} open={% heat.open %} attr:data-hh-heat={% heat.name %}>
                     <pl-table-row group={% heat.group %} inactive={% heat.quiet %}>
-                        <pl-table-cell nowrap={% true %}>{{ heat.name }}</pl-table-cell>
+                        <pl-table-cell>{{ heat.name }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{{ heat.now }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{{ heat.limit }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}><span class="hh-cooling-tail">{% if heat.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="warning" data-hh-heat-near>{{ heat.mark }}</pl-badge></span>{% /if %}{% if heat.choice != null %}<pl-table-fold-trigger ariaLabel={% heat.choice.label %}></pl-table-fold-trigger>{% /if %}</span></pl-table-cell>

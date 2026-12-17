@@ -54,10 +54,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * whose sentence changes before anything is saved, Save posting server_set and the helper setting the fans at the next
  * minute, the quiet part, a refusal in the row, a fan that stands still, fans that cannot be set; the processor's boost
  * switched each way from its row and its line standing while Hohenheim holds it; argon taken out of use through its
- * dialog, receding with its line in the drives and the temperatures, found spinning, put back; a drive of a pool
- * refused in words; a reader who does not manage the server given the lines and no control; and Lambik, whose fans run
+ * dialog, receding with its line in the drives and the temperatures, found spinning, put back; the RX 6700 XT near its
+ * limit for minutes, warned of and followed by the fans; a drive of a pool refused in words; a reader who does not
+ * manage the server given the lines and no control; and Lambik, whose fans run
  * themselves and whose processor offers no boost. Each screen is kept under build/cooling/ to set beside the board's
- * render, screens 3, 6, 7 and 8 in the light and the dark scheme.
+ * render, screens 3, 6, 7 and 8 and the card's in the light and the dark scheme.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -71,7 +72,8 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
     private static final String MAINBOARD_SAYS = "Hohenheim leaves this fan alone: the mainboard sets its speed, and"
         + " it does not know how hot the drives are.";
     private static final String DRIVES_SAY = "It will turn slowly while every drive is well under its own limit, and"
-        + " at full as soon as one is within 5 degrees of it, as botany is now; never slower than the processor asks.";
+        + " at full as soon as one is within 5 degrees of it, as botany is now; never slower than the processor or a"
+        + " graphics card asks.";
     private static final String PROCESSOR = "[data-hh-heat='Processor']";
     private static final String ARGON = "[data-hh-drive='Z8414GCY']";
     private static final String WHEN = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}";
@@ -118,7 +120,8 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("1 drive is close to its limit, all 3 fans turn");
             assertThat(rowsOf(TEMPERATURES)).as("step 1: the things, then the drives; botany alone marked")
                 .containsExactly("Processor | 62 degrees | 95 degrees", "Mainboard | 42 degrees",
-                    "Graphics card | 56 degrees", "Memory | 45 degrees", "Drives",
+                    CoolingWorld.RX_6700_XT + " | 52 degrees | 110 degrees", "Raphael | 56 degrees",
+                    "Memory | 45 degrees", "Drives",
                     "botany | 66 degrees | 70 degrees | Close to its limit", "argon | 48 degrees | 55 degrees",
                     "Bay 2 | 49 degrees | 60 degrees", "System drive | 58 degrees | 85 degrees");
             assertThat(rowsOf(FANS)).as("step 1: three fans, the mainboard deciding each")
@@ -189,10 +192,10 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("The fans that cool the drives follow argon now: at 48 degrees it is the closest to its"
                     + " own limit, 55.");
             assertThat(text("[data-hh-cooling-note]")).as("step 4: safe when in doubt, said once")
-                .isEqualTo("A fan that cools the drives or the processor never turns slower than the processor asks,"
-                    + " by the highest temperature it read since the last minute, and turns at full whenever Hohenheim"
-                    + " does not know a temperature, is not running, or " + name + " is starting. A fan's row opens to"
-                    + " what it cools.");
+                .isEqualTo("A fan that cools the drives or the processor never turns slower than the processor or a"
+                    + " graphics card asks, by the highest temperature each read since the last minute, and turns at"
+                    + " full whenever Hohenheim does not know a temperature, is not running, or " + name + " is"
+                    + " starting. A fan's row opens to what it cools.");
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("1-quiet.png")).setFullPage(true));
 
             // 5. A helper too old for fan-control: the opened row says why in the operation's own words.
@@ -419,6 +422,33 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(text(pooled + " [data-hh-drive-refused]")).as("step 16: refused in words")
                 .startsWith("The drive ZA19D4TR is part of tardis, a pool or set");
             assertThat(page.locator(pooled + " [data-hh-drive-use]").count()).as("step 16: no button").isZero();
+
+            // 16a. Screens 2 and 1 with a card near its limit: the RX 6700 XT's junction at 108 of 110 for two minutes
+            //      running. The fans that cool the drives turn at full from the first; the second holds it across the
+            //      minute, so the warning at the top names the card as the temperatures do, its row alone is marked,
+            //      and the fans' sentence says they follow the card.
+            minutes.junction = 108;
+            minutes.read(gobelijn, 8, 62, "nct6799 2 994 125 5\nnct6799 5 1180 235 1\nnct6799 7 1164 235 1\n");
+            assertThat(helper.take()).as("step 16a: full for the card").contains("set nct6799 5:255 7:255");
+            minutes.read(gobelijn, 9, 62, "nct6799 2 994 125 5\nnct6799 5 1240 255 1\nnct6799 7 1221 255 1\n");
+            helper.take();
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            Locator card = page.locator("pl-alert:has-text('close to its temperature limit')");
+            assertThat(card.textContent()).as("step 16a: the warning names the card")
+                .contains("A graphics card of " + name + " is close to its temperature limit")
+                .contains(CoolingWorld.RX_6700_XT + " at 108 degrees, close to its own limit of 110.")
+                .contains("Give the card air");
+            assertThat(text(PART + " [data-hh-cooling-summary]")).as("step 16a: the quiet line")
+                .isEqualTo("1 thing is close to its limit, all 3 fans turn");
+            assertThat(rowsOf(TEMPERATURES)).as("step 16a: the card's row alone marked")
+                .contains(CoolingWorld.RX_6700_XT + " | 108 degrees | 110 degrees | Close to its limit",
+                    "Raphael | 56 degrees", "botany | 58 degrees | 70 degrees");
+            assertThat(text("[data-hh-cooling-follows]")).as("step 16a: the fans follow the card")
+                .isEqualTo("The fans that cool the drives follow " + CoolingWorld.RX_6700_XT + " now: at 108 degrees"
+                    + " it is closer to its own limit, 110, than any drive.");
+            shot("2-card-near", true);
+            shot("1-card-near", page.locator(PART));
 
             // 17. Screen 5 and 6: Lambik runs its fans itself and its processor offers no boost: its temperatures
             //     and the two lines, no fans, no choice.

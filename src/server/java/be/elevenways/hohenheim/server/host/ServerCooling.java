@@ -20,6 +20,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -65,6 +66,15 @@ import java.util.function.Function;
  *
  * AIDEV-NOTE: drive temperatures are the storage reading's (SMART, HostStorage), read at the heartbeat: hourly for a
  * Docker server, every 15 minutes for an Incus one. The freshest reading of the machine's records is followed.
+ *
+ * AIDEV-NOTE: a thing that is a device (ThermalSources.Thing#device: a graphics card) is one row per device, at its
+ * input closest to its own limit (an amdgpu card's edge, junction or memory). Every fan Hohenheim drives also turns at
+ * the HIGHER of its rule and the same line drawn for the card closest to its limit, by the highest it read since the
+ * fans were last set, as the processor is: a card moves forty degrees in five seconds. A card stating no limit is not
+ * followed, as a fan never followed one before. The warning (UsageTrouble.Rule#DRIVE_HEAT) and the row's mark judge
+ * the card by its HELD figure ({@link ThingHeat#held}): of this minute's reading and the one before it, the farther
+ * under its limit, so a card is close to its limit only where it stayed there across a minute, never by one sample.
+ * The row's degrees are the reading now.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -146,13 +156,19 @@ public final class ServerCooling {
     /**
      * A temperature a fan follows.
      *
-     * @param drive the drive's identity (its serial), null for the processor
+     * @param drive the drive's identity (its serial) or the card's device, null for the processor
      */
     public record Followed(@Nullable String drive, int celsius, int limit) {
 
         /** @return degrees under its limit, negative over it */
         public int under() {
             return this.limit - this.celsius;
+        }
+
+        /** @return the one of {@code followed} closest to its own limit, the hotter of two as close; null for none */
+        static @Nullable Followed closest(@NonNull List<Followed> followed) {
+            return followed.stream().min(Comparator.comparingInt(Followed::under)
+                .thenComparing(Comparator.comparingInt(Followed::celsius).reversed())).orElse(null);
         }
     }
 
@@ -161,16 +177,18 @@ public final class ServerCooling {
      *
      * @param processor the processor against its limit, null where either is not known
      * @param drives    each drive against its limit, null where the drives were not read recently
+     * @param cards     each card that states a limit, against it
      */
-    public record Heat(@Nullable Followed processor, @Nullable List<Followed> drives) {
+    public record Heat(@Nullable Followed processor, @Nullable List<Followed> drives, @NonNull List<Followed> cards) {
 
         /** @return the drive closest to its own limit, the hotter of two as close; null for none known */
         public @Nullable Followed closestDrive() {
-            if (this.drives == null) {
-                return null;
-            }
-            return this.drives.stream().min(Comparator.comparingInt(Followed::under)
-                .thenComparing(Comparator.comparingInt(Followed::celsius).reversed())).orElse(null);
+            return this.drives == null ? null : Followed.closest(this.drives);
+        }
+
+        /** @return the card closest to its own limit, null for none that states one */
+        public @Nullable Followed closestCard() {
+            return Followed.closest(this.cards);
         }
     }
 
@@ -205,8 +223,41 @@ public final class ServerCooling {
         }
     }
 
-    /** A thing's temperature as last read, against its own limit where it states one. */
-    public record ThingHeat(ThermalSources.@NonNull Thing thing, int celsius, @Nullable Integer limit) {
+    /**
+     * A thing's temperature as last read, against its own limit where it states one.
+     *
+     * @param device the device it is one of, null for a thing that is no device ({@link ThermalSources.Thing#device})
+     * @param held   for a device, the farther under its limit of this minute's reading and the one before, null
+     *               where it states no limit or the minute before was not read
+     */
+    public record ThingHeat(ThermalSources.@NonNull Thing thing, @Nullable String device, int celsius,
+                            @Nullable Integer limit, @Nullable Followed held) {
+
+        /** @return whether it is close to its limit: a device by its held figure, any other by its reading */
+        public boolean near() {
+            return this.thing.device() ? this.held != null && ServerCooling.near(this.held.celsius(),
+                this.held.limit()) : ServerCooling.near(this.celsius, this.limit);
+        }
+
+        /** @return its reading against its limit, null where it states none */
+        @Nullable Followed followed() {
+            return this.limit == null ? null : new Followed(this.device, this.celsius, this.limit);
+        }
+
+        /**
+         * @return whether it is closer to its own limit than {@code other}: one stating no limit first, as how far it
+         *         is under one is not known (a processor's input without one sends the fans to full), then the less
+         *         far under it, then the hotter
+         */
+        boolean closerThan(@NonNull ThingHeat other) {
+            if ((this.limit == null) != (other.limit == null)) {
+                return this.limit == null;
+            }
+            if (this.limit != null && this.limit - this.celsius != other.limit - other.celsius) {
+                return this.limit - this.celsius < other.limit - other.celsius;
+            }
+            return this.celsius > other.celsius;
+        }
     }
 
     /**
@@ -252,6 +303,16 @@ public final class ServerCooling {
         public @NonNull List<Connector> fans() {
             return this.connectors.stream().filter(Connector::hasFan).toList();
         }
+
+        /** @return the thing of that device as this minute read it, null for none */
+        public @Nullable ThingHeat thing(ThermalSources.@NonNull Thing thing, @Nullable String device) {
+            for (ThingHeat heat : this.things) {
+                if (heat.thing() == thing && Objects.equals(heat.device(), device)) {
+                    return heat;
+                }
+            }
+            return null;
+        }
     }
 
     private ServerCooling() {
@@ -272,12 +333,15 @@ public final class ServerCooling {
     }
 
     /**
-     * @return the pwm a fan that cools {@code cools} gets: the higher of its own rule and the processor's line, so
-     *         full while the processor is near its limit or its limit is not known
+     * @return the pwm a fan that cools {@code cools} gets: the higher of its own rule, the processor's line and the
+     *         line of the card closest to its limit, so full while the processor is near its limit or its limit is
+     *         not known; a machine without a card that states a limit adds nothing
      */
     public static int pwmFor(@NonNull FanCools cools, @NonNull Heat heat) {
         Function<Heat, Followed> follows = Objects.requireNonNull(cools.follows(), "the mainboard's fan is not set");
-        int percent = Math.max(percentFor(heat.processor()), percentFor(follows.apply(heat)));
+        Followed card = heat.closestCard();
+        int percent = Math.max(Math.max(percentFor(heat.processor()), percentFor(follows.apply(heat))),
+            card == null ? SLOWEST_PERCENT : percentFor(card));
         return (int) Math.round(percent * FULL_PWM / 100.0);
     }
 
@@ -360,7 +424,8 @@ public final class ServerCooling {
                 }
             }
         }
-        State state = new State(chip, List.copyOf(connectors.values()), thingsOf(reading), taken, refusal, at);
+        State state = new State(chip, List.copyOf(connectors.values()), heldOf(thingsOf(reading), before, at), taken,
+            refusal, at);
         HostPreflight.recordKeyed(server, Map.of(KEY, toMap(state)), at);
     }
 
@@ -390,45 +455,69 @@ public final class ServerCooling {
         return chips.size() == 1 && !twice ? chips.iterator().next() : null;
     }
 
-    /** @return each thing's hottest reading, in the things' order; an input no source claims is not there */
+    /** @return each thing's reading closest to its own limit, one per device of a device; in the things' order */
     static @NonNull List<ThingHeat> thingsOf(HostReadings.@NonNull Reading reading) {
         return thingsOf(reading.sensors());
     }
 
-    /** @return each thing's hottest reading among {@code sensors}, in the things' order */
+    /**
+     * @return each thing's reading among {@code sensors} closest to its own limit ({@link ThingHeat#closerThan}); one
+     *         per device of a device, in the things' order and then the devices'
+     */
     private static @NonNull List<ThingHeat> thingsOf(@NonNull List<HostReadings.Sensor> sensors) {
-        Map<ThermalSources.Thing, ThingHeat> hottest = new TreeMap<>(Comparator.comparingInt(
-            ThermalSources.Thing::order));
+        Map<String, ThingHeat> closest = new HashMap<>();
         for (HostReadings.Sensor sensor : sensors) {
             ThermalSources.Source source = ThermalSources.sourceOf(sensor);
             // A chip that reads 0 for an input it has (nct6799's PCH temperatures) says nothing.
             if (source == null || sensor.celsius() <= 0) {
                 continue;
             }
-            int celsius = (int) Math.round(sensor.celsius());
-            ThingHeat was = hottest.get(source.thing());
-            if (was == null || celsius > was.celsius()) {
-                hottest.put(source.thing(), new ThingHeat(source.thing(), celsius,
-                    ThermalSources.limitOf(source, sensor)));
-            }
+            String device = source.thing().device() ? sensor.device() : null;
+            ThingHeat heat = new ThingHeat(source.thing(), device, (int) Math.round(sensor.celsius()),
+                ThermalSources.limitOf(source, sensor), null);
+            closest.merge(source.thing().token() + " " + device, heat, (was, now) -> now.closerThan(was) ? now : was);
         }
-        return List.copyOf(hottest.values());
+        return closest.values().stream().sorted(Comparator.comparingInt((ThingHeat heat) -> heat.thing().order())
+            .thenComparing(ThingHeat::device, Comparator.nullsFirst(Comparator.naturalOrder()))).toList();
     }
 
     /**
-     * @return what the machine's fans follow now: its processor at the highest it read since the fans were last set
-     *         (the reading's peaks beside its own instant), its drives by the freshest reading
+     * @return {@code things} with each device's held figure: of its reading and the one of the minute before, the
+     *         farther under its limit; none where the minute before was not read
+     */
+    private static @NonNull List<ThingHeat> heldOf(@NonNull List<ThingHeat> things, @Nullable State before,
+                                                   @NonNull Instant at) {
+        boolean continuing = before != null && before.at().isBefore(at) && !before.at().truncatedTo(ChronoUnit.MINUTES)
+            .isBefore(at.truncatedTo(ChronoUnit.MINUTES).minus(Duration.ofMinutes(1)));
+        List<ThingHeat> held = new ArrayList<>();
+        for (ThingHeat thing : things) {
+            Followed now = thing.thing().device() ? thing.followed() : null;
+            ThingHeat was = continuing && now != null ? before.thing(thing.thing(), thing.device()) : null;
+            Followed then = was == null ? null : was.followed();
+            held.add(new ThingHeat(thing.thing(), thing.device(), thing.celsius(), thing.limit(),
+                then == null ? null : then.under() > now.under() ? then : now));
+        }
+        return held;
+    }
+
+    /**
+     * @return what the machine's fans follow now: its processor and its cards at the highest each read since the fans
+     *         were last set (the reading's peaks beside its own instant), its drives by the freshest reading
      */
     static @NonNull Heat heatOf(HostReadings.@NonNull Reading reading, @NonNull List<Row> records) {
         Followed processor = null;
+        List<Followed> cards = new ArrayList<>();
         List<HostReadings.Sensor> read = new ArrayList<>(reading.sensors());
         read.addAll(reading.peaks());
         for (ThingHeat thing : thingsOf(read)) {
             if (thing.thing() == ThermalSources.PROCESSOR && thing.limit() != null) {
-                processor = new Followed(null, thing.celsius(), thing.limit());
+                processor = thing.followed();
+            } else if (thing.thing().device() && thing.limit() != null) {
+                cards.add(thing.followed());
             }
         }
-        return new Heat(processor, drivesOf(freshestStorage(records), driveNames(records).outOfUse().keySet()));
+        return new Heat(processor, drivesOf(freshestStorage(records), driveNames(records).outOfUse().keySet()),
+            cards);
     }
 
     /**
@@ -462,7 +551,8 @@ public final class ServerCooling {
     private static @Nullable Followed followedDrive(@NonNull Map<Integer, FanCools> chosen,
                                                     HostStorage.@Nullable Reading storage,
                                                     @NonNull Set<String> outOfUse) {
-        return chosen.containsValue(DRIVES) ? new Heat(null, drivesOf(storage, outOfUse)).closestDrive() : null;
+        return chosen.containsValue(DRIVES) ? new Heat(null, drivesOf(storage, outOfUse), List.of()).closestDrive()
+            : null;
     }
 
     /** @return the newest storage reading of a machine's records, null where none was read */
@@ -593,8 +683,13 @@ public final class ServerCooling {
                     : null;
                 if (thing != null && whole(((Map<?, ?>) entry).get("celsius")) != null) {
                     Map<?, ?> one = (Map<?, ?>) entry;
-                    things.add(new ThingHeat(thing, Objects.requireNonNull(whole(one.get("celsius"))),
-                        whole(one.get("limit"))));
+                    String device = one.get("device") instanceof String named ? named : null;
+                    Followed held = one.get("held") instanceof Map<?, ?> kept && whole(kept.get("celsius")) != null
+                        && whole(kept.get("limit")) != null ? new Followed(device,
+                            Objects.requireNonNull(whole(kept.get("celsius"))),
+                            Objects.requireNonNull(whole(kept.get("limit")))) : null;
+                    things.add(new ThingHeat(thing, device, Objects.requireNonNull(whole(one.get("celsius"))),
+                        whole(one.get("limit")), held));
                 }
             }
         }
@@ -647,6 +742,9 @@ public final class ServerCooling {
             one.put("thing", thing.thing().token());
             one.put("celsius", thing.celsius());
             one.put("limit", thing.limit());
+            one.put("device", thing.device());
+            one.put("held", thing.held() == null ? null
+                : Map.of("celsius", thing.held().celsius(), "limit", thing.held().limit()));
             things.add(one);
         }
         map.put("things", things);
@@ -670,8 +768,8 @@ public final class ServerCooling {
      * @param thing   the thing it is the temperature of, null for a drive
      * @param drive   the drive's identity (its serial), null for a thing
      * @param celsius its degrees; for a drive out of use the last it read, null where none was kept
-     * @param near    whether it is within {@link DriveTemperature#NEAR} of its limit or over it: the only row marked;
-     *                never a drive out of use
+     * @param near    whether it is within {@link DriveTemperature#NEAR} of its limit or over it, a device by its held
+     *                figure ({@link ThingHeat#near}): the only row marked; never a drive out of use
      * @param out     the drive out of use it is the last reading of, null for a reading of now
      */
     public record Temperature(@NonNull Microcopy name, ThermalSources.@Nullable Thing thing,
@@ -759,10 +857,17 @@ public final class ServerCooling {
                     String.valueOf(number))).toList()));
         }
 
-        /** @return which drive the drives' fans follow now and why, null where no fan cools the drives */
+        /**
+         * @return what the drives' fans follow now and why: the drive closest to its limit, or a card that asks them
+         *         more; null where no fan cools the drives
+         */
         public @Nullable Microcopy followWords() {
-            return this.follows == null ? null : HohenheimMicrocopy.SERVER_OVERVIEW.of("cooling_follows")
-                .withArg("drive", this.follows.name()).withArg("celsius", this.follows.celsius())
+            if (this.follows == null) {
+                return null;
+            }
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of(this.follows.thing() != null ? "cooling_follows_card"
+                    : "cooling_follows").withArg("drive", this.follows.name())
+                .withArg("celsius", this.follows.celsius())
                 .withArg("limit", Objects.requireNonNull(this.follows.limit()));
         }
 
@@ -824,11 +929,10 @@ public final class ServerCooling {
         Row through = ServerMachines.shellRecord(records);
         State state = through == null ? null : stateOf(through);
         List<Temperature> temperatures = new ArrayList<>();
-        if (state != null) {
-            for (ThingHeat thing : state.things()) {
-                temperatures.add(new Temperature(thing.thing().words(), thing.thing(), null, thing.celsius(),
-                    thing.limit(), near(thing.celsius(), thing.limit()), null));
-            }
+        List<ThingHeat> things = state == null ? List.of() : state.things();
+        for (ThingHeat thing : things) {
+            temperatures.add(new Temperature(thingWords(thing, things, records), thing.thing(), null, thing.celsius(),
+                thing.limit(), thing.near(), null));
         }
         HostStorage.Reading storage = freshestStorage(records);
         Map<String, OutOfUse> outOfUse = new LinkedHashMap<>();
@@ -879,6 +983,17 @@ public final class ServerCooling {
             String drive = followed.drive();
             follows = new Temperature(names.names().getOrDefault(drive, Microcopy.literal(drive)), null, drive,
                 followed.celsius(), followed.limit(), near(followed.celsius(), followed.limit()), null);
+            // A card that asks the fans more than that drive is what they follow (pwmFor): said by its reading now.
+            ThingHeat card = null;
+            for (ThingHeat thing : things) {
+                if (thing.thing().device() && thing.limit() != null && (card == null || thing.closerThan(card))) {
+                    card = thing;
+                }
+            }
+            if (card != null && percentFor(card.followed()) > percentFor(followed)) {
+                follows = new Temperature(thingWords(card, things, records), card.thing(), null, card.celsius(),
+                    card.limit(), card.near(), null);
+            }
         }
         return new Cooling(name, List.copyOf(temperatures), drivable, List.copyOf(fans), List.copyOf(empty), follows,
             state == null ? null : state.refusal(), state == null ? null : state.at(),
@@ -892,6 +1007,42 @@ public final class ServerCooling {
 
     private static boolean near(int celsius, @Nullable Integer limit) {
         return limit != null && celsius >= limit - DriveTemperature.NEAR;
+    }
+
+    /**
+     * @return a thing's name in the temperatures: a device the machine has several of by the name the server's devices
+     *         read gives it (HostDevices), else by its device; every other by the thing's own
+     */
+    static @NonNull Microcopy thingWords(@NonNull ThingHeat thing, @NonNull List<ThingHeat> things,
+                                         @NonNull List<Row> records) {
+        long several = things.stream().filter(other -> other.thing() == thing.thing()).count();
+        String device = thing.device();
+        if (!thing.thing().device() || several < 2 || device == null) {
+            return thing.thing().words();
+        }
+        for (Row record : records) {
+            HostDevices.Reading devices = HostDevices.storedOf(record);
+            for (HostDevices.Listed listed : devices == null ? List.<HostDevices.Listed>of() : devices.devices()) {
+                if (listed.addresses().contains(device)) {
+                    return listed.modelWords();
+                }
+            }
+        }
+        return HohenheimMicrocopy.SERVER_OVERVIEW.of("cooling_thing_" + thing.thing().token() + "_at")
+            .withArg("device", device);
+    }
+
+    /**
+     * @return the name of the thing of that device on the server's machine as its temperatures say it now; the
+     *         thing's own for one the machine no longer reads
+     */
+    public static @NonNull Microcopy thingWords(@NonNull Row server, ThermalSources.@NonNull Thing thing,
+                                                @Nullable String device) {
+        List<Row> records = ServerMachines.recordsOf(server);
+        Row through = ServerMachines.shellRecord(records);
+        State state = through == null ? null : stateOf(through);
+        ThingHeat heat = state == null ? null : state.thing(thing, device);
+        return heat == null ? thing.words() : thingWords(heat, state.things(), records);
     }
 
     /** @return each drive of the server's machine named as a person knows it, by identity ({@link #driveNames(List)}) */

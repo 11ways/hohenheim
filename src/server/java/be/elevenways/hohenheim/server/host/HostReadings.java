@@ -102,9 +102,11 @@ public final class HostReadings {
      * @param highest  the limit the sensor itself reports ({@code temp*_max}), null without one
      * @param critical its critical limit ({@code temp*_crit}), null without one
      * @param label    its {@code temp*_label} ({@code Tctl}, {@code SYSTIN}), null without one
+     * @param device   the device its chip belongs to, as the kernel names it ({@code 0000:03:00.0} for a card), null
+     *                 for a chip without one
      */
     public record Sensor(@NonNull String chip, double celsius, @Nullable Double highest, @Nullable Double critical,
-                         @Nullable String label) {
+                         @Nullable String label, @Nullable String device) {
     }
 
     /**
@@ -379,8 +381,9 @@ public final class HostReadings {
             + "'$2 == \"00000000\" { print $1 }' /proc/net/route 2>/dev/null | sort -u); do "
             + "[ -d \"/sys/class/net/$i\" ] && card \"/sys/class/net/$i\"; done; "
             + "echo '" + MARK + "uptime'; cat /proc/uptime; "
-            + "echo '" + MARK + "temp'; t() { b=${1%_input}; echo \"$(cat \"${1%/*}/name\" 2>/dev/null || echo -) $2 "
-            + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -) "
+            + "echo '" + MARK + "temp'; t() { b=${1%_input}; d=$(readlink -f \"${1%/*}/device\" 2>/dev/null); "
+            + "d=${d##*/}; echo \"$(cat \"${1%/*}/name\" 2>/dev/null || echo -) $2 "
+            + "$(cat \"${b}_max\" 2>/dev/null || echo -) $(cat \"${b}_crit\" 2>/dev/null || echo -) ${d:--} "
             + "$(cat \"${b}_label\" 2>/dev/null || echo -)\"; }; for f in /sys/class/hwmon/hwmon*/temp*_input; do "
             + "[ -e \"$f\" ] || continue; t \"$f\" \"$(cat \"$f\")\"; done; "
             + "echo '" + MARK + "temp_peak'; [ -r " + ServerCooling.PEAK_FILE + " ] && while read -r f v; do "
@@ -529,19 +532,23 @@ public final class HostReadings {
             parts.containsKey("boost") ? ProcessorBoost.found(parts.get("boost")) : null, peaks);
     }
 
-    /** @return the sensors of a temp part's lines: chip, millidegrees, its limit and critical or -, then its label */
+    /**
+     * @return the sensors of a temp part's lines: chip, millidegrees, its limit and critical or -, the device its chip
+     *         belongs to or -, then its label
+     */
     private static @NonNull List<Sensor> sensors(@NonNull List<String> lines) {
         List<Sensor> sensors = new ArrayList<>();
         for (String line : lines) {
-            // The label is last and taken whole ("SMBUSMASTER 0"); a line of four fields has none.
-            String[] fields = line.split("\\s+", 5);
+            // The label is last and taken whole ("SMBUSMASTER 0"); a line of five fields has none.
+            String[] fields = line.split("\\s+", 6);
             Long milli = fields.length >= 4 ? number(fields[1]) : null;
             if (milli != null) {
                 Long highest = number(fields[2]);
                 Long critical = number(fields[3]);
-                String label = fields.length == 5 && !"-".equals(fields[4]) ? fields[4] : null;
+                String device = fields.length >= 5 && !"-".equals(fields[4]) ? fields[4] : null;
+                String label = fields.length == 6 && !"-".equals(fields[5]) ? fields[5] : null;
                 sensors.add(new Sensor(fields[0], milli / 1000.0, highest == null ? null : highest / 1000.0,
-                    critical == null ? null : critical / 1000.0, label));
+                    critical == null ? null : critical / 1000.0, label, device));
             }
         }
         return sensors;

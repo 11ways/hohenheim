@@ -19,6 +19,7 @@ import be.elevenways.hohenheim.server.host.SshPenalties;
 import be.elevenways.hohenheim.server.host.StorageAreas;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
+import be.elevenways.hohenheim.server.host.ThermalSources;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
 import be.elevenways.protoblast.common.Blast;
@@ -87,6 +88,10 @@ import java.util.function.Supplier;
  * pool's drive does not start on a drive this finding names, at either level (JoinedPoolChecks). Where the machine has
  * fans Hohenheim may set and none of them cools the drives, the finding says so instead of its advice to check the
  * case fans (board FO187 screen 2).
+ * AIDEV-NOTE: a graphics card (a ThermalSources.Thing that is a device) is judged in the same finding by the same
+ * lines, against its own limit, by its HELD figure (ServerCooling.ThingHeat#held): the farther under its limit of this
+ * minute's reading and the one before, so one sample over its limit is no alert and minutes near it are. Its entry
+ * names its thing and its device; the drives a pool check avoids are the entries without a thing.
  * AIDEV-NOTE: a machine's fans (ServerCooling) are settled before the judgement, so its two rules judge this minute:
  * a fan that turned and stands still is an error, and fans Hohenheim was told to set and could not are a warning
  * (they turn at full meanwhile where the machine's own unit took over). Both are judged on the record the machine is
@@ -337,11 +342,12 @@ public final class UsageTrouble {
             Blast.log("SSH PENALTIES: could not settle the sshd of", server.get(HostModel.NAME), "-", untold);
         }
         Judgement judgement = judge(server, usage);
+        List<Finding> before = storedOf(server);
         HostReadings.record(server, reading.memory(), at);
         HostReadings.record(server, usage);
         record(server, judgement.found(), at);
         hosts.save(server);
-        alert(server, judgement, usage);
+        alert(server, judgement, usage, before);
         return usage;
     }
 
@@ -474,56 +480,106 @@ public final class UsageTrouble {
         return new Judgement(found, kept);
     }
 
-    /** Judges the server's drives against their own limits, from its storage reading, into one finding. */
+    /**
+     * Judges the server's drives against their own limits, from its storage reading, and its graphics cards by their
+     * held figures, from the cooling state this minute settled on it, into one finding. What this minute did not read
+     * (the drives of a stale storage reading, the cards of a record no minute settled) is kept as it was said.
+     */
     private static void judgeDrives(@NonNull Row server, @NonNull Instant at, @NonNull Map<String, Finding> stored,
                                     @NonNull List<Finding> found, @NonNull Set<Rule> kept) {
         HostStorage.Reading storage = HostStorage.storedOf(server);
-        if (storage == null || !storage.fresh()) {
+        boolean drivesRead = storage != null && storage.fresh();
+        ServerCooling.State cooling = ServerCooling.stateOf(server);
+        boolean cardsRead = cooling != null && !cooling.at().isBefore(at);
+        if (!drivesRead && !cardsRead) {
             keep(Rule.DRIVE_HEAT, stored, found, kept);
             return;
         }
         Finding was = stored.get(Rule.DRIVE_HEAT.subject(""));
-        Map<String, Map<?, ?>> said = new HashMap<>();
-        for (Map<?, ?> drive : drivesOf(was)) {
-            said.put(String.valueOf(drive.get("name")), drive);
+        Map<String, Map<?, ?>> said = new LinkedHashMap<>();
+        for (Map<?, ?> entry : drivesOf(was)) {
+            said.put(heatKey(entry.get("thing"), entry.get("name")), entry);
         }
         List<Map<String, Object>> hot = new ArrayList<>();
-        Strain loudest = Strain.CLEAR;
-        for (StorageDevice device : storage.devices()) {
-            if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
-                    || device.reason() == StorageDevice.NotKnown.OUT_OF_USE) {
-                // A drive out of use is left alone: its heat as last read is no trouble of the server's.
-                continue;
+        if (drivesRead) {
+            for (StorageDevice device : storage.devices()) {
+                if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
+                        || device.reason() == StorageDevice.NotKnown.OUT_OF_USE) {
+                    // A drive out of use is left alone: its heat as last read is no trouble of the server's.
+                    continue;
+                }
+                judgeHeat(hot, null, device.name(), device.temperature(), said.remove(heatKey(null, device.name())));
             }
-            DriveTemperature temperature = device.temperature();
-            Map<?, ?> before = said.get(device.name());
-            Strain level;
-            if (temperature == null) {
-                // Not read now (asleep, unread): its heat stays as last read, never cooled by absence.
-                temperature = before == null ? null : DriveTemperature.fromStored(before);
-                level = temperature == null ? Strain.CLEAR : levelOf(before);
-            } else {
-                Strain previous = before == null ? Strain.CLEAR : levelOf(before);
-                level = temperature.atLimit() || previous == Strain.ERROR && !temperature.cooled(DriveTemperature.NEAR)
-                    ? Strain.ERROR
-                    : temperature.near(DriveTemperature.NEAR) || previous != Strain.CLEAR
-                        && !temperature.cooled(DriveTemperature.NEAR + HEAT_MARGIN) ? Strain.WARNING : Strain.CLEAR;
+        }
+        if (cardsRead) {
+            for (ServerCooling.ThingHeat thing : cooling.things()) {
+                if (!thing.thing().device() || thing.limit() == null) {
+                    continue;
+                }
+                String name = Objects.requireNonNullElse(thing.device(), thing.thing().token());
+                ServerCooling.Followed held = thing.held();
+                judgeHeat(hot, thing.thing().token(), name, held == null ? null
+                    : new DriveTemperature(held.celsius(), held.limit(), true, false),
+                    said.remove(heatKey(thing.thing().token(), name)));
             }
-            if (temperature != null && level != Strain.CLEAR) {
-                hot.add(heatEntry(device.name(), temperature, device.temperature() == null, level));
-                loudest = level == Strain.ERROR ? Strain.ERROR : loudest == Strain.CLEAR ? level : loudest;
+        }
+        for (Map<?, ?> entry : said.values()) {
+            boolean card = entry.get("thing") != null;
+            if (card && cardsRead) {
+                // A card this minute read no figure of (its sensor gone, its limit unstated) is as last said: absence
+                // never cools it.
+                judgeHeat(hot, String.valueOf(entry.get("thing")), String.valueOf(entry.get("name")), null, entry);
+            } else if (card ? !cardsRead : !drivesRead) {
+                Map<String, Object> as = new LinkedHashMap<>();
+                entry.forEach((key, value) -> as.put(String.valueOf(key), value));
+                hot.add(as);
             }
         }
         if (!hot.isEmpty()) {
+            Strain loudest = hot.stream().anyMatch(entry -> levelOf(entry) == Strain.ERROR) ? Strain.ERROR
+                : Strain.WARNING;
             Map<String, Object> figures = new HashMap<>();
             figures.put("drives", hot);
             Integer unfollowed = ServerCooling.unfollowedFans(server);
             if (unfollowed != null) {
                 figures.put("unfollowed", unfollowed);
             }
+            boolean drive = hot.stream().anyMatch(entry -> entry.get("thing") == null);
             found.add(new Finding(Rule.DRIVE_HEAT, "", loudest.token(), was != null ? was.since()
-                : Objects.requireNonNullElse(storage.measuredAt(), at), figures));
+                : drive && drivesRead ? Objects.requireNonNullElse(storage.measuredAt(), at) : at, figures));
         }
+    }
+
+    /**
+     * Judges one drive or card against its own limit into {@code hot}: at its limit an error, which stays until it is
+     * under the warning line; within {@link DriveTemperature#NEAR} a warning, which stays until it is
+     * {@link #HEAT_MARGIN} under that line; not read now (null), as it was last said, never cooled by absence.
+     *
+     * @param thing  the thing's token of a card, null for a drive
+     * @param before its entry as the finding said it, null for none
+     */
+    private static void judgeHeat(@NonNull List<Map<String, Object>> hot, @Nullable String thing, @NonNull String name,
+                                  @Nullable DriveTemperature now, @Nullable Map<?, ?> before) {
+        DriveTemperature temperature = now;
+        Strain level;
+        if (temperature == null) {
+            temperature = before == null ? null : DriveTemperature.fromStored(before);
+            level = temperature == null ? Strain.CLEAR : levelOf(before);
+        } else {
+            Strain previous = before == null ? Strain.CLEAR : levelOf(before);
+            level = temperature.atLimit() || previous == Strain.ERROR && !temperature.cooled(DriveTemperature.NEAR)
+                ? Strain.ERROR
+                : temperature.near(DriveTemperature.NEAR) || previous != Strain.CLEAR
+                    && !temperature.cooled(DriveTemperature.NEAR + HEAT_MARGIN) ? Strain.WARNING : Strain.CLEAR;
+        }
+        if (temperature != null && level != Strain.CLEAR) {
+            hot.add(heatEntry(thing, name, temperature, now == null, level));
+        }
+    }
+
+    /** @return the key a drive's or a card's entry is known by in the finding */
+    private static @NonNull String heatKey(@Nullable Object thing, @Nullable Object name) {
+        return (thing == null ? "" : thing) + " " + name;
     }
 
     /**
@@ -603,13 +659,20 @@ public final class UsageTrouble {
         return drive.get("level") instanceof String token ? Strain.ofToken(token) : Strain.ERROR;
     }
 
-    /** @return one hot drive as its finding stores it: its name, heat and level, and whether it was not read now */
-    private static @NonNull Map<String, Object> heatEntry(@NonNull String name, @NonNull DriveTemperature heat,
-                                                          boolean unread, @NonNull Strain level) {
+    /**
+     * @return one hot drive or card as its finding stores it: its name (a drive's serial, a card's device), heat and
+     *         level, whether it was not read now, and a card's thing
+     */
+    private static @NonNull Map<String, Object> heatEntry(@Nullable String thing, @NonNull String name,
+                                                          @NonNull DriveTemperature heat, boolean unread,
+                                                          @NonNull Strain level) {
         Map<String, Object> entry = new LinkedHashMap<>(heat.toMap());
         entry.put("name", name);
         entry.put("unread", unread);
         entry.put("level", level.token());
+        if (thing != null) {
+            entry.put("thing", thing);
+        }
         return entry;
     }
 
@@ -634,6 +697,9 @@ public final class UsageTrouble {
         Map<String, DriveTemperature> hot = new LinkedHashMap<>();
         for (Finding finding : of(server, Rule.DRIVE_HEAT)) {
             for (Map<?, ?> drive : drivesOf(finding)) {
+                if (drive.get("thing") != null) {
+                    continue;
+                }
                 DriveTemperature heat = DriveTemperature.fromStored(drive);
                 if (heat != null) {
                     hot.put(String.valueOf(drive.get("name")), heat);
@@ -672,8 +738,11 @@ public final class UsageTrouble {
      * Moves the server's latches to what it was judged in: one subject per filesystem read, memory, processor and
      * temperature; a rule the judgement kept stays as it is, and a filesystem no longer read is forgotten without a
      * word.
+     *
+     * @param before the findings the server held before this judgement, which a rule's leaving names
      */
-    public static void alert(@NonNull Row server, @NonNull Judgement judgement, HostReadings.@NonNull Usage usage) {
+    public static void alert(@NonNull Row server, @NonNull Judgement judgement, HostReadings.@NonNull Usage usage,
+                             @NonNull List<Finding> before) {
         HostAlerts.Latches latches = HostAlerts.of(server);
         String about = Alerts.about(HostModel.MODEL_ID, server.get(HostModel.ID));
         Map<String, Finding> bySubject = new HashMap<>();
@@ -710,10 +779,12 @@ public final class UsageTrouble {
                 continue;
             }
             Finding finding = bySubject.get(rule.subject(""));
+            Finding held = before.stream().filter(was -> was.subject().equals(rule.subject(""))).findFirst()
+                .orElse(null);
             Strain strain = finding == null ? Strain.CLEAR : Strain.ofToken(finding.state());
             latches.judge(rule.subject(""), strain, Strain::ofToken, about,
                 finding == null ? null : () -> alarm(finding, server, Map.of(), at),
-                () -> new HostAlerts.Alarm(rule.cleared, cleared(rule, server), null));
+                () -> new HostAlerts.Alarm(rule.cleared, cleared(rule, server, held), null));
         }
     }
 
@@ -790,12 +861,13 @@ public final class UsageTrouble {
             case PROCESSOR -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_processor_busy").withArg("name", name)
                 .withArg("percent", Percent.of(PROCESSOR_PERCENT)).withArg("for", lasting(finding, now));
             case TEMPERATURE -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_too_hot").withArg("name", name);
-            case DRIVE_HEAT -> Strain.ofToken(finding.state()) == Strain.ERROR
-                ? HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_too_hot").withArg("name", name)
-                    .withArg("count", drivesOf(finding).stream().filter(drive -> levelOf(drive) == Strain.ERROR)
-                        .count())
-                : HohenheimMicrocopy.ATTENTION_TITLE.of("server_drives_near_limit").withArg("name", name)
-                    .withArg("count", drivesOf(finding).size());
+            case DRIVE_HEAT -> {
+                boolean over = Strain.ofToken(finding.state()) == Strain.ERROR;
+                List<Map<?, ?>> said = drivesOf(finding).stream()
+                    .filter(drive -> !over || levelOf(drive) == Strain.ERROR).toList();
+                yield HohenheimMicrocopy.ATTENTION_TITLE.of("server_" + heatKind(said)
+                    + (over ? "_too_hot" : "_near_limit")).withArg("name", name).withArg("count", said.size());
+            }
             case FAN_STILL -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fan_still").withArg("name", name)
                 .withArg("count", stillFans(finding).size());
             case FANS_UNSET -> HohenheimMicrocopy.ATTENTION_TITLE.of("server_fans_unset").withArg("name", name);
@@ -880,7 +952,7 @@ public final class UsageTrouble {
             case DRIVE_HEAT -> {
                 List<Microcopy> drives = new ArrayList<>();
                 // A drive is named as the server's page names it (its filesystem's label, else its bay), never by the
-                // serial its finding keeps.
+                // serial its finding keeps; a card as the temperatures name it, never by its device.
                 Map<String, Microcopy> names = ServerCooling.driveNames(server);
                 for (Map<?, ?> drive : drivesOf(finding)) {
                     DriveTemperature heat = DriveTemperature.fromStored(drive);
@@ -888,19 +960,25 @@ public final class UsageTrouble {
                         continue;
                     }
                     String identity = String.valueOf(drive.get("name"));
-                    Microcopy line = heat.hotWords(names.getOrDefault(identity, Microcopy.literal(identity)),
-                        levelOf(drive) == Strain.ERROR);
+                    ThermalSources.Thing thing = ThermalSources.thing(drive.get("thing"));
+                    Microcopy named = drive.get("thing") == null
+                        ? names.getOrDefault(identity, Microcopy.literal(identity))
+                        : thing == null ? Microcopy.literal(identity)
+                        : ServerCooling.thingWords(server, thing, identity);
+                    Microcopy line = heat.hotWords(named, levelOf(drive) == Strain.ERROR);
                     drives.add(Boolean.TRUE.equals(drive.get("unread"))
                         ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_heat_unread").withArg("line", line) : line);
                 }
+                // Any drive among them: the drives' words, which suit a card beside them; cards alone: a card's.
+                String of = heatKind(drivesOf(finding)).equals("cards") ? "card_heat_" : "drive_heat_";
                 Microcopy advice = !noFanFollows(finding)
-                    ? HohenheimMicrocopy.ATTENTION_DETAIL.of("drive_heat_advice")
-                    : HohenheimMicrocopy.ATTENTION_DETAIL.of(onItsPage ? "drive_heat_no_fan_here" : "drive_heat_no_fan")
+                    ? HohenheimMicrocopy.ATTENTION_DETAIL.of(of + "advice")
+                    : HohenheimMicrocopy.ATTENTION_DETAIL.of(of + (onItsPage ? "no_fan_here" : "no_fan"))
                         .withArg("count", finding.whole("unfollowed"));
                 yield HohenheimMicrocopy.ATTENTION_DETAIL.of("server_drives_too_hot_detail")
                     .withArg("drives", Microcopy.list(drives))
-                    .withArg("risk", HohenheimMicrocopy.ATTENTION_DETAIL.of(Strain.ofToken(finding.state())
-                        == Strain.ERROR ? "drive_heat_risk_over" : "drive_heat_risk_near"))
+                    .withArg("risk", HohenheimMicrocopy.ATTENTION_DETAIL.of(of + (Strain.ofToken(finding.state())
+                        == Strain.ERROR ? "risk_over" : "risk_near")))
                     .withArg("advice", advice);
             }
             case FAN_STILL -> {
@@ -1046,7 +1124,14 @@ public final class UsageTrouble {
             detail(finding, server, at));
     }
 
-    private static @NonNull Microcopy cleared(@NonNull Rule rule, @NonNull Row server) {
+    /** @return what a hot-drive finding's entries are: {@code drives}, {@code cards} or both, {@code things} */
+    private static @NonNull String heatKind(@NonNull List<Map<?, ?>> entries) {
+        long cards = entries.stream().filter(entry -> entry.get("thing") != null).count();
+        return cards == 0 ? "drives" : cards == entries.size() ? "cards" : "things";
+    }
+
+    /** @param before the finding the rule held before it left, null for none kept */
+    private static @NonNull Microcopy cleared(@NonNull Rule rule, @NonNull Row server, @Nullable Finding before) {
         String name = nameOf(server);
         return switch (rule) {
             case DISK -> throw new IllegalArgumentException("a disk clears with its own name and fill");
@@ -1054,7 +1139,11 @@ public final class UsageTrouble {
             case PROCESSOR -> HohenheimMicrocopy.ALERT.of("server_processor_calm_subject").withArg("name", name)
                 .withArg("percent", Percent.of(PROCESSOR_CALM_PERCENT));
             case TEMPERATURE -> HohenheimMicrocopy.ALERT.of("server_cooled_subject").withArg("name", name);
-            case DRIVE_HEAT -> HohenheimMicrocopy.ALERT.of("server_drives_cooled_subject").withArg("name", name);
+            case DRIVE_HEAT -> {
+                List<Map<?, ?>> said = drivesOf(before);
+                yield HohenheimMicrocopy.ALERT.of("server_" + heatKind(said) + "_cooled_subject").withArg("name", name)
+                    .withArg("count", said.size());
+            }
             case FAN_STILL -> HohenheimMicrocopy.ALERT.of("server_fans_turn_subject").withArg("name", name);
             case FANS_UNSET -> HohenheimMicrocopy.ALERT.of("server_fans_set_subject").withArg("name", name);
             case SSH_PENALTIES -> HohenheimMicrocopy.ALERT.of("server_ssh_penalties_set_subject").withArg("name", name);

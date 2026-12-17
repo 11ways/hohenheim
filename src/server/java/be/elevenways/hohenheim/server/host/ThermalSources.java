@@ -6,7 +6,6 @@ import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -16,8 +15,10 @@ import java.util.stream.Collectors;
  * AIDEV-NOTE: fail closed. An input no {@link Source} claims is not shown and never counted: the nct6799 of Gobelijn
  * reports AUXTIN5, connected to nothing, at 92 degrees all day (FACTS-gobelijn-hwmon, 2026-12-16). A drive's heat is
  * not read here: it is the SMART reading's (DriveTemperature), NVMe included, so the nvme and drivetemp chips are no
- * member. Only the processor's limit is taken from a sensor: the mainboard's, graphics card's and memory's chips report
- * alarm thresholds of their own (spd5118 says 55 for DDR5 that runs at 44), which are no limit of the thing.
+ * member. The processor's limit and an amdgpu card's are taken from their sensors: amdgpu states a critical limit for
+ * each of its inputs (edge, junction, memory: 110, 110 and 105 on Gobelijn's RX 6700 XT, 2026-12-17), where the card
+ * slows itself down. The mainboard's and memory's chips report alarm thresholds of their own (spd5118 says 55 for DDR5
+ * that runs at 44), which are no limit of the thing.
  *
  * AIDEV-NOTE: a fan chip's driver and its module are written into the privileged helper (its {@code FAN_CHIPS} line,
  * {@link #helperChips}); PrivilegedHelperDriftTest binds the two, so the helper writes no other chip's pwm. Only the
@@ -32,10 +33,13 @@ public final class ThermalSources {
     /**
      * A thing that has a temperature, in a person's words.
      *
-     * @param token its stored token
-     * @param order where it stands in a list of temperatures
+     * @param token  its stored token
+     * @param order  where it stands in a list of temperatures
+     * @param device whether it is a device a machine may have several of: one row each, by the device its sensors
+     *               belong to, judged by the heat warning drives are (UsageTrouble.Rule#DRIVE_HEAT) and followed by
+     *               every fan Hohenheim drives
      */
-    public record Thing(@NonNull String token, int order) {
+    public record Thing(@NonNull String token, int order, boolean device) {
 
         /** @return its name as a person says it */
         public @NonNull Microcopy words() {
@@ -44,16 +48,16 @@ public final class ThermalSources {
     }
 
     /** The processor: the server's one temperature in lists and on its overview. */
-    public static final Thing PROCESSOR = new Thing("processor", 1);
+    public static final Thing PROCESSOR = new Thing("processor", 1, false);
 
     /** The mainboard. */
-    public static final Thing MAINBOARD = new Thing("mainboard", 2);
+    public static final Thing MAINBOARD = new Thing("mainboard", 2, false);
 
     /** A graphics card, the processor's own graphics included. */
-    public static final Thing GRAPHICS = new Thing("graphics", 3);
+    public static final Thing GRAPHICS = new Thing("graphics", 3, true);
 
     /** The memory. */
-    public static final Thing MEMORY = new Thing("memory", 4);
+    public static final Thing MEMORY = new Thing("memory", 4, false);
 
     /** Every thing, in the order a list of temperatures shows them. */
     public static final List<Thing> THINGS = List.of(PROCESSOR, MAINBOARD, GRAPHICS, MEMORY);
@@ -101,7 +105,7 @@ public final class ThermalSources {
         new Source("nct6797", "SYSTIN", MAINBOARD, false, null),
         new Source("nct6798", "SYSTIN", MAINBOARD, false, null),
         new Source("nct6799", "SYSTIN", MAINBOARD, false, null),
-        new Source("amdgpu", "edge", GRAPHICS, false, null),
+        new Source("amdgpu", null, GRAPHICS, true, null),
         new Source("radeon", null, GRAPHICS, false, null),
         new Source("nouveau", null, GRAPHICS, false, null),
         new Source("spd5118", null, MEMORY, false, null),
@@ -162,7 +166,8 @@ public final class ThermalSources {
 
     /** @return the limit a sensor gives its thing: its critical, else its highest, else the source's assumed one */
     public static @Nullable Integer limitOf(@NonNull Source source, HostReadings.@NonNull Sensor sensor) {
-        Double stated = source.limitRead() ? Objects.requireNonNullElse(sensor.critical(), sensor.highest()) : null;
+        // A card states no limit at all (Raphael's edge): neither its critical nor its highest.
+        Double stated = !source.limitRead() ? null : sensor.critical() != null ? sensor.critical() : sensor.highest();
         return stated != null && stated > 0 ? (Integer) (int) Math.round(stated) : source.assumedLimit();
     }
 
