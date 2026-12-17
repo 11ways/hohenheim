@@ -143,6 +143,13 @@ public class ReleaseOperationModel extends Model {
         StringField.builder().name("failure_reason")
             .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("failure_reason")).build());
 
+    /**
+     * The failure in words that name no server, stored unresolved ({@code StoredRefusalWords}): what a reader who may
+     * not see the server reads instead of {@link #FAILURE_REASON}; null when only an administrator may read why.
+     */
+    public static final TextField FAILURE_WORDS = SCHEMA.addField(
+        TextField.builder().name("failure_words").filterable(false).build());
+
     /** What started the attempt: a {@link DeployTrigger} word, each value wearing its member's words, icon and colour. */
     public static final EnumField TRIGGER = SCHEMA.addField(triggerField());
 

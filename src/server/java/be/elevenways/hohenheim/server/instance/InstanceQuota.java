@@ -210,6 +210,19 @@ public final class InstanceQuota {
     }
 
     /**
+     * Refuses a new live instance the owner behind {@code countBucket} cannot take now, as its create's charges would
+     * ({@link #COUNT}, then {@link #MEMORY} with its one-app ceiling); nothing is charged.
+     *
+     * @param maximumMb the memory the instance may grow to, what the owner's memory budget books
+     * @throws Violations the instance count's, the owner memory's or {@code app_memory_ceiling}'s refusal
+     */
+    public static void requireRoomFor(@NonNull String countBucket, long maximumMb) {
+        OwnerBudget.INSTANCES.requireRoom(countBucket, 1);
+        requireWithinAppCeiling(countBucket, maximumMb);
+        OwnerBudget.OWNER_MEMORY.requireRoom(memoryBucketOfChargedBucket(countBucket), maximumMb);
+    }
+
+    /**
      * The owner-memory bucket matching the COUNT bucket a row was charged to -- the one
      * derivation the release paths and the M088 heal share, so a folded owner's two
      * dimensions can never land in different buckets.

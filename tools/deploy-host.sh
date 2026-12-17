@@ -23,8 +23,8 @@
 # privileged helper level with the new jar (step 9); a failure there is a warning.
 # A failed swap restarts the installed jar before returning failure.
 #
-# A lane refused before the swap removes its own rehearsal copy and uploaded jar.
-# Only a lane that ends healthy and current prunes the host's older preflight
+# A lane removes its own rehearsal copy and uploaded jar on every way out, success or failure, and says what it
+# leaves on the host and why. Only a lane that ends healthy and current prunes the host's older preflight
 # backups, keeping the target's "keepPreflights" newest (default 5), its own included.
 #
 # The host, jar path and service name come from the SAME `deployments` config
@@ -80,10 +80,15 @@ JAR_SIZE=""
 MIGRATIONS_BEFORE=""
 MIGRATIONS_AFTER=""
 ROLLBACK_JAR=""
-# Set once the host holds this lane's scratch, and once the swap begins: together
-# they decide whether a failing lane removes its scratch on exit.
+# Set once the host holds this lane's scratch, once it holds its preflight backup, and once the swap begins: together
+# they decide what a lane removes and what it says it leaves on exit.
 SCRATCH_PLACED="no"
+PREFLIGHT_PLACED="no"
 SWAP_BEGUN="no"
+# Set once the scratch is gone, so the exit removes it only once.
+SCRATCH_REMOVED="no"
+# Set once the lane rolled its own failed deploy back.
+ROLLED_BACK="no"
 # The local directory holding the jar's upload parts while --upload-streams sends them; removed on every exit.
 UPLOAD_PARTS=""
 
@@ -335,19 +340,46 @@ for part in '$STAGED_JAR'.part.*; do
 done" > /dev/null || fail "could not join the uploaded parts on the host"
 }
 
-# On a failing exit before the swap, removes the lane's scratch. Its preflight backup
-# stays for the next healthy deploy's retention, and once the swap began nothing is
-# removed, so the operator finds the host exactly as the failure left it.
-clean_refused_lane() {
+# Removes the lane's scratch once and says so; a removal that fails is a warning naming what to remove by hand.
+remove_staged_copies() {
+    [ "$SCRATCH_REMOVED" = "no" ] || return 0
+    if [ "$DRY_RUN" = "yes" ]; then
+        remove_scratch
+        return 0
+    fi
+    if remove_scratch > /dev/null 2>&1; then
+        SCRATCH_REMOVED="yes"
+        info "removed the staged copies: $REHEARSE_DIR and ~/$STAGED_JAR"
+    else
+        warn "could not remove the staged copies $REHEARSE_DIR and ~/$STAGED_JAR; remove them by hand"
+    fi
+}
+
+# On every way out, success or failure: removes the lane's scratch and says what stays on the host and why.
+# AIDEV-NOTE: until 2026-12-17 only a lane refused BEFORE its swap removed its scratch, so a lane that ended failed
+# after it (Gobelijn 04:40: step 11 read a newer push) left /opt/hohenheim-rehearse-<stamp> behind, a byte copy of
+# the database, the settings and the jar. Nothing past the swap reads it: the swap installs the jar out of it, and a
+# rollback reads only the preflight backup, which is never scratch and is never removed here.
+clean_lane() {
     local rc=$?
     [ -z "$UPLOAD_PARTS" ] || rm -rf "$UPLOAD_PARTS"
-    [ "$rc" -ne 0 ] && [ "$DRY_RUN" = "no" ] && [ "$SCRATCH_PLACED" = "yes" ] && [ "$SWAP_BEGUN" = "no" ] \
-        || return 0
-    printf '   removing the refused lane'"'"'s scratch: %s and ~/%s\n' "$REHEARSE_DIR" "$STAGED_JAR" >&2
-    remove_scratch > /dev/null 2>&1 \
-        || printf '   WARNING: could not remove %s and ~/%s; remove them by hand\n' "$REHEARSE_DIR" "$STAGED_JAR" >&2
+    [ "$DRY_RUN" = "no" ] && [ "$SCRATCH_PLACED" = "yes" ] || return 0
+    remove_staged_copies
+    [ "$PREFLIGHT_PLACED" = "yes" ] || return 0
+    if [ "$rc" -eq 0 ]; then
+        info "left on the host: $PREFLIGHT_DIR, this deploy's backup and its way back, kept among the newest"
+        info "$KEEP_PREFLIGHTS preflights"
+    elif [ "$ROLLED_BACK" = "yes" ]; then
+        info "left on the host: $PREFLIGHT_DIR, the backup this lane rolled back to; what the newer jar left is kept"
+        info "aside, as the rollback said"
+    elif [ "$SWAP_BEGUN" = "yes" ]; then
+        info "left on the host: $PREFLIGHT_DIR, the jar, settings and database from before this deploy, its way back:"
+        info "tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR"
+    else
+        info "left on the host: $PREFLIGHT_DIR, this lane's backup (nothing was swapped), pruned by a later healthy deploy"
+    fi
 }
-trap clean_refused_lane EXIT
+trap clean_lane EXIT
 
 # Judges a space report against what the lane is about to write, per filesystem:
 # two database copies, the settings and the old jar into the preflight; a database
@@ -417,44 +449,63 @@ deployed_json() {
 # compare the host against the PUSHED head each checkout tracks, so a local
 # checkout that lags its remote or holds unpushed commits never refuses; its
 # unpushed commits are a warning (no deploy of pushed heads can carry them).
-# $2 is the phase, before or after the swap. An UPSTREAM repo reading pushed-ahead
-# AFTER the swap is a warning: the host then runs this lane's build, so another
-# session pushed it after the build fetched it, and the next deploy ships it.
+# $2 is the phase, before or after the swap; $3, after it, is the jar's --build-info.
+# AFTER the swap the lane judges what IT deployed: every repo's running stamp must be
+# the jar's, and a repo reading pushed-ahead whose running stamp is the jar's, hohenheim
+# included, is a note: another session pushed after the build fetched it, and the next
+# deploy ships it.
 # AIDEV-NOTE: BEFORE the swap the stamps are the OLD jar's, so pushed-ahead there
 # says nothing about this build; reading it as "pushed after this build" flagged
 # every repo the deploy was about to ship (daystrom/starfleet, 2026-10-13).
+# AIDEV-NOTE: until 2026-12-17 hohenheim's own pushed-ahead failed the lane after the
+# swap, though the host ran exactly the jar it was given (Gobelijn, 04:40).
 judge_deployed() {
-    python3 - "$1" "$2" <<'PY'
-import json, sys
+    python3 - "$1" "$2" "${3:-}" <<'PY'
+import json, re, sys
 report = json.loads(sys.argv[1])
 phase = sys.argv[2]
 if phase not in ('before', 'after'):
     print('judge_deployed: unknown phase %r' % phase)
     sys.exit(2)
+# What this lane deployed: per repo, the short sha of the jar's clean --build-info row.
+deployed = {}
+for line in sys.argv[3].splitlines():
+    match = re.match(r'(\S+) ([0-9a-f]{8}) .*\bclean\b', line)
+    if match:
+        deployed[match.group(1)] = match.group(2)
 service = report.get('service') or {}
 print('   verdict: %s   jar %s' % (report.get('verdict'), (report.get('jar') or {}).get('path')))
 bad = []
 pending = []
 unpushed = []
+running = {}
 for repo in report.get('repos') or []:
     verdict = repo.get('verdict')
     name = repo.get('repo')
+    running[name] = (repo.get('sha') or repo.get('shortSha') or '')[:8]
     print('   %-22s %s %s' % (name, verdict, repo.get('shortSha') or ''))
     count = (repo.get('local') or {}).get('unpushed') or 0
     if count:
         unpushed.append('%s (%d)' % (name, count))
     if verdict == 'current':
         continue
-    if verdict == 'pushed-ahead' and name != 'hohenheim':
+    ours = phase == 'after' and deployed.get(name) == running[name]
+    if verdict == 'pushed-ahead' and (name != 'hohenheim' or ours):
         pending.append(name)
         continue
     bad.append('%s=%s' % (name, verdict))
+if phase == 'after':
+    if not deployed:
+        bad.append('the jar this lane deployed names no clean stamp to hold the host to')
+    for name, sha in sorted(deployed.items()):
+        if running.get(name) != sha:
+            bad.append('%s runs %s, this lane deployed %s' % (name, running.get(name) or 'no stamp', sha))
 if unpushed:
     print('   WARNING: local checkouts hold unpushed commits that no deploy of the pushed heads carries: '
           + ', '.join(unpushed))
 if pending and phase == 'after':
-    print('   WARNING: upstream repos were pushed after this build fetched them (the next deploy ships them): '
-          + ', '.join(pending))
+    print('   NOTE: the host runs exactly this build; these repos were pushed after it fetched them (the next deploy '
+          'ships them): ' + ', '.join(pending))
 elif pending:
     print('   the host lacks pushed commits of upstream repos (the deploy is pending): ' + ', '.join(pending))
 if service.get('restartPending'):
@@ -857,6 +908,7 @@ fi
 # --- 4. backups into the preflight directory --------------------------------
 
 step "4. Preflight backups into $PREFLIGHT_DIR"
+PREFLIGHT_PLACED="yes"
 BACKUP="$(remote "set -e
 $SUDO mkdir -p '$PREFLIGHT_DIR'
 $SUDO chmod 0700 '$PREFLIGHT_DIR'
@@ -1026,6 +1078,7 @@ fi
 # @param $1 why, as roll_back takes it
 roll_back_failed_deploy() {
     roll_back "$1"
+    ROLLED_BACK="yes"
     printf 'FAILED: the deploy of %s did not come up, and was rolled back: %s runs the previous jar, settings and database again\n' \
         "$JAR_SHA" "$TARGET" >&2
     exit 1
@@ -1178,17 +1231,17 @@ fi
 
 # --- 11. the deploy is finished only when the stamp says so -----------------
 
-step "11. zenit-dev deployed $TARGET must answer current"
+step "11. zenit-dev deployed $TARGET must run the jar this lane deployed"
 AFTER_JSON="$(deployed_json)" || fail "zenit-dev deployed could not answer after the deploy"
 if [ "$DRY_RUN" = "no" ]; then
-    judge_deployed "$AFTER_JSON" after || fail "the host does not report current for every repo (or a restart is pending); the deploy is not finished"
-    info "current, no restart pending"
+    judge_deployed "$AFTER_JSON" after "$BUILD_INFO" || fail "the host does not run the jar this lane deployed for every repo (or a restart is pending); the deploy is not finished"
+    info "runs this lane's build, no restart pending"
 fi
 
 # --- 12. cleanup, retention and the runbook entry ---------------------------
 
 step "12. Clean up the staged copies and prune older preflights"
-remove_scratch || warn "could not clean the staged jar / rehearsal dir"
+remove_staged_copies
 # Only here, after a healthy and current deploy whose own backup verified: every
 # failing path exited above, so a failure always keeps every backup. Newest by mtime;
 # this deploy's directory counts as one kept whatever its mtime says.
@@ -1220,7 +1273,7 @@ stamp $CLEAN_ROWS/$CLEAN_ROWS \`dirty=false\`). Deployed with
 keyring: ${KEYRING_STATE:-unknown}, rollback jar \`rollback.jar\`). Migrations rehearsed
 against a byte copy through \`--rehearse-migrations\`, then applied at boot:
 $(printf '%s' "${APPLIED:-none}" | sed 's/^/  /'). Healthy after both restarts;
-\`zenit-dev deployed $TARGET\` = current.
+\`zenit-dev deployed $TARGET\` runs this build.
 ROLLBACK: \`tools/deploy-host.sh --rollback $TARGET --preflight $PREFLIGHT_DIR\`
 (jar, settings and \`hohenheim.db.at-swap\`; the replaced database is kept aside).
 ENTRY

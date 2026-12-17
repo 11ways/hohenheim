@@ -594,7 +594,7 @@ table migration:be.elevenways.hohenheim@2026_12_09_000001
   op add_index:network_names:network_names_network_name(network_id,name):unique
   op create_table:guest_name_servers[id|integer|null=false|uniq=true|pk=true|auto=true|def=none|len=null|prec=null,null,instance_id|integer|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null|ref=instances.id:CASCADE:null,set_to|string|null=false|uniq=false|pk=false|auto=false|def=none|len=64|prec=null,null,asked_before|string|null=true|uniq=false|pk=false|auto=false|def=none|len=255|prec=null,null,resolver_before|string|null=false|uniq=false|pk=false|auto=false|def=none|len=16|prec=null,null,set_at|datetime|null=false|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,created_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null,updated_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null]
 table migration:be.elevenways.hohenheim@2026_12_15_000001
-  checksum b7ea871eeafb7f0d1641ed96819d6f74c448ef6bd7516d6143273d3c53ac772f
+  checksum b588b4e2d337c3c06d29fe2c96f8236cb53c441bd9cf0f23a24da664283cb539
   class be.elevenways.hohenheim.migration.M027_SpeedMeasurements
   name speed_measurements
   op add_column:disk_pool_members:check_found|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
@@ -613,6 +613,7 @@ table migration:be.elevenways.hohenheim@2026_12_15_000001
   op add_column:instance_volumes:owner_gid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:instance_volumes:owner_uid|integer|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:networks:resolvers|string|null=true|uniq=false|pk=false|auto=false|def=none|len=512|prec=null,null
+  op add_column:release_operations:failure_words|text|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:out_of_use_since|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:stopped_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null
   op add_column:server_drives:woken_at|datetime|null=true|uniq=false|pk=false|auto=false|def=none|len=null|prec=null,null

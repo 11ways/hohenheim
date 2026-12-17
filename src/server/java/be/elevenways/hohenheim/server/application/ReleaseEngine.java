@@ -425,6 +425,15 @@ public final class ReleaseEngine {
         Row op = newOperation(ReleaseOperationModel.KIND_RELEASE, applicationId,
             ownerFingerprint, ownerFingerprint);
         return segment(op, () -> {
+            // Before the candidate is made and its command runs: nothing serves yet, but the command may already
+            // change the database the release will serve.
+            if (preDeploy) {
+                RuntimeException refused = refusedBeforeAnything(op, applicationId, serverId, null, desired,
+                    "refused before the release was made: ");
+                if (refused != null) {
+                    throw refused;
+                }
+            }
             step(op, "initial release: creating a health-gated candidate");
             Integer instanceId = null;
             try {
@@ -493,16 +502,16 @@ public final class ReleaseEngine {
             // AIDEV-NOTE: what the swap will need of the app's folders is judged BEFORE the build and before an
             // exclusive folder's stop (gatedSwap), so a refusal costs no build and stops nothing: a kept folder on an
             // area that takes no instant snapshot refused a release only after a 12 minute build and the live
-            // container's stop (Gobelijn, 2026-12-16, RL5).
-            try {
-                InstanceVolumes.requireInstantSnapshots(applicationId, HostModel.nameOf(serverId));
-            } catch (RuntimeException e) {
-                finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED),
-                    HohenheimViolations.reasonOf(e), "refused before the build: " + HohenheimViolations.reasonOf(e));
+            // container's stop (Gobelijn, 2026-12-16, RL5). Every other refusal its candidate would meet that stands
+            // before the first step is asked here too (ReleaseAdmission): Gobelijn's RL19 of 2026-12-17 stopped the
+            // live release, copied its folders and ran the new migrations before its server refused it.
+            RuntimeException refused = refusedBeforeAnything(op, applicationId, serverId, serving, sourceSettings,
+                "refused before the build: ");
+            if (refused != null) {
                 if (protecting) {
-                    return new ApplicationReleases.Release(servingId, oldLive, e);
+                    return new ApplicationReleases.Release(servingId, oldLive, refused);
                 }
-                throw e;
+                throw refused;
             }
             Map<String, Object> desired;
             try {
@@ -634,8 +643,12 @@ public final class ReleaseEngine {
                 desired.put(ApplicationReleases.DEVICE_FILES, devices);
             }
             int serverId = HostModel.canonicalHostId(target.get(InstanceModel.HOST_ID));
-            // Before anything stops: the swap snapshots the kept folders as a forward release does.
-            InstanceVolumes.requireInstantSnapshots(applicationId, HostModel.nameOf(serverId));
+            // Before anything stops: every refusal the release can know now (ReleaseAdmission), the copy of the kept
+            // folders a forward release takes included; told in tenant words to a tenant's own request.
+            ReleaseAdmission.Refused refused = ReleaseAdmission.refusalOf(applicationId, serverId, serving, desired);
+            if (refused != null) {
+                throw refused.told();
+            }
             String specFingerprint = trimmed(desired.get("source_fingerprint"));
             String ownerFingerprint =
                 trimmed(ApplicationReleases.storedSettings(serving).get("source_fingerprint"));
@@ -664,6 +677,28 @@ public final class ReleaseEngine {
                     serving, desired);
             });
         });
+    }
+
+    /**
+     * Asks the release's admission ({@link ReleaseAdmission}) before anything is stopped, copied, built or run; a
+     * refusal settles the operation failed, its reason in the operator's words and its words naming no server beside.
+     *
+     * @param line the step line's start, saying what the refusal came before
+     * @return what the caller is told of the refusal, null when the release is admitted
+     */
+    private static @Nullable RuntimeException refusedBeforeAnything(@NonNull Row op, int applicationId, int serverId,
+                                                                    @Nullable Row serving,
+                                                                    @NonNull Map<String, Object> settings,
+                                                                    @NonNull String line) {
+        ReleaseAdmission.Refused refused = ReleaseAdmission.refusalOf(applicationId, serverId, serving, settings);
+        if (refused == null) {
+            return null;
+        }
+        String reason = HohenheimViolations.reasonOf(refused.refusal());
+        op.set(ReleaseOperationModel.FAILURE_WORDS, refused.storedShared());
+        finish(op, ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), reason,
+            line + reason + "; nothing was stopped, copied or run");
+        return refused.told();
     }
 
     /**
@@ -1714,6 +1749,9 @@ public final class ReleaseEngine {
         }
         if (op.isWritten(ReleaseOperationModel.IMAGE_ID)) {
             settled = settled.assign(ReleaseOperationModel.IMAGE_ID, op.get(ReleaseOperationModel.IMAGE_ID));
+        }
+        if (op.isWritten(ReleaseOperationModel.FAILURE_WORDS)) {
+            settled = settled.assign(ReleaseOperationModel.FAILURE_WORDS, op.get(ReleaseOperationModel.FAILURE_WORDS));
         }
         if (settled.updateAll() == 0) {
             return;

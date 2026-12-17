@@ -15,6 +15,7 @@ import be.elevenways.zenit.common.operation.AssistantNoun;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.field.IntegerField;
 import be.elevenways.zenit.common.orm.field.StringField;
+import be.elevenways.zenit.common.orm.field.TextField;
 import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.AccessContext;
@@ -90,10 +91,11 @@ public final class DeployReads {
                 .operatorOnly(call.subject().get(ReleaseOperationModel.STEP_LOG)), ""));
         RecordReadLines.register(ReleaseOperationModel.MODEL_ID, DeployReads.class, (keys, access) ->
             lines(Models.get(ReleaseOperationModel.class), ReleaseOperationModel.ID, ReleaseOperationModel.FOR_MODEL,
-                ReleaseOperationModel.FOR_ID, ReleaseOperationModel.FAILURE_REASON, keys, access));
+                ReleaseOperationModel.FOR_ID, ReleaseOperationModel.FAILURE_REASON,
+                ReleaseOperationModel.FAILURE_WORDS, keys, access));
         RecordReadLines.register(BuildOperationModel.MODEL_ID, DeployReads.class, (keys, access) ->
             lines(Models.get(BuildOperationModel.class), BuildOperationModel.ID, BuildOperationModel.FOR_MODEL,
-                BuildOperationModel.FOR_ID, BuildOperationModel.FAILURE_REASON, keys, access));
+                BuildOperationModel.FOR_ID, BuildOperationModel.FAILURE_REASON, null, keys, access));
         RecordReadLines.register(RecordScheduleRunModel.MODEL_ID, DeployReads.class,
             Set.of(RecordScheduleRunModel.ERROR.getName()), DeployReads::runLines);
     }
@@ -144,12 +146,15 @@ public final class DeployReads {
     /**
      * A page of deploys' or builds' read lines: the record they are for by its code, and the failure as the work in
      * flight may read it; one read of the rows and one code read per owner kind, whatever the page.
+     *
+     * @param failureWords the failure in words naming no server, where the kind stores them; null where it does not
      */
     private static @NonNull Map<String, List<RecordReadLines.Line>> lines(@NonNull Model model,
                                                                          @NonNull IntegerField id,
                                                                          @NonNull StringField forModel,
                                                                          @NonNull IntegerField forId,
                                                                          @NonNull StringField failureReason,
+                                                                         @Nullable TextField failureWords,
                                                                          @NonNull Collection<String> keys,
                                                                          @NonNull AccessContext access) {
         Set<Integer> ids = rowKeys(keys);
@@ -176,7 +181,8 @@ public final class DeployReads {
             if (ownerCode != null) {
                 said.add(new RecordReadLines.Line(Objects.requireNonNull(ownerWord(owner)), ownerCode));
             }
-            String failure = failures.shown(row.get(failureReason));
+            String failure = failures.shown(row.get(failureReason),
+                failureWords == null ? null : row.get(failureWords));
             if (!failure.isEmpty()) {
                 said.add(new RecordReadLines.Line("failure", failure));
             }

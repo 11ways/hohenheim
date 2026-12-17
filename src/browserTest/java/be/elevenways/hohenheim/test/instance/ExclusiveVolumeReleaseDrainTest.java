@@ -1,11 +1,17 @@
 package be.elevenways.hohenheim.test.instance;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
+import be.elevenways.zenit.auth.model.GrantSubjectType;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.auth.server.RecordGrants;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.HohenheimCapabilities;
+import be.elevenways.hohenheim.test.ApiSupport;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.host.VolumeBackend;
 import be.elevenways.hohenheim.instance.DeviceType;
+import be.elevenways.hohenheim.instance.InstanceLogOperations;
 import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
@@ -21,6 +27,7 @@ import be.elevenways.hohenheim.model.SharedFolderUseModel;
 import be.elevenways.hohenheim.ports.PortLedger;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
+import be.elevenways.hohenheim.server.host.HostAdmission;
 import be.elevenways.hohenheim.server.host.HostDevices;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.VolumeBackends;
@@ -40,13 +47,17 @@ import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.docker.FakeDockerDaemon;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.ZenitPlacementSurface;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.refusal.DomainRefusal;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.OperationPipeline;
+import be.elevenways.zenit.server.operation.OperationRequest;
 import be.elevenways.zenit.server.operation.OperationTold;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -62,7 +73,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -76,7 +89,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * a release takes of its kept folders is its way back for seven days, then swept, and puts the folders back in place,
  * a failure or a controller's death at any step leaving them whole from one moment; a folder declared, moved or taken
  * away is a change the next deploy releases, its nested mount point given to the app's user; so is a graphics card
- * given or taken back, a roll back's container made with the card the app holds.
+ * given or taken back, a roll back's container made with the card the app holds; and every refusal a release can know
+ * before its first step is given before it stops, copies or runs anything, in words that name no server to its owner.
  * @author Jelle De Loecker
  * @since  0.9.0
  */
@@ -339,6 +353,166 @@ class ExclusiveVolumeReleaseDrainTest {
                 setBackend(VolumeBackend.UNCHECKED);
             }
         });
+    }
+
+    /**
+     * Every refusal a release can know before its first step is given before it stops, copies or runs anything
+     * (Gobelijn's RL19 of 2026-12-17): under an app a tenant owns, a server turned trusted-only, one paused and one
+     * without the memory refuse the release with the serving release running on untouched, no copy made and no
+     * command run; whoever may deploy the app reads why in words that name no server, the operator in the server's
+     * own. Admitted with room it releases, copy and command as before; a roll back is refused the same way.
+     */
+    @Test
+    void aRefusalTheReleaseCanKnowFirstStopsCopiesAndRunsNothingJourney() {
+        Db.run(datasource, () -> {
+            setBackend(HostFixtures.btrfs());
+            HostFixtures.LocalHostState host = HostFixtures.captureLocal();
+            Runnable budgets = HostFixtures.measuredMemoryIsBookable();
+            int applicationId = application("refused-first", "v1");
+            UUID ownerId = ApiSupport.user("refused-first@hohenheim.local", "Refused First");
+            UserPrincipal owner = new UserPrincipal(ownerId, "Refused First");
+            try {
+                // 1. An app a tenant owns, with an exclusive kept folder and a command before each deploy: v1 serves.
+                RecordGrants.grant(GrantSubjectType.USER, ownerId, InstanceModel.MODEL_ID, applicationId,
+                    HohenheimCapabilities.MANAGE, true);
+                String dataPath = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, true, null, null,
+                    null, null, null).get(InstanceVolumeModel.HOST_PATH);
+                setSettings(applicationId, withCommand("v1"));
+                daemon.answerNextOneShot(0, "migrated\n");
+                ApplicationReleases.converge(applicationId, Map.of());
+                int first = servingId(applicationId);
+                String handle = FakeDockerDaemon.handleOf(first);
+                assertThat(daemon.isRunning(handle)).as("step 1: v1 serves").isTrue();
+
+                // 2. The server is turned trusted-only: v2 is refused before anything, in the server's words.
+                Row local = Models.get(HostModel.class).findById(HostModel.localHostId());
+                local.set(HostModel.POSTURE, HostModel.POSTURE_TRUSTED_ONLY);
+                Models.get(HostModel.class).save(local);
+                Row trustedOnly = refusedFirst(applicationId, withCommand("v2"), handle, dataPath, "step 2");
+                assertThat(String.valueOf((Object) trustedOnly.get(ReleaseOperationModel.FAILURE_REASON)))
+                    .as("step 2: the operator's words name the server's posture").contains("Trusted only");
+
+                // 3. THE ASSERTION of who reads why: the owner, who may deploy the app, reads it in words naming no
+                //    server, never the withheld sentence; the operator reads the server's own words.
+                assertThat(newestFailure(applicationId, owner))
+                    .as("step 3: the owner reads why, naming no server")
+                    .isEqualTo(MicrocopyText.say(HostAdmission.TENANT_WORDS))
+                    .doesNotContain(HostModel.nameOf(HostModel.localHostId()));
+                assertThat(newestFailure(applicationId, null))
+                    .as("step 3: the operator reads the server's words").contains("Trusted only");
+
+                // 4. Back to taking tenant apps but paused: refused the same way.
+                HostFixtures.admitLocal();
+                local = Models.get(HostModel.class).findById(HostModel.localHostId());
+                local.set(HostModel.ADMISSION, HostModel.ADMISSION_CORDONED);
+                Models.get(HostModel.class).save(local);
+                assertThat(String.valueOf((Object) refusedFirst(applicationId, withCommand("v2"), handle, dataPath,
+                        "step 4").get(ReleaseOperationModel.FAILURE_REASON)))
+                    .as("step 4: the operator's words say it is not admitted").contains("is not admitted");
+
+                // 5. Admitted with a measured budget, but v2 reserves more than it holds: refused the same way, the
+                //    owner reading what it asked.
+                HostFixtures.makeLocalPlaceable(4096);
+                Map<String, Object> large = withCommand("v2");
+                large.put("memory_limit_mb", 900_000);
+                assertThat(String.valueOf((Object) refusedFirst(applicationId, large, handle, dataPath, "step 5")
+                        .get(ReleaseOperationModel.FAILURE_REASON)))
+                    .as("step 5: the operator's words name the memory budget").contains("memory budget free");
+                assertThat(newestFailure(applicationId, owner))
+                    .as("step 5: the owner reads what the new version reserves")
+                    .contains("refused-first got no new release").contains("reserves");
+
+                // 6. With room v2 releases as before: its folder copied, its command run, a new release serving.
+                int copies = copiesOf(dataPath);
+                setSettings(applicationId, withCommand("v2"));
+                daemon.answerNextOneShot(0, "migrated\n");
+                ApplicationReleases.converge(applicationId, Map.of());
+                int second = servingId(applicationId);
+                assertThat(List.of(second != first, copiesOf(dataPath) - copies,
+                        stepLog(applicationId).contains("pre-deploy command exited 0")))
+                    .as("step 6: v2 serves, one copy taken, its command run").containsExactly(true, 1, true);
+                drained(applicationId, "step 6");
+
+                // 7. Trusted-only again: the roll back to v1 is refused before anything stops.
+                local = Models.get(HostModel.class).findById(HostModel.localHostId());
+                local.set(HostModel.POSTURE, HostModel.POSTURE_TRUSTED_ONLY);
+                Models.get(HostModel.class).save(local);
+                String secondHandle = FakeDockerDaemon.handleOf(second);
+                int acts = daemon.callsFor(secondHandle).size();
+                int creates = daemon.callCount("api:POST /containers/create");
+                Throwable rollback = catchThrowable(() -> ReleaseEngine.rollback(applicationId, DeployTrigger.MANUAL));
+                assertThat(List.of(((Violations) rollback).all().getFirst().message().key(),
+                        daemon.callsFor(secondHandle).size() - acts, daemon.isRunning(secondHandle),
+                        daemon.callCount("api:POST /containers/create") - creates, servingId(applicationId)))
+                    .as("step 7: refused in the server's words, nothing stopped or made, v2 serving on")
+                    .containsExactly("host_posture_refuses", 0, true, 0, second);
+            } finally {
+                host.restore();
+                budgets.run();
+                RecordGrants.revokeAllForSubject(GrantSubjectType.USER, ownerId);
+                ApplicationReleases.destroyFor(applicationId);
+                Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();
+                setBackend(VolumeBackend.UNCHECKED);
+            }
+        });
+    }
+
+    /**
+     * Deploys the app as {@code settings} declare it and asserts its release was refused before anything changed:
+     * no stop, no candidate or one-shot made, no pull, no copy of its folder, the serving release running on.
+     *
+     * @return the refused release's operation
+     */
+    private static Row refusedFirst(int applicationId, Map<String, Object> settings, String servingHandle,
+                                    String dataPath, String step) {
+        int serving = servingId(applicationId);
+        int acts = daemon.callsFor(servingHandle).size();
+        int creates = daemon.callCount("api:POST /containers/create");
+        int pulls = daemon.callCount("api:POST /images/create");
+        int copies = copiesOf(dataPath);
+        setSettings(applicationId, settings);
+        ApplicationReleases.converge(applicationId, Map.of());
+        Row refused = latestOp(applicationId);
+        String log = stepLog(applicationId);
+        assertThat(List.of(String.valueOf((Object) refused.get(ReleaseOperationModel.STATUS)),
+                log.contains("refused before the build"), log.contains("exclusive volume: stopping"),
+                log.contains("pre-deploy"), daemon.callsFor(servingHandle).size() - acts,
+                daemon.isRunning(servingHandle), daemon.callCount("api:POST /containers/create") - creates,
+                daemon.callCount("api:POST /images/create") - pulls, copiesOf(dataPath) - copies,
+                servingId(applicationId)))
+            .as(step + ": THE ASSERTION, refused first: nothing stopped, made, pulled, copied or run, the same "
+                + "release serving")
+            .containsExactly(ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.FAILED), true, false, false, 0,
+                true, 0, 0, 0, serving);
+        return refused;
+    }
+
+    /** @return how many copies of the folder at {@code hostPath} the server was asked to take */
+    private static int copiesOf(String hostPath) {
+        return (int) FakeHostVolumes.SEEN.stream().filter(("snapshot " + hostPath)::equals).count();
+    }
+
+    /**
+     * @param reader the account reading, null for the operator
+     * @return the newest deploy's failure as the app's deploy list tells {@code reader}
+     */
+    private static String newestFailure(int applicationId, UserPrincipal reader) {
+        UserPrincipal principal = reader == null ? TenantConduits.operatorPrincipal() : reader;
+        AccessContext caller = AccessContext.of(TenantConduits.stubFor(principal));
+        String[] failure = new String[1];
+        TenantConduits.as(principal, () -> failure[0] = Objects.requireNonNull(OperationPipeline.invoke(
+                OperationRequest.of(InstanceLogOperations.LIST_DEPLOYS, ZenitPlacementSurface.HTTP_API).caller(caller)
+                    .subjects(List.of(Models.get(InstanceModel.class).findById(applicationId))).form(Map.of()))
+            .value()).deploys().getFirst().failure());
+        return failure[0];
+    }
+
+    /** @return the settings of {@code tag} with a command run before each deploy */
+    private static Map<String, Object> withCommand(String tag) {
+        Map<String, Object> settings = settingsFor(tag);
+        settings.put("pre_deploy_command", "migrate --up");
+        return settings;
     }
 
     /**
@@ -1088,8 +1262,12 @@ class ExclusiveVolumeReleaseDrainTest {
     }
 
     private static void setSettings(int applicationId, String tag) {
+        setSettings(applicationId, settingsFor(tag));
+    }
+
+    private static void setSettings(int applicationId, Map<String, Object> settings) {
         Row application = Models.get(InstanceModel.class).findById(applicationId);
-        application.set(InstanceModel.SETTINGS, settingsFor(tag));
+        application.set(InstanceModel.SETTINGS, settings);
         Models.get(InstanceModel.class).save(application);
     }
 

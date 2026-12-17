@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.server.auth.TenantWrites;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.zenit.cms.common.panel.PanelRequest;
 import be.elevenways.zenit.common.conduit.Conduit;
+import be.elevenways.zenit.common.refusal.StoredRefusalWords;
 import be.elevenways.zenit.common.routing.RouteScope;
 import be.elevenways.zenit.common.security.AccessContext;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -115,6 +116,17 @@ public final class WithheldFailure {
             return "";
         }
         return this.delegated ? this.withheld : this.words.apply(HohenheimViolations.storedMessage(reason));
+    }
+
+    /**
+     * @param sharedWords the failure in words that name no server, as an operation stored them
+     *                    ({@code StoredRefusalWords}); null when it stored none
+     * @return the reason as {@link #shown(String)} gives it, except that a withholding reader reads the shared words,
+     *         in their own words, where the operation stored them
+     */
+    @NonNull String shown(@Nullable String reason, @Nullable String sharedWords) {
+        Microcopy shared = this.delegated ? StoredRefusalWords.read(sharedWords) : null;
+        return shared != null ? this.words.apply(shared) : this.shown(reason);
     }
 
     /**

@@ -6618,7 +6618,7 @@
     }
   ],
   "instance_placement_blocked": {
-    "text": "Deze app kan nu niet gestart worden. De host neemt geen nieuwe apps aan; je beheerder moet dit oplossen.",
+    "text": "Deze app kan nu niet gestart worden. De host neemt geen nieuwe apps aan; uw beheerder moet dit oplossen.",
     "scope": "violations"
   },
   "host_posture_refuses": {
@@ -27349,5 +27349,9 @@
   "snapshot_app_payload_unsupported": {"text": "Snapshot {$id} van {$name} bevat meer dan kopieen van haar bewaarde mappen op haar server, en meer zet het herstel van een applicatie niet terug, dus er werd niets veranderd.", "scope": "violations"},
   "snapshot_copy_unread": {"text": "{$name} is niet hersteld en er veranderde niets aan: de plaats waar de kopie van haar map {$volume} ligt ({$copy}), kon niet bekeken worden.", "scope": "violations"},
   "app_restore_not_let_go": {"text": "{$name} is niet hersteld en er veranderde niets aan haar mappen: een release ervan was na het stoppen nog {$state}. Ze werd opnieuw gestart als ze draaide.", "scope": "violations"},
-  "app_restore_not_stopped": {"text": "{$name} is niet hersteld en er veranderde niets aan haar mappen; ze werd opnieuw gestart als ze draaide. Haar release kon niet gestopt worden: {$reason}", "scope": "violations"}
+  "app_restore_not_stopped": {"text": "{$name} is niet hersteld en er veranderde niets aan haar mappen; ze werd opnieuw gestart als ze draaide. Haar release kon niet gestopt worden: {$reason}", "scope": "violations"},
+  "release_refused_device": {"text": "{$app} kreeg geen nieuwe release: een apparaat van zijn server dat het gebruikt, is weg. Er werd niets gestopt, gekopieerd of uitgevoerd; de release lukt zodra het apparaat terug is, of van {$app} is afgenomen.", "scope": "violations"},
+  "release_refused_snapshots": {"text": "{$app} kreeg geen nieuwe release: het bewaart een map op opslag die voor een release geen kopie kan nemen. Er werd niets gestopt, gekopieerd of uitgevoerd; een beheerder verplaatst de map, of maakt ze niet bewaard.", "scope": "violations"},
+  "release_refused_memory": {"text": "{$app} kreeg geen nieuwe release: de nieuwe versie reserveert {$needed :bytes} geheugen, meer dan zijn server nu vrij heeft. Er werd niets gestopt, gekopieerd of uitgevoerd; verlaag het gereserveerde geheugen, of vraag een beheerder om ruimte.", "scope": "violations"},
+  "release_refused_folder_away": {"text": "{$app} kreeg geen nieuwe release: een map die het gebruikt, is er nu niet. Er werd niets gestopt, gekopieerd of uitgevoerd; de release lukt zodra de map terug is.", "scope": "violations"}
 }

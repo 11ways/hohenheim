@@ -262,6 +262,11 @@ if [ "$calls" = "1" ]; then verdict="pushed-ahead"; upstream="pushed-ahead"; fi
 if [ "${FAKE_DEPLOYED:-current}" = "stuck" ]; then verdict="deployed-ahead"; fi
 if [ "${FAKE_DEPLOYED:-current}" = "upstream-ahead" ]; then upstream="pushed-ahead"; fi
 if [ "${FAKE_DEPLOYED:-current}" = "unpushed" ]; then unpushed=2; fi
+# hohenheim itself was pushed again after the build: the host runs the jar's commit, which the pushed head is ahead of.
+if [ "${FAKE_DEPLOYED:-current}" = "hohenheim-ahead" ]; then verdict="pushed-ahead"; fi
+# The host runs another hohenheim commit than the jar this lane deployed.
+running="12345678"
+if [ "${FAKE_DEPLOYED:-current}" = "other-jar" ] && [ "$calls" != "1" ]; then running="abcdef01"; fi
 cat <<JSON
 {
   "target": "testbox",
@@ -270,7 +275,7 @@ cat <<JSON
   "service": {"name": "hohenheim", "restartPending": false},
   "stamped": true,
   "repos": [
-    {"repo": "hohenheim", "verdict": "$verdict", "shortSha": "12345678", "local": {"unpushed": $unpushed, "behind": 0}},
+    {"repo": "hohenheim", "verdict": "$verdict", "shortSha": "$running", "local": {"unpushed": $unpushed, "behind": 0}},
     {"repo": "zenit", "verdict": "$upstream", "shortSha": "9fd78ec7", "local": {"unpushed": 0, "behind": 3}}
   ],
   "verdict": "$verdict",
@@ -325,7 +330,9 @@ expect "step 8 diffs the migration ledger" "$OUT" "zenit_migrations: 2 before, 3
 expect "step 8 names what the boot applied" "$OUT" "applied: 009 Shared database engines"
 expect "step 8 points at the pin lane" "$OUT" "--migration-checksums"
 expect "step 10 restarts a second time" "$OUT" "10. Second restart (mandatory)"
-expect "step 10 demands current" "$OUT" "current, no restart pending"
+expect "step 11 holds the host to the jar it deployed" "$OUT" "runs this lane's build, no restart pending"
+expect "a green lane says what it leaves on the host and why" "$OUT" \
+    "left on the host: /root/hohenheim-preflight-"
 expect "prints a runbook skeleton" "$OUT" "## Deploy"
 expect "the skeleton carries the jar sha" "$OUT" "$JAR_SHA"
 expect "the skeleton names the rollback command" "$OUT" "--rollback testbox --preflight"
@@ -376,7 +383,7 @@ STEP2="$(printf '%s\n' "$OUT" | sed -n '/^== 2\./,/^== 3\./p')"
 expect "step 2 names the repos the pending deploy replaces" "$STEP2" \
     "the host lacks pushed commits of upstream repos (the deploy is pending): zenit"
 expect "step 2 never reads the OLD jar's pushed-ahead as pushed after this build" "$OUT" \
-    "pushed after this build" no
+    "were pushed after it fetched them" no
 
 # --- 1b. the jar over several connections -------------------------------------
 
@@ -487,7 +494,10 @@ else
     expect "it carries what the service logged last" "$REFUSAL" "BOOT FAILED: something"
     expect "it says everything stays on disk" "$REFUSAL" "Everything stays on disk: /root/hohenheim-preflight-"
     expect "naming the kept database" "$REFUSAL" "the newer one at /opt/hohenheim/hohenheim.db.rolled-back-"
-    expect "nothing was removed" "$(cat "$SSH_LOG")" "cleanup" no
+    expect "the staged copies go all the same" "$(cat "$SSH_LOG")" "cleanup"
+    expect "but never the preflight it would roll back from" "$(cat "$CLEANUP_SCRIPT")" "hohenheim-preflight-" no
+    expect "it names the preflight as the way back" "$OUT" \
+        "left on the host: /root/hohenheim-preflight-"
     expect "no rolled-back claim" "$OUT" "FAILED: the deploy" no
 fi
 # 4. A probe whose connection drops is asked again; a dropped connection alone never rolls back.
@@ -531,20 +541,39 @@ fi
 if OUT="$(FAKE_DEPLOYED=stuck run_lane testbox "$JAR" 2>&1)"; then
     no "a host that does not report current is refused"
 else
-    expect "the not-current refusal names the state" "$OUT" "does not report current for every repo"
+    expect "the not-current refusal names the state" "$OUT" "does not run the jar this lane deployed for every repo"
     expect "it names the repo that is not current" "$OUT" "hohenheim=deployed-ahead"
     expect "a deploy that is not current prunes no preflight" "$(cat "$SSH_LOG")" "prune" no
+    expect "a lane failed after its swap still removes its staged copies" "$(cat "$SSH_LOG")" "cleanup"
+    expect "the rehearsal copy among them" "$(cat "$CLEANUP_SCRIPT")" "rm -rf '/opt/hohenheim-rehearse-"
+    expect "and says the preflight is its way back" "$OUT" "tools/deploy-host.sh --rollback testbox --preflight"
 fi
+
+# The lane judges what IT deployed: a host running another hohenheim commit than the jar is not finished.
+if OUT="$(FAKE_DEPLOYED=other-jar run_lane testbox "$JAR" 2>&1)"; then
+    no "a host that runs another jar than the lane deployed is refused"
+else
+    expect "it names what runs and what was deployed" "$OUT" "hohenheim runs abcdef01, this lane deployed 12345678"
+    expect "it removes its staged copies" "$(cat "$SSH_LOG")" "cleanup"
+fi
+
+# hohenheim pushed again between the build and the deploy: the host runs exactly the jar, so the lane ends green with
+# a note, removes its staged copies and prunes (Gobelijn, 2026-12-17 04:40, ended FAILED and kept its copies).
+OUT="$(FAKE_DEPLOYED=hohenheim-ahead run_lane testbox "$JAR" 2>&1)" || no "a newer hohenheim push after the build exits 0"
+STEP11="$(printf '%s\n' "$OUT" | sed -n '/^== 11\./,/^== 12\./p')"
+expect "the newer push is a note" "$STEP11" "NOTE: the host runs exactly this build"
+expect "naming hohenheim" "$STEP11" "ships them): hohenheim"
+expect "and the lane removes its staged copies" "$(/usr/bin/grep -v '^scp ' "$SSH_LOG" | tr '\n' ' ')" "cleanup prune"
 
 # An UPSTREAM repo pushed after the build fetched it is a warning, never a refusal:
 # the jar is exactly the pushed heads it was built from. Only step 10, where the host
 # runs this build, can say so.
 OUT="$(FAKE_DEPLOYED=upstream-ahead run_lane testbox "$JAR" 2>&1)" || no "an upstream pushed-ahead lane exits 0"
 STEP11="$(printf '%s\n' "$OUT" | sed -n '/^== 11\./,/^== 12\./p')"
-expect "an upstream pushed-ahead after the swap is reported as a warning" "$STEP11" \
-    "WARNING: upstream repos were pushed after this build"
+expect "an upstream pushed-ahead after the swap is reported as a note" "$STEP11" \
+    "NOTE: the host runs exactly this build"
 expect "and names the repo" "$STEP11" "ships them): zenit"
-if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'pushed after this build')" = "1" ]; then
+if [ "$(printf '%s\n' "$OUT" | /usr/bin/grep -c 'were pushed after it fetched them')" = "1" ]; then
     ok "the pushed-after-build warning comes from step 11 alone"
 else
     no "the pushed-after-build warning comes from step 11 alone"
@@ -638,6 +667,8 @@ expect "a sudo box runs the rehearsal as the service user through sudo" "$OUT" "
 OUT="$(run_lane testbox "$JAR" --dry-run)" || no "the dry run exits 0"
 expect "the dry run prints its plan" "$OUT" "PLAN: ssh debian@testhost"
 expect "the dry run plans the rehearsal" "$OUT" "--rehearse-migrations"
+expect "the dry run plans the removal of its staged copies" "$OUT" "rm -rf '/opt/hohenheim-rehearse-"
+expect "and never says it removed them" "$OUT" "removed the staged copies" no
 expect "the dry run plans the helper's ask" "$OUT" "--helper-level"
 expect "and says when it would level it" "$OUT" "PLAN: when the installed helper is older than the one the new jar ships"
 if [ -s "$SSH_LOG" ]; then

@@ -27349,5 +27349,9 @@
   "snapshot_app_payload_unsupported": {"text": "Snapshot {$id} of {$name} holds more than copies of its kept folders on its server, which is all an application's restore puts back, so nothing was changed.", "scope": "violations"},
   "snapshot_copy_unread": {"text": "{$name} is not restored, and nothing of it changed: where the copy of its folder {$volume} lies ({$copy}) could not be looked at.", "scope": "violations"},
   "app_restore_not_let_go": {"text": "{$name} is not restored, and nothing of its folders changed: a release of it was still {$state} after it was stopped. It was started again if it ran.", "scope": "violations"},
-  "app_restore_not_stopped": {"text": "{$name} is not restored, and nothing of its folders changed; it was started again if it ran. Its release could not be stopped: {$reason}", "scope": "violations"}
+  "app_restore_not_stopped": {"text": "{$name} is not restored, and nothing of its folders changed; it was started again if it ran. Its release could not be stopped: {$reason}", "scope": "violations"},
+  "release_refused_device": {"text": "{$app} got no new release: a device of its server that it holds is gone. Nothing was stopped, copied or run; it is released once the device is back, or taken from {$app}.", "scope": "violations"},
+  "release_refused_snapshots": {"text": "{$app} got no new release: it keeps a folder on storage that takes no copy before a release. Nothing was stopped, copied or run; an administrator moves the folder, or makes it not kept.", "scope": "violations"},
+  "release_refused_memory": {"text": "{$app} got no new release: its new version reserves {$needed :bytes} of memory, more than its server has free now. Nothing was stopped, copied or run; lower its reserved memory, or ask an administrator for room.", "scope": "violations"},
+  "release_refused_folder_away": {"text": "{$app} got no new release: a folder it uses is not there now. Nothing was stopped, copied or run; it is released once the folder is back.", "scope": "violations"}
 }

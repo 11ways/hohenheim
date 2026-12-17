@@ -35,6 +35,9 @@ import java.util.function.Supplier;
  */
 public final class HostAdmission {
 
+    /** The words a tenant reads for any refusal of this gate: they name no host, which is operator inventory. */
+    public static final Microcopy TENANT_WORDS = HohenheimMicrocopy.VIOLATIONS.of("instance_placement_blocked");
+
     private HostAdmission() {
     }
 
@@ -82,9 +85,29 @@ public final class HostAdmission {
             // an admin reading /manage is not a tenant, and the PAGE makes that projection
             // separately by surface. Same withholding as InstanceBackups.backupNow.
             if (TenantWrites.isTenantOriginated()) {
-                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("instance_placement_blocked"));
+                throw Violations.ofForm(TENANT_WORDS);
             }
             throw refused;
+        }
+    }
+
+    /**
+     * The gate's refusal in the words an operator reads, for a caller that records a refusal for both its readers:
+     * whoever may not see the host reads {@link #TENANT_WORDS} instead (a release's admission stores both).
+     *
+     * AIDEV-NOTE: the one way past the tenant substitution of {@link #refusedInTenantWords}, so its caller says which
+     * words a tenant is told; it runs the same checks as {@link #requireInstancePlacement}, never a copy of them.
+     *
+     * @return the refusal naming the host, null when placement is allowed
+     */
+    public static @Nullable Violations placementRefusalAsOperatorReadsIt(int serverId,
+                                                                         @NonNull WorkloadIsolation isolation,
+                                                                         @Nullable String ownerBucket) {
+        try {
+            placementChecks(serverId, isolation, ownerBucket);
+            return null;
+        } catch (Violations refused) {
+            return refused;
         }
     }
 

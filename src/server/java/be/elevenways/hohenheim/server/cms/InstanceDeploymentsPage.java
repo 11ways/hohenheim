@@ -456,8 +456,9 @@ public final class InstanceDeploymentsPage implements RecordTab.Rendered<Row> {
                 started, mark == null ? "" : mark.token,
                 // The engine's step log carries daemon text (ReleaseEngine.reasonOf): operators only. A workspace
                 // BUILD log stays visible -- it is the output of the tenant's own checkout and build, and without it
-                // they cannot fix a build.
-                DeployDetail.of(failures.shown(row.get(ReleaseOperationModel.FAILURE_REASON)),
+                // they cannot fix a build. A refusal the release stored in words naming no server is theirs to read.
+                DeployDetail.of(failures.shown(row.get(ReleaseOperationModel.FAILURE_REASON),
+                        row.get(ReleaseOperationModel.FAILURE_WORDS)),
                     failures.operatorOnly(row.get(ReleaseOperationModel.STEP_LOG)),
                     build == null ? null : build.get(BuildOperationModel.LOG)))));
         }
