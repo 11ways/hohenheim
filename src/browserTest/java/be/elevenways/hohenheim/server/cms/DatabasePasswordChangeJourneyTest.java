@@ -81,6 +81,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.AbstractQueuedSynchronizer;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -392,9 +394,9 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
                     return null;
                 });
                 Poll.until("step 11: the second change parked on the engine lock, or ended", Duration.ofSeconds(10),
-                    () -> rotatingSecond.thread().getState() == Thread.State.BLOCKED || !rotatingSecond.isRunning());
-                assertThat(rotatingSecond.thread().getState()).as("step 11: the second change waits on the lock")
-                    .isEqualTo(Thread.State.BLOCKED);
+                    () -> parkedOnALock(rotatingSecond.thread()) || !rotatingSecond.isRunning());
+                assertThat(parkedOnALock(rotatingSecond.thread())).as("step 11: the second change waits on the lock")
+                    .isTrue();
                 assertThat(this.daemon.execsOn(handle)).as("step 11: and has not reached the engine").hasSize(6);
                 releaseFirst.countDown();
                 assertThat(rotatingFirst.await(Duration.ofSeconds(30)).failure()).as("step 11: the first succeeded")
@@ -967,6 +969,15 @@ class DatabasePasswordChangeJourneyTest extends HohenheimHttpTestBase {
             }
         }
         throw new AssertionError("no Violations in " + thrown, thrown);
+    }
+
+    /**
+     * @return whether a thread waits for a java.util.concurrent lock: the engine lock is a ReentrantLock
+     *         (KeyedLocks) since 2026-12-13, whose waiter parks (WAITING), never BLOCKED as on a monitor
+     */
+    private static boolean parkedOnALock(Thread thread) {
+        return thread.getState() == Thread.State.WAITING
+            && LockSupport.getBlocker(thread) instanceof AbstractQueuedSynchronizer;
     }
 
     /** A shared postgres database on the engine: {@code <name>db} owned by {@code <name>user}. */
