@@ -44,6 +44,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -656,9 +657,11 @@ public class SiteDispatcher implements HttpHandler {
     private void dispatchToRoute(RouteEntry entry, HttpServerExchange exchange, String publicPath) {
         exchange.addResponseCommitListener(ex -> ResponseMutations.apply(entry, ex, publicPath));
 
-        boolean stream = asksForEventStream(exchange);
+        // Only an address's own request timeout limits the whole exchange; an event stream trades even that for its
+        // silence bound. The header is read only where it changes something.
+        boolean stream = entry.requestTimeoutMs > 0 && asksForEventStream(exchange);
         ProxyHandler timedProxyHandler = proxyHandlerFor(stream ? -1 : entry.requestTimeoutMs);
-        int idleMs = stream ? streamSilenceMs(entry) : entry.idleTimeoutMs;
+        int idleMs = stream ? entry.streamSilenceMs : entry.idleTimeoutMs;
         int siteId = entry.siteId;
         Runnable dispatch = () -> entry.handler.handleRequest(exchange, upstream -> {
             exchange.putAttachment(UpstreamProxyClient.UPSTREAM_URI, upstream);
@@ -698,12 +701,13 @@ public class SiteDispatcher implements HttpHandler {
      * Whether the request asks for an event stream ({@code Accept: text/event-stream}): an exchange its upstream keeps
      * open on purpose, such as an MCP client's notification stream.
      *
-     * AIDEV-NOTE: such an exchange is proxied with NO absolute lifetime; {@link #streamSilenceMs} bounds its silence
-     * instead. Robbedoes logged UT005027/UT005028 at ERROR about four times a minute for 37 minutes on 2026-11-28:
-     * the panel site's 30 s request timeout cut every assistant's MCP GET stream, which sends a keep-alive every 15 s
-     * (McpHostEndpoints.KEEP_ALIVE_MILLIS), and the client opened it again. Any client may ask so: it trades the
-     * absolute lifetime for the silence bound, so an exchange lives past the request timeout only while its upstream
-     * keeps sending, and a stuck upstream is still cut once it said nothing for the request timeout.
+     * AIDEV-NOTE: on an address that SETS a request timeout such an exchange is proxied with no whole-request limit;
+     * {@link RouteEntry#streamSilenceMs} bounds its silence instead. Robbedoes logged UT005027/UT005028 at ERROR about
+     * four times a minute for 37 minutes on 2026-11-28: the panel site's 30 s request timeout cut every assistant's MCP
+     * GET stream, which sends a keep-alive every 15 s (McpHostEndpoints.KEEP_ALIVE_MILLIS), and the client opened it
+     * again. Any client may ask so: it trades the whole-request limit for the silence bound, so an exchange lives past
+     * the request timeout only while its upstream keeps sending. An address that sets none bounds every exchange by
+     * silence alone (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS), where asking adds nothing.
      */
     private static boolean asksForEventStream(HttpServerExchange exchange) {
         HeaderValues accepts = exchange.getRequestHeaders().get(Headers.ACCEPT);
@@ -716,18 +720,6 @@ public class SiteDispatcher implements HttpHandler {
             }
         }
         return false;
-    }
-
-    /**
-     * @return how long an event stream may stay silent before it is cut: the site's idle time, bounded by its request
-     *         timeout; 0 (no cut) when the site sets neither
-     */
-    private static int streamSilenceMs(RouteEntry entry) {
-        if (entry.requestTimeoutMs <= 0) {
-            return entry.idleTimeoutMs;
-        }
-        return entry.idleTimeoutMs > 0
-            ? Math.min(entry.idleTimeoutMs, entry.requestTimeoutMs) : entry.requestTimeoutMs;
     }
 
     public void setHttpsAvailable(boolean httpsAvailable) {
@@ -910,6 +902,11 @@ public class SiteDispatcher implements HttpHandler {
     /** Test seam over {@link UpstreamProxyClient}'s trusted upstream SSL context. */
     public static void overrideTrustedUpstreamSslContextForTests(SSLContext context) {
         UpstreamProxyClient.overrideTrustedUpstreamSslContextForTests(context);
+    }
+
+    /** Test seam over the request timeout of an address that sets none; null restores it. Takes effect at a reload. */
+    public static void overrideDefaultRequestTimeoutForTests(@Nullable Duration timeout) {
+        RouteEntry.overrideDefaultRequestTimeoutForTests(timeout == null ? 0 : (int) timeout.toMillis());
     }
 
     // -----------------------------------------------------------------------

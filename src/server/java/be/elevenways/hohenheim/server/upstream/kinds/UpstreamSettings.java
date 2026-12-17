@@ -22,8 +22,14 @@ public final class UpstreamSettings {
     /** The stored key of the per-route request timeout, in seconds. */
     public static final String REQUEST_TIMEOUT = "request_timeout";
 
-    /** The stored key of the per-route idle timeout, in seconds; unset or 0 sets no idle limit. */
+    /** The stored key of the per-route idle timeout, in seconds; unset or 0 sets no idle limit of its own. */
     public static final String IDLE_TIMEOUT = "idle_timeout";
+
+    /**
+     * How long nothing may move on a request to a route whose request timeout is unset, in seconds: the proxy's
+     * silence bound in its place (RouteEntry), never a limit on a request that keeps moving.
+     */
+    public static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 30;
 
     /** The stored key of the per-route artificial delay, in milliseconds. */
     public static final String DELAY = "delay";
@@ -55,12 +61,19 @@ public final class UpstreamSettings {
      * spelling the number, so the sentence and the validator cannot drift apart.
      */
     static @NonNull IntegerField requestTimeout() {
-        return bounded(REQUEST_TIMEOUT, "s", REQUEST_TIMEOUT_MIN_SECONDS, REQUEST_TIMEOUT_MAX_SECONDS).build();
+        return silenceBounded(REQUEST_TIMEOUT).build();
     }
 
-    /** A fresh idle-timeout field, bounded as the request timeout is; no default, so unset sets no idle limit. */
+    /** A fresh idle-timeout field, bounded as the request timeout is; no default, so unset sets no limit of its own. */
     static @NonNull IntegerField idleTimeout() {
-        return bounded(IDLE_TIMEOUT, "s", 0, REQUEST_TIMEOUT_MAX_SECONDS).build();
+        return silenceBounded(IDLE_TIMEOUT).build();
+    }
+
+    /** The shape of both timeouts: their help names the bound and the silence an unset request timeout keeps. */
+    private static IntegerField.@NonNull Builder silenceBounded(@NonNull String key) {
+        return bounded(key, "s", REQUEST_TIMEOUT_MIN_SECONDS, REQUEST_TIMEOUT_MAX_SECONDS)
+            .help(HohenheimMicrocopy.HELP.of(key).withArg("max", REQUEST_TIMEOUT_MAX_SECONDS)
+                .withArg("default", DEFAULT_REQUEST_TIMEOUT_SECONDS));
     }
 
     /** A fresh delay field, honoured generically by the dispatcher's per-route delay scheduler. */

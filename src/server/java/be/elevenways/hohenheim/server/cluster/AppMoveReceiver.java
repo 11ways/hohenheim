@@ -85,8 +85,10 @@ import java.util.function.IntConsumer;
  * the record's {@link InstanceModel#MOVE_FROM} and taken back at boot ({@link #recoverInterrupted}).
  *
  * AIDEV-NOTE: the landing is ORDERED, never one request lasting as long as it ({@link #land}): a server's panel is
- * reached through its own proxy, which ends a request after its timeout (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS), and
- * on 2026-12-04 that cut every landing with a real payload on the live servers, leaving its source to find the end
+ * reached through its own proxy, which ends a request that says nothing for its timeout
+ * (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS; until 2026-12-17 it ended it then however much it moved), and a landing says
+ * nothing while it unpacks. On 2026-12-04 that cut every landing with a real payload on the live servers, leaving its
+ * source to find the end
  * by its settle's growing waits, all of it downtime. The landing runs on its own thread, says the step it is at on
  * its transfer, and keeps its end there for {@link #LIFE}; the source follows it by short asks ({@link #landing}).
  * A restart forgets the transfer: the source's next ask then hears nothing of it and settles from the record.

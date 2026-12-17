@@ -37,16 +37,22 @@ import io.undertow.util.StringReadChannelListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.xnio.ChannelListeners;
 import org.xnio.OptionMap;
 import org.xnio.Options;
 import org.xnio.Xnio;
 import org.xnio.XnioWorker;
+import org.xnio.channels.StreamSinkChannel;
 
 import javax.net.ssl.ExtendedSSLSession;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLContext;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,6 +63,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -83,6 +90,8 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.function.BiFunction;
+import java.util.stream.Stream;
 
 import static be.elevenways.hohenheim.test.ProxyTestSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -117,6 +126,7 @@ class UpstreamProtocolTest {
     @AfterEach
     void cleanup() {
         SiteDispatcher.overrideTrustedUpstreamSslContextForTests(null);
+        SiteDispatcher.overrideDefaultRequestTimeoutForTests(null);
         streamBodyReleased.complete(null);
         if (proxy != null) {
             proxy.stop();
@@ -930,27 +940,7 @@ class UpstreamProtocolTest {
         connection.sendRequest(request, new ClientCallback<ClientExchange>() {
             @Override
             public void completed(ClientExchange exchange) {
-                exchange.setResponseListener(new ClientCallback<ClientExchange>() {
-                    @Override
-                    public void completed(ClientExchange response) {
-                        new StringReadChannelListener(pool) {
-                            @Override
-                            protected void stringDone(String body) {
-                                result.complete(response.getResponse().getResponseCode() + " " + body);
-                            }
-
-                            @Override
-                            protected void error(IOException e) {
-                                result.complete("reset");
-                            }
-                        }.setup(response.getResponseChannel());
-                    }
-
-                    @Override
-                    public void failed(IOException e) {
-                        result.complete("reset");
-                    }
-                });
+                exchange.setResponseListener(answerInto(pool, result));
             }
 
             @Override
@@ -959,6 +949,107 @@ class UpstreamProtocolTest {
             }
         });
         return result;
+    }
+
+    /**
+     * An h2c POST whose {@code trickled} body bytes go one per {@link #TRICKLE}, written on the stream's own IO thread.
+     *
+     * @return its status and body, or "reset" when it failed before its end
+     */
+    private static CompletableFuture<String> h2Upload(ClientConnection connection, DefaultByteBufferPool pool,
+                                                      String host, String path, int trickled) {
+        CompletableFuture<String> result = new CompletableFuture<>();
+        ClientRequest request = new ClientRequest();
+        request.setMethod(Methods.POST);
+        request.setPath(path);
+        request.getRequestHeaders().put(Headers.HOST, host);
+        request.getRequestHeaders().put(Headers.CONTENT_LENGTH, trickled);
+        connection.sendRequest(request, new ClientCallback<ClientExchange>() {
+            @Override
+            public void completed(ClientExchange exchange) {
+                exchange.setResponseListener(answerInto(pool, result));
+                trickleUp(exchange.getRequestChannel(), trickled, result);
+            }
+
+            @Override
+            public void failed(IOException e) {
+                result.complete("reset");
+            }
+        });
+        return result;
+    }
+
+    /** Writes one body byte, then schedules the next a {@link #TRICKLE} later; the last one ends the body. */
+    private static void trickleUp(StreamSinkChannel body, int left, CompletableFuture<String> result) {
+        try {
+            if (body.write(ByteBuffer.wrap(new byte[] {'x'})) != 1) {
+                throw new IOException("the stream took no byte");
+            }
+            if (left > 1) {
+                flushLater(body);
+                body.getIoThread().executeAfter(() -> trickleUp(body, left - 1, result), TRICKLE.toMillis(),
+                    TimeUnit.MILLISECONDS);
+                return;
+            }
+            body.shutdownWrites();
+            flushLater(body);
+        } catch (IOException e) {
+            result.complete("reset");
+        }
+    }
+
+    /** Flushes now, or once the channel can take it. */
+    private static void flushLater(StreamSinkChannel body) throws IOException {
+        if (!body.flush()) {
+            body.getWriteSetter().set(ChannelListeners.flushingChannelListener(null, null));
+            body.resumeWrites();
+        }
+    }
+
+    /** @return a response listener completing {@code result} with the status and body, or "reset" */
+    private static ClientCallback<ClientExchange> answerInto(DefaultByteBufferPool pool,
+                                                             CompletableFuture<String> result) {
+        return new ClientCallback<ClientExchange>() {
+            @Override
+            public void completed(ClientExchange response) {
+                new StringReadChannelListener(pool) {
+                    @Override
+                    protected void stringDone(String body) {
+                        result.complete(response.getResponse().getResponseCode() + " " + body);
+                    }
+
+                    @Override
+                    protected void error(IOException e) {
+                        result.complete("reset");
+                    }
+                }.setup(response.getResponseChannel());
+            }
+
+            @Override
+            public void failed(IOException e) {
+                result.complete("reset");
+            }
+        };
+    }
+
+    /** @return what one h2c prior-knowledge stream {@code opened} on a fresh connection to the proxy answered */
+    private static String overH2(int proxyPort,
+                                 BiFunction<ClientConnection, DefaultByteBufferPool, CompletableFuture<String>> opened)
+            throws Exception {
+        XnioWorker worker = Xnio.getInstance().createWorker(OptionMap.create(Options.WORKER_IO_THREADS, 2));
+        DefaultByteBufferPool pool = new DefaultByteBufferPool(true, 8192);
+        ClientConnection connection = null;
+        try {
+            connection = UndertowClient.getInstance()
+                .connect(URI.create("h2c-prior://127.0.0.1:" + proxyPort), worker, pool, OptionMap.EMPTY)
+                .get();
+            return opened.apply(connection, pool).get(8, TimeUnit.SECONDS);
+        } finally {
+            if (connection != null) {
+                connection.close();
+            }
+            worker.shutdownNow();
+        }
     }
 
     /**
@@ -1152,6 +1243,120 @@ class UpstreamProtocolTest {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // -------------------------------------------------------------------
+    // An address that sets no request timeout
+    // -------------------------------------------------------------------
+
+    /** The request timeout of an address that sets none, lowered for the table: a {@link #TRICKLE} fits twice. */
+    private static final Duration UNSET_LIMIT = Duration.ofMillis(700);
+
+    /** One row's walk through the proxy to {@code default.test}, which sets no request timeout. */
+    @FunctionalInterface
+    private interface UnsetWalk {
+        void walk(int proxyPort, RawUpstream upstream) throws Exception;
+    }
+
+    static Stream<Arguments> unsetRows() {
+        long limit = UNSET_LIMIT.toMillis();
+        return Stream.of(
+            Arguments.of("HTTP/1.1: a download moving for three times the limit arrives whole", (UnsetWalk) (port,
+                    upstream) -> {
+                RawAnswer answer = raw(port, "default.test", "/trickle-long/1", 0);
+                assertThat(answer.text()).as("every chunk and the body's end").startsWith("HTTP/1.1 200")
+                    .contains("t8").contains("\r\n0\r\n");
+                assertThat(answer.millis()).as("past the limit").isGreaterThan(2 * limit);
+            }),
+            Arguments.of("HTTP/1.1: an upload moving for three times the limit, its backend silent, arrives whole",
+                (UnsetWalk) (port, upstream) -> assertThat(raw(port, "default.test", "/trickle-up/2", 8).text())
+                    .startsWith("HTTP/1.1 200").contains("got-8")),
+            Arguments.of("HTTP/2: a download moving for three times the limit arrives whole", (UnsetWalk) (port,
+                    upstream) -> assertThat(overH2(port, (connection, pool) -> h2Stream(connection, pool,
+                    "default.test", "/trickle-long/3"))).isEqualTo("200 t1t2t3t4t5t6t7t8")),
+            Arguments.of("HTTP/2: an upload moving for three times the limit arrives whole", (UnsetWalk) (port,
+                    upstream) -> assertThat(overH2(port, (connection, pool) -> h2Upload(connection, pool,
+                    "default.test", "/trickle-up/4", 8))).isEqualTo("200 got-8")),
+            Arguments.of("a response that falls silent is cut at the limit, once, and never dialled again",
+                (UnsetWalk) (port, upstream) -> {
+                    RawAnswer cut = raw(port, "default.test", "/started/5", 0);
+                    assertThat(cut.text()).as("the part sent before the silence").startsWith("HTTP/1.1 200")
+                        .contains("part-one").doesNotContain("\r\n0\r\n");
+                    assertThat(cut.ended()).as("the connection ended, no read timed out").isTrue();
+                    assertThat(cut.millis()).as("at the limit").isBetween(limit - 100, limit + 1500);
+                    upstream.closedFor("/started/5").get(15, TimeUnit.SECONDS);
+                    assertThat(upstream.dialsFor("/started/5")).as("dialled once").isEqualTo(1);
+                }),
+            Arguments.of("a backend that never answers is a 504 at the limit", (UnsetWalk) (port, upstream) -> {
+                RawAnswer timedOut = raw(port, "default.test", "/silent/6", 0);
+                assertThat(timedOut.statusLine()).startsWith("HTTP/1.1 504");
+                assertThat(timedOut.millis()).as("at the limit").isBetween(limit - 100, limit + 1500);
+            }),
+            Arguments.of("many short exchanges leave no idle state behind", (UnsetWalk) (port, upstream) -> {
+                int exchanges = 1500;
+                try (Socket socket = new Socket("127.0.0.1", port)) {
+                    socket.setSoTimeout(5000);
+                    InputStream in = new BufferedInputStream(socket.getInputStream());
+                    OutputStream out = socket.getOutputStream();
+                    byte[] ask = "GET /fast HTTP/1.1\r\nHost: fast.test\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+                    Now.Stopwatch took = null;
+                    for (int index = -200; index < exchanges; index++) {
+                        if (index == 0) {
+                            took = Now.stopwatch();
+                        }
+                        out.write(ask);
+                        out.flush();
+                        assertThat(keptAliveBody(in)).isEqualTo("fast");
+                    }
+                    long nanos = took.elapsedNanos();
+                    System.out.println("PROXY THROUGHPUT: " + exchanges + " sequential keep-alive exchanges in "
+                        + nanos / 1_000_000 + " ms, " + (exchanges * 1_000_000_000L / nanos) + " per second");
+                }
+                Poll.until("no idle state outlives its exchange", Duration.ofSeconds(5),
+                    () -> ExchangeIdleTimeout.liveStates() == 0);
+            }));
+    }
+
+    /**
+     * An address that sets no request timeout ends an exchange only once nothing moved for the default time: what
+     * keeps moving, down or up, on either protocol, arrives whole however long it takes; what falls silent is cut.
+     * The request timeout an address DOES set still ends a moving exchange (the idle journey's step 7), and an event
+     * stream behaves as before (its step 10).
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("unsetRows")
+    void anAddressThatSetsNoRequestTimeoutEndsOnlyASilentExchange(String row, UnsetWalk walk) throws Exception {
+        APP.renewDatabase();
+        SiteDispatcher.overrideDefaultRequestTimeoutForTests(UNSET_LIMIT);
+        try (RawUpstream upstream = new RawUpstream()) {
+            setupSiteWithDomain("hohenheim:address", "default.test", "exact", Map.of("forward_host", "127.0.0.1",
+                "forward_port", upstream.port()));
+            setupSiteWithDomain("hohenheim:address", "fast.test", "exact", Map.of("forward_host", "127.0.0.1",
+                "forward_port", startPlainUpstream("fast", null)));
+            proxy = startProxy();
+            walk.walk(httpPort(proxy), upstream);
+        }
+    }
+
+    /** @return the body of one fixed-length answer read off a kept-alive connection */
+    private static String keptAliveBody(InputStream in) throws IOException {
+        ByteArrayOutputStream head = new ByteArrayOutputStream();
+        int matched = 0;
+        while (matched < 4) {
+            int next = in.read();
+            if (next < 0) {
+                throw new IOException("closed before the answer's head ended");
+            }
+            head.write(next);
+            matched = next == "\r\n\r\n".charAt(matched) ? matched + 1 : (next == '\r' ? 1 : 0);
+        }
+        String text = head.toString(StandardCharsets.US_ASCII);
+        int at = text.toLowerCase(Locale.ROOT).indexOf("content-length:");
+        if (at < 0) {
+            throw new IOException("an answer without a length: " + text);
+        }
+        int length = Integer.parseInt(text.substring(at + 15, text.indexOf("\r\n", at)).trim());
+        return new String(in.readNBytes(length), StandardCharsets.US_ASCII);
     }
 
     /** A large upload streams through: the upstream reads its first byte before the client wrote its last. */

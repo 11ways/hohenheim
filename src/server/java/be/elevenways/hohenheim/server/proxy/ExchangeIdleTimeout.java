@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.proxy;
 
 import be.elevenways.protoblast.common.time.Now;
 import io.undertow.client.ClientConnection;
+import io.undertow.server.ExchangeCompletionListener;
 import io.undertow.server.HttpServerExchange;
 import io.undertow.util.AttachmentKey;
 import io.undertow.util.StatusCodes;
@@ -20,16 +21,17 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Ends a proxied exchange on which no byte moved in either direction for a site's idle time.
+ * Ends a proxied exchange on which no byte moved in either direction for its address's idle time.
  *
  * AIDEV-NOTE: per exchange, not Undertow's per-listener IDLE_TIMEOUT: that one is per connection, so on HTTP/2 a
- * silent stream would live while a sibling moves and a cut would take the siblings with it. Unset installs nothing
- * (no state, no wrapper, no timer); the only cost left on the request path is the attachment lookups in
- * {@link UpstreamProxyClient}. The cut follows Undertow's own request-timeout cancel: close the upstream, then close
+ * silent stream would live while a sibling moves and a cut would take the siblings with it. Every exchange to an
+ * address that sets no request timeout carries one (RouteEntry.DEFAULT_REQUEST_TIMEOUT_MS): it took the place of the
+ * timer Undertow's own max request time armed per exchange, so the state is kept to one object, two conduits and
+ * striped counters; an address whose request_timeout is set (0 included) and that sets no idle_timeout installs
+ * nothing, outside an event stream. The cut follows Undertow's own request-timeout cancel: close the upstream, then close
  * the downstream connection when the response started (one stream on HTTP/2) or answer 504. Closing the upstream runs
  * ProxyHandler's failure callback, which answers 503 for a non-idempotent request (as on its own timeout) and REDIALS
  * an idempotent one; the cut flag is set before that close so the redial never dials (see
@@ -44,22 +46,22 @@ public final class ExchangeIdleTimeout {
 
     private static final AttachmentKey<State> STATE = AttachmentKey.create(State.class);
 
-    /** Exchanges carrying an idle state that has not been released yet. */
-    private static final AtomicInteger LIVE = new AtomicInteger();
+    /** Exchanges carrying an idle state that has not been released yet; striped, as every exchange counts. */
+    private static final LongAdder LIVE = new LongAdder();
 
-    /** Idle states ever installed, so a test can prove an unset site installs none. */
-    private static final AtomicLong INSTALLED = new AtomicLong();
+    /** Idle states ever installed, so a test can prove an address without limits installs none. */
+    private static final LongAdder INSTALLED = new LongAdder();
 
     private ExchangeIdleTimeout() {
     }
 
     /**
-     * Arms the idle timer on an exchange about to be proxied; a no-op when the site sets no idle time.
+     * Arms the idle timer on an exchange about to be proxied; a no-op when the exchange has no idle time.
      *
      * Must run BEFORE {@link EagerResponseCommit#install}, so this response wrapper sits innermost and sees the
      * early commit's flush.
      *
-     * @param idleMillis the site's idle time; 0 or less installs nothing
+     * @param idleMillis the exchange's idle time (RouteEntry); 0 or less installs nothing
      */
     static void install(@NonNull HttpServerExchange exchange, int idleMillis) {
         if (idleMillis <= 0) {
@@ -69,12 +71,9 @@ public final class ExchangeIdleTimeout {
         exchange.putAttachment(STATE, state);
         exchange.addRequestWrapper((factory, ex) -> new CountingSource(factory.create(), state));
         exchange.addResponseWrapper((factory, ex) -> new CountingSink(factory.create(), state));
-        exchange.addExchangeCompleteListener((ex, next) -> {
-            state.release();
-            next.proceed();
-        });
-        INSTALLED.incrementAndGet();
-        LIVE.incrementAndGet();
+        exchange.addExchangeCompleteListener(state);
+        INSTALLED.increment();
+        LIVE.increment();
         state.arm(state.idleNanos);
     }
 
@@ -99,16 +98,16 @@ public final class ExchangeIdleTimeout {
 
     /** @return how many exchanges carry an idle state not yet released */
     public static int liveStates() {
-        return LIVE.get();
+        return LIVE.intValue();
     }
 
     /** @return how many idle states were ever installed in this process */
     public static long installedStates() {
-        return INSTALLED.get();
+        return INSTALLED.sum();
     }
 
     /** One exchange's idle bookkeeping: the last byte moved, the armed check and the upstream to close. */
-    private static final class State {
+    private static final class State implements ExchangeCompletionListener {
 
         private final HttpServerExchange exchange;
         private final long idleNanos;
@@ -149,6 +148,12 @@ public final class ExchangeIdleTimeout {
                 this.upstream = connection;
             }
             return true;
+        }
+
+        @Override
+        public void exchangeEvent(HttpServerExchange completed, NextListener next) {
+            release();
+            next.proceed();
         }
 
         /** Arms the next check, unless the state was released meanwhile: nothing re-arms after a release. */
@@ -209,7 +214,7 @@ public final class ExchangeIdleTimeout {
             if (armed != null) {
                 armed.remove();
             }
-            LIVE.decrementAndGet();
+            LIVE.decrement();
         }
     }
 

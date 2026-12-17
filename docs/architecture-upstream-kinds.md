@@ -147,17 +147,24 @@ resolution is generation-keyed (`ApplicationUpstreams`): a release flip bumps th
 application's generation and the handler re-resolves on its next request, which is what
 makes a swap visible without rebuilding the route table. A site whose `instance_id` is null
 is a `FaultedSiteHandler`; an application with nothing serving answers 503 and reports DOWN.
-`request_timeout` rides the generic `RouteEntry` reading of the site settings, and so does `idle_timeout`:
-unset or 0 installs nothing; set, `ExchangeIdleTimeout` cuts an exchange on which no byte moved in either
-direction for that long, through the same two branches as Undertow's own request timeout (close the upstream,
-then close the downstream connection, one stream on HTTP/2, or answer 504; a request that is not idempotent gets
-the 503 Undertow's own failure path answers when the upstream closes, as on its request timeout). An upgraded
-connection is not covered. The upstream connection is closed through Undertow's clean close, which with a request in
-flight drains for up to 10 s (`io.undertow.max-drain-time`) before it closes, as on the request timeout.
+`request_timeout` rides the generic `RouteEntry` reading of the site settings, and so does `idle_timeout`.
+A `request_timeout` that is set limits the whole exchange (Undertow's max request time), 0 sets no such limit. Unset,
+it limits nothing that moves: the exchange is ended only once no byte moved in either direction for
+`UpstreamSettings.DEFAULT_REQUEST_TIMEOUT_SECONDS` (30 s), or for the `idle_timeout` when that is set, so a long
+download, upload or video stream keeps going and a backend that answers nothing still gets its 504 after 30 s (until
+2026-12-17 unset was a 30 s whole-exchange limit, which cut every response still being sent).
+`ExchangeIdleTimeout` cuts an exchange on which no byte moved in either direction for that long, through the same two
+branches as Undertow's own request timeout (close the upstream, then close the downstream connection, one stream on
+HTTP/2, or answer 504; a request that is not idempotent gets the 503 Undertow's own failure path answers when the
+upstream closes, as on its request timeout); a cut exchange is never dialled again. A `request_timeout` that is set
+(0 included) without an `idle_timeout` installs nothing. An upgraded connection is not covered. The upstream
+connection is closed through Undertow's clean close, which with a request in flight drains for up to 10 s
+(`io.undertow.max-drain-time`) before it closes, as on the request timeout.
 A request that asks for an event stream (`Accept: text/event-stream`, such as an MCP client's notification stream)
-is the exception to the absolute `request_timeout`: its upstream keeps it open on purpose, so the request timeout
+is the exception to a `request_timeout` that is set: its upstream keeps it open on purpose, so the request timeout
 bounds its silence instead (the `idle_timeout` when that is shorter), and a stream that sends keep-alives lives
-while a stuck one is still cut (`SiteDispatcher.asksForEventStream`).
+while a stuck one is still cut (`SiteDispatcher.asksForEventStream`). Where the request timeout is unset, every
+exchange already has that silence bound and asking changes nothing.
 
 **Dev namespace**: `registration_token` (secret). The matched wildcard's first label picks a
 live `DevLease`; a name with no lease renders the dev-offline page. `SiteResource` mints a

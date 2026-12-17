@@ -719,7 +719,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Maximale levensduur van een aanvraag in seconden, van 0 tot {$max}. 0 verwijdert de limiet voor streaming, gRPC en WebSockets.",
+      "text": "De langste duur van een hele aanvraag in seconden, van 0 tot {$max}: daarna wordt ze afgebroken, ook als er nog bytes passeren. 0 zet geen zulke limiet. Leeg breekt een aanvraag pas af wanneer er gedurende de time-out bij stilte geen byte passeerde, in geen van beide richtingen, of gedurende {$default} seconden als ook die leeg is, zodat lange downloads, uploads en streams doorlopen.",
       "scope": "help"
     }
   ],
@@ -729,7 +729,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Breekt een aanvraag af wanneer er zoveel seconden geen byte passeerde, in geen van beide richtingen, van 0 tot {$max}. Leeg of 0 zet geen limiet op stilte. De time-out van de aanvraag begrenst nog altijd de hele aanvraag: zet die op 0 voor lange uploads en streams. Geldt niet meer zodra een verbinding is opgewaardeerd (WebSocket).",
+      "text": "Breekt een aanvraag af wanneer er zoveel seconden geen byte passeerde, in geen van beide richtingen, van 0 tot {$max}. Leeg of 0: is de time-out van de aanvraag leeg, dan wordt een aanvraag nog altijd afgebroken na {$default} seconden zonder byte; is die ingesteld, dan geldt geen limiet op stilte. Een ingestelde time-out van de aanvraag begrenst nog altijd de hele aanvraag: zet die op 0 of laat ze leeg voor lange uploads en streams. Geldt niet meer zodra een verbinding is opgewaardeerd (WebSocket).",
       "scope": "help"
     }
   ],

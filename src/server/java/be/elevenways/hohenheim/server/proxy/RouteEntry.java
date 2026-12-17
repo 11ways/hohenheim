@@ -20,8 +20,18 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  */
 final class RouteEntry {
 
-    /** Default absolute request lifetime for proxied exchanges. */
-    static final int DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+    /**
+     * How long nothing may move on an exchange to an address that sets no request timeout.
+     *
+     * AIDEV-NOTE: unset used to be a 30 s ABSOLUTE lifetime (Undertow's max request time), which cut every response
+     * still being sent: Gobelijn's Jellyfin lost up to 159 video streams an hour to UT005027 (2026-12-16), and any long
+     * download or upload behind any Hohenheim went the same way. It bounds silence now, as it did for event streams
+     * alone before, so a backend that answers nothing still gets its 504 after the same 30 s.
+     */
+    static final int DEFAULT_REQUEST_TIMEOUT_MS = UpstreamSettings.DEFAULT_REQUEST_TIMEOUT_SECONDS * 1000;
+
+    /** {@link #DEFAULT_REQUEST_TIMEOUT_MS}, unless a test lowered it (SiteDispatcher's seam); read at a route build. */
+    private static volatile int defaultRequestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
 
     final SiteRequestHandler handler;
     /**
@@ -39,9 +49,12 @@ final class RouteEntry {
      */
     final boolean globalForce;
     final int requestDelayMs;
+    /** The whole-request limit the address sets, Undertow's max request time; -1 for none (set to 0, or unset). */
     final int requestTimeoutMs;
-    /** The idle time after which an exchange on which no byte moved is cut; 0 = none (ExchangeIdleTimeout). */
+    /** The silence after which an exchange is cut (ExchangeIdleTimeout); 0 = none. */
     final int idleTimeoutMs;
+    /** The silence after which an event stream is cut, which no whole-request limit ends (asksForEventStream). */
+    final int streamSilenceMs;
     final boolean hstsEnabled;
     final boolean hstsSubdomains;
     final List<HeaderRule> customHeaders;
@@ -111,10 +124,19 @@ final class RouteEntry {
         this.forceSsl = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.FORCE_SSL));
         this.requestDelayMs = parsePositiveInt(
             siteSettings != null ? siteSettings.get(UpstreamSettings.DELAY) : null);
-        this.requestTimeoutMs = parseRequestTimeout(
-            siteSettings != null ? siteSettings.get(UpstreamSettings.REQUEST_TIMEOUT) : null);
-        this.idleTimeoutMs = parseIdleTimeout(
-            siteSettings != null ? siteSettings.get(UpstreamSettings.IDLE_TIMEOUT) : null);
+        Object requestTimeout = siteSettings != null ? siteSettings.get(UpstreamSettings.REQUEST_TIMEOUT) : null;
+        int requestSeconds = requestTimeout instanceof Number number ? number.intValue() : -1;
+        int idleMs = parseIdleTimeout(siteSettings != null ? siteSettings.get(UpstreamSettings.IDLE_TIMEOUT) : null);
+        if (requestSeconds > 0) {
+            this.requestTimeoutMs = requestSeconds * 1000;
+            this.idleTimeoutMs = idleMs;
+            this.streamSilenceMs = idleMs > 0 ? Math.min(idleMs, this.requestTimeoutMs) : this.requestTimeoutMs;
+        } else {
+            // 0 removes every limit but the idle time; unset (or a stored negative) bounds silence by default.
+            this.requestTimeoutMs = -1;
+            this.idleTimeoutMs = requestSeconds == 0 || idleMs > 0 ? idleMs : defaultRequestTimeoutMs;
+            this.streamSilenceMs = this.idleTimeoutMs;
+        }
         this.hstsEnabled = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.HSTS_ENABLED));
         this.hstsSubdomains = domain != null && Boolean.TRUE.equals(domain.get(SiteDomainModel.HSTS_SUBDOMAINS));
         this.customHeaders = parseHeaderRules(domain != null ? domain.get(SiteDomainModel.CUSTOM_HEADERS) : null);
@@ -190,17 +212,9 @@ final class RouteEntry {
             && ListenerAddressMatcher.matches(listenOnAddresses, listenerIp);
     }
 
-    /**
-     * request_timeout site setting in seconds: absent/negative = 30s default,
-     * 0 = unlimited (streaming/gRPC/WebSocket sites).
-     */
-    private static int parseRequestTimeout(Object value) {
-        if (value instanceof Number number) {
-            int seconds = number.intValue();
-            if (seconds == 0) return -1;
-            if (seconds > 0) return seconds * 1000;
-        }
-        return DEFAULT_REQUEST_TIMEOUT_MS;
+    /** @param millis the default request timeout the next route build reads; 0 or less restores the real one */
+    static void overrideDefaultRequestTimeoutForTests(int millis) {
+        defaultRequestTimeoutMs = millis > 0 ? millis : DEFAULT_REQUEST_TIMEOUT_MS;
     }
 
     /** idle_timeout site setting in seconds: absent, 0 or negative = no idle limit. */

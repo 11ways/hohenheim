@@ -719,7 +719,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Maximum request lifetime in seconds, from 0 to {$max}. 0 removes the limit for streaming, gRPC and WebSocket backends.",
+      "text": "The longest a whole request may take, in seconds, from 0 to {$max}: it is ended then even while bytes still move. 0 sets no such limit. Empty ends a request only once nothing moved in either direction for the idle timeout, or for {$default} seconds when that is empty too, so long downloads, uploads and streams keep going.",
       "scope": "help"
     }
   ],
@@ -729,7 +729,7 @@
       "scope": "hohenheim_field"
     },
     {
-      "text": "Ends a request when no byte moved in either direction for this many seconds, from 0 to {$max}. Empty or 0 sets no idle limit. The request timeout still limits the whole request: set that to 0 for long uploads and streams. Not applied once a connection is upgraded (WebSocket).",
+      "text": "Ends a request when no byte moved in either direction for this many seconds, from 0 to {$max}. Empty or 0: with the request timeout empty, a request still ends after {$default} seconds without a byte; with it set, no idle limit applies. A request timeout that is set still limits the whole request: set it to 0 or leave it empty for long uploads and streams. Not applied once a connection is upgraded (WebSocket).",
       "scope": "help"
     }
   ],
