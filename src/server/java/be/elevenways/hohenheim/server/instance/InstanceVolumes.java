@@ -1105,16 +1105,16 @@ public final class InstanceVolumes {
     /**
      * Take a pre-deploy snapshot of every declared volume that is kept; one not kept is left as it is.
      *
-     * @return the snapshot host paths
+     * @return each kept volume's snapshot, in declaration order; its used bytes 0, not measured
      * @throws Violations when the owner keeps volumes and the host cannot snapshot --
      *         a deploy that believes it snapshotted is worse than one that refused
      */
-    public static @NonNull List<String> snapshotAll(int ownerInstanceId,
-                                                    @NonNull String serverName,
-                                                    @NonNull String label) {
+    public static @NonNull List<Held.Kept> snapshotAll(int ownerInstanceId,
+                                                       @NonNull String serverName,
+                                                       @NonNull String label) {
 
         List<Row> declared = keptFor(ownerInstanceId);
-        List<String> snapshots = new ArrayList<>();
+        List<Held.Kept> snapshots = new ArrayList<>();
 
         if (declared.isEmpty()) {
             return snapshots;
@@ -1131,10 +1131,48 @@ public final class InstanceVolumes {
 
         AreaOperations operations = new AreaOperations(server);
         for (Located volume : located) {
-            snapshots.add(operations.of(volume).snapshot(volume.hostPath(), label));
+            String containerPath = volume.volume().get(InstanceVolumeModel.CONTAINER_PATH);
+            snapshots.add(new Held.Kept(volume.name(), containerPath == null ? "" : containerPath,
+                operations.of(volume).snapshot(volume.hostPath(), label), 0));
         }
 
         return snapshots;
+    }
+
+    /** The entries found where the copies of one kept folder lie ({@link VolumeOperations#copies}), null not known. */
+    public record FolderCopies(@NonNull Row volume, @Nullable List<VolumeOperations.FoundCopy> copies) {
+    }
+
+    /**
+     * Reads, without changing anything, what lies where the copies of each kept folder of an owner are put on its
+     * server; a folder whose place could not be read, or a server that did not answer, is "not known".
+     *
+     * @throws Violations {@code volume_host_unknown} for a server that is not inventoried
+     */
+    public static @NonNull List<FolderCopies> copiesOf(int ownerInstanceId, @NonNull String serverName) {
+        List<FolderCopies> found = new ArrayList<>();
+        List<Row> declared = keptFor(ownerInstanceId);
+        if (declared.isEmpty()) {
+            return found;
+        }
+        Row server = requireHost(serverName);
+        AreaOperations operations = new AreaOperations(server);
+        for (Row volume : declared) {
+            if (volume.get(InstanceVolumeModel.NAME) == null) {
+                continue;
+            }
+            List<VolumeOperations.FoundCopy> copies;
+            try {
+                Located located = locate(volume, server);
+                copies = operations.of(located).copies(located.hostPath());
+            } catch (RuntimeException unread) {
+                Blast.log("VOLUMES: could not read the copies of folder", volume.get(InstanceVolumeModel.NAME), "of",
+                    ownerInstanceId, "-", unread.getMessage());
+                copies = null;
+            }
+            found.add(new FolderCopies(volume, copies));
+        }
+        return found;
     }
 
     /**

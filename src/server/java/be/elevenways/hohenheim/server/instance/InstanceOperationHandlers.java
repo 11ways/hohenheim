@@ -410,6 +410,9 @@ public final class InstanceOperationHandlers {
             }
             volumeLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // The copies its releases took of its kept folders, each kept as a snapshot until it is deleted.
+            ReleaseCopies.readLines(apps, access).forEach((key, line) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).add(line));
             // Its address, as its server knows it now (GuestAddresses, the read its page's Network card makes), for a
             // running guest that is reached on its own address.
             for (Row app : apps) {

@@ -149,6 +149,12 @@ public final class XfsVolumeOperations extends ShellVolumeOperations {
         pruneMirrorOf(snapshotPath);
     }
 
+    /** A copy on XFS is a plain folder ({@code cp -a}). */
+    @Override
+    protected @NonNull String copyMadeTest(@NonNull String quoted) {
+        return "[ -d " + quoted + " ]";
+    }
+
     /**
      * The folder made again as the copy holds it, keeping its project id (its limit and its report stay its own).
      *

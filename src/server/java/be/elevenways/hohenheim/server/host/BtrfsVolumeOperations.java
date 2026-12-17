@@ -316,6 +316,12 @@ public final class BtrfsVolumeOperations extends ShellVolumeOperations {
         return "[ \"$(stat -c %i " + quoted + " 2>/dev/null)\" = 256 ]";
     }
 
+    /** A copy btrfs makes is a read-only subvolume: a plain folder of the same name is no copy of Hohenheim's. */
+    @Override
+    protected @NonNull String copyMadeTest(@NonNull String quoted) {
+        return isSubvolume(quoted);
+    }
+
     @Override
     public void pruneOwner(@NonNull String ownerPath) {
         pruneTree(ownerPath);

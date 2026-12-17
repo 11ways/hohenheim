@@ -139,7 +139,8 @@ class NotKeptFolderLiveTest {
 
                     // 2. THE ASSERTION: a release's snapshot is the kept folder's real btrfs snapshot, holding its
                     //    file; the XFS area is never asked for one.
-                    List<String> taken = InstanceVolumes.snapshotAll(appId, "v1-daystrom", "predeploy");
+                    List<String> taken = InstanceVolumes.snapshotAll(appId, "v1-daystrom", "predeploy").stream()
+                        .map(InstanceVolumes.Held.Kept::snapshotPath).toList();
                     assertThat(taken).as("step 2: one snapshot, of data").singleElement()
                         .satisfies(path -> assertThat(path).contains("/data@predeploy-"));
                     assertThat(List.of(shell.run("btrfs subvolume show " + HostShell.quote(taken.getFirst())).ok(),

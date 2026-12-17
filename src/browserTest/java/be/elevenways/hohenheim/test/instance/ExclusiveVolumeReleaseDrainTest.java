@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceDeviceModel;
 import be.elevenways.hohenheim.model.InstanceFileModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVolumeModel;
 import be.elevenways.hohenheim.model.StorageAreaModel;
 import be.elevenways.hohenheim.model.OperationStatus;
@@ -26,7 +27,9 @@ import be.elevenways.hohenheim.server.host.VolumeBackends;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceDevices;
 import be.elevenways.hohenheim.server.instance.InstanceService;
+import be.elevenways.hohenheim.server.instance.InstanceSnapshots;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.runtime.DockerInstanceRuntime;
 import be.elevenways.protoblast.common.time.Now;
@@ -52,6 +55,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,10 +67,10 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 /**
  * An application's release over its folders: an exclusive one swaps stop-before-start, the prior release stopped while
  * it still serves, so its drain finds it already settled and still frees its port claims; one not kept is in no
- * release's snapshot, and a kept one no release could snapshot is refused before anything is built or stopped; a
- * folder declared, moved or taken away is a change the next deploy releases, its nested mount point given to the app's
- * user; so is a graphics card given or taken back, a roll back's container made with the card the app holds.
- *
+ * release's snapshot, and a kept one no release could snapshot is refused before anything is built or stopped; the copy
+ * a release takes of its kept folders is its way back for seven days, then swept; a folder declared, moved or taken
+ * away is a change the next deploy releases, its nested mount point given to the app's user; so is a graphics card
+ * given or taken back, a roll back's container made with the card the app holds.
  * @author Jelle De Loecker
  * @since  0.9.0
  */
@@ -332,6 +336,189 @@ class ExclusiveVolumeReleaseDrainTest {
     }
 
     /**
+     * The copy a release takes of an app's kept folders is kept seven days: recorded as one of the app's snapshots and
+     * said on its read, its restore refused naming where it lies (an application's kept folders have no in-place
+     * restore), never counted against the operator's own snapshots, and deleted with its copies by the sweep once
+     * older. A copy taken before that record existed is judged by its name and place; whatever else lies there, a
+     * place that cannot be read, a copy its server does not delete and an app in the trash lose nothing.
+     */
+    @Test
+    void aReleasesCopyIsAWayBackForSevenDaysThenTheSweepDeletesExactlyTheOldCopiesJourney() throws Exception {
+        Db.run(datasource, () -> {
+            setBackend(HostFixtures.btrfs());
+            String server = HostModel.nameOf(HostModel.localHostId());
+            int applicationId = application("release-copy", "v1");
+            Duration offset = Now.offset();
+            Integer savedRetention = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION);
+            try {
+                String dataPath = InstanceVolumes.declareOnHost(applicationId, "data", "/data", null, false, null,
+                    null, null, null, null).get(InstanceVolumeModel.HOST_PATH);
+                String logsPath = InstanceVolumes.declareOnHost(applicationId, "logs", "/logs", null, false, null,
+                    null, null, null, null).get(InstanceVolumeModel.HOST_PATH);
+                Path marker = volumes.directoryOf(server, dataPath).resolve("marker.txt");
+
+                // 1. v1 serves; v2's release copies both kept folders first and records the copies as one complete
+                //    snapshot of the app, made before that release, its log naming it.
+                ApplicationReleases.converge(applicationId, Map.of());
+                write(marker, "before v2");
+                setSettings(applicationId, "v2");
+                ApplicationReleases.converge(applicationId, Map.of());
+                drained(applicationId, "step 1");
+                Row v2 = latestOp(applicationId);
+                List<Row> copies = releaseCopies(applicationId);
+                assertThat(copies).as("step 1: one copy recorded").hasSize(1);
+                Row first = copies.getFirst();
+                Map<?, ?> inventory = (Map<?, ?>) first.get(InstanceSnapshotModel.VOLUMES);
+                assertThat(List.of(String.valueOf((Object) first.get(InstanceSnapshotModel.STATUS)),
+                        String.valueOf((Object) first.get(InstanceSnapshotModel.RELEASE_OPERATION_ID)),
+                        inventory.keySet().stream().map(key -> String.valueOf((Object) key)).sorted().toList(),
+                        stepLog(applicationId).contains("kept as snapshot ")))
+                    .as("step 1: complete, before v2's release, of data and logs, said in its log")
+                    .containsExactly(InstanceSnapshotModel.STATUS_COMPLETE, String.valueOf((Object) v2.get(
+                        ReleaseOperationModel.ID)), List.of("data", "logs"), true);
+
+                // 2. The app's read says how many copies there are, since when, how long each stays and that the
+                //    room they hold is not known.
+                assertThat(McpCalls.readLines(InstanceModel.MODEL_ID, applicationId, TenantConduits.operator())
+                        .get("copies before releases"))
+                    .as("step 2: its read names the copy")
+                    .contains("1 copy of its kept folders, made before a release on")
+                    .contains("deleted 7 days after it was made")
+                    .contains("Room it holds: not known");
+
+                // 3. Its restore is refused before anything changes, naming where the copy lies; the copy holds data as
+                //    it was before v2, the folder keeps what was written since, and the app serves on.
+                write(marker, "written after v2");
+                String dataCopy = String.valueOf(((Map<?, ?>) inventory.get("data")).get("snapshot"));
+                Throwable refused = catchThrowable(() -> new InstanceSnapshots().restore(first.get(
+                    InstanceSnapshotModel.ID)));
+                assertThat(List.of(((Violations) refused).all().getFirst().message().key(),
+                        MicrocopyText.say(((Violations) refused).all().getFirst().message()).contains(dataCopy),
+                        InstanceSnapshotModel.isRestorable(first), read(marker),
+                        read(volumes.directoryOf(server, dataCopy).resolve("marker.txt")),
+                        daemon.isRunning(FakeDockerDaemon.handleOf(servingId(applicationId)))))
+                    .as("step 3: refused naming the copy, not offered, the folder untouched, the copy as before v2")
+                    .containsExactly("snapshot_release_copy_not_restorable", true, false, "written after v2",
+                        "before v2", true);
+
+                // 4. The operator's own snapshot is never pushed out by release copies: keeping the newest one, the
+                //    count retention keeps it and every copy.
+                Row own = Models.get(InstanceSnapshotModel.class).createEmptyRow();
+                own.set(InstanceSnapshotModel.INSTANCE_ID, applicationId);
+                own.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
+                own.set(InstanceSnapshotModel.NOTE, "before the upgrade");
+                Models.get(InstanceSnapshotModel.class).save(own);
+                int ownId = own.get(InstanceSnapshotModel.ID);
+                setSettings(applicationId, "v3");
+                ApplicationReleases.converge(applicationId, Map.of());
+                drained(applicationId, "step 4");
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION, 1);
+                new InstanceSnapshots().pruneForRetention(applicationId);
+                assertThat(List.of(Models.get(InstanceSnapshotModel.class).findById(ownId) != null,
+                        releaseCopies(applicationId).size()))
+                    .as("step 4: the operator's snapshot and both copies stay").containsExactly(true, 2);
+
+                // 5. Eight days later, v4 takes a third copy; beside data lie copies no row names, as servers hold
+                //    them from before the record: one taken ten days ago, one two days ago, one nine days ago its
+                //    server will not delete, a folder under another name and a plain file under a copy's name; beside
+                //    logs one ten days old, in a place that cannot be read.
+                Now.setOffset(offset.plus(Duration.ofDays(8)));
+                setSettings(applicationId, "v4");
+                ApplicationReleases.converge(applicationId, Map.of());
+                drained(applicationId, "step 5");
+                List<Integer> recorded = releaseCopies(applicationId).stream()
+                    .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList();
+                List<String> recordedPaths = releaseCopies(applicationId).stream()
+                    .flatMap(copy -> ((Map<?, ?>) copy.get(InstanceSnapshotModel.VOLUMES)).values().stream())
+                    .map(entry -> String.valueOf(((Map<?, ?>) entry).get("snapshot"))).toList();
+                assertThat(recordedPaths).as("step 5 anchor: three copies of two folders").hasSize(6);
+                String oldCopy = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofDays(10)), true);
+                String youngCopy = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofDays(2)), true);
+                String stuckCopy = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofDays(9)), true);
+                String otherName = plant(server, dataPath + "@before-upgrade", true);
+                String plainFile = plant(server, dataPath + "@predeploy-" + stamp(Duration.ofDays(11)), false);
+                String unreadCopy = plant(server, logsPath + "@predeploy-" + stamp(Duration.ofDays(10)), true);
+                FakeHostVolumes.DESTROY_FAILS.add(stuckCopy);
+                FakeHostVolumes.COPIES_UNREAD.add(logsPath);
+
+                // 6. THE ASSERTION: the sweep deletes the copies of v2 and v3 (recorded, eight days old) and the copy
+                //    ten days old; it keeps v4's copies, the young one, the one its server refused, the other name, the
+                //    plain file and everything beside logs, each counted.
+                ReleaseCopies.Swept swept = ReleaseCopies.sweep(List.of(applicationId));
+                assertThat(swept).as("step 6: what the sweep counts")
+                    .isEqualTo(new ReleaseCopies.Swept(3, 1, 2, 1, 1, 0));
+                assertThat(List.of(releaseCopies(applicationId).stream()
+                        .map(copy -> (Integer) copy.get(InstanceSnapshotModel.ID)).toList(),
+                        Models.get(InstanceSnapshotModel.class).findById(ownId) != null))
+                    .as("step 6: v2's and v3's copy rows gone, v4's and the operator's snapshot kept")
+                    .containsExactly(recorded.subList(2, 3), true);
+                List<Boolean> there = new ArrayList<>();
+                for (String path : recordedPaths) {
+                    there.add(Files.exists(volumes.directoryOf(server, path)));
+                }
+                assertThat(there).as("step 6: v2's and v3's copies gone from the server, v4's two there")
+                    .containsExactly(false, false, false, false, true, true);
+                assertThat(List.of(oldCopy, youngCopy, stuckCopy, otherName, plainFile, unreadCopy).stream()
+                        .map(path -> Files.exists(volumes.directoryOf(server, path))).toList())
+                    .as("step 6: of the copies no row names, only the one ten days old beside data is gone")
+                    .containsExactly(false, true, true, true, true, true);
+
+                // 7. An app in the trash loses nothing to this sweep: its data goes by its purge.
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(applicationId))
+                    .assign(InstanceModel.DELETED_AT, Now.instant()).bypassBehaviours().updateAll();
+                Now.setOffset(offset.plus(Duration.ofDays(30)));
+                assertThat(ReleaseCopies.sweep(List.of(applicationId)))
+                    .as("step 7: nothing swept, nothing counted").isEqualTo(new ReleaseCopies.Swept(0, 0, 0, 0, 0, 0));
+                assertThat(List.of(releaseCopies(applicationId).size(),
+                        Files.exists(volumes.directoryOf(server, youngCopy))))
+                    .as("step 7: its copy and its row stay").containsExactly(1, true);
+                Models.get(InstanceModel.class).find().where(InstanceModel.ID.eq(applicationId))
+                    .assign(InstanceModel.DELETED_AT, null).bypassBehaviours().updateAll();
+            } finally {
+                Now.setOffset(offset);
+                Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.SNAPSHOT_RETENTION, savedRetention);
+                FakeHostVolumes.DESTROY_FAILS.clear();
+                FakeHostVolumes.COPIES_UNREAD.clear();
+                ApplicationReleases.destroyFor(applicationId);
+                Models.get(InstanceSnapshotModel.class).find()
+                    .where(InstanceSnapshotModel.INSTANCE_ID.eq(applicationId)).delete();
+                Models.get(InstanceVolumeModel.class).find()
+                    .where(InstanceVolumeModel.INSTANCE_ID.eq(applicationId)).delete();
+                setBackend(VolumeBackend.UNCHECKED);
+            }
+        });
+    }
+
+    /** @return the copies releases recorded of an app, oldest first */
+    private static List<Row> releaseCopies(int applicationId) {
+        return Models.get(InstanceSnapshotModel.class).find()
+            .where(InstanceSnapshotModel.INSTANCE_ID.eq(applicationId))
+            .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true))
+            .orderBy(InstanceSnapshotModel.ID, SortOrder.ASC).all();
+    }
+
+    /** @return a copy's stamp as a release writes it, {@code ago} before now */
+    private static String stamp(Duration ago) {
+        return Now.instant().minus(ago).toString().replace(':', '-').replace('.', '-');
+    }
+
+    /** Puts a folder (or a plain file) at a copy's place on the fake server, as it holds one from before. */
+    private static String plant(String server, String copyPath, boolean folder) {
+        Path at = volumes.directoryOf(server, copyPath);
+        try {
+            if (folder) {
+                Files.createDirectories(at);
+            } else {
+                Files.createDirectories(at.getParent());
+                Files.writeString(at, "not a copy");
+            }
+        } catch (IOException failed) {
+            throw new UncheckedIOException(failed);
+        }
+        return copyPath;
+    }
+
+    /**
      * A folder declared, moved or taken away after an app's release is a change its next deploy releases, and a deploy
      * that changes nothing names what it compared (ReleaseInputs); a nested folder's mount point, now and as a former
      * release bound it, is given to the app's user before the container is made (its truth on a real daemon:
@@ -571,6 +758,8 @@ class ExclusiveVolumeReleaseDrainTest {
                 assertThat(List.of(daemon.devicesOf(FakeDockerDaemon.handleOf(servingId(applicationId))),
                         daemon.deviceGroupsOf(FakeDockerDaemon.handleOf(servingId(applicationId)))))
                     .as("step 12: released without the card").containsExactly(List.of(), Set.of());
+                // Its drain settles before the app goes: a release still draining holds the app (red before, run 50).
+                drained(applicationId, "step 12");
             } finally {
                 localServerReads(null);
                 new InstanceDevices().rowsFor(applicationId).forEach(row -> Models.get(InstanceDeviceModel.class)

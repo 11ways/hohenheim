@@ -157,6 +157,28 @@ public class InstanceSnapshotModel extends Model {
 
     public static final TextField ERROR = SCHEMA.addField(TextField.builder().name("error").build());
 
+    /**
+     * Whether Hohenheim made this snapshot itself, of the app's kept folders, just before a release (or a roll back)
+     * changed the app: kept for {@code ReleaseCopies.KEPT_FOR}, then deleted; never counted by the count
+     * retention of the operator's own snapshots.
+     *
+     * AIDEV-NOTE: this column is what lets a sweep delete a copy from a RECORD. A copy found on a server without a row
+     * (made before this column) is judged by its own name and place instead (ReleaseCopies), never by its age alone.
+     */
+    public static final BooleanField BEFORE_RELEASE = SCHEMA.addField(BooleanField.builder("before_release")
+        .defaultValue(false)
+        .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("before_release"))
+        .build());
+
+    /** The release operation this snapshot was made before (RL12); null for any other snapshot. */
+    public static final IntegerField RELEASE_OPERATION_ID = SCHEMA.addField(
+        IntegerField.builder().name("release_operation_id")
+            .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("release_operation"))
+            .attribute(FieldAttributes.NAMES_RECORD_OF,
+                RecordModels.supplied(() -> List.of(ReleaseOperationModel.MODEL_ID)))
+            .filterable(false)
+            .build());
+
     public static final DateTimeField CREATED_AT = SCHEMA.addField(DateTimeField.builder().name("created_at")
         .label(HohenheimMicrocopy.HOHENHEIM_FIELD.of("created_at")).build());
     public static final DateTimeField UPDATED_AT = SCHEMA.addField(DateTimeField.builder().name("updated_at").build());
@@ -180,10 +202,16 @@ public class InstanceSnapshotModel extends Model {
     @Override public String getTableName() { return "instance_snapshots"; }
     @Override public Schema getSchema() { return SCHEMA; }
 
-    /** Whether this snapshot can be restored: its status holds a verified payload; an unknown status never does. */
+    /**
+     * Whether this snapshot can be restored: its status holds a verified payload; an unknown status never does.
+     *
+     * AIDEV-NOTE: a release's copy ({@link #BEFORE_RELEASE}) never is: it holds an application's kept folders, and
+     * nothing puts an application's kept folders back in place yet (an application's backup restores only the folders
+     * it owns), so its restore is refused in its own words (InstanceSnapshots.restore) instead of offered.
+     */
     public static boolean isRestorable(@NonNull Row snapshot) {
         Status status = Status.parse(snapshot.get(STATUS));
-        return status != null && status.restorable();
+        return status != null && status.restorable() && !Boolean.TRUE.equals(snapshot.get(BEFORE_RELEASE));
     }
 
     private static EnumField statusField() {

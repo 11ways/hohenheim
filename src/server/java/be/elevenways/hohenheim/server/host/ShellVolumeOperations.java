@@ -14,7 +14,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -320,6 +322,62 @@ abstract sealed class ShellVolumeOperations implements VolumeOperations
     @Override
     public @NonNull String holdPath(@NonNull String hostPath, @NonNull String label) {
         return copyPathFor(hostPath, sanitize(label));
+    }
+
+    /** What {@link #listCopies} prints once the place could be looked into, and before each entry found there. */
+    private static final String COPIES_READ = "@@copies-read";
+    private static final String COPY_FOUND = "@@copy ";
+
+    /** The entries named {@code <folder>@...} in the folder's mirror of the snapshot tree ({@link #copyPathFor}). */
+    @Override
+    public @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+        String made = copyMadeTest("\"$f\"");
+        if (made == null) {
+            return null;
+        }
+        return listCopies(PosixPaths.parentOf(copyPathFor(hostPath, "copy")), PosixPaths.nameOf(hostPath) + "@",
+            made);
+    }
+
+    /**
+     * The shell test that the entry in {@code quoted} is what this kind's snapshot makes; null for a kind that keeps no
+     * copies, whose {@link #copies} are not known.
+     */
+    protected @Nullable String copyMadeTest(@NonNull String quoted) {
+        return null;
+    }
+
+    /**
+     * Lists the entries of {@code folder} whose name starts with {@code prefix}, as this controller, with shell
+     * built-ins and {@code made} alone: nothing is changed and no helper is asked.
+     *
+     * @param made the shell test, over {@code "$f"}, that an entry is what this kind's snapshot makes
+     * @return each entry, its suffix after {@code prefix}; none for a folder that is absent below one that could be
+     *         looked into; null when the folder or the one above it could not be looked into, or the shell failed
+     */
+    protected final @Nullable List<FoundCopy> listCopies(@NonNull String folder, @NonNull String prefix,
+                                                         @NonNull String made) {
+        HostShell.Result result = this.shell.run("d=" + HostShell.quote(folder) + "; if [ -d \"$d\" ] && [ -r \"$d\" ]"
+            + " && [ -x \"$d\" ]; then echo " + COPIES_READ + "; for f in \"$d\"/" + HostShell.quote(prefix) + "*; do"
+            + " { [ -e \"$f\" ] || [ -L \"$f\" ]; } || continue; if [ ! -L \"$f\" ] && " + made + "; then m=1;"
+            + " else m=0; fi; printf '" + COPY_FOUND + "%s %s\\n' \"$m\" \"${f##*/}\"; done;"
+            + " elif [ ! -e \"$d\" ] && [ ! -L \"$d\" ] && [ -x \"${d%/*}\" ]; then echo " + COPIES_READ + "; fi");
+        if (!result.ok() || !result.text().contains(COPIES_READ)) {
+            return null;
+        }
+        List<FoundCopy> found = new ArrayList<>();
+        for (String line : result.text().split("\n")) {
+            if (!line.startsWith(COPY_FOUND) || line.length() < COPY_FOUND.length() + 3) {
+                continue;
+            }
+            String name = line.substring(COPY_FOUND.length() + 2);
+            if (!name.startsWith(prefix) || name.contains("/")) {
+                continue;
+            }
+            found.add(new FoundCopy(folder + "/" + name, name.substring(prefix.length()),
+                line.charAt(COPY_FOUND.length()) == '1'));
+        }
+        return found;
     }
 
     /**

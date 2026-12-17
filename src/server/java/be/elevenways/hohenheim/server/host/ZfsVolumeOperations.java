@@ -8,6 +8,7 @@ import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -102,6 +103,17 @@ public final class ZfsVolumeOperations extends ShellVolumeOperations {
     public @NonNull String holdPath(@NonNull String hostPath, @NonNull String label) {
         String plain = sanitize(label).replaceAll("^[-.]+", "");
         return hostPath + "/" + SNAPSHOT_FOLDER + "/" + (plain.isBlank() ? "snapshot" : plain);
+    }
+
+    /**
+     * The folder's own snapshots, as its dataset shows them in {@code .zfs/snapshot}; each entry there is one.
+     *
+     * AIDEV-NOTE: that folder lies inside the volume, which its app's own user holds and others may not enter: read by
+     * this controller it is then "not known", and a sweep leaves those copies as they are.
+     */
+    @Override
+    public @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+        return listCopies(hostPath + "/" + SNAPSHOT_FOLDER, "", "true");
     }
 
     @Override

@@ -269,9 +269,11 @@ public final class HohenheimMcpModule implements ZenitModule {
         made.put(InstanceBackupModel.MODEL_ID, RecordSource.of(InstanceBackupModel.REF).project(
             InstanceBackupModel.STATUS, InstanceBackupModel.CREATED_AT, InstanceBackupModel.INSTANCE_ID,
             InstanceBackupModel.SIZE_BYTES));
+        // A release's copy names the release it was made before; it goes after ReleaseCopies.KEPT_FOR.
         made.put(InstanceSnapshotModel.MODEL_ID, RecordSource.of(InstanceSnapshotModel.REF).project(
             InstanceSnapshotModel.NOTE, InstanceSnapshotModel.STATUS, InstanceSnapshotModel.CREATED_AT,
-            InstanceSnapshotModel.INSTANCE_ID));
+            InstanceSnapshotModel.INSTANCE_ID, InstanceSnapshotModel.BEFORE_RELEASE,
+            InstanceSnapshotModel.RELEASE_OPERATION_ID));
         made.put(DatabaseDumpModel.MODEL_ID, RecordSource.of(DatabaseDumpModel.REF).project(DatabaseDumpModel.STATUS,
             DatabaseDumpModel.CREATED_AT, DatabaseDumpModel.DATABASE_ID, DatabaseDumpModel.SIZE_BYTES));
         made.put(StackModel.MODEL_ID, RecordSource.of(StackModel.REF).search(StackModel.NAME));

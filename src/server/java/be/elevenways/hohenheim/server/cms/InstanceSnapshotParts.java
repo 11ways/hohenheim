@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.instance.InstanceSnapshotOperations;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
+import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.StoredRows;
 import be.elevenways.hohenheim.HohenheimCapabilities;
 import be.elevenways.hohenheim.server.auth.HohenheimAccess;
@@ -34,6 +35,7 @@ import be.elevenways.zenit.common.edit.RelationPick;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.ui.Icon;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.peer.KeptRow;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -93,7 +95,7 @@ public final class InstanceSnapshotParts {
                 .inlineEditable(InstanceSnapshotModel.NOTE).build())
             .list(ClusterLists.listing(ResourceList.rows(tableSpec()).chrome(ListChrome.MINIMAL)
                 .search(InstanceSnapshotModel.NOTE), held).build())
-            .reads(ResourceReads.rows().title(snapshot -> Microcopy.literalOrNull(title(snapshot))))
+            .reads(ResourceReads.rows().title(InstanceSnapshotParts::title))
             // The note's save is the operation the assistants' snapshot_set runs too; a snapshot carries no version.
             .writes(ResourceMutations.rows().update(InstanceSnapshotOperations.CHANGE_NOTE, row -> 0L)
                 .delete(InstanceSnapshotOperations.DELETE).build())
@@ -109,14 +111,23 @@ public final class InstanceSnapshotParts {
                 .relation(RelationPick.of(InstanceSnapshotModel.INSTANCE_ID, InstanceModel.MODEL_ID).build()).build())
             .column(ColumnSpec.fromField(InstanceSnapshotModel.STATUS).filterable().subtext("total_bytes").build())
             .column(ColumnSpec.fromField(InstanceSnapshotModel.NOTE).build())
+            .column(ColumnSpec.fromField(InstanceSnapshotModel.BEFORE_RELEASE).build())
             .column(ColumnSpec.fromField(InstanceSnapshotModel.TOTAL_BYTES).hidden().build())
             .column(ColumnSpec.fromField(InstanceSnapshotModel.CREATED_AT).build()).build();
     }
-    private static @Nullable String title(Row row) {
+    /** @return its note; else a release's copy as made before its release, or the native snapshot's own name */
+    private static @Nullable Microcopy title(Row row) {
         String note = row.get(InstanceSnapshotModel.NOTE);
-        if (note != null && !note.isBlank()) return note;
+        if (note != null && !note.isBlank()) return Microcopy.literal(note);
+        if (Boolean.TRUE.equals(row.get(InstanceSnapshotModel.BEFORE_RELEASE))) {
+            Integer release = row.get(InstanceSnapshotModel.RELEASE_OPERATION_ID);
+            String code = release == null ? null
+                : RecordCodes.codeUnjudged(ReleaseOperationModel.MODEL_ID, String.valueOf(release));
+            return code == null ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("before_release_title_unknown")
+                : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("before_release_title").withArg("release", code);
+        }
         String nativeName = row.get(InstanceSnapshotModel.NATIVE_NAME);
-        return nativeName != null && !nativeName.isBlank() ? nativeName : null;
+        return Microcopy.literalOrNull(nativeName != null && !nativeName.isBlank() ? nativeName : null);
     }
     private static PanelAction<Row> restore() {
         ConfirmationSpec restore = ConfirmationSpec.verb(HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("restore"),

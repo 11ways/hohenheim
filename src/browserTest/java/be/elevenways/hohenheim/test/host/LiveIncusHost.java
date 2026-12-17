@@ -1025,6 +1025,32 @@ public final class LiveIncusHost {
     }
 
     /**
+     * The shell of the {@code hohenheim} service in a guest of the host, as {@link #installHelper} made its account:
+     * a transient unit per call as that account, so a read runs unprivileged and root work goes through sudo and the
+     * helper, as on a server.
+     *
+     * AIDEV-NOTE: systemd-run expands {@code $NAME} and {@code ${...}} in a unit's command line itself before the shell
+     * sees it (measured on Daystrom 2026-12-17: {@code "${d%/*}"} reached sh empty, and ReleaseCopiesLiveTest's listing
+     * found nothing), so every {@code $} is written {@code $$}, which it hands on as one.
+     */
+    public HostShell guestServiceShell(String guest) {
+        HostShell root = guestShell(guest);
+        return new HostShell() {
+            @Override
+            public HostShell.@NonNull Result run(@NonNull String script, long timeoutSeconds) {
+                return root.run("systemd-run --quiet --wait --pipe --collect -p User=hohenheim -p Group=hohenheim"
+                    + " -p NoNewPrivileges=false -- sh -c " + HostShell.quote(script.replace("$", "$$")),
+                    timeoutSeconds);
+            }
+
+            @Override
+            public boolean elevated() {
+                return false;
+            }
+        };
+    }
+
+    /**
      * @return what a script printed in a guest of the host as root, trimmed
      * @throws IllegalStateException naming the script and its words when it fails
      */

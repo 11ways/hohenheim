@@ -61,6 +61,10 @@ import java.util.List;
  * A graphics card several apps use (lane hh-drive, 2026-12-17, wave GP1): instance_devices.computes, whether a shared
  * card's holder is also given the door to computing, false for every existing row through the column's default; an
  * added column only, so down() drops it first.
+ * A release's copy of an app's kept folders as a way back (lane hh-drive, 2026-12-17, wave RS1):
+ * instance_snapshots.before_release, whether Hohenheim made the snapshot just before a release, false for every
+ * existing row through the column's default, and release_operation_id, the release it was made before; two added
+ * columns only, so down() drops them first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -230,10 +234,20 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A graphics card several apps use (lane hh-drive, 2026-12-17, wave GP1).
         builder.alterTable("instance_devices", table -> table.addColumn("computes", ColumnType.BOOLEAN,
             column -> column.nullable(false).defaultValue(false)));
+        // A release's copy of an app's kept folders as a way back (lane hh-drive, 2026-12-17, wave RS1).
+        builder.alterTable("instance_snapshots", table -> {
+            table.addColumn("before_release", ColumnType.BOOLEAN, column -> column.nullable(false).defaultValue(false));
+            table.addColumn("release_operation_id", ColumnType.INTEGER, column -> column.nullable(true));
+        });
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A release's copy of an app's kept folders as a way back (lane hh-drive, 2026-12-17, wave RS1).
+        builder.alterTable("instance_snapshots", table -> {
+            table.dropColumn("release_operation_id");
+            table.dropColumn("before_release");
+        });
         // A graphics card several apps use (lane hh-drive, 2026-12-17, wave GP1).
         builder.alterTable("instance_devices", table -> table.dropColumn("computes"));
         // A folder that is not kept (lane hh-screens, 2026-12-16, wave V1).

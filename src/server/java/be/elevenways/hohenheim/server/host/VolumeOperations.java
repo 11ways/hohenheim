@@ -15,6 +15,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -97,6 +98,30 @@ public interface VolumeOperations {
 
     /** @return where {@link #hold} puts the copy {@code label} of a folder; asks the host nothing */
     @NonNull String holdPath(@NonNull String hostPath, @NonNull String label);
+
+    /**
+     * One entry found where this kind puts the copies of a folder ({@link #snapshot}).
+     *
+     * @param path   its host path, the one {@link #deleteSnapshot} takes
+     * @param suffix what its name holds after the folder's own: the label and the instant a stamped copy was taken at
+     * @param made   whether it is the kind of entry this kind's snapshot makes (a btrfs subvolume, a directory)
+     */
+    record FoundCopy(@NonNull String path, @NonNull String suffix, boolean made) {
+    }
+
+    /**
+     * The entries lying where this kind puts the copies of a folder, read as this controller without the helper and
+     * without changing anything.
+     *
+     * AIDEV-NOTE: what a sweep of copies made before a record of them existed judges by name AND place; null is "not
+     * known" (a kind that keeps no copies, a place this controller may not look into, a server that did not answer),
+     * which such a sweep must treat as nothing to delete, never as no copies.
+     *
+     * @return the entries, none when the place is there and empty or absent; null when they could not be read
+     */
+    default @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+        return null;
+    }
 
     /**
      * Makes the volume again as one of its {@link #snapshot}s holds it: a writable copy of the snapshot where the volume

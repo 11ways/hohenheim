@@ -11,6 +11,7 @@ import be.elevenways.zenit.common.orm.model.Model;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
+import be.elevenways.zenit.common.orm.query.criteria.Criteria;
 import be.elevenways.zenit.common.setting.SettingDefinition;
 import be.elevenways.zenit.common.validation.Violations;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -84,6 +85,17 @@ public final class Retention {
          * @param ownKeep the instance's own number, null for the setting's
          */
         public void sweep(int instanceId, @Nullable Integer ownKeep, @NonNull Removal remove) {
+            sweep(instanceId, ownKeep, null, remove);
+        }
+
+        /**
+         * {@link #sweep(int, Integer, Removal)} counting only the rows {@code only} admits: a lane whose table holds
+         * rows another rule keeps (a release's copies among an app's snapshots).
+         *
+         * @param only the rows the count is of, null for every COMPLETE row of the instance
+         */
+        public void sweep(int instanceId, @Nullable Integer ownKeep, @Nullable Criteria only,
+                          @NonNull Removal remove) {
             Integer keep = ownKeep != null ? ownKeep : Zenit.SETTINGS_VALUES.getValue(this.retention);
             if (keep == null || keep <= 0) {
                 return;
@@ -91,8 +103,11 @@ public final class Retention {
             String noun = BlastString.lower(this.lane);
             QueryBuilder<Row> newestFirst = Models.get(this.model).find()
                 .where(this.instanceIdField.eq(instanceId))
-                .where(this.statusField.eq(this.completeStatus))
-                .orderBy(this.idField, SortOrder.DESC);
+                .where(this.statusField.eq(this.completeStatus));
+            if (only != null) {
+                newestFirst = newestFirst.where(only);
+            }
+            newestFirst = newestFirst.orderBy(this.idField, SortOrder.DESC);
             keepNewest(newestFirst, keep, old -> {
                 Integer id = old.get(this.idField);
                 try {

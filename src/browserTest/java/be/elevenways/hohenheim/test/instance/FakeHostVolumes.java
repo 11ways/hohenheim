@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
@@ -106,6 +107,9 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
     /** The folder paths whose make the fake host refuses, as a storage that cannot make a subvolume does. */
     public static final Set<String> CREATE_FAILS = ConcurrentHashMap.newKeySet();
 
+    /** The folder paths whose copies the fake host cannot list, as a place this controller may not look into. */
+    public static final Set<String> COPIES_UNREAD = ConcurrentHashMap.newKeySet();
+
     /** The group each file written into a fake host's shared folder landed in, by its path in the fake tree. */
     public static final Map<String, Integer> FOLDER_FILE_GROUPS = new ConcurrentHashMap<>();
 
@@ -154,6 +158,7 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         ALTER_NEXT_RESTORE.set(false);
         RESTORE_FAILS.clear();
         CREATE_FAILS.clear();
+        COPIES_UNREAD.clear();
         FOLDER_FILE_GROUPS.clear();
         WALKS.clear();
         return fake;
@@ -320,6 +325,35 @@ public final class FakeHostVolumes implements VolumeOperations.Hosts {
         @Override
         public void deleteSnapshot(@NonNull String snapshotPath) {
             destroy(snapshotPath);
+        }
+
+        /**
+         * As a kind's listing of where a folder's copies lie: every entry of its snapshot tree named after the folder,
+         * a directory being what a snapshot makes; null for a folder in {@link #COPIES_UNREAD}.
+         */
+        @Override
+        public @Nullable List<FoundCopy> copies(@NonNull String hostPath) {
+            if (COPIES_UNREAD.contains(hostPath)) {
+                return null;
+            }
+            Path tree = dir(hostPath + "@").getParent();
+            String prefix = dir(hostPath + "@").getFileName().toString();
+            List<FoundCopy> found = new ArrayList<>();
+            if (!Files.isDirectory(tree)) {
+                return found;
+            }
+            try (Stream<Path> entries = Files.list(tree)) {
+                for (Path entry : entries.sorted().toList()) {
+                    String name = entry.getFileName().toString();
+                    if (name.startsWith(prefix)) {
+                        String suffix = name.substring(prefix.length());
+                        found.add(new FoundCopy(hostPath + "@" + suffix, suffix, Files.isDirectory(entry)));
+                    }
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return found;
         }
 
         /** As btrfs's verb: refused while the snapshot is not there, else the volume a copy of it. */

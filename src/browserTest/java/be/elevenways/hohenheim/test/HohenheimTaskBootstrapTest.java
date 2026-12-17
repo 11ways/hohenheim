@@ -20,6 +20,7 @@ import be.elevenways.hohenheim.server.task.MonitorStacks;
 import be.elevenways.hohenheim.server.task.PollGitSources;
 import be.elevenways.hohenheim.server.task.CheckDnsDelegations;
 import be.elevenways.hohenheim.server.task.CleanOldOutages;
+import be.elevenways.hohenheim.server.task.CleanOldReleaseCopies;
 import be.elevenways.hohenheim.server.task.KeepLocalNetworks;
 import be.elevenways.hohenheim.server.task.KeepSharedFolderAccess;
 import be.elevenways.hohenheim.server.task.ReportServerAddresses;
@@ -112,6 +113,7 @@ class HohenheimTaskBootstrapTest {
         CheckForeignKeys.class,
         CleanOldInstanceLogs.class,
         CleanOldOutages.class,
+        CleanOldReleaseCopies.class,
         CleanOrphanCertificates.class,
         MeasureServersWeekly.class,
         KeepVpnWayIns.class,

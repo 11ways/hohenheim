@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.model.DatabaseModel;
 import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
+import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
 import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.model.StoredRows;
@@ -34,6 +35,7 @@ import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
+import be.elevenways.hohenheim.server.instance.ReleaseCopies;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -60,6 +62,7 @@ import be.elevenways.zenit.common.orm.query.QueryBuilder;
 import be.elevenways.zenit.common.orm.query.SortOrder;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.security.SecureTokens;
 import org.checkerframework.checker.nullness.qual.NonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -890,7 +893,8 @@ public final class ReleaseEngine {
     }
 
     /**
-     * Snapshot every volume the application keeps, before a deploy touches them; one not kept is named as left out.
+     * Snapshot every volume the application keeps, before a deploy touches them, and record the copies as a snapshot
+     * of the app kept for {@link ReleaseCopies#KEPT_FOR}; one not kept is named as left out.
      *
      * AIDEV-NOTE: the refusal is deliberately LOUD and not swallowed. An application with
      * no volumes snapshots nothing and deploys as before; an application WITH volumes on a
@@ -898,11 +902,19 @@ public final class ReleaseEngine {
      * claim that must never be a guess (no tar fallback).
      */
     private static void snapshotVolumes(@NonNull Row op, int applicationId, int serverId) {
-        List<String> snapshots = InstanceVolumes.snapshotAll(applicationId,
-            HostModel.nameOf(serverId), "predeploy");
+        String serverName = HostModel.nameOf(serverId);
+        List<InstanceVolumes.Held.Kept> snapshots = InstanceVolumes.snapshotAll(applicationId, serverName,
+            ReleaseCopies.LABEL);
         if (!snapshots.isEmpty()) {
             step(op, "pre-deploy snapshot of " + snapshots.size() + " volume(s): "
-                + String.join(", ", snapshots));
+                + String.join(", ", snapshots.stream().map(InstanceVolumes.Held.Kept::snapshotPath).toList()));
+            Integer recorded = ReleaseCopies.record(applicationId, serverName, op.get(ReleaseOperationModel.ID),
+                snapshots);
+            String code = recorded == null ? null
+                : RecordCodes.codeUnjudged(InstanceSnapshotModel.MODEL_ID, String.valueOf(recorded));
+            step(op, recorded == null ? "WARNING: the snapshot could not be recorded; it goes by its name and place"
+                : "kept as snapshot " + (code == null ? "#" + recorded : code) + " for "
+                    + ReleaseCopies.KEPT_FOR.toDays() + " days");
         }
         List<String> notKept = InstanceVolumes.notKeptNames(applicationId);
         if (!notKept.isEmpty()) {

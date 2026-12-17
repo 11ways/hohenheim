@@ -30,6 +30,7 @@ import be.elevenways.hohenheim.server.util.UtcStamp;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.i18n.wording.ByteUnit;
+import be.elevenways.protoblast.common.time.Now;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.zenit.common.orm.history.Change;
 import be.elevenways.zenit.common.orm.history.History;
@@ -423,6 +424,14 @@ public final class InstanceSnapshots {
      */
     public void restore(int snapshotId) {
         Row snapshot = Models.get(InstanceSnapshotModel.class).findById(snapshotId);
+        if (snapshot != null && Boolean.TRUE.equals(snapshot.get(InstanceSnapshotModel.BEFORE_RELEASE))) {
+            List<String> copies = new ArrayList<>();
+            keptSnapshotsOf(snapshot).forEach((server, paths) ->
+                paths.forEach(path -> copies.add(server + ":" + path)));
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_release_copy_not_restorable")
+                .withArg("id", snapshotId).withArg("copies", String.join(", ", copies))
+                .withArg("days", ReleaseCopies.KEPT_FOR.toDays()));
+        }
         if (snapshot == null || !InstanceSnapshotModel.isRestorable(snapshot)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("snapshot_not_restorable")
                 .withArg("id", snapshotId));
@@ -1422,9 +1431,85 @@ public final class InstanceSnapshots {
      * now). A native snapshot's name is stamped to the SECOND, so two captures inside one
      * second carry the same created_at and a timestamp sort would pick between them
      * arbitrarily -- which snapshot survives must not be arbitrary.
+     *
+     * AIDEV-NOTE: a release's copies ({@link InstanceSnapshotModel#BEFORE_RELEASE}) are never counted here: an app
+     * released ten times would otherwise push every snapshot its operator took out of the newest N. They go by their
+     * own age rule, {@link #pruneReleaseCopies}.
      */
     public void pruneForRetention(int instanceId) {
-        RETENTION.sweep(instanceId, old -> deleteAuthorized(old.get(InstanceSnapshotModel.ID)));
+        RETENTION.sweep(instanceId, null, InstanceSnapshotModel.BEFORE_RELEASE.eq(false),
+            old -> deleteAuthorized(old.get(InstanceSnapshotModel.ID)));
+    }
+
+    /**
+     * Records the copies a release took of an app's kept folders as one complete snapshot of the app, restorable as any
+     * other ({@link #restore}) until {@link #pruneReleaseCopies} takes it.
+     *
+     * @param kept each folder's copy, as {@link InstanceVolumes#snapshotAll} took it
+     * @return the snapshot's id
+     */
+    public static int recordBeforeRelease(int instanceId, @NonNull String serverName, int operationId,
+                                          @NonNull List<InstanceVolumes.Held.Kept> kept) {
+        Map<String, Map<String, Object>> inventory = new LinkedHashMap<>();
+        for (InstanceVolumes.Held.Kept volume : kept) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("path", volume.containerPath());
+            entry.put(HOST_SNAPSHOT, volume.snapshotPath());
+            entry.put(HOST_SERVER, serverName);
+            entry.put(HOST_ENTRY, true);
+            inventory.put(volume.name(), entry);
+        }
+        Row snapshot = Models.get(InstanceSnapshotModel.class).createEmptyRow();
+        snapshot.set(InstanceSnapshotModel.INSTANCE_ID, instanceId);
+        snapshot.set(InstanceSnapshotModel.STATUS, InstanceSnapshotModel.STATUS_COMPLETE);
+        snapshot.set(InstanceSnapshotModel.BEFORE_RELEASE, true);
+        snapshot.set(InstanceSnapshotModel.RELEASE_OPERATION_ID, operationId);
+        snapshot.set(InstanceSnapshotModel.VOLUMES, inventory);
+        snapshot.set(InstanceSnapshotModel.CREATED_AT, Now.instant());
+        Models.get(InstanceSnapshotModel.class).save(snapshot);
+        return snapshot.get(InstanceSnapshotModel.ID);
+    }
+
+    /** What one prune of a release's copies did: rows deleted with their copies, rows kept because a delete failed. */
+    public record Pruned(int deleted, int refused) {
+    }
+
+    /**
+     * Deletes, with their copies on the server, an app's recorded release copies made at or before {@code cutoff}; a
+     * row whose copies the server did not remove stays for the next sweep, counted.
+     *
+     * AIDEV-NOTE: only rows marked {@link InstanceSnapshotModel#BEFORE_RELEASE}, which nothing but
+     * {@link #recordBeforeRelease} writes: an operator's snapshot is never taken by this, whatever its age.
+     */
+    public @NonNull Pruned pruneReleaseCopies(int instanceId, @NonNull Instant cutoff) {
+        int deleted = 0;
+        int refused = 0;
+        for (Row old : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(instanceId))
+                .where(InstanceSnapshotModel.BEFORE_RELEASE.eq(true))
+                .where(InstanceSnapshotModel.CREATED_AT.lte(cutoff))
+                .orderBy(InstanceSnapshotModel.ID, SortOrder.ASC).all()) {
+            Integer id = old.get(InstanceSnapshotModel.ID);
+            try {
+                deleteAuthorized(id);
+                deleted++;
+            } catch (RuntimeException kept) {
+                refused++;
+                Blast.log("SNAPSHOT: a release's copy", id, "of instance", instanceId, "stays for a later sweep:",
+                    HohenheimViolations.reasonOf(kept));
+            }
+        }
+        return new Pruned(deleted, refused);
+    }
+
+    /** @return the host path of every folder copy any snapshot row of the instance names, whatever its status */
+    static @NonNull Set<String> keptPathsOf(int instanceId) {
+        Set<String> paths = new LinkedHashSet<>();
+        for (Row snapshot : Models.get(InstanceSnapshotModel.class).find()
+                .where(InstanceSnapshotModel.INSTANCE_ID.eq(instanceId)).all()) {
+            keptSnapshotsOf(snapshot).values().forEach(paths::addAll);
+        }
+        return paths;
     }
 
     /**
