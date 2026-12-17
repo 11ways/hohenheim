@@ -16,6 +16,7 @@ import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.security.FlowAccounting;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.PublicPorts;
+import be.elevenways.hohenheim.server.security.VpnClientAccepts;
 import be.elevenways.hohenheim.server.security.WorkloadNetwork;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.live.LiveLane;
@@ -499,9 +500,10 @@ class WorkloadNetworkPolicyTest {
 
     /**
      * What the isolation sweep keeps of one network's chains: the kernel's own text of what was written reads as
-     * written, a break is mended every time it is met, and a kernel that lists the chains otherwise right after they
-     * were written is said once and then held, never written again (Gobelijn rewrote 13 apps every five minutes,
-     * 2026-12-17).
+     * written, a break is mended every time it is met, a kernel that lists the chains otherwise right after they were
+     * written is said once and then held, and so is a writer that puts back what a repair took away (Gobelijn rewrote
+     * 13 apps every five minutes, 2026-12-17); the lines the machine's own VPN client leads the chains with are known
+     * in exactly their shape, for its interface, above every rule of Hohenheim's, and nothing else is.
      */
     @Test
     void theSweepMendsEveryBreakAndSaysAListingOtherThanWrittenOnce() throws IOException {
@@ -568,15 +570,20 @@ class WorkloadNetworkPolicyTest {
                     "flush chain inet " + table + " " + input));
             assertThat(policy.isEnforced(network, Egress.OPEN)).as("step 3: exactly as written again").isTrue();
 
-            // 4. The same accept put back by hand after that repair: a break again, mended again.
+            // 4. The same accept put back by hand after that repair, every rule still there: a writer that comes back
+            //    between sweeps, said once with its text, neither written nor called repaired again; then held.
             netns.setup(byHand(putBack));
             transactions.clear();
+            assertThat(policy.keep(policy.read(network, Egress.OPEN)))
+                .as("step 4: put back, said once").isEqualTo(new WorkloadNetworkPolicy.Keeping(
+                    WorkloadNetworkPolicy.Kept.RETURNED, "chain " + input + " carries [" + stale + "]"));
             assertThat(policy.keep(policy.read(network, Egress.OPEN)).kept())
-                .as("step 4: repaired again").isEqualTo(WorkloadNetworkPolicy.Kept.REPAIRED);
-            assertThat(transactions).as("step 4: written").hasSize(1);
+                .as("step 4: then held").isEqualTo(WorkloadNetworkPolicy.Kept.HELD);
+            assertThat(transactions).as("step 4: nothing written").isEmpty();
 
             // 5. A writer beside ours puts it back right after each of our writes, as a kernel listing the chains
-            //    otherwise than written would: written once, read back with every rule and the accept, so said.
+            //    otherwise than written would: written once (the listing is another than the held one, the accept
+            //    twice), read back with every rule and the accept, so said.
             beside[0] = true;
             netns.setup(byHand(putBack));
             transactions.clear();
@@ -605,6 +612,58 @@ class WorkloadNetworkPolicyTest {
             assertThat(transactions).as("step 7: THE ASSERTION, the break was written").hasSize(1);
             assertThat(netns.inHost("nft", "list", "chain", "inet", table, input).stdout())
                 .as("step 7: the deny is back").contains(metadata);
+
+            // 8. The machine's own VPN client leads both chains with its lines, inserted as NetBird 0.84.1 inserts them
+            //    (Gobelijn's text, 2026-12-17): known for its interface, enforced and not written; a server without
+            //    that client knows none of them.
+            beside[0] = false;
+            policy.apply(network, Egress.OPEN);
+            WorkloadNetworkPolicy withClient = policy.besideVpnClient(() -> new VpnClientAccepts("wt0"));
+            String forward = WorkloadNetworkPolicy.forwardChain(key);
+            netns.setup("nft", "insert", "rule", "inet", table, forward, "iifname", "wt0", "counter", "accept");
+            netns.setup("nft", "insert", "rule", "inet", table, forward, "oifname", "wt0", "ct", "state",
+                "established,related", "counter", "accept");
+            netns.setup("nft", "insert", "rule", "inet", table, input, "iifname", "wt0", "counter", "accept");
+            assertThat(netns.inHost("nft", "list", "chain", "inet", table, forward).stdout())
+                .as("step 8: the kernel's text is Gobelijn's")
+                .contains("oifname \"wt0\" ct state established,related counter packets 0 bytes 0 accept\n\t\t"
+                    + "iifname \"wt0\" counter packets 0 bytes 0 accept\n\t\tct state established,related accept");
+            transactions.clear();
+            WorkloadNetworkPolicy.Reading led = withClient.read(network, Egress.OPEN);
+            assertThat(withClient.keep(led)).as("step 8: enforced")
+                .isEqualTo(new WorkloadNetworkPolicy.Keeping(WorkloadNetworkPolicy.Kept.ENFORCED, ""));
+            assertThat(led.besideVpnClient()).as("step 8: beside the client's lines").isTrue();
+            assertThat(transactions).as("step 8: THE ASSERTION, nothing written").isEmpty();
+            assertThat(policy.isEnforced(network, Egress.OPEN)).as("step 8: no client known, not enforced").isFalse();
+
+            // 9. Not those lines: the same for another interface, the input line below the first rule of Hohenheim's,
+            //    another verdict. Each is written away, as IS1 made every line nothing expects.
+            for (List<String> other : List.of(
+                    List.of("insert", "rule", "inet", table, input, "iifname", "wt1", "counter", "accept"),
+                    List.of("add", "rule", "inet", table, input, "iifname", "wt0", "counter", "accept"),
+                    List.of("insert", "rule", "inet", table, input, "iifname", "wt0", "counter", "drop"))) {
+                netns.setup(byHand(other));
+                transactions.clear();
+                WorkloadNetworkPolicy.Keeping kept = withClient.keep(withClient.read(network, Egress.OPEN));
+                assertThat(kept.kept()).as("step 9: " + String.join(" ", other) + " repaired")
+                    .isEqualTo(WorkloadNetworkPolicy.Kept.REPAIRED);
+                assertThat(kept.difference()).as("step 9: naming it").startsWith("chain " + input + " carries [");
+                assertThat(transactions).as("step 9: written").hasSize(1);
+            }
+
+            // 10. The server door: the client's accept leads it, the door is enforced beside it, and the read knows
+            //     every device the VPN admits passes before Hohenheim's rule.
+            List<String> door = WorkloadNetworkPolicy.serverDoorRules(445, List.of("192.0.2.0/24"),
+                List.of(new WorkloadNetworkPolicy.Through("wt0", "100.81.0.0/16")));
+            withClient.applyServerDoor(door);
+            assertThat(withClient.readServerDoor(door).besideVpnClient()).as("step 10: our write alone").isFalse();
+            netns.setup("nft", "insert", "rule", "inet", table, WorkloadNetworkPolicy.SERVER_DOOR, "iifname", "wt0",
+                "counter", "accept");
+            WorkloadNetworkPolicy.Reading doorRead = withClient.readServerDoor(door);
+            assertThat(List.of(doorRead.exact(), doorRead.besideVpnClient())).as("step 10: enforced beside the client")
+                .containsExactly(true, true);
+            assertThat(policy.isEnforcedServerDoor(door)).as("step 10: no client known").isFalse();
+            withClient.removeServerDoor();
         }
     }
 

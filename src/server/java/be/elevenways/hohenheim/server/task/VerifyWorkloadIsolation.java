@@ -355,6 +355,9 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
                 }
                 case NOT_AS_WRITTEN -> errors.add(item.workload() + ": isolation not known, the kernel lists its"
                     + " chains otherwise than written and every rule is there: " + keeping.difference());
+                case RETURNED -> errors.add(item.workload() + ": isolation not known, another writer puts back in its"
+                    + " chains what the last repair took away, every rule there; not written again while so: "
+                    + keeping.difference());
                 case HELD -> held.add(item.workload() + ": isolation not known, the kernel lists its chains"
                     + " otherwise than written, unchanged since said: " + keeping.difference());
             }

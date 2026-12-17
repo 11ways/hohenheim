@@ -2318,6 +2318,25 @@ class SharedFoldersJourneyTest extends HohenheimTestBase {
             serving.through = new WorkloadNetworkPolicy.Through("wt0", "100.81.0.0/16");
             ServedFolders.settleAll();
             assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: let in again").isEqualTo(vpnDoor);
+            // 5c. The machine's own VPN client leads the door with its accept for the interface it said (NetBird, as
+            //     on Gobelijn 2026-12-17): the door stands, not written again, and the read says the VPN's own rules
+            //     decide who passes it; the same line for another interface is no such accept, written away and not
+            //     said.
+            kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)
+                .addFirst("iifname \"wt0\" counter packets 12 bytes 720 accept");
+            int doorWrites = kernel.applied().size();
+            ServedFolders.settleAll();
+            assertThat(kernel.applied()).as("step 5c: the door not written again").hasSize(doorWrites);
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "Over the VPN"))
+                .as("step 5c: the VPN's own rules decide").containsExactly("The same addresses, from every device the"
+                    + " VPN's own rules let reach this server: its VPN client lets them past Hohenheim's door");
+            kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR).set(0, "iifname \"wt1\" counter packets 0 bytes 0 accept");
+            ServedFolders.settleAll();
+            assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5c: another interface written away")
+                .isEqualTo(vpnDoor);
+            ServedFolders.settleAll();
+            assertThat(McpCalls.readLinesNamed(SharedFolderModel.MODEL_ID, musicId, operator, "Over the VPN"))
+                .as("step 5c: and not said").containsExactly("The same addresses");
             route(null, null, null, null);
             ServedFolders.settleAll();
             assertThat(kernel.chain(WorkloadNetworkPolicy.SERVER_DOOR)).as("step 5b: the route off withdraws it")

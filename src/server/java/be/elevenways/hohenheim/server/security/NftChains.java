@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * THE kernel-truth half of every isolation policy: read one base chain back out of
@@ -313,7 +314,8 @@ final class NftChains {
     }
 
     /**
-     * The rule lines of one listed chain: everything after its hook line up to the brace that closes the chain.
+     * The rule lines of one listed chain: everything after its hook line up to the brace that closes the chain, each
+     * {@link #uncounted}.
      *
      * AIDEV-NOTE: the kernel renders the table line, the chain line, the hook line, the rules, then the two closing
      * braces; a rule line is never a lone brace, so the first one ends the rules.
@@ -330,9 +332,19 @@ final class NftChains {
                 break;
             }
             if (!line.isEmpty()) {
-                rules.add(line);
+                rules.add(uncounted(line));
             }
         }
         return rules;
     }
+
+    /**
+     * @return one normalized rule line with what the kernel counted left out ({@code counter packets 3 bytes 180} reads
+     *         {@code counter}): a policy check judges the rules, never what the kernel counts by itself
+     */
+    static @NonNull String uncounted(@NonNull String line) {
+        return COUNTED.matcher(line).replaceAll("counter");
+    }
+
+    private static final Pattern COUNTED = Pattern.compile("\\bcounter packets \\d+ bytes \\d+");
 }

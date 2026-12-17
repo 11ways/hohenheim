@@ -9,6 +9,7 @@ import be.elevenways.hohenheim.server.security.IpLiterals;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.PublicPorts;
 import be.elevenways.hohenheim.server.security.TenantNetworkRanges;
+import be.elevenways.hohenheim.server.security.VpnClientAccepts;
 import be.elevenways.hohenheim.server.security.WorkloadNetwork;
 import be.elevenways.hohenheim.server.security.UnverifiedChain;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
@@ -135,6 +136,9 @@ public final class IncusKernelIsolation {
     private final @Nullable NftRunner runner;
     private final @NonNull Supplier<PublicPorts> ports;
 
+    /** The lines the VPN client Hohenheim runs on the daemon's machine puts above its chains (VpnClientAccepts). */
+    private final @NonNull Supplier<@Nullable VpnClientAccepts> vpnClient;
+
     /** The daemon this verifier talks to, the key its bridges' troubles are kept under. */
     private final @NonNull String daemon;
 
@@ -166,9 +170,17 @@ public final class IncusKernelIsolation {
     /** @param ports the public ports of the daemon's machine, what its guests may reach of it */
     public IncusKernelIsolation(@NonNull IncusClient incus, @Nullable NftRunner runner,
                                 @NonNull Supplier<PublicPorts> ports) {
+        this(incus, runner, ports, () -> null);
+    }
+
+    /** @param vpnClient the lines the VPN client Hohenheim runs on the daemon's machine puts above its chains */
+    private IncusKernelIsolation(@NonNull IncusClient incus, @Nullable NftRunner runner,
+                                 @NonNull Supplier<PublicPorts> ports,
+                                 @NonNull Supplier<@Nullable VpnClientAccepts> vpnClient) {
         this.incus = incus;
         this.runner = runner;
         this.ports = ports;
+        this.vpnClient = vpnClient;
         this.daemon = incus.transport().describe();
     }
 
@@ -185,7 +197,8 @@ public final class IncusKernelIsolation {
     public static @NonNull IncusKernelIsolation forHost(@NonNull Row server) {
         // The proxy's own machine serves its stream ports too; a daemon over https is another machine (PublicPorts).
         return new IncusKernelIsolation(IncusClients.forHost(server), runnerFor(server),
-            IncusEndpoint.of(server).https() ? PublicPorts::web : PublicPorts::ofProxyHost);
+            IncusEndpoint.of(server).https() ? PublicPorts::web : PublicPorts::ofProxyHost,
+            WorkloadNetworkPolicy.vpnClientOf(server));
     }
 
     /**
@@ -598,8 +611,9 @@ public final class IncusKernelIsolation {
                     cleared(key, "the input chain of " + bridge + " holds again");
                     yield new BridgeInput(keeping.kept() == WorkloadNetworkPolicy.Kept.REPAIRED, null);
                 }
-                case NOT_AS_WRITTEN, HELD -> new BridgeInput(false, troubled(key, Stage.VERIFY, "the input chain of"
-                    + " bridge '" + bridge + "' is listed by the kernel otherwise than written with every rule in it,"
+                case NOT_AS_WRITTEN, RETURNED, HELD -> new BridgeInput(false, troubled(key, Stage.VERIFY,
+                    "the input chain of bridge '" + bridge + "' is listed by the kernel otherwise than written with"
+                    + " every rule in it,"
                     + " so it is not known to be kept; it is not written again while it is listed so, and its guests"
                     + " run on: " + keeping.difference(), true));
             };
@@ -812,7 +826,7 @@ public final class IncusKernelIsolation {
             throw new IOException("REFUSED to let '" + what + "' reach its server: this Incus host declares no TRUSTED"
                 + " ssh admin lane, so hohenheim cannot write the daemon host's nftables");
         }
-        return new WorkloadNetworkPolicy(nft, () -> true, this.ports);
+        return new WorkloadNetworkPolicy(nft, () -> true, this.ports).besideVpnClient(this.vpnClient);
     }
 
     /**

@@ -6,6 +6,7 @@ import be.elevenways.hohenheim.server.cms.AttentionCollector;
 import be.elevenways.hohenheim.server.security.FlowAccounting;
 import be.elevenways.hohenheim.server.security.NftRunner;
 import be.elevenways.hohenheim.server.security.WorkloadNetwork;
+import be.elevenways.hohenheim.server.security.VpnClientAccepts;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.test.DestinationKernel;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
@@ -247,11 +248,23 @@ class AppDestinationsTest {
         AppDestinations.reconcile(policy, plan);
         assertThat(kernel.applied()).as("step 2: a sweep after it changes nothing").hasSize(3);
 
+        // 2b. The machine's own VPN client leads the forward and input accounting chains with its lines (NetBird, as
+        //     on Gobelijn 2026-12-17): known on a machine running it, left alone; unknown elsewhere, written again.
+        String forward = "acc_fwd_" + key(OWN);
+        kernel.chain(forward).addFirst("iifname \"wt0\" counter packets 3 bytes 180 accept");
+        kernel.chain(forward)
+            .addFirst("oifname \"wt0\" ct state established,related counter packets 0 bytes 0 accept");
+        kernel.chain("acc_inp_" + key(OWN)).addFirst("iifname \"wt0\" counter packets 0 bytes 0 accept");
+        AppDestinations.reconcile(policy.besideVpnClient(() -> new VpnClientAccepts("wt0")), plan);
+        assertThat(kernel.applied()).as("step 2b: beside the client's lines, nothing written").hasSize(3);
+        AppDestinations.reconcile(policy, plan);
+        assertThat(kernel.applied()).as("step 2b: no client known, written again").hasSize(4);
+
         // 3. A network the sweep could not inspect keeps its accounting: an unreadable daemon drops no counters.
         AppDestinations.reconcile(policy, new AppDestinations.Plan(SERVER, "destinations-host",
             Map.of(key(LINK), new AppDestinations.Accounted(LINK, APP_ID, DATABASE)), plan.addresses(),
             plan.webPorts(), plan.streams(), Set.of(key(OWN))));
-        assertThat(kernel.applied()).as("step 3: the unread network's accounting stays").hasSize(3);
+        assertThat(kernel.applied()).as("step 3: the unread network's accounting stays").hasSize(4);
         AppDestinations.reconcile(policy, plan);
 
         // 4. The reader lists each planned host once and counts through the store.

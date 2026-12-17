@@ -268,6 +268,17 @@ public final class FlowAccounting {
 
     /** @return whether the listing carries the network's accounting exactly: every set, every chain, its rules alone */
     public static boolean carries(@NonNull Listing present, @NonNull WorkloadNetwork network) {
+        return carries(present, network, null);
+    }
+
+    /**
+     * @param client the lines the machine's own VPN client puts above every chain of the forward and input hooks
+     *               ({@link VpnClientAccepts}), which a chain may carry above its rules; null for none
+     * @return whether the listing carries the network's accounting exactly: every set, every chain, its rules alone or
+     *         below those lines
+     */
+    public static boolean carries(@NonNull Listing present, @NonNull WorkloadNetwork network,
+                                  @Nullable VpnClientAccepts client) {
         String key = WorkloadNetworkPolicy.chainKey(network.name());
         for (Family family : families(network)) {
             for (Via via : Via.values()) {
@@ -276,8 +287,11 @@ public final class FlowAccounting {
                 }
             }
         }
-        for (Map.Entry<String, List<String>> chain : rules(network).entrySet()) {
-            if (!chain.getValue().equals(present.chains().get(chain.getKey()))) return false;
+        Map<String, List<String>> expected = rules(network);
+        for (Hook hook : Hook.values()) {
+            String chain = chainName(hook, key);
+            List<String> listed = present.chains().get(chain);
+            if (!expected.get(chain).equals(client == null ? listed : client.below(listed, hook.hook))) return false;
         }
         return true;
     }
@@ -330,7 +344,7 @@ public final class FlowAccounting {
                 if (!inRules) {
                     inRules = line.startsWith("type ");
                 } else if (!line.isEmpty()) {
-                    chains.get(chain).add(line);
+                    chains.get(chain).add(NftChains.uncounted(line));
                 }
                 continue;
             }

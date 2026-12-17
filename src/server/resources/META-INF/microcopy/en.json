@@ -27080,6 +27080,7 @@
   "sf_from_vpn_same": {"text": "The same addresses", "scope": "shared_folder"},
   "sf_read_vpn_unread": {"text": "Not now: {$server}'s VPN client has not said where the VPN's devices arrive, so they are not let in. Hohenheim looks every minute.", "scope": "shared_folder"},
   "sf_serve_where_vpn": {"text": "Your computers open them as network folders: on {$server}'s local network and over the VPN. Never from the internet.", "scope": "shared_folder"},
+  "sf_from_vpn_client": {"text": "The same addresses, from every device the VPN's own rules let reach this server: its VPN client lets them past Hohenheim's door", "scope": "shared_folder"},
   "mirror_why_level": {"text": "{$mount} lies on {$name}, a {$type} array, not a mirror", "scope": "storage_health"},
   "mirror_why_nested": {"text": "{$mount} lies on more than one array", "scope": "storage_health"},
   "mirror_why_part": {"text": "{$mount} lies on no mirror while the rest of the system does", "scope": "storage_health"},

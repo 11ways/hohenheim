@@ -24,6 +24,7 @@ import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.network.LocalNetworks;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
+import be.elevenways.hohenheim.server.security.VpnClientAccepts;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.hohenheim.server.task.ServerHeartbeats;
 import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
@@ -97,6 +98,12 @@ public final class ServedFolders {
 
     /** Per machine (ServerMachines#keyOf), the state this process last wrote and read back in force, hashes included. */
     private static final Map<String, ServedState> WRITTEN = new ConcurrentHashMap<>();
+
+    /**
+     * The machines whose door was last read with the accept of their own VPN client leading it (VpnClientAccepts):
+     * every device the VPN's own rules let reach the machine passes the door, whichever block Hohenheim let in.
+     */
+    private static final Set<String> VPN_PAST_DOOR = ConcurrentHashMap.newKeySet();
 
     /** Per server whose serving is not as set, since when and why. */
     private static final Map<Integer, Unsettled> UNSETTLED = new ConcurrentHashMap<>();
@@ -514,7 +521,12 @@ public final class ServedFolders {
         FolderServing serving = FolderServing.forHost(server);
         ServedState inForce = serving.read();
         List<String> rules = want.doorRules();
-        if (want.serves() && !door.isEnforcedServerDoor(rules)) {
+        // The machine's own VPN client leads the door with its accept for the interface it said (VpnClientAccepts).
+        WorkloadNetworkPolicy.Through through = want.vpn();
+        WorkloadNetworkPolicy beside = door.besideVpnClient(() -> through == null ? null
+            : new VpnClientAccepts(through.iface()));
+        boolean wrote = want.serves() && !beside.isEnforcedServerDoor(rules);
+        if (wrote) {
             door.applyServerDoor(rules);
         }
         ServedState written = WRITTEN.get(machine);
@@ -532,6 +544,7 @@ public final class ServedFolders {
         }
         if (!want.serves()) {
             door.removeServerDoor();
+            VPN_PAST_DOOR.remove(machine);
         }
         ServedState after = serving.read();
         if (!after.foreign().isEmpty()) {
@@ -541,8 +554,20 @@ public final class ServedFolders {
         if (!want.inForce(after)) {
             throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_not_in_force"));
         }
-        if (want.serves() && !door.isEnforcedServerDoor(rules)) {
-            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_door_not_in_force"));
+        if (want.serves()) {
+            WorkloadNetworkPolicy.Reading read = beside.readServerDoor(rules);
+            if (!read.exact()) {
+                throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("served_folders_door_not_in_force"));
+            }
+            // Right after this write the VPN client has not put its accept back yet (it does within a second): the
+            // machine keeps what the last read without a write said, until the next settle reads it.
+            if (!wrote) {
+                if (read.besideVpnClient()) {
+                    VPN_PAST_DOOR.add(machine);
+                } else {
+                    VPN_PAST_DOOR.remove(machine);
+                }
+            }
         }
         if (want.serves() || !want.accounts().isEmpty()) {
             WRITTEN.put(machine, want);
@@ -741,9 +766,17 @@ public final class ServedFolders {
      * @param vpn     whether the VPN's devices reach it at the same addresses, the door read back with them; null
      *                where the machine routes no local network into the VPN
      * @param vpnWhy  why they do not now although it routes, null otherwise
+     * @param vpnPast whether the door was last read with the machine's own VPN client's accept leading it, so every
+     *                device the VPN's own rules let reach the machine passes it, whichever block Hohenheim let in
      */
     public record FolderServed(@Nullable String address, @Nullable Microcopy why, @Nullable Boolean vpn,
-                               @Nullable Microcopy vpnWhy) {
+                               @Nullable Microcopy vpnWhy, boolean vpnPast) {
+
+        /** A folder served or not with no word of the VPN client's accept. */
+        public FolderServed(@Nullable String address, @Nullable Microcopy why, @Nullable Boolean vpn,
+                            @Nullable Microcopy vpnWhy) {
+            this(address, why, vpn, vpnWhy, false);
+        }
     }
 
     /**
@@ -769,12 +802,14 @@ public final class ServedFolders {
                     .withArg("why", unsettled.why()), null, null);
             }
         }
-        ServedState written = WRITTEN.get(ServerMachines.keyOf(server));
+        String machine = ServerMachines.keyOf(server);
+        ServedState written = WRITTEN.get(machine);
         if (written != null && written.share(folder) != null && !written.addresses().isEmpty()) {
             boolean routed = overVpn(server);
             return new FolderServed(written.addresses().getFirst(), null,
                 routed ? Boolean.valueOf(written.vpn() != null) : null, !routed || written.vpn() != null ? null
-                    : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_vpn_unread").withArg("server", name));
+                    : HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_vpn_unread").withArg("server", name),
+                routed && written.vpn() != null && VPN_PAST_DOOR.contains(machine));
         }
         return new FolderServed(null, HohenheimMicrocopy.SHARED_FOLDER.of("sf_read_smb_unserved")
             .withArg("server", name).withArg("folder", folder), null, null);

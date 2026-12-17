@@ -341,7 +341,10 @@ public final class AppDestinations {
             }
             if (recording) {
                 for (Map.Entry<String, Accounted> accounted : plan.networks().entrySet()) {
-                    if (FlowAccounting.carries(present, accounted.getValue().network())) continue;
+                    if (FlowAccounting.carries(present, accounted.getValue().network())
+                        || FlowAccounting.carries(present, accounted.getValue().network(), policy.vpnClient())) {
+                        continue;
+                    }
                     try {
                         policy.account(accounted.getValue().network());
                     } catch (IOException refused) {

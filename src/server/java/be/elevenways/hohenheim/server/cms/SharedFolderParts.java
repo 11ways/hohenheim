@@ -339,12 +339,13 @@ public final class SharedFolderParts {
 
     /**
      * @return what the VPN line of a served folder says (FO183 v4 screen 2): the same addresses once the door read
-     *         back lets the VPN's devices in, why not while its machine routes its network and they are not let in yet;
-     *         null where the machine routes no local network into the VPN
+     *         back lets the VPN's devices in, and that the VPN's own rules decide who once the machine's VPN client's
+     *         accept was read leading the door; why not while its machine routes its network and they are not let in
+     *         yet; null where the machine routes no local network into the VPN
      */
     static @Nullable Microcopy overVpn(ServedFolders.@NonNull FolderServed served) {
-        return served.vpn() == null ? null : Boolean.TRUE.equals(served.vpn())
-            ? HohenheimMicrocopy.SHARED_FOLDER.of("sf_from_vpn_same") : served.vpnWhy();
+        return served.vpn() == null ? null : !Boolean.TRUE.equals(served.vpn()) ? served.vpnWhy()
+            : HohenheimMicrocopy.SHARED_FOLDER.of(served.vpnPast() ? "sf_from_vpn_client" : "sf_from_vpn_same");
     }
 
     /**

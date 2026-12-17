@@ -7,10 +7,12 @@ import be.elevenways.hohenheim.model.LocalNetworkModel;
 import be.elevenways.hohenheim.model.VpnConnectionModel;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.server.host.ServerProgramInstall;
 import be.elevenways.hohenheim.server.host.ServerPrograms;
 import be.elevenways.hohenheim.server.runtime.NetworkSubnets;
 import be.elevenways.hohenheim.server.security.IpLiterals;
+import be.elevenways.hohenheim.server.security.VpnClientAccepts;
 import be.elevenways.hohenheim.server.security.WorkloadNetworkPolicy;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.i18n.wording.ListStyle;
@@ -468,6 +470,29 @@ public final class VpnLanRoute {
         HostShell.Result read = shell.run(PrivilegedHelper.throughHelper(shell, PrivilegedHelper.VPN_READ_SINCE,
             PrivilegedHelper.Verb.VPN_ROUTE, "read"), RANGES_SECONDS);
         return read.ok() ? throughOf(read.text()) : null;
+    }
+
+    /**
+     * The lines the VPN client Hohenheim runs on a machine puts above every other owner's forward and input chains
+     * there ({@link VpnClientAccepts}): known only where the stored route's client was installed on a record of that
+     * machine and is enrolled as a device of the VPN, for the interface its helper names ({@link #through}).
+     *
+     * @param machine the machine's key (ServerMachines#keyOf)
+     * @param shell   a shell of that machine
+     * @return the client's lines, null where no client of Hohenheim's runs there or its helper names no interface
+     */
+    public static @Nullable VpnClientAccepts clientAccepts(@NonNull String machine, @NonNull HostShell shell) {
+        Row connection = VpnConnections.stored();
+        Integer host = connection == null ? null : connection.get(VpnConnectionModel.LAN_HOST);
+        if (host == null || connection.get(VpnConnectionModel.LAN_PEER) == null) {
+            return null;
+        }
+        Row record = Models.get(HostModel.class).findById(host);
+        if (record == null || !machine.equals(ServerMachines.keyOf(record))) {
+            return null;
+        }
+        WorkloadNetworkPolicy.Through through = through(shell);
+        return through == null ? null : new VpnClientAccepts(through.iface());
     }
 
     /** @return what a helper's {@code vpn-route read} printed, judged as {@link #through} says; else null */

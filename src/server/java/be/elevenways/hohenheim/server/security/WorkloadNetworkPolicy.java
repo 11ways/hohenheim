@@ -2,10 +2,12 @@ package be.elevenways.hohenheim.server.security;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.ControllerScope;
 import be.elevenways.hohenheim.server.host.HostShell;
+import be.elevenways.hohenheim.server.host.ServerMachines;
 import be.elevenways.hohenheim.HohenheimSettings;
 import be.elevenways.hohenheim.model.HostMode;
 import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.sandbox.SandboxDoor;
+import be.elevenways.hohenheim.server.vpn.VpnLanRoute;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
@@ -81,6 +83,12 @@ public final class WorkloadNetworkPolicy {
     private final @Nullable Function<WorkloadNetwork, @Nullable InetSocketAddress> passDoors;
 
     /**
+     * Asks which lines the VPN client Hohenheim runs on this applier's machine puts above its chains
+     * ({@link VpnClientAccepts}); asked only of a listing not exactly as written, answering null where none runs.
+     */
+    private final @NonNull Supplier<@Nullable VpnClientAccepts> vpnClient;
+
+    /**
      * AIDEV-NOTE: TEST SEAM and the only one. Production code never calls
      * {@link #overrideForTest}; it exists because the alternative is that every test that
      * deploys an instance SKIPS on a machine without passwordless root nft, and a skipped
@@ -104,7 +112,8 @@ public final class WorkloadNetworkPolicy {
      * door listens (SandboxDoor). An applier for a linked server's kernel opens nothing towards it.
      */
     private static final WorkloadNetworkPolicy PRODUCTION = new WorkloadNetworkPolicy(
-        new NftRunner.Sudo(), ENABLED_SETTING).withDoor(SandboxDoor::reachPass);
+        new NftRunner.Sudo(), ENABLED_SETTING).withDoor(SandboxDoor::reachPass)
+        .besideVpnClient(() -> VpnLanRoute.clientAccepts(ServerMachines.LOCAL, HostShell.local()));
 
     /** An applier for the proxy's own host, whose apps reach every port the proxy serves the public there. */
     public WorkloadNetworkPolicy(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled) {
@@ -120,13 +129,14 @@ public final class WorkloadNetworkPolicy {
     /** @param host the shell of the host whose kernel this applier programs, which its routes are read through */
     public WorkloadNetworkPolicy(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled,
                                  @NonNull Supplier<PublicPorts> publicPorts, @NonNull HostShell host) {
-        this(runner, enabled, publicPorts, host, () -> network -> null, null);
+        this(runner, enabled, publicPorts, host, () -> network -> null, null, () -> null);
     }
 
     private WorkloadNetworkPolicy(@NonNull NftRunner runner, @NonNull BooleanSupplier enabled,
                                   @NonNull Supplier<PublicPorts> publicPorts, @NonNull HostShell host,
                                   @NonNull Supplier<Function<WorkloadNetwork, @Nullable InetSocketAddress>> doors,
-                                  @Nullable Function<WorkloadNetwork, @Nullable InetSocketAddress> passDoors) {
+                                  @Nullable Function<WorkloadNetwork, @Nullable InetSocketAddress> passDoors,
+                                  @NonNull Supplier<@Nullable VpnClientAccepts> vpnClient) {
         this.runner = runner;
         this.chains = new NftChains(runner, WorkloadNetworkPolicy::table);
         this.bridgeChains = new NftChains(runner, "bridge", WorkloadNetworkPolicy::table);
@@ -135,6 +145,7 @@ public final class WorkloadNetworkPolicy {
         this.host = host;
         this.doors = doors;
         this.passDoors = passDoors;
+        this.vpnClient = vpnClient;
     }
 
     /**
@@ -146,25 +157,61 @@ public final class WorkloadNetworkPolicy {
      */
     public @NonNull WorkloadNetworkPolicy withDoor(
             @NonNull Supplier<Function<WorkloadNetwork, @Nullable InetSocketAddress>> doors) {
-        return new WorkloadNetworkPolicy(this.runner, this.enabled, this.publicPorts, this.host, doors, null);
+        return new WorkloadNetworkPolicy(this.runner, this.enabled, this.publicPorts, this.host, doors, null,
+            this.vpnClient);
     }
 
     /**
-     * This applier for one pass over many networks (a sweep of a host): the host's public ports and which networks
-     * reach the sandbox door are each read once, at their first question, for all of them, so the pass costs the same
-     * reads whatever the number of networks.
+     * This applier, knowing the lines the VPN client Hohenheim runs on its machine puts above its chains: a read of
+     * them, asked at most once per read of a policy, or once per {@link #pass}.
+     *
+     * @param vpnClient the client's lines on this applier's machine, null where none runs (vpnClientOf)
+     */
+    public @NonNull WorkloadNetworkPolicy besideVpnClient(@NonNull Supplier<@Nullable VpnClientAccepts> vpnClient) {
+        return new WorkloadNetworkPolicy(this.runner, this.enabled, this.publicPorts, this.host, this.doors,
+            this.passDoors, vpnClient);
+    }
+
+    /**
+     * @return a read of the lines the VPN client Hohenheim runs on the machine of one server record puts above its
+     *         chains; none for a record whose machine this controller reaches no shell of
+     */
+    public static @NonNull Supplier<@Nullable VpnClientAccepts> vpnClientOf(@NonNull Row server) {
+        if (!ServerMachines.reachesItself(server)) {
+            return () -> null;
+        }
+        String machine = ServerMachines.keyOf(server);
+        HostShell shell = HostModel.hasSshLane(server) ? HostShell.forHost(server) : HostShell.local();
+        return () -> VpnLanRoute.clientAccepts(machine, shell);
+    }
+
+    /** @return the lines the VPN client Hohenheim runs on this machine puts above its chains; null for none */
+    public @Nullable VpnClientAccepts vpnClient() {
+        return this.vpnClient.get();
+    }
+
+    /**
+     * This applier for one pass over many networks (a sweep of a host): the host's public ports, which networks
+     * reach the sandbox door and the lines of the machine's own VPN client are each read once, at their first question,
+     * for all of them, so the pass costs the same reads whatever the number of networks.
      */
     public @NonNull WorkloadNetworkPolicy pass() {
-        AtomicReference<PublicPorts> ports = new AtomicReference<>();
-        Supplier<PublicPorts> once = () -> {
-            PublicPorts read = ports.get();
-            if (read == null) {
-                read = this.publicPorts.get();
-                ports.set(read);
+        return new WorkloadNetworkPolicy(this.runner, this.enabled, once(this.publicPorts), this.host, this.doors,
+            this.doors.get(), once(this.vpnClient));
+    }
+
+    /** @return a supplier answering every question from its first read of {@code read} */
+    private static <T> @NonNull Supplier<T> once(@NonNull Supplier<T> read) {
+        AtomicReference<Supplier<T>> answer = new AtomicReference<>();
+        return () -> {
+            Supplier<T> known = answer.get();
+            if (known == null) {
+                T value = read.get();
+                known = () -> value;
+                answer.set(known);
             }
-            return read;
+            return known.get();
         };
-        return new WorkloadNetworkPolicy(this.runner, this.enabled, once, this.host, this.doors, this.doors.get());
     }
 
     /**
@@ -193,7 +240,7 @@ public final class WorkloadNetworkPolicy {
             return controller();
         }
         return new WorkloadNetworkPolicy(NftRunner.forHost(server), ENABLED_SETTING, PublicPorts::web,
-            HostShell.forHost(server));
+            HostShell.forHost(server)).besideVpnClient(vpnClientOf(server));
     }
 
     /**
@@ -210,7 +257,7 @@ public final class WorkloadNetworkPolicy {
             return controller();
         }
         return new WorkloadNetworkPolicy(NftRunner.forHost(server), ENABLED_SETTING, PublicPorts::web,
-            HostShell.forHost(server));
+            HostShell.forHost(server)).besideVpnClient(vpnClientOf(server));
     }
 
     /** @return the applier for the controller's own kernel: the test override when one is installed */
@@ -579,14 +626,30 @@ public final class WorkloadNetworkPolicy {
      */
     public void applyServerDoor(@NonNull List<String> input) throws IOException {
         requireEnabled(SERVER_DOOR);
-        writeChains(this.chains, "REFUSED to open the server door",
-            List.of(new Chain(SERVER_DOOR, "input", "priority -10", input)));
+        writeChains(this.chains, SERVER_DOOR_REFUSAL, List.of(serverDoor(input)));
     }
 
-    /** @return whether the server door carries exactly {@code input}, read from the kernel */
+    /** @return whether the server door carries exactly {@code input}, read from the kernel ({@link #readServerDoor}) */
     public boolean isEnforcedServerDoor(@NonNull List<String> input) throws IOException {
+        return readServerDoor(input).exact();
+    }
+
+    /**
+     * Reads the server door from the kernel: exact where it carries {@code input} alone, or below the lines the
+     * machine's own VPN client leads it with ({@link Reading#besideVpnClient}).
+     *
+     * @throws IOException when enforcement is off, or the kernel cannot be READ at all
+     */
+    public @NonNull Reading readServerDoor(@NonNull List<String> input) throws IOException {
         requireEnabled(SERVER_DOOR);
-        return this.chains.carriesExactly(SERVER_DOOR, "input", input);
+        return read(this.chains, SERVER_DOOR_REFUSAL, List.of(serverDoor(input)));
+    }
+
+    private static final String SERVER_DOOR_REFUSAL = "REFUSED to open the server door";
+
+    /** @return the server door's chain: the input hook */
+    private static @NonNull Chain serverDoor(@NonNull List<String> input) {
+        return new Chain(SERVER_DOOR, "input", "priority -10", input);
     }
 
     /** Remove the server door, and the table once empty; like {@link #remove}, never asking for enforcement. */
@@ -716,10 +779,15 @@ public final class WorkloadNetworkPolicy {
      * beside ours, another order, another rendering): no rewrite mends that. Written again at every sweep, that shape
      * was 13 apps "repaired" every five minutes on Gobelijn (2026-12-17, 541 rule handles renewed while every rule read
      * the same), and a real break could not be told from it: now it is said once and then held unwritten while the
-     * kernel lists it the same.
+     * kernel lists it the same. RETURNED is the other writer that comes LATER: the listing read back exact, and the
+     * next sweep finds it again as it was before that write (Gobelijn's own VPN client, whose lines are now known
+     * instead, VpnClientAccepts); said once, then held the same way.
      */
     public enum Kept {
-        /** The kernel listed every chain exactly as written; nothing was written. */
+        /**
+         * The kernel listed every chain exactly as written, or below the lines the machine's own VPN client puts above
+         * them ({@link VpnClientAccepts}); nothing was written.
+         */
         ENFORCED,
         /** Written in one transaction and read back exactly as written. */
         REPAIRED,
@@ -727,7 +795,12 @@ public final class WorkloadNetworkPolicy {
          * Written, and read back with every rule yet otherwise than written: said now, not known as kept.
          */
         NOT_AS_WRITTEN,
-        /** As {@link #NOT_AS_WRITTEN}, the kernel listing the same since: neither written nor said again. */
+        /**
+         * Repaired at the last sweep, and listed again as before that repair with every rule in it: another writer puts
+         * it back between sweeps; said now with its text, not written again, not known as kept.
+         */
+        RETURNED,
+        /** As {@link #NOT_AS_WRITTEN} or {@link #RETURNED}, the kernel listing the same since: not written nor said. */
         HELD
     }
 
@@ -745,34 +818,78 @@ public final class WorkloadNetworkPolicy {
         /** Each written chain's rules as the kernel lists them, null for one absent or not hooked. */
         private final @NonNull List<@Nullable List<String>> listed;
 
+        /** The machine's own VPN client's lines, asked only of a listing that is not exactly as written. */
+        private final @NonNull Supplier<@Nullable VpnClientAccepts> client;
+
+        /** {@link #listed} judged: below the VPN client's lines that lead a chain; null until first asked. */
+        private @Nullable List<@Nullable List<String>> judged;
+
         private Reading(@NonNull NftChains table, @NonNull String refusal, @NonNull List<Chain> written,
-                        @NonNull List<@Nullable List<String>> listed) {
+                        @NonNull List<@Nullable List<String>> listed,
+                        @NonNull Supplier<@Nullable VpnClientAccepts> client) {
             this.table = table;
             this.refusal = refusal;
             this.written = written;
             this.listed = listed;
+            this.client = client;
         }
 
-        /** @return whether the kernel lists every chain hooked and carrying exactly its rules, in their order */
+        /**
+         * @return whether the kernel lists every chain hooked and carrying exactly its rules, in their order, perhaps
+         *         below the lines the machine's own VPN client leads them with
+         */
         public boolean exact() {
-            return expected(this.written).equals(this.listed);
+            return expected(this.written).equals(judged());
+        }
+
+        /**
+         * @return whether the VPN client's lines lead a chain read exact: what arrives from the VPN passes these chains
+         *         before any rule of Hohenheim's, the VPN's own rules deciding for it
+         */
+        public boolean besideVpnClient() {
+            return exact() && !expected(this.written).equals(this.listed);
         }
 
         /** @return what the kernel lists otherwise than written, chain by chain; empty when it is exact */
         public @NonNull String difference() {
-            return WorkloadNetworkPolicy.difference(this.written, this.listed);
+            return WorkloadNetworkPolicy.difference(this.written, judged());
+        }
+
+        /** @return each chain's rules as judged: below the VPN client's lines leading it, where they do */
+        private @NonNull List<@Nullable List<String>> judged() {
+            if (this.judged == null) {
+                this.judged = judge(this.listed);
+            }
+            return this.judged;
+        }
+
+        /** @return a listing of these chains with the VPN client's lines leading each left out; asks for them once */
+        private @NonNull List<@Nullable List<String>> judge(@NonNull List<@Nullable List<String>> listing) {
+            if (expected(this.written).equals(listing)) {
+                return listing;
+            }
+            VpnClientAccepts accepts = this.client.get();
+            if (accepts == null) {
+                return listing;
+            }
+            List<@Nullable List<String>> below = new ArrayList<>();
+            for (int i = 0; i < this.written.size(); i++) {
+                below.add(accepts.below(listing.get(i), this.written.get(i).hook()));
+            }
+            return below;
         }
     }
 
     /**
-     * What the kernel listed of one policy's chains right after this process wrote them, when that was not exactly
-     * as written.
+     * What this process learnt of one policy's chains at a write: what the kernel listed right after it where that was
+     * not exactly as written (held), else what it listed just before a write that read back exact (repaired).
      */
-    private record Listing(@NonNull List<List<String>> expected, @NonNull List<List<String>> after) {
+    private record Listing(@NonNull List<List<String>> expected, @Nullable List<@Nullable List<String>> held,
+                           @Nullable List<@Nullable List<String>> repaired) {
     }
 
     /**
-     * Per policy (kernel, family, table, first chain): its listing after its last write, kept only when not exact.
+     * Per policy (kernel, family, table, first chain): its listing around its last write.
      *
      * AIDEV-NOTE: in memory on purpose, as IsolationFindings keeps what it said: a restart says a held listing once
      * more, which is the right direction for a security boundary.
@@ -781,12 +898,13 @@ public final class WorkloadNetworkPolicy {
 
     /**
      * Keeps a read policy: written in one transaction where the kernel did not list it exactly, unless the kernel lists
-     * it as it did right after this process's last write of the same rules, which a write does not change.
+     * it as it did right after this process's last write of the same rules, which a write does not change, or as it did
+     * just before a last write that read back exact, which another writer then put back.
      *
      * AIDEV-NOTE: every other listing is ALWAYS written: a break is mended each time it is met, a hand-deleted rule
-     * included, and so is a rule some other writer puts back after a repair that read back exact. Only what the
-     * kernel lists right after our own write is held; it carries every rule, or the write's read-back would have
-     * refused it.
+     * included. A held listing carries every rule (the write's read-back refuses one without, and a returned one is
+     * judged so); the lines the machine's own VPN client leads a chain with are left out before any of this
+     * (VpnClientAccepts), so they are neither a difference nor a reason to write.
      *
      * @throws IOException when nft refuses the write or the chains read back without a rule: the policy is not kept
      */
@@ -797,19 +915,38 @@ public final class WorkloadNetworkPolicy {
             LISTINGS.remove(key);
             return new Keeping(Kept.ENFORCED, "");
         }
+        List<@Nullable List<String>> now = reading.judged();
         Listing known = LISTINGS.get(key);
-        if (known != null && known.expected().equals(expected) && reading.listed.equals(known.after())) {
-            return new Keeping(Kept.HELD, reading.difference());
+        if (known != null && known.expected().equals(expected)) {
+            if (now.equals(known.held())) {
+                return new Keeping(Kept.HELD, reading.difference());
+            }
+            if (now.equals(known.repaired()) && carriesEvery(reading.written, now)) {
+                LISTINGS.put(key, new Listing(expected, now, null));
+                sayListed(reading.refusal, reading.written, now, "puts back what the last repair took away");
+                return new Keeping(Kept.RETURNED, reading.difference());
+            }
         }
-        List<List<String>> after = writeChains(reading.table, reading.refusal, reading.written);
+        List<@Nullable List<String>> after = reading.judge(new ArrayList<>(writeChains(reading.table,
+            reading.refusal, reading.written)));
         if (expected.equals(after)) {
-            LISTINGS.remove(key);
+            LISTINGS.put(key, new Listing(expected, null, now));
             return new Keeping(Kept.REPAIRED, reading.difference());
         }
-        LISTINGS.put(key, new Listing(expected, after));
-        List<@Nullable List<String>> listed = new ArrayList<>(after);
-        sayListed(reading.refusal, reading.written, listed);
-        return new Keeping(Kept.NOT_AS_WRITTEN, difference(reading.written, listed));
+        LISTINGS.put(key, new Listing(expected, after, null));
+        sayListed(reading.refusal, reading.written, after, "lists it otherwise than written right after the write");
+        return new Keeping(Kept.NOT_AS_WRITTEN, difference(reading.written, after));
+    }
+
+    /** @return whether every written chain is listed with every one of its rules */
+    private static boolean carriesEvery(@NonNull List<Chain> written, @NonNull List<@Nullable List<String>> listed) {
+        for (int i = 0; i < written.size(); i++) {
+            List<String> present = listed.get(i);
+            if (present == null || !present.containsAll(written.get(i).rules())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @return the key of one policy's listings: this applier's kernel, the table, and the policy's first chain */
@@ -824,7 +961,7 @@ public final class WorkloadNetworkPolicy {
         for (Chain chain : written) {
             listed.add(table.rules(chain.name(), chain.hook()));
         }
-        return new Reading(table, refusal, written, listed);
+        return new Reading(table, refusal, written, listed, once(this.vpnClient));
     }
 
     /** @return each written chain's rules, in order */
@@ -861,11 +998,11 @@ public final class WorkloadNetworkPolicy {
 
     /** Logs the written and the listed rules of each chain that differs, the two texts beside each other. */
     private static void sayListed(@NonNull String refusal, @NonNull List<Chain> written,
-                                  @NonNull List<@Nullable List<String>> listed) {
+                                  @NonNull List<@Nullable List<String>> listed, @NonNull String what) {
         for (int i = 0; i < written.size(); i++) {
             Chain chain = written.get(i);
             if (!chain.rules().equals(listed.get(i))) {
-                Blast.log("WORKLOAD POLICY: the kernel lists chain", chain.name(), "otherwise than written ("
+                Blast.log("WORKLOAD POLICY: the kernel", what, "in chain", chain.name(), "("
                     + refusal.substring(refusal.indexOf('\'')) + "); it is not written again while it lists it so."
                     + "\nwritten:\n  " + String.join("\n  ", chain.rules()) + "\nlisted:\n  " + (listed.get(i) == null
                     ? "(absent or not hooked)" : String.join("\n  ", listed.get(i))));
