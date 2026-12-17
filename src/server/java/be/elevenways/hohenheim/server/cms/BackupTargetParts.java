@@ -12,7 +12,6 @@ import be.elevenways.hohenheim.server.backup.AreaStorages;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
 import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
-import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
 import be.elevenways.protoblast.common.annotation.BlastAutoLoad;
 import be.elevenways.protoblast.common.Blast;
 import be.elevenways.protoblast.common.dry.BlastDrySerializers;
@@ -287,6 +286,9 @@ public final class BackupTargetParts {
             .help(HohenheimMicrocopy.HELP.of("backup_target_settings")).build(), BackupTargetModel.SETTINGS)
         // A folder on a storage area of this server, by the area's name: the kind and folder follow from it.
         .fillsOnCreate(List.of(Plain.of(AREA)), BackupTargetParts::onArea)
+        // A Borg storage's save reaches its repository's server before the write's transaction (BackupTargetSaves),
+        // which an enclosing transactional command would hold open.
+        .createsOutsideTransaction().changesAs(CmsCommands.EXTERNAL)
         .build();
 
     static {
@@ -307,6 +309,9 @@ public final class BackupTargetParts {
         OperationHandlers.attach(TEST).handle(call -> {
             Row target = call.subject();
             String name = target.get(BackupTargetModel.NAME);
+            // A Borg storage whose server lacks the image starts the run that prepares it and is refused in words
+            // naming that run, testing nothing: never a failure of the storage.
+            requirePreparedToTest(target, call.subjectAccess());
             StorageCheck check;
             StorageAdapter storage = null;
             try {
@@ -362,8 +367,9 @@ public final class BackupTargetParts {
                 AreaStorages.requireThere(row);
                 DeclaredStorage declaration = HohenheimStorages.declarationOf(row,
                     HohenheimStorages.ownerOfCreator(call.access()));
-                refuseUnfit(declaration, StorageKinds.trial(declaration));
                 AccessContext access = Objects.requireNonNull(call.access(), "a Test has its caller");
+                BackupTargetSaves.requirePrepared(declaration, access);
+                refuseUnfit(declaration, StorageKinds.trial(declaration));
                 List<StorageFact> listed = new ArrayList<>();
                 for (StorageFact fact : StorageKinds.facts(declaration)) {
                     if (fact.listed() != null) {
@@ -381,14 +387,28 @@ public final class BackupTargetParts {
     }
 
     /**
+     * Refuses the Test of a saved Borg storage while its helpers' server has no Borg image, naming the run that
+     * prepares it; any other storage, or one whose settings cannot be read (its Test says why), passes.
+     */
+    private static void requirePreparedToTest(@NonNull Row target, @NonNull AccessContext asking) {
+        DeclaredStorage declaration;
+        try {
+            declaration = HohenheimStorages.declarationOf(target);
+        } catch (RuntimeException unreadable) {
+            return;
+        }
+        BackupTargetSaves.requirePrepared(declaration, asking);
+    }
+
+    /**
      * @return the administrator's storage records: their form, page and actions; the Storages list over them and the
      *         settings' storages is {@link StorageListParts#admin}, which their records stand under
      */
     public static @NonNull PanelResource<Row> admin() {
         return base(HohenheimIds.id("backup_target"), ADMIN_FORM, TRY)
             .showInNav(false)
-            .standsUnder(HohenheimSlugs.STORAGES)
-            .writes(ResourceMutations.rows().create().update().delete(DELETE)
+            .writes(ResourceMutations.rows().createAroundOutside(BackupTargetSaves::around)
+                .updateAround(BackupTargetSaves::around).delete(DELETE)
                 // The area chosen becomes the kind and the folder before the save's own check judges them; what can
                 // be refused without the folder is judged first, so a refused save makes none on the area.
                 .beforeSave(Set.of(AreaStorages.AREA), save -> {
@@ -424,7 +444,8 @@ public final class BackupTargetParts {
                 TenantScopes.MANAGED_STORAGES,
                 ResourceTabs.<Row>of(List.of(overview())).withContributions())
             .standsUnder(HohenheimSlugs.STORAGES)
-            .writes(ResourceMutations.rows().create().update().delete(DELETE)
+            .writes(ResourceMutations.rows().createAroundOutside(BackupTargetSaves::around)
+                .updateAround(BackupTargetSaves::around).delete(DELETE)
                 .beforeSave(save -> judgeBeforeSave(save.row(), save.isCreate()
                     ? HohenheimStorages.ownerOfCreator(save.access()) : HohenheimStorages.ownerOf(save.row())))
                 .afterSave(save -> {
@@ -511,7 +532,7 @@ public final class BackupTargetParts {
     }
 
     /** @return the settings with each secret the form holds as its value, as a kind reads them */
-    private static @NonNull Map<String, Object> revealed(@NonNull Map<String, Object> settings) {
+    static @NonNull Map<String, Object> revealed(@NonNull Map<String, Object> settings) {
         Map<String, Object> revealed = new LinkedHashMap<>();
         settings.forEach((key, value) -> revealed.put(key, value instanceof Secret secret ? secret.reveal() : value));
         return revealed;
@@ -600,17 +621,17 @@ public final class BackupTargetParts {
         AreaStorages.requireStays(row);
         AreaStorages.requireThere(row);
         DeclaredStorage declaration = HohenheimStorages.declarationOf(row, owner);
+        // The trial (and a Borg storage's repository) reached its server before this transaction: what it settled is
+        // kept here, and nothing else is asked of it.
+        if (BackupTargetSaves.checkedBefore(row, declaration)) {
+            return;
+        }
         StorageTrial trial = StorageKinds.trial(declaration);
         if (row.get(BackupTargetModel.ID) != null) {
             // A saved storage's check is what its list line says next, a failed save's included.
             StorageReadings.recordCheck(name, trial.check());
         }
         refuseUnfit(declaration, trial);
-        // A kind keeping its backups in its own form makes or attaches its repository now, the Test passed.
-        StorageCheck settled = BorgStorageKind.settle(row, declaration);
-        if (settled != null) {
-            refuseUnfit(declaration, new StorageTrial(settled, null));
-        }
     }
 
     /**
@@ -618,7 +639,7 @@ public final class BackupTargetParts {
      *
      * @throws Violations {@code backup_target_name_taken} or {@code backup_target_name_exists}
      */
-    private static void judgeName(@NonNull Row row) {
+    static void judgeName(@NonNull Row row) {
         String name = String.valueOf((Object) row.get(BackupTargetModel.NAME));
         if (Storages.has(name)) {
             throw Violations.ofField(BackupTargetModel.NAME.getName(), name,
@@ -638,7 +659,7 @@ public final class BackupTargetParts {
      *
      * @throws Violations the proposal, or the problem in the trial's words
      */
-    private static void refuseUnfit(@NonNull DeclaredStorage declaration, @NonNull StorageTrial trial) {
+    static void refuseUnfit(@NonNull DeclaredStorage declaration, @NonNull StorageTrial trial) {
         StorageTrial.Question question = trial.question();
         if (question != null) {
             String entry = question.asked().entry();

@@ -27601,5 +27601,15 @@
   "borg_dump_unread": {"text": "The dump could not be read back out of the repository. {$reason}", "scope": "violations"},
   "borg_dump_read_back_differs": {"text": "The repository gave {$found :bytes} for this dump, not the {$size :bytes} it was sent with, or other bytes: it is not used, and nothing was touched.", "scope": "violations"},
   "borg_recovery_never_shown": {"text": "Not for the recovery archive yet: the passphrase that opens this repository is inside that archive, and nobody has been shown it. Press Show the key and passphrase on this storage's page first, and keep a copy.", "scope": "violations"},
-  "borg_recovery_not_one": {"text": "{$name} is no recovery archive Hohenheim wrote whole.", "scope": "violations"}
+  "borg_recovery_not_one": {"text": "{$name} is no recovery archive Hohenheim wrote whole.", "scope": "violations"},
+  "prepare_borg": [
+    {"text": "Prepare Borg", "scope": "hohenheim"},
+    {"text": "{$actor} prepared Borg on {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "prepare_borg_description": {"text": "Builds Hohenheim's Borg image on this server with the server's own builder, then removes a former Hohenheim's Borg image no container uses any more. A Test or a Save of a Borg storage starts it when the image is missing. Operators only.", "scope": "hohenheim"},
+  "borg_prepare_step": {"text": "Build Hohenheim's Borg image on this server", "scope": "backup_target"},
+  "borg_preparing": {"text": "Hohenheim first prepares Borg on {$server}, which takes about {$minutes} minutes: run {$run}. Nothing was saved or tested; once that run has ended, do the same again.", "scope": "backup_target"},
+  "borg_prepared": {"text": "Borg is prepared on {$server}.", "scope": "backup_target"},
+  "borg_prepare_failed": {"text": "Borg could not be prepared on {$server}: {$reason}", "scope": "backup_target"},
+  "borg_prepares_first": {"text": "Hohenheim first prepares Borg on {$server}, which takes about {$minutes} minutes.", "scope": "backup_target"}
 }

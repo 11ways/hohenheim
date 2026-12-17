@@ -11,6 +11,7 @@ import be.elevenways.hohenheim.server.HohenheimRoles;
 import be.elevenways.hohenheim.server.application.ApplicationReleases;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
+import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.docker.DockerClient;
 import be.elevenways.hohenheim.server.docker.HostService;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
@@ -402,6 +403,8 @@ public class VerifyWorkloadIsolation extends ScheduledTask {
             return;
         }
         BorgHelper.removeLeftovers(docker, policy);
+        // A former Hohenheim's Borg image goes once no helper uses it.
+        BorgImage.removeOld(docker);
         String prefix = ControllerScope.kindPrefix(ControllerScope.KIND_BORG);
         List<Object> networks;
         try {

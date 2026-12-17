@@ -31,10 +31,11 @@ import java.util.Objects;
  * init leaves a repository only that passphrase opens, and the next Save of the address attaches with it. One per
  * address, never overwritten, so two storages half-made at once never lose either.
  *
- * AIDEV-NOTE: both are asked inside the storage's save, whose transaction a refused save rolls back: the key a refusal
- * names, or the passphrase of a repository the Save created, would go with it. So each is written again, on its own,
- * once that transaction ended without a confirmed commit ({@link #keptThroughRollback}). A process that dies while the
- * save's transaction is still open (a Save takes up to minutes) loses what it made there.
+ * AIDEV-NOTE: a Save asks both before its write's transaction opens (cms BackupTargetSaves), so each is committed on
+ * its own at once, before {@code borg init} runs: a Hohenheim that dies in the middle of a Save leaves the passphrase
+ * of any repository it made. A caller inside a transaction (none today) would see it rolled back with a refused save:
+ * the key a refusal names, or the passphrase of a repository the Save created, would go with it, so each is written
+ * again, on its own, once that transaction ended without a confirmed commit ({@link #keptThroughRollback}).
  *
  * @author Jelle De Loecker
  * @since 0.10.0
@@ -92,6 +93,14 @@ public final class BorgKeys {
         return made;
     }
 
+
+    /**
+     * Keeps a passphrase a person gave for a repository a Save is about to create at that address, as a made one is
+     * kept, when none is kept there: committed before {@code borg init}, taken by the save that holds it.
+     */
+    public static synchronized void keepPassphrase(@NonNull BorgAddress address, @NonNull String given) {
+        keptThroughRollback(() -> storePassphrase(address, given));
+    }
     /** Stores a made passphrase under its address when none is kept there. */
     private static synchronized void storePassphrase(@NonNull BorgAddress address, @NonNull String made) {
         Row identity = identity();

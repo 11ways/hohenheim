@@ -14,6 +14,7 @@ import be.elevenways.hohenheim.server.backup.BackupRun;
 import be.elevenways.hohenheim.server.backup.borg.BorgAddress;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
+import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgKeys;
 import be.elevenways.hohenheim.server.backup.borg.BorgRepository;
 import be.elevenways.hohenheim.server.backup.borg.BorgStorageKind;
@@ -48,6 +49,9 @@ import be.elevenways.zenit.ai.server.mcp.host.McpHostServers;
 import be.elevenways.zenit.ai.server.mcp.host.McpHttpSession;
 import be.elevenways.zenit.auth.model.UserModel;
 import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.operation.OperationRunModel;
+import be.elevenways.zenit.common.operation.OperationRunStatus;
+import be.elevenways.zenit.common.operation.SubjectType;
 import be.elevenways.zenit.common.orm.datasource.Db;
 import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.datasource.sql.SqlDatasource;
@@ -59,6 +63,8 @@ import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.common.security.KnownValueRedactor;
 import be.elevenways.zenit.common.validation.Violations;
 import be.elevenways.zenit.server.net.OutboundUrlGuard;
+import be.elevenways.zenit.server.operation.OperationRun;
+import be.elevenways.zenit.server.operation.OperationRuns;
 import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.security.SshKeyPair;
 import be.elevenways.zenit.server.storage.CommonStorageProblem;
@@ -109,7 +115,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
  * its passphrase and key shown once (the attention item before and after), opened by a fresh client with the sheet's
  * address and passphrase alone, an existing repository attached unchanged, a repository created by a Save that failed
  * after it attached by the next Save with the passphrase kept; each Test answer of the design's table as its own row;
- * and two helpers on one repository at once, the second refused and the repository clean.
+ * two helpers on one repository at once, the second refused and the repository clean; and a server without the image,
+ * whose Saves start one run that prepares it, the next Save holding no writer while it reaches the repository.
  *
  * AIDEV-NOTE: the repository's sshd keeps OpenSSH's default PerSourcePenalties (asserted as it starts): every Test
  * and Save here makes its connections as a live one does, and none is penalised into a refusal.
@@ -456,6 +463,108 @@ class BorgRepositoryJourneyTest extends HohenheimHttpTestBase {
         } finally {
             for (String made : List.of(name, "bg1 attached " + tag, "bg1 half " + tag)) {
                 Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(made)).delete();
+            }
+        }
+    }
+
+    @Test
+    void aServerWithoutBorgIsPreparedByOneRunAndASaveHoldsNoWriterMeanwhile() throws Exception {
+        BorgServer repositories = server();
+        String tag = McpCalls.letters();
+        URI endpoint = URI.create(baseUrl() + "/zn/mcp/" + HohenheimMcpModule.SERVER_NAME);
+        McpHostServer mcp = Objects.requireNonNull(McpHostServers.routed(HohenheimMcpModule.SERVER_NAME));
+        McpHttpSession admin = McpCalls.presetSession(mcp, endpoint, TenantConduits.operatorUser().get(UserModel.ID),
+            "Test Admin");
+        AccessContext operator = TenantConduits.operator();
+        String name = "bi1 first " + tag;
+        String path = BorgServer.ALLOWED + "/first-" + tag;
+        String address = repositories.address("root", path);
+        Map<String, Object> asked = Map.of("name", name, "kind", "borg", "private_addresses_allowed", true,
+            "settings", Map.of("address", address, "host_key", Objects.requireNonNull(hostKey)));
+        // The image of this process only, under a repository of its own: the real one stays for every other process.
+        String image = "hohenheim-borg-bi1:" + tag.toLowerCase(Locale.ROOT);
+        try (PrivateNetworkBootFixture ignored = new PrivateNetworkBootFixture();
+             BorgImage.Replacement absent = BorgImage.replaceReferenceForTesting(image)) {
+            PrivateNetworkBootFixture.declare(StorageKinds.PRIVATE_NETWORKS, true);
+            BorgKeys.taken(BorgKeys.pendingPrivateKey());
+            repositories.authorizeHeldOnceMade(BorgKeys.pendingPublicKey().fileLine(), path, tag);
+            assertThat(BorgImage.present(SERVER)).as("setup: this server lacks the image").isFalse();
+
+            // 1. Two Saves at once on a server without Borg's image: each is answered at once, in words naming the
+            //    ONE run that prepares Borg there and about how long it takes; nothing is saved.
+            CompletableFuture<McpHttpSession.Answer> other = CompletableFuture.supplyAsync(() -> admin.call(
+                "backup_target_set", asked));
+            long asking = System.nanoTime();
+            McpHttpSession.Answer first = admin.call("backup_target_set", asked);
+            long answeredIn = millisSince(asking);
+            McpHttpSession.Answer second = other.get(1, TimeUnit.MINUTES);
+            System.out.println("BI1 STEP 1 (" + answeredIn + " ms): " + first.text() + "\n  " + second.text());
+            assertThat(first.error()).as("step 1: refused, " + first.text()).isTrue();
+            assertThat(first.text()).as("step 1: in words").contains("Hohenheim first prepares Borg on")
+                .contains("about " + BorgImage.minutes() + " minutes").contains("do the same again");
+            Matcher coded = Pattern.compile("\\b(RUN[0-9]+)\\b").matcher(first.text());
+            assertThat(coded.find()).as("step 1: the run's code").isTrue();
+            String run = coded.group(1);
+            assertThat(second.error()).as("step 1: the other refused too, " + second.text()).isTrue();
+            assertThat(second.text()).as("step 1: naming the same run").contains(run);
+            assertThat(answeredIn).as("step 1: answered at once, the image not built in the call").isLessThan(10_000);
+            assertThat(named(name)).as("step 1: nothing saved").isNull();
+
+            // 2. The run builds the image on the server and ends saying so.
+            String server = String.valueOf(HostModel.localHostId());
+            OperationRun prepared = Retry.of(Backoff.fixed(Duration.ofSeconds(1)), 600).run(() -> {
+                for (OperationRun each : OperationRuns.recentFor(SubjectType.record(HostModel.REF), server, 10,
+                        operator)) {
+                    if (run.equals(RecordCodes.code(OperationRunModel.MODEL_ID, String.valueOf(each.id()), operator))) {
+                        if (each.endedAt() == null) {
+                            throw new IOException(run + " still prepares Borg");
+                        }
+                        return each;
+                    }
+                }
+                throw new IOException("no run " + run + " on the server");
+            });
+            System.out.println("BI1 STEP 2: " + prepared.status() + ", " + (prepared.outcome() == null ? null
+                : operator.text(prepared.outcome())));
+            assertThat(prepared.status()).as("step 2: it succeeded").isEqualTo(OperationRunStatus.SUCCEEDED);
+            assertThat(operator.text(Objects.requireNonNull(prepared.outcome()))).as("step 2: in words")
+                .startsWith("Borg is prepared on");
+            assertThat(BorgImage.present(SERVER)).as("step 2: the image is there").isTrue();
+
+            // 3. The same call again saves. Held by the repository's server between its borg init and its key's
+            //    export, the Save holds no writer: the passphrase it made is committed before the repository
+            //    existed, so a Hohenheim dying here leaves it, and another writer saves within a second.
+            CompletableFuture<McpHttpSession.Answer> saving = CompletableFuture.supplyAsync(() -> admin.call(
+                "backup_target_set", asked));
+            Retry.of(Backoff.fixed(Duration.ofMillis(500)), 600).run(() -> repositories.exec("test", "-e",
+                "/run/bg1-held-" + tag));
+            repositories.exec("test", "-e", path + "/config");
+            String made = BorgKeys.heldPassphrase(BorgAddress.parse(address));
+            assertThat(made).as("step 3: THE ASSERTION, the passphrase is committed while the Save runs")
+                .matches(EIGHT_WORDS);
+            long writing = System.nanoTime();
+            int written = Models.get(HostModel.class).find().where(HostModel.NAME.eq(SERVER))
+                .assign(HostModel.NAME, SERVER).updateAll();
+            long wroteIn = millisSince(writing);
+            System.out.println("BI1 STEP 3: another writer saved in " + wroteIn + " ms");
+            assertThat(written).as("step 3: it wrote its row").isEqualTo(1);
+            assertThat(wroteIn).as("step 3: THE ASSERTION, within a second while the Save runs").isLessThan(1000);
+            repositories.release(tag);
+            McpHttpSession.Answer saved = saving.get(5, TimeUnit.MINUTES);
+            System.out.println("BI1 STEP 3: " + saved.text());
+            assertThat(saved.error()).as("step 3: " + saved.text()).isFalse();
+            Row storage = Objects.requireNonNull(named(name), "step 3: saved");
+            assertThat(RawValues.map(storage.get(BackupTargetModel.REPOSITORY))).as("step 3: created")
+                .containsKey(BorgRepository.CREATED_AT).containsEntry(BorgRepository.MODE, "repokey");
+            assertThat(reveal(operator, HohenheimSecrets.BORG_PASSPHRASE, storage.get(BackupTargetModel.ID),
+                "passphrase")).as("step 3: with the passphrase committed before it").isEqualTo(made);
+            assertThat(BorgKeys.heldPassphrase(BorgAddress.parse(address))).as("step 3: taken").isNull();
+        } finally {
+            Models.get(BackupTargetModel.class).find().where(BackupTargetModel.NAME.eq(name)).delete();
+            try {
+                new HostService().clientFor(SERVER).removeImage(image, true);
+            } catch (IOException absent) {
+                // never built
             }
         }
     }

@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The kind of a Borg repository on another server (board FO144, screens 2a to 3b): a place that takes backups of apps
@@ -47,8 +48,8 @@ import java.util.Map;
  * person gives one of their own; the server's key is confirmed as SFTP's is ({@link #confirmation}); the passphrase
  * is made at the Save that creates the repository (stored before it does, BorgKeys.pendingPassphrase), or given to
  * attach one that holds backups already. The Save is {@link #settle}: the Test once more, then {@code borg init} or
- * nothing, then the key and id read back; it is Hohenheim's, called by the storage's own save (BackupTargetParts),
- * since a kind never writes a record.
+ * nothing, then the key and id read back; it is Hohenheim's, called before the storage's write opens its transaction
+ * (cms BackupTargetSaves), whose save hook keeps what it settled, since a kind never writes a record.
  *
  * AIDEV-NOTE: module 1 of design BG0 runs every helper of a Test and a Save on this server's own Docker
  * ({@link HostModel#LOCAL_HOST_NAME}); the app's server runs those of its backups from module 2 on.
@@ -241,42 +242,66 @@ public final class BorgStorageKind implements StorageKind<BorgStorageAdapter> {
     }
 
     /**
-     * The Save of a Borg storage whose trial passed: a storage holding a repository already is checked once more
-     * against the repository's id it holds; any other creates the repository or attaches the one there, and keeps
-     * the passphrase, the repository key, Hohenheim's key and what it read of the repository on the row. Any other
-     * kind is left as it is.
+     * What a Save of a Borg storage settled outside the write's transaction, for the write to keep.
      *
-     * @return the check that refused the Save, in the Test's words; null when it is settled
+     * @param refused    the check that refused the Save, in the Test's words; null when it is settled
+     * @param settings   the settings the storage keeps from now on (its key, the passphrase, the repository key)
+     *                   beside the ones it was given; null when it keeps what it holds
+     * @param repository what it read of the repository; null when it keeps what it holds
      */
-    public static @Nullable StorageCheck settle(@NonNull Row row, @NonNull DeclaredStorage declaration) {
-        if (!ID.equals(declaration.kind())) {
-            return null;
+    public record Settled(@Nullable StorageCheck refused, @Nullable Map<String, Object> settings,
+                          @Nullable Map<String, Object> repository) {
+
+        @Override
+        public @NonNull String toString() {
+            return "Settled[" + (this.refused != null ? "refused" : String.valueOf(this.repository)) + "]";
         }
+    }
+
+    /**
+     * The Save of a Borg storage whose trial passed: a storage holding a repository already is checked once more
+     * against the repository's id it holds; any other creates the repository or attaches the one there. It reaches
+     * the repository's server, so it runs before the write's transaction; the write keeps what it answers.
+     *
+     * @param id the stored storage's id, null for a new one
+     */
+    public static @NonNull Settled settle(@Nullable Object id, @NonNull DeclaredStorage declaration) {
         Map<String, Object> settings = StorageKinds.settings(INSTANCE, declaration.settings());
         OutboundUrlGuard guard = StorageKinds.guardFor(declaration);
-        Object id = row.get(BackupTargetModel.ID);
         Row stored = id == null ? null : Models.get(BackupTargetModel.class).findById(id);
         Map<String, Object> held = stored == null ? Map.of() : RawValues.map(stored.get(BackupTargetModel.REPOSITORY));
         String knownId = textOf(held.get(BorgRepository.ID));
         if (knownId != null) {
             BorgRepository.Checked checked = BorgRepository.check(settingsOf(declaration.name(), settings, knownId),
                 guard);
-            return checked.check().isUsable() ? null : checked.check();
+            return new Settled(checked.check().isUsable() ? null : checked.check(), null, null);
         }
         BorgRepository.Settings given = settingsOf(declaration.name(), settings, null);
         BorgRepository.Saved saved;
         try {
             saved = BorgRepository.save(given, guard);
         } catch (BorgRepository.BorgRefusal refused) {
-            return refused.check();
+            return new Settled(refused.check(), null, null);
         }
-        Map<String, Object> written = new LinkedHashMap<>(RawValues.map(row.get(BackupTargetModel.SETTINGS)));
+        Map<String, Object> written = new LinkedHashMap<>();
         written.put(PRIVATE_KEY.getName(), given.privateKey());
         written.put(PASSPHRASE.getName(), saved.passphrase());
         written.put(REPOSITORY_KEY.getName(), saved.repositoryKey());
-        row.set(BackupTargetModel.SETTINGS, written);
-        row.set(BackupTargetModel.REPOSITORY, saved.repository());
-        return null;
+        return new Settled(null, written, saved.repository());
+    }
+
+    /**
+     * @return whether two declarations name the same repository the same way: its address, the server's key, the key
+     *         and passphrase given and the repository key given, as typed (never as resolved from what is pending)
+     */
+    public static boolean sameRepository(@NonNull DeclaredStorage one, @NonNull DeclaredStorage other) {
+        for (String entry : List.of(ADDRESS.getName(), HOST_KEY.getName(), PRIVATE_KEY.getName(),
+                PASSPHRASE.getName(), REPOSITORY_KEY.getName())) {
+            if (!Objects.equals(textOf(one.settings().get(entry)), textOf(other.settings().get(entry)))) {
+                return false;
+            }
+        }
+        return one.name().equals(other.name());
     }
 
     /** @return the public key a person adds at the repository's server: the storage's own, else the pending one */

@@ -221,6 +221,19 @@ final class BorgServer implements AutoCloseable {
         exec("touch", "/run/bg1-" + tag);
     }
 
+    /**
+     * Lets a public key sign in as root running Borg's server for {@link #ALLOWED}; once a repository exists at
+     * {@code path} each sign-in first marks {@code /run/bg1-held-<tag>} and waits (two minutes at most) until
+     * {@link #release} names the same tag: a Save held between its {@code borg init} and its key's export.
+     */
+    void authorizeHeldOnceMade(@NonNull String publicKeyLine, @NonNull String path, @NonNull String tag)
+            throws IOException {
+        append("/root/.ssh/authorized_keys", "command=\"sh -c 'if [ -e " + path + "/config ]; then touch /run/bg1-held-"
+            + tag + "; i=0; while [ ! -e /run/bg1-" + tag + " ] && [ $i -lt 240 ]; do sleep 0.5; i=$((i+1)); done;"
+            + " fi; exec /usr/local/bin/borg serve --restrict-to-path " + ALLOWED + "'\",restrict " + publicKeyLine,
+            "root");
+    }
+
     /** @return the penalties its sshd keeps for sources that end connections without signing in, as it runs */
     @NonNull String penalties() throws IOException {
         for (String line : exec("sshd", "-T").split("\n")) {

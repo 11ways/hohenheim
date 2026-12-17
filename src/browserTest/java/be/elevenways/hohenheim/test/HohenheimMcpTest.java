@@ -143,7 +143,7 @@ public class HohenheimMcpTest extends HohenheimHttpTestBase {
         "hohenheim:linked_server_add", "hohenheim:linked_server_check", "hohenheim:linked_server_offer_join",
         "hohenheim:linked_server_remove", "hohenheim:manage_update_site", "hohenheim:network_app_add",
         "hohenheim:only_listed_reach", "hohenheim:open_framebuffer", "hohenheim:open_shell",
-        "hohenheim:project_address_remove", "hohenheim:project_invitation_accept",
+        "hohenheim:prepare_borg", "hohenheim:project_address_remove", "hohenheim:project_invitation_accept",
         "hohenheim:project_invitation_decline", "hohenheim:project_person_remove", "hohenheim:project_person_role",
         "hohenheim:protect_path", "hohenheim:put_address_online", "hohenheim:put_machine_online",
         "hohenheim:put_online", "hohenheim:put_service_online", "hohenheim:put_stream_online",

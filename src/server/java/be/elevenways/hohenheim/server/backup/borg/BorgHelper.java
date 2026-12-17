@@ -689,7 +689,7 @@ public final class BorgHelper {
         }
     }
 
-    private static @NonNull DockerClient dockerOf(@NonNull String serverName) throws IOException {
+    static @NonNull DockerClient dockerOf(@NonNull String serverName) throws IOException {
         try {
             // Asked first: for the local server it also makes the row that names it, as a fresh install has none.
             return new HostService().clientFor(serverName);

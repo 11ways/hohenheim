@@ -27601,5 +27601,15 @@
   "borg_dump_unread": {"text": "De dump kon niet uit de repository teruggelezen worden. {$reason}", "scope": "violations"},
   "borg_dump_read_back_differs": {"text": "De repository gaf {$found :bytes} voor deze dump, niet de {$size :bytes} waarmee hij verstuurd werd, of andere bytes: hij wordt niet gebruikt, en er werd niets aangeraakt.", "scope": "violations"},
   "borg_recovery_never_shown": {"text": "Nog niet voor het herstelarchief: de wachtzin die deze repository opent, zit in dat archief, en niemand kreeg hem al te zien. Druk eerst op de pagina van deze opslag op Sleutel en wachtzin tonen, en bewaar een kopie.", "scope": "violations"},
-  "borg_recovery_not_one": {"text": "{$name} is geen herstelarchief dat Hohenheim volledig schreef.", "scope": "violations"}
+  "borg_recovery_not_one": {"text": "{$name} is geen herstelarchief dat Hohenheim volledig schreef.", "scope": "violations"},
+  "prepare_borg": [
+    {"text": "Borg voorbereiden", "scope": "hohenheim"},
+    {"text": "{$actor} heeft Borg voorbereid op {$subject}", "scope": "hohenheim", "target": "happened"}
+  ],
+  "prepare_borg_description": {"text": "Bouwt de Borg-image van Hohenheim op deze server met de eigen bouwer van de server, en verwijdert daarna een Borg-image van een vorige Hohenheim die geen container meer gebruikt. Een Test of een Bewaren van een Borg-opslag start het als de image ontbreekt. Alleen beheerders.", "scope": "hohenheim"},
+  "borg_prepare_step": {"text": "De Borg-image van Hohenheim bouwen op deze server", "scope": "backup_target"},
+  "borg_preparing": {"text": "Hohenheim bereidt eerst Borg voor op {$server}; dat duurt ongeveer {$minutes} minuten: run {$run}. Er is niets bewaard of getest; doe hetzelfde opnieuw zodra die run klaar is.", "scope": "backup_target"},
+  "borg_prepared": {"text": "Borg is voorbereid op {$server}.", "scope": "backup_target"},
+  "borg_prepare_failed": {"text": "Borg kon niet worden voorbereid op {$server}: {$reason}", "scope": "backup_target"},
+  "borg_prepares_first": {"text": "Hohenheim bereidt eerst Borg voor op {$server}; dat duurt ongeveer {$minutes} minuten.", "scope": "backup_target"}
 }

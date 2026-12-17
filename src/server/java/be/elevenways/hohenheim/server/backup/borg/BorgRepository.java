@@ -290,9 +290,13 @@ public final class BorgRepository {
         BorgAddress address = settings.address();
         InetAddress pinned = Objects.requireNonNull(pinned(address, guard), "the check just resolved it");
         Found found = checked.found();
-        // Stored before init runs: once the repository exists, this passphrase is the only way into it.
+        // Stored before init runs: once the repository exists, this passphrase is the only way into it. One a person
+        // typed for a repository this Save creates is kept likewise, so the next Save of the address attaches with it.
         String passphrase = settings.passphrase() != null ? settings.passphrase()
             : BorgKeys.pendingPassphrase(address);
+        if (!found.there() && settings.passphrase() != null) {
+            BorgKeys.keepPassphrase(address, settings.passphrase());
+        }
         BorgHelper.Secrets secrets = secrets(settings, passphrase);
         try {
             if (!found.there()) {
@@ -322,7 +326,7 @@ public final class BorgRepository {
                 StorageCheck unread = StorageCheck.found(CommonStorageProblem.REFUSED, settings.storage()
                     + ": the key or the id could not be read back (export " + exported.exitCode() + ", list "
                     + listed.exitCode() + ")");
-                boolean kept = passphrase.equals(BorgKeys.heldPassphrase(address));
+                boolean kept = settings.passphrase() == null && passphrase.equals(BorgKeys.heldPassphrase(address));
                 throw new BorgRefusal(found.there() ? unread : unread.withSteps(List.of(new StorageCheck.Step(
                     words("borg_step_made_not_read_back"), words(kept ? "borg_step_made_not_read_back_kept_detail"
                     : "borg_step_made_not_read_back_given_detail"), false))));

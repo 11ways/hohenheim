@@ -55,6 +55,7 @@ import be.elevenways.hohenheim.server.backup.HohenheimStorages;
 import be.elevenways.hohenheim.server.backup.UploadLedger;
 import be.elevenways.hohenheim.server.backup.borg.BorgBackups;
 import be.elevenways.hohenheim.server.backup.borg.BorgHelper;
+import be.elevenways.hohenheim.server.backup.borg.BorgImage;
 import be.elevenways.hohenheim.server.backup.borg.BorgRuns;
 import be.elevenways.hohenheim.server.backup.borg.BorgRestores;
 import be.elevenways.hohenheim.server.files.FileFailure;
@@ -408,6 +409,14 @@ public final class InstanceBackups {
         HohenheimAccess.requireOperationCapability(instanceId, HohenheimCapabilities.BACKUPS);
         Row owner = requireRow(instanceId);
         BorgBackups.Repository repository = BorgBackups.repositoryOf(storage, BorgBackups.serverOf(owner));
+        // The app's server without Borg's image (another than the one the storage was tested from) is prepared as the
+        // run's first step, said in its line, before the repository's turn is asked or the app is held.
+        try {
+            BorgImage.prepareInRun(repository.serverName(), run::progress);
+        } catch (IOException notPrepared) {
+            throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("borg_backup_not_started")
+                .withArg("server", repository.serverName()).withArg("reason", String.valueOf(notPrepared.getMessage())));
+        }
         Attempt attempt = new Attempt(keepsFailed);
         attempt.repository = repository;
         attempt.run = run;
