@@ -1,9 +1,9 @@
 {% tag HhFanChoice {
-    /* An opened fan's row on a server's page (board FO187 screen 3): the ONE choice of what the fan cools, the one
-       sentence of the answer picked, which changes with the pick before anything is saved, why saving the drives or
-       the processor is refused now where it is, then Save and Cancel. Save posts the answer picked through its hidden
-       carrier form, which the part draws outside (FanChoiceView.forms ending in the answer's token); Cancel opens the
-       page again with no row open. */
+    /* An opened fan's row on a server's page (board FO187 screen 3), or its opened Processor's row (screen 6): the ONE
+       choice of what the fan cools or of the processor's boost, the one sentence of the answer picked, which changes
+       with the pick before anything is saved, why saving it is refused now where it is, then Save and Cancel. Save
+       posts the answer picked through its hidden carrier form, which the part draws outside (FanChoiceView.forms
+       ending in the answer's token); Cancel opens the page again with no row open. */
     public required choice: FanChoiceView
 
     /* The answer picked on the screen, the stored one at first (the part hands choice.picked). */

@@ -167,7 +167,7 @@ public final class DrivesOutOfUse {
      * @return why the drive cannot be taken out of use, null where it can: one without a serial, not there, in a pool
      *         or a set of drives, holding a mounted filesystem, or one the system runs from
      */
-    static @Nullable Microcopy refusal(@NonNull Row server, @NonNull Row row) {
+    public static @Nullable Microcopy refusal(@NonNull Row server, @NonNull Row row) {
         String drive = row.get(HostDriveModel.IDENTITY);
         if (row.get(HostDriveModel.SERIAL) == null || !drive.equals(row.get(HostDriveModel.SERIAL))
                 || !PLAIN.matcher(drive).matches()) {
@@ -260,8 +260,13 @@ public final class DrivesOutOfUse {
         }
     }
 
-    /** @return what a drive out of use is said as: since when, its motor as last found, and its last readings */
-    public static @NonNull Microcopy words(@NonNull Row row, @NonNull Microcopy last) {
+    /**
+     * @param last   its device in the last storage reading, null for a drive never read
+     * @param readAt when that reading was made
+     * @return what a drive out of use is said as: since when, its motor as last found, and its last reading with when
+     *         it was read (board FO187 screen 8)
+     */
+    public static @NonNull Microcopy words(@NonNull Row row, @Nullable StorageDevice last, @Nullable Instant readAt) {
         Instant missing = row.get(HostDriveModel.MISSING_SINCE);
         Instant stopped = row.get(HostDriveModel.STOPPED_AT);
         Integer woken = row.get(HostDriveModel.WOKEN_COUNT);
@@ -271,8 +276,14 @@ public final class DrivesOutOfUse {
             : woken == null || woken == 0 ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_motor_stopped")
             : HohenheimMicrocopy.STORAGE_HEALTH.of("drive_motor_woken").withArg("count", woken)
                 .withArg("at", Objects.requireNonNull((Instant) row.get(HostDriveModel.WOKEN_AT)));
-        return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_out_of_use")
-            .withArg("since", Objects.requireNonNull((Instant) row.get(HostDriveModel.OUT_OF_USE_SINCE)))
-            .withArg("motor", motor).withArg("last", last);
+        Instant since = Objects.requireNonNull(row.get(HostDriveModel.OUT_OF_USE_SINCE));
+        Microcopy state = last == null ? null : last.stateWords();
+        Instant read = last == null ? null : last.heldFrom() != null ? last.heldFrom() : readAt;
+        if (state == null || read == null) {
+            return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_out_of_use_unread").withArg("since", since)
+                .withArg("motor", motor);
+        }
+        return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_out_of_use_read").withArg("since", since)
+            .withArg("motor", motor).withArg("read", read).withArg("last", state);
     }
 }

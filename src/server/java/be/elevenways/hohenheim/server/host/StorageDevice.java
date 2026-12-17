@@ -40,7 +40,8 @@ import java.util.Objects;
  * @param smart      the counters and self-tests an ATA drive is judged by, null for a device judged otherwise; kept
  *                   while it is not read, as {@code log} is
  * @param temperature a drive's temperature and the limit it is judged against, null for a device that reports none
- *                   or a drive not read now: a temperature is never kept from an earlier reading
+ *                   or a drive not read now: a temperature is never kept from an earlier reading, except by a drive
+ *                   out of use, as its last reading, which nothing follows or judges ({@link NotKnown#OUT_OF_USE})
  * @author Jelle De Loecker
  * @since  0.10.0
  */
@@ -272,12 +273,15 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
      */
     public @NonNull StorageDevice keptFor(@NonNull NotKnown why, @Nullable String whyTool, @Nullable Instant readAt) {
         Instant read = this.heldFrom != null ? this.heldFrom : readAt;
+        // AIDEV-NOTE: a drive out of use keeps its last temperature for its page's line (board FO187 screen 8); the
+        // fans, the heat alerts and the temperatures' rows leave such a drive alone by its state, never by this value.
+        DriveTemperature last = why == NotKnown.OUT_OF_USE ? this.temperature : null;
         if (this.state != StorageHealth.NOT_KNOWN && (this.state.severity() != null || why.keepsJudgement())) {
             return new StorageDevice(this.source, this.name, this.state, this.errors, this.scrubbedAt, why, whyTool,
-                read, this.log, this.node, this.smart, null);
+                read, this.log, this.node, this.smart, last);
         }
         return new StorageDevice(this.source, this.name, StorageHealth.NOT_KNOWN, null, null, why, whyTool,
-            this.state == StorageHealth.NOT_KNOWN ? this.heldFrom : read, this.log, this.node, this.smart, null);
+            this.state == StorageHealth.NOT_KNOWN ? this.heldFrom : read, this.log, this.node, this.smart, last);
     }
 
     /** @return whether this reading judged it now, so its state moves the alerts' latch */
@@ -309,6 +313,23 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
                 : HohenheimMicrocopy.STORAGE_HEALTH.of("not_known_since").withArg("reason", why)
                     .withArg("read", this.heldFrom);
         }
+        Microcopy words = this.stateWords();
+        if (this.heldFrom != null) {
+            return HohenheimMicrocopy.STORAGE_HEALTH.of("held").withArg("words", words).withArg("read", this.heldFrom)
+                .withArg("reason", this.reasonWords(this.reason != null ? this.reason : NotKnown.STALE));
+        }
+        return this.reason == null ? words : HohenheimMicrocopy.STORAGE_HEALTH.of("judged_because")
+            .withArg("words", words).withArg("reason", this.reasonWords(this.reason));
+    }
+
+    /**
+     * @return its state in words with what its tool counted, as it was read, saying neither when nor why it was not
+     *         read now; null for a state not known
+     */
+    public @Nullable Microcopy stateWords() {
+        if (this.state == StorageHealth.NOT_KNOWN) {
+            return null;
+        }
         String key = this.errors != null && this.errors > 0
             ? this.scrubbedAt != null ? "row_errors_scrub" : "row_errors"
             : this.scrubbedAt != null ? "row_scrub" : "row";
@@ -328,12 +349,7 @@ public record StorageDevice(@NonNull Identifier source, @Nullable String name, @
         if (this.temperature != null) {
             words = this.temperature.said(words);
         }
-        if (this.heldFrom != null) {
-            return HohenheimMicrocopy.STORAGE_HEALTH.of("held").withArg("words", words).withArg("read", this.heldFrom)
-                .withArg("reason", this.reasonWords(this.reason != null ? this.reason : NotKnown.STALE));
-        }
-        return this.reason == null ? words : HohenheimMicrocopy.STORAGE_HEALTH.of("judged_because")
-            .withArg("words", words).withArg("reason", this.reasonWords(this.reason));
+        return words;
     }
 
     private @NonNull Microcopy reasonWords(@NonNull NotKnown why) {

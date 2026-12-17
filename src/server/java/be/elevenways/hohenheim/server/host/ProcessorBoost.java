@@ -118,19 +118,29 @@ public final class ProcessorBoost {
      * @param holds what Hohenheim holds it at, null where the machine decides and Hohenheim writes nothing
      */
     public record Choice(@NonNull String token, @Nullable Boolean holds) {
+
+        /** @return its answer on a server's page: Left to the machine, Kept on, Kept off */
+        public @NonNull Microcopy words() {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_choice_" + this.token);
+        }
+
+        /** @return the one sentence a server's page shows under the choice while this answer is picked */
+        public @NonNull Microcopy sentence() {
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_sentence_" + this.token);
+        }
     }
 
     /** The default: the machine decides. */
     public static final Choice MACHINE = new Choice("machine", null);
 
-    /** Hohenheim holds it off: cooler, a little slower. */
-    public static final Choice HELD_OFF = new Choice(OFF, false);
-
     /** Hohenheim holds it on. */
     public static final Choice HELD_ON = new Choice(ON, true);
 
-    /** Every choice, in the order offered. */
-    public static final List<Choice> CHOICES = List.of(MACHINE, HELD_OFF, HELD_ON);
+    /** Hohenheim holds it off: cooler, a little slower. */
+    public static final Choice HELD_OFF = new Choice(OFF, false);
+
+    /** Every choice, in the order offered (board FO187 screen 6). */
+    public static final List<Choice> CHOICES = List.of(MACHINE, HELD_ON, HELD_OFF);
 
     /**
      * The choice of a machine, as last made.
@@ -195,6 +205,33 @@ public final class ProcessorBoost {
         /** @return the one line of its read; null for a machine never read */
         public @Nullable Microcopy words() {
             return ProcessorBoost.words(this);
+        }
+
+        /**
+         * @return the line of the Processor's row on a server's page (board FO187 screen 6): what the machine says,
+         *         then what Hohenheim holds since when and by whom, how often it was found changed and set back, a
+         *         refusal; null where the processor offers none or was never read ({@link #absentWords})
+         */
+        public @Nullable Microcopy pageWords() {
+            return ProcessorBoost.pageWords(this);
+        }
+
+        /** @return whether its page line stands under the Processor's row while the row is shut: Hohenheim acts on it */
+        public boolean stands() {
+            return this.offered() && (this.chosen.choice().holds() != null
+                || Objects.requireNonNull(this.state).taken() != null || this.state.refusal() != null);
+        }
+
+        /**
+         * @return why a server's page offers no choice of its boost, in one line under its temperatures: never read,
+         *         or a processor that offers none; null where it offers one
+         */
+        public @Nullable Microcopy absentWords() {
+            if (this.offered()) {
+                return null;
+            }
+            return HohenheimMicrocopy.SERVER_OVERVIEW.of(this.state == null ? "boost_page_not_read"
+                : "boost_page_not_offered").withArg("server", this.machine);
         }
     }
 
@@ -474,6 +511,11 @@ public final class ProcessorBoost {
         Map<String, Object> keyed = new LinkedHashMap<>();
         keyed.put(CHOSEN_KEY, chosen);
         State before = stateOf(through);
+        if (before != null && !Objects.equals(chosenOf(through).choice().holds(), asked.holds())) {
+            // The count of changes back belongs to the hold it was made under: a new hold starts it again.
+            before = new State(before.way(), before.on(), before.taken(), before.since(), 0, null, before.refusal(),
+                before.at(), before.established());
+        }
         if (before != null) {
             keyed.put(KEY, toMap(switched(through, asked, before, at)));
         }
@@ -596,6 +638,45 @@ public final class ProcessorBoost {
 
     private static @NonNull Microcopy onWords(@Nullable Boolean on) {
         return HohenheimMicrocopy.SERVER_OVERVIEW.of(on == null ? "boost_not_known" : on ? "boost_on" : "boost_off");
+    }
+
+    private static @Nullable Microcopy pageWords(@NonNull Boost boost) {
+        if (!boost.offered()) {
+            return null;
+        }
+        State state = Objects.requireNonNull(boost.state());
+        List<Microcopy> said = new ArrayList<>();
+        said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(state.on() == null ? "boost_page_not_known"
+            : state.on() ? "boost_page_on" : "boost_page_off"));
+        Chosen chosen = boost.chosen();
+        Boolean holds = chosen.choice().holds();
+        if (holds != null && state.since() != null) {
+            Instant since = chosen.at() != null ? chosen.at() : state.since();
+            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(chosen.by() == null ? "boost_page_held"
+                    : "boost_page_held_by").withArg("held", onWords(holds)).withArg("since", since)
+                .withArg("by", Objects.toString(chosen.by(), "")));
+        } else if (holds != null) {
+            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_held_next").withArg("held", onWords(holds)));
+        } else if (state.taken() != null) {
+            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_giving_back")
+                .withArg("found", onWords(ON.equals(state.taken()))));
+        }
+        if (holds != null && state.again() > 0 && state.againAt() != null) {
+            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_page_again").withArg("found", onWords(!holds))
+                .withArg("held", onWords(holds)).withArg("count", state.again()).withArg("at", state.againAt()));
+        }
+        if (state.refusal() != null) {
+            said.add(HohenheimMicrocopy.SERVER_OVERVIEW.of("boost_read_refused")
+                .withArg("since", state.refusal().since()).withArg("words", state.refusal().words()));
+        }
+        List<Microcopy> spaced = new ArrayList<>();
+        for (Microcopy one : said) {
+            if (!spaced.isEmpty()) {
+                spaced.add(Microcopy.literal(" "));
+            }
+            spaced.add(one);
+        }
+        return Microcopy.concat(spaced);
     }
 
     /** @return what server_set says after it switched the boost: the machine's line as it is now; null for none */

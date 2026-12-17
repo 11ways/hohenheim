@@ -3,8 +3,10 @@
    row close to its limit) and the fans per connector with what each cools (a mark only on one that stands still),
    closed by the line of the connectors where nothing ever turned, which drive the drives' fans follow and the one
    quiet sentence of what happens in doubt. For whoever manages the server a fan's row opens to its one choice
-   (hh-fan-choice), each answer's carrier form hidden here. A machine that runs its own fans shows its temperatures and
-   the one line under them. #}
+   (hh-fan-choice), and the Processor's row to its boost's, each answer's carrier form hidden here; the boost's line
+   stands under the Processor's row while Hohenheim holds it, and a drive out of use recedes with its line under it
+   (screens 6 and 8). A machine that runs its own fans shows its temperatures and the one line under them; one whose
+   processor offers no boost to set, why. #}
 {% declare widget: WidgetInstance %}
 {% declare data: CoolingView = null %}
 
@@ -16,6 +18,13 @@
     </pl-section-header>
     <div class="hh-cooling-lists">
         <div class="hh-cooling-list">
+            {% each data.temperatures as heat %}
+            {% if heat.choice != null %}
+            {% each heat.choice.answers as answer %}
+            <form id={% heat.choice.forms + answer.token %} method="post" action={% answer.press %} hidden>{% csrf() %}</form>
+            {% /each %}
+            {% /if %}
+            {% /each %}
             <pl-table variant="card" data-hh-cooling-temperatures>
                 <pl-table-header><pl-table-row>
                     <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_of", scope: "server_overview") }}</pl-table-head>
@@ -23,18 +32,31 @@
                     <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_limit", scope: "server_overview") }}</pl-table-head>
                     <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
-                <pl-table-body>
-                    {% each data.temperatures as heat %}
-                    <pl-table-row group={% heat.group %} attr:data-hh-heat={% heat.name %}>
+                {% each data.temperatures as heat %}
+                <pl-table-body fold={% heat.choice != null %} open={% heat.open %} attr:data-hh-heat={% heat.name %}>
+                    <pl-table-row group={% heat.group %} inactive={% heat.quiet %}>
                         <pl-table-cell nowrap={% true %}>{{ heat.name }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{{ heat.now }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %}>{{ heat.limit }}</pl-table-cell>
-                        <pl-table-cell nowrap={% true %}>{% if heat.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="warning" data-hh-heat-near>{{ heat.mark }}</pl-badge></span>{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}><span class="hh-cooling-tail">{% if heat.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="warning" data-hh-heat-near>{{ heat.mark }}</pl-badge></span>{% /if %}{% if heat.choice != null %}<pl-table-fold-trigger variant="ghost" ariaLabel={% heat.choice.label %}></pl-table-fold-trigger>{% /if %}</span></pl-table-cell>
                     </pl-table-row>
-                    {% /each %}
+                    {% if heat.choice != null %}
+                    <pl-table-row data-detail stands={% heat.stands %}>
+                        <pl-table-detail-cell>
+                            {% if heat.line != null %}<span class="hh-cooling-line" data-hh-heat-line>{{ heat.line }}</span>{% /if %}
+                            <div class="hh-opened-only"><hh-fan-choice choice={% heat.choice %} picked={% heat.choice.picked %}></hh-fan-choice></div>
+                        </pl-table-detail-cell>
+                    </pl-table-row>
+                    {% elseif heat.line != null %}
+                    <pl-table-row data-detail>
+                        <pl-table-detail-cell><span class="hh-cooling-line" data-hh-heat-line>{{ heat.line }}</span></pl-table-detail-cell>
+                    </pl-table-row>
+                    {% /if %}
                 </pl-table-body>
+                {% /each %}
             </pl-table>
             {% if data.ownFans != null %}<p data-hh-cooling-own-fans>{{ data.ownFans }}</p>{% /if %}
+            {% if data.noBoost != null %}<p data-hh-cooling-no-boost>{{ data.noBoost }}</p>{% /if %}
         </div>
         {% if data.drivable %}
         <div class="hh-cooling-list">
@@ -51,7 +73,6 @@
                     <pl-table-head columnWidth="fit" nowrap={% true %}>{{ t("cooling_head_speed", scope: "server_overview") }}</pl-table-head>
                     <pl-table-head columnWidth="fill" nowrap={% true %}>{{ t("cooling_head_cools", scope: "server_overview") }}</pl-table-head>
                     <pl-table-head columnWidth="fit"></pl-table-head>
-                    <pl-table-head columnWidth="fit"></pl-table-head>
                 </pl-table-row></pl-table-header>
                 {% each data.fans as fan %}
                 <pl-table-body fold={% fan.choice != null %} open={% fan.open %} attr:data-hh-fan={% fan.connector %}>
@@ -59,8 +80,7 @@
                         <pl-table-cell nowrap={% true %}>{{ fan.connector }}</pl-table-cell>
                         <pl-table-cell nowrap={% true %} data-hh-fan-speed>{{ fan.speed }}</pl-table-cell>
                         <pl-table-cell data-hh-fan-cools>{{ fan.cools }}</pl-table-cell>
-                        <pl-table-cell nowrap={% true %}>{% if fan.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="destructive" data-hh-fan-still>{{ fan.mark }}</pl-badge></span>{% /if %}</pl-table-cell>
-                        <pl-table-cell>{% if fan.choice != null %}<pl-table-fold-trigger variant="ghost" ariaLabel={% fan.choice.label %}></pl-table-fold-trigger>{% /if %}</pl-table-cell>
+                        <pl-table-cell nowrap={% true %}><span class="hh-cooling-tail">{% if fan.mark != null %}<span class="hh-cooling-mark"><pl-badge variant="destructive" data-hh-fan-still>{{ fan.mark }}</pl-badge></span>{% /if %}{% if fan.choice != null %}<pl-table-fold-trigger variant="ghost" ariaLabel={% fan.choice.label %}></pl-table-fold-trigger>{% /if %}</span></pl-table-cell>
                     </pl-table-row>
                     {% if fan.choice != null %}
                     <pl-table-row data-detail>

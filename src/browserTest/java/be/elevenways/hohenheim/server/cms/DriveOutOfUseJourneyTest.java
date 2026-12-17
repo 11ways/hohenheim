@@ -7,6 +7,7 @@ import be.elevenways.hohenheim.model.NotificationChannelModel;
 import be.elevenways.hohenheim.server.host.DiskSpace;
 import be.elevenways.hohenheim.server.host.DriveSelfTests;
 import be.elevenways.hohenheim.server.host.DriveSmart;
+import be.elevenways.hohenheim.server.host.DriveTemperature;
 import be.elevenways.hohenheim.server.host.HostAlerts;
 import be.elevenways.hohenheim.server.host.HostDrives;
 import be.elevenways.hohenheim.server.host.HostProbe;
@@ -176,8 +177,9 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
             assertThat(argon.get(HostDriveModel.OUT_OF_USE_SINCE)).as("step 3: since").isNotNull();
             assertThat(argon.get(HostDriveModel.STOPPED_AT)).as("step 3: stopped").isNotNull();
             assertThat(argon.get(HostDriveModel.WOKEN_COUNT)).as("step 3: the first stop counts nothing").isNull();
-            assertThat(read(gobelijn, operator)).as("step 3: the read, its time in the house form")
-                .containsPattern("Out of use since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, stopped\\. Last read: Healthy");
+            assertThat(read(gobelijn, operator)).as("step 3: the read, its times in the house form")
+                .containsPattern("Out of use since \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}, stopped\\. Last read"
+                    + " \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}: Healthy");
 
             // 4. The next minutes: the helper finds it asleep; the fans follow botany, 10 under its 70: pwm 204; the
             //    temperatures say argon out of use, not followed. Nothing else is sent to the machine.
@@ -194,24 +196,33 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
                 .isEqualTo(argon.get(HostDriveModel.STOPPED_AT));
 
             // 5. The self-tests: due on both, started on botany alone, even while the reading still judges argon now.
+            //    The reading holds argon's temperature, its last before the sweep leaves it alone.
             List<String> asked = new ArrayList<>();
             HostShell tests = (script, timeoutSeconds) -> {
                 asked.add(script);
                 return new HostShell.Result(0, "");
             };
-            CoolingWorld.drives(gobelijn, Now.instant(), smart(ARGON), smart(BOTANY));
+            CoolingWorld.drives(gobelijn, Now.instant(), smart(ARGON).withTemperature(new DriveTemperature(48, 55,
+                true, false)), smart(BOTANY));
             assertThat(DriveSelfTests.runDue(CoolingWorld.server(gobelijn), tests, Now.instant())).as("step 5: botany's")
                 .isEqualTo(new DriveSelfTests.Started(BOTANY, DriveSelfTests.Kind.LONG));
             assertThat(String.join("\n", asked)).as("step 5: argon never asked").contains(BOTANY).doesNotContain(ARGON);
 
             // 6. The sweep names argon to the SMART read, which leaves it alone: its last reading is held with when it
-            //    was read and why it is not read now; no self-test starts on it.
+            //    was read, its temperature with it, which the temperatures keep on its row and no fan follows; no
+            //    self-test starts on it.
             sweep(name, machine, "sda=" + BOTANY, "sdb=" + ARGON, "sdc=" + MEMBER, "nvme0n1=" + SYSTEM);
             assertThat(machine.sweeps.getLast()).as("step 6: the SMART read told to leave argon alone")
                 .contains(ARGON);
-            assertThat(read(gobelijn, operator)).as("step 6: held, never a fresh healthy")
-                .contains("Last read: Healthy").contains(", as last read ")
-                .contains("not read now: it is out of use, and Hohenheim does not wake it to read it");
+            assertThat(read(gobelijn, operator)).as("step 6: held as last read, never a fresh healthy")
+                .containsPattern("stopped\\. Last read \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}: Healthy")
+                .doesNotContain("not read now");
+            ServerCooling.Temperature last = ServerCooling.of(CoolingWorld.server(gobelijn)).temperatures().stream()
+                .filter(temperature -> ARGON.equals(temperature.drive())).findFirst().orElseThrow();
+            assertThat(last.celsius() + "/" + last.limit() + " out=" + (last.out() != null) + " near=" + last.near())
+                .as("step 6: its last temperature kept, out of use, never near").isEqualTo("48/55 out=true near=false");
+            assertThat(Objects.requireNonNull(last.out()).lastRead()).as("step 6: read when the reading was made")
+                .isNotNull();
             asked.clear();
             DriveSelfTests.runDue(CoolingWorld.server(gobelijn), tests, Now.instant());
             assertThat(String.join("\n", asked)).as("step 6: still no self-test on argon").doesNotContain(ARGON);
@@ -241,8 +252,8 @@ class DriveOutOfUseJourneyTest extends HohenheimHttpTestBase {
             // 9. Back in its bay: the first sweep that finds it already leaves it alone. Put back in use: nothing sent
             //    to stop it; the next sweep asks it again and the read says its fresh state; the minute asks nothing.
             sweep(name, machine, "sda=" + BOTANY, "sdb=" + ARGON, "sdc=" + MEMBER, "nvme0n1=" + SYSTEM);
-            assertThat(read(gobelijn, operator)).as("step 9: back, still left alone")
-                .contains("it is out of use, and Hohenheim does not wake it to read it");
+            assertThat(machine.sweeps.getLast()).as("step 9: back, still left alone").contains(ARGON);
+            assertThat(read(gobelijn, operator)).as("step 9: still out of use").contains("Out of use since ");
             assertThat(admin.call("server_set", Map.of("code", code, "drives", ARGON + "=in_use")).error())
                 .as("step 9: put back").isFalse();
             assertThat(drive(gobelijn, ARGON).get(HostDriveModel.OUT_OF_USE_SINCE)).as("step 9: in use").isNull();

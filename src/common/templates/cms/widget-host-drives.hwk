@@ -1,12 +1,13 @@
 {# A server's drives (board FO146 screen 1, FO158 screen 1): bay, size, model, serial and what each holds; their health
    said once under the heading; under them the pools on them that have a page, each opening it (FO184); a mark and its
-   reason only on a drive that is not fine, whose own line stands open;
-   every drive's line opens to its self-tests. #}
+   reason only on a drive that is not fine, whose line stands under its row, as the line of a drive out of use does
+   under its receding row (FO187 screen 8); every drive's row opens to its self-tests and, for whoever manages the
+   server, "Take out of use" with its dialog, "Put back in use", or why it cannot be taken out of use (screen 7). #}
 {% declare widget: WidgetInstance %}
 {% declare data: DrivesView = null %}
 
 {% if data %}
-<section class="widget hh-overview-card hh-drives">
+<section class="widget hh-overview-card hh-drives" id="hh-drives">
     <pl-section-header>
         <h2>{{ t("drives_heading", scope: "server_overview") }}</h2>
         <pl-section-header-lead>{{ data.summary }}</pl-section-header-lead>
@@ -23,7 +24,7 @@
             <pl-table-head columnWidth="fit"></pl-table-head>
         </pl-table-row></pl-table-header>
         {% each data.drives as drive %}
-        <pl-table-body fold={% true %} open={% drive.open %}>
+        <pl-table-body fold={% true %} attr:data-hh-drive={% drive.serial %}>
             <pl-table-row inactive={% drive.quiet %}>
                 <pl-table-cell nowrap={% true %}>{{ drive.bay }}</pl-table-cell>
                 <pl-table-cell nowrap={% true %}>{{ drive.size }}</pl-table-cell>
@@ -37,10 +38,39 @@
                     <pl-table-fold-trigger variant="ghost" ariaLabel={% drive.testsLabel %}></pl-table-fold-trigger>
                 </pl-table-cell>
             </pl-table-row>
-            <pl-table-row data-detail>
+            <pl-table-row data-detail stands={% drive.stands %}>
                 <pl-table-detail-cell>
-                    {% if drive.reason %}<p>{{ drive.reason }}</p>{% /if %}
-                    <p>{{ drive.tests }}</p>
+                    <div class="hh-drive-opened">
+                        {% if drive.reason %}<span data-hh-drive-line>{{ drive.reason }}</span>{% /if %}
+                        <span class="hh-opened-only" data-hh-drive-tests>{{ drive.tests }}</span>
+                        {% if drive.use != null %}
+                        <div class="hh-opened-only">
+                        {% if drive.use.refused != null %}
+                        <span class="text-muted" data-hh-drive-refused>{{ drive.use.refused }}</span>
+                        {% else %}
+                        <form id={% drive.use.form %} method="post" action={% drive.use.press %} hidden>{% csrf() %}</form>
+                        {% if drive.use.title != null %}
+                        <pl-dialog>
+                            <pl-dialog-trigger><pl-button variant="secondary" size="sm" data-hh-drive-use>{{ drive.use.button }}</pl-button></pl-dialog-trigger>
+                            <pl-dialog-content size="default" narrow="sheet" data-hh-drive-dialog>
+                                <pl-dialog-header>
+                                    <pl-dialog-title data-hh-drive-dialog-title>{{ drive.use.title }}</pl-dialog-title>
+                                    <pl-dialog-description data-hh-drive-dialog-about>{{ drive.use.about }}</pl-dialog-description>
+                                </pl-dialog-header>
+                                <div class="flex flex-col gap-md" data-hh-drive-says>{% each drive.use.says as said %}<p>{{ said }}</p>{% /each %}</div>
+                                <pl-dialog-footer>
+                                    <pl-button type="submit" form={% drive.use.form %} variant="primary" data-hh-drive-confirm>{{ drive.use.confirm }}</pl-button>
+                                    <pl-dialog-close><pl-button type="button" variant="ghost">{{ drive.use.cancel }}</pl-button></pl-dialog-close>
+                                </pl-dialog-footer>
+                            </pl-dialog-content>
+                        </pl-dialog>
+                        {% else %}
+                        <pl-button type="submit" form={% drive.use.form %} variant="secondary" size="sm" data-hh-drive-use>{{ drive.use.button }}</pl-button>
+                        {% /if %}
+                        {% /if %}
+                        </div>
+                        {% /if %}
+                    </div>
                 </pl-table-detail-cell>
             </pl-table-row>
         </pl-table-body>

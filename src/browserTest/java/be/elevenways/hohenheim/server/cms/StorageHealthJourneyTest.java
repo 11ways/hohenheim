@@ -2,6 +2,7 @@ package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.AttentionItem;
 import be.elevenways.hohenheim.HohenheimEndpoints;
+import be.elevenways.hohenheim.HohenheimSlugs;
 import be.elevenways.hohenheim.host.DriveView;
 import be.elevenways.hohenheim.host.DrivesView;
 import be.elevenways.hohenheim.model.HostAlertLatchModel;
@@ -1076,20 +1077,21 @@ class StorageHealthJourneyTest {
                 // 10. The page: a mark, an open line and its reason only on a drive that is not fine, health said once
                 //     beside the heading; the server's own disk recedes.
                 DrivesView page = HostOverviewState.drivesView(hosts.findById(id),
-                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver());
+                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver(),
+                    HohenheimSlugs.ADMIN);
                 assertThat(page.summary()).as("step 10: health said once").isEqualTo("All healthy but 3");
                 List<String> lines = new ArrayList<>();
                 for (DriveView view : page.drives()) {
                     lines.add(view.bay() + " | " + view.model() + " | " + view.serial() + " | " + view.holds() + " | "
-                        + view.mark() + " | open=" + view.open() + " | quiet=" + view.quiet());
+                        + view.mark() + " | stands=" + view.stands() + " | quiet=" + view.quiet());
                 }
                 assertThat(lines).as("step 10: one line per drive")
                     .containsExactly("SATA 1 | Samsung SSD 870 EVO 500GB | WD-AAA | " + DRIVES + " itself | Failing"
-                            + " | open=true | quiet=true",
-                        "SAS 2 | WDC WD80EFZZ-68BTXN0 | WD-BBB | A filesystem called films1 | null | open=false"
+                            + " | stands=true | quiet=true",
+                        "SAS 2 | WDC WD80EFZZ-68BTXN0 | WD-BBB | A filesystem called films1 | null | stands=false"
                             + " | quiet=false",
-                        "Slot 03 | WDC WD80EFZZ-68BTXN0 | WD-CCC | Empty | Replace soon | open=true | quiet=false",
-                        "Not known | ST16000NM001G-2KK103 | WD-DDD | Part of pool tank | Replace soon | open=true"
+                        "Slot 03 | WDC WD80EFZZ-68BTXN0 | WD-CCC | Empty | Replace soon | stands=true | quiet=false",
+                        "Not known | ST16000NM001G-2KK103 | WD-DDD | Part of pool tank | Replace soon | stands=true"
                             + " | quiet=false");
                 assertThat(page.drives().get(2).reason()).as("step 10: the reason on the not-fine drive's line")
                     .isEqualTo("Replace soon. The long self-test failed at 62%");
@@ -1114,7 +1116,8 @@ class StorageHealthJourneyTest {
                 Map<String, Integer> fewer = roundTrips(() -> HostDrives.readLines(List.of(String.valueOf(id)),
                     TenantConduits.operator()));
                 Map<String, Integer> fewerPage = roundTrips(() -> HostOverviewState.drivesView(hosts.findById(id),
-                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver()));
+                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver(),
+                    HohenheimSlugs.ADMIN));
                 long steady = writesOfDrives(() -> sweep(DRIVES, inventory(true), fourDrives(0, 41, false, null),
                     MD_PART));
                 for (int extra = 0; extra < 8; extra++) {
@@ -1128,7 +1131,8 @@ class StorageHealthJourneyTest {
                 assertThat(roundTrips(() -> HostDrives.readLines(List.of(String.valueOf(id)),
                     TenantConduits.operator()))).as("step 12: the tool's read, flat").isEqualTo(fewer);
                 assertThat(roundTrips(() -> HostOverviewState.drivesView(hosts.findById(id),
-                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver())))
+                    Models.get(HostDriveModel.class).findByServerId(id), ENGLISH, Zenit.getMessageResolver(),
+                    HohenheimSlugs.ADMIN)))
                     .as("step 12: the page's read, flat").isEqualTo(fewerPage);
                 assertThat(steady).as("step 12: a steady sweep writes no drive").isZero();
             } finally {

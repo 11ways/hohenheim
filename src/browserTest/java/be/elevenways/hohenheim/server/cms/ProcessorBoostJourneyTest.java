@@ -188,7 +188,8 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
                 .contains("changed it back once").doesNotContain("cannot set it");
 
             // 8. Held on through the setting's own home, as another part of Hohenheim (a benchmark) switches it: on at
-            //    once; the machine turning it off is set on again at the next minute and counted.
+            //    once; the machine turning it off is set on again at the next minute and counted, from nothing: the
+            //    count of a hold starts again with a new one.
             box.take();
             ProcessorBoost.Boost on = ProcessorBoost.switchTo(CoolingWorld.server(id), ProcessorBoost.HELD_ON);
             assertThat(box.take()).as("step 8: set on at once").containsExactly("set " + row + " on");
@@ -200,7 +201,7 @@ class ProcessorBoostJourneyTest extends HohenheimHttpTestBase {
             assertThat(box.take()).as("step 8: set on again").containsExactly("set " + row + " on");
             assertThat(boostLine(id, operator)).as("step 8: held on, counted").singleElement().asString()
                 .startsWith("Processor boost: on, held on by Hohenheim since")
-                .contains("The machine changed it back 2 times");
+                .contains("The machine changed it back once,");
 
             // 9. Given back to the machine at once, set in the call to what it said when Hohenheim took it (on, step 5)
             //    though it says on already: a switch always acts on the machine. Nothing is written after.

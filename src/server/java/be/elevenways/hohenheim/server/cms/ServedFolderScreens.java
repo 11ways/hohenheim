@@ -262,16 +262,22 @@ public final class ServedFolderScreens {
 
     /**
      * The presses of a server's page on its own change (server_set): its switches, "Serve shared folders to computers"
-     * and SFTP, turning the one its press names ({@link #SWITCH}) the other way, and a fan's choice of what it cools
-     * ({@link CoolingParts#pressed}), which names a fan instead.
+     * and SFTP, turning the one its press names ({@link #SWITCH}) the other way, a fan's choice of what it cools or the
+     * processor's boost ({@link CoolingParts#pressed}), and a drive taken out of use or put back
+     * ({@link DriveUseParts#pressed}), which name a fan, the boost or a drive instead.
      */
     static final PanelAction<Row> SERVE_SWITCH = PanelAction.<Row, String>places(HostingRecordWrites.HOSTS.change(),
             ActionPlacement.ROW, (request, code) -> CmsActionResult.refresh())
-        .query(SWITCH, HohenheimParams.FAN, HohenheimParams.FAN_COOLS)
+        .query(SWITCH, HohenheimParams.FAN, HohenheimParams.FAN_COOLS, HohenheimParams.BOOST, HohenheimParams.DRIVE,
+            HohenheimParams.DRIVE_USE)
         .preset((server, request) -> {
-            OperationInput.Values fan = CoolingParts.pressed(request.conduit());
-            if (fan != null) {
-                return fan;
+            OperationInput.Values cooling = CoolingParts.pressed(request.conduit());
+            if (cooling != null) {
+                return cooling;
+            }
+            OperationInput.Values drive = DriveUseParts.pressed(request.conduit());
+            if (drive != null) {
+                return drive;
             }
             BooleanField field = switched(request.conduit().getParameter(SWITCH));
             return new OperationInput.Values(Map.of(field.getName(), !on(server, field)));

@@ -3,12 +3,14 @@ package be.elevenways.hohenheim.server.cms;
 import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.server.host.DriveTemperature;
+import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostReadings;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.HostStorage;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
 import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
+import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.StorageDevice;
 import be.elevenways.hohenheim.server.host.StorageHealth;
 import be.elevenways.hohenheim.server.host.StorageHealthSources;
@@ -132,6 +134,9 @@ final class CoolingWorld {
         private long busy = 1_000;
         private long idle = 8_000;
 
+        /** What Gobelijn's boost files say each minute ({@code global 1}), null for a minute that reads none. */
+        volatile String boost;
+
         Minutes(Instant base) {
             this.base = base;
         }
@@ -148,11 +153,13 @@ final class CoolingWorld {
         void read(int serverId, int k, int processor, Integer peak, String fans) {
             this.settle(serverId, k, GOBELIJN_SENSORS + "k10temp " + processor * 1000 + " - - Tccd1\n"
                 + (peak == null ? "" : "@@hh temp_peak\nk10temp " + peak * 1000 + " - - Tccd1\n")
-                + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans);
+                + "@@hh fan\namdgpu 1 0 83 2\nnct6799 1 0 185 5\nnct6799 3 0 0 5\nnct6799 4 0 255 0\n" + fans
+                + (this.boost == null ? "" : "@@hh boost\n" + this.boost + "\n"));
         }
 
+        /** Reads Lambik's minute {@code k}: its sensors, and a processor whose kernel offers no boost file. */
         void readLambik(int serverId, int k) {
-            this.settle(serverId, k, LAMBIK_SENSORS);
+            this.settle(serverId, k, LAMBIK_SENSORS + "@@hh boost\n");
         }
 
         private void settle(int serverId, int k, String sensors) {
@@ -170,14 +177,24 @@ final class CoolingWorld {
         }
     }
 
-    /** Gobelijn's privileged helper as its fan-control arm answers: each call kept, a refusal when one is set. */
+    /**
+     * Gobelijn's privileged helper as its arms answer: each fan-control call kept as its arguments, each other call
+     * as its verb and arguments; the processor-boost arm sets and prints its global boost file, the drive-stop arm
+     * answers {@link #stop} for each drive, and the boost files read as they stand; a refusal when one is set.
+     */
     static final class Helper implements HostShell {
 
         private static final Pattern CALL = Pattern.compile(Pattern.quote(PrivilegedHelper.PATH)
-            + "' fan-control((?: '[^']*')*)");
+            + "' ([a-z]+(?:-[a-z]+)+)((?: '[^']*')*)");
 
         final List<String> calls = new CopyOnWriteArrayList<>();
         volatile String refusal;
+
+        /** Whether the machine's processor boosts. */
+        volatile boolean boostOn = true;
+
+        /** What drive-stop says of a drive: stopped (found spinning) or asleep. */
+        volatile String stop = DrivesOutOfUse.STOPPED;
 
         /** @return the calls since the last take, and forgets them */
         List<String> take() {
@@ -188,13 +205,31 @@ final class CoolingWorld {
 
         @Override
         public Result run(String script, long timeoutSeconds) {
+            if (script.equals(ProcessorBoost.READ)) {
+                return new Result(0, "@@hh boost\nglobal " + (this.boostOn ? 1 : 0) + "\n");
+            }
             Matcher call = CALL.matcher(script);
             if (!call.find()) {
                 return new Result(1, "not on this machine");
             }
-            this.calls.add(call.group(1).replace("'", "").trim());
-            return this.refusal == null ? new Result(0, "")
-                : new Result(77, "hohenheim-helper: refused: " + this.refusal);
+            String verb = call.group(1);
+            String args = call.group(2).replace("'", "").trim();
+            this.calls.add(verb.equals(PrivilegedHelper.Verb.FAN_CONTROL.token()) ? args : verb + " " + args);
+            if (this.refusal != null) {
+                return new Result(77, "hohenheim-helper: refused: " + this.refusal);
+            }
+            if (verb.equals(PrivilegedHelper.Verb.PROCESSOR_BOOST.token())) {
+                this.boostOn = args.endsWith(" " + ProcessorBoost.ON);
+                return new Result(0, "boost global " + (this.boostOn ? ProcessorBoost.ON : ProcessorBoost.OFF));
+            }
+            if (verb.equals(PrivilegedHelper.Verb.DRIVE_STOP.token())) {
+                StringBuilder said = new StringBuilder();
+                for (String serial : args.split(" ")) {
+                    said.append(this.stop).append(' ').append(serial).append('\n');
+                }
+                return new Result(0, said.toString());
+            }
+            return new Result(0, "");
         }
     }
 }

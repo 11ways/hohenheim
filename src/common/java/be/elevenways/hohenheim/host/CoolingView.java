@@ -17,24 +17,31 @@ import java.util.List;
  * @param follows      which drive the drives' fans follow now, null where none does
  * @param note         the quiet sentence under the fans: safe when in doubt, and that a row opens; null without fans
  * @param ownFans      the one line of a machine that runs its fans itself, null where Hohenheim may set them
+ * @param noBoost      why the Processor's row offers no choice of its boost, null where it does
  * @author Jelle De Loecker
  * @since  0.10.0
  */
 @HawkeyeClass
 public record CoolingView(String summary, List<Heat> temperatures, boolean drivable, List<Fan> fans,
                           @Nullable String empty, @Nullable String follows, @Nullable String note,
-                          @Nullable String ownFans) {
+                          @Nullable String ownFans, @Nullable String noBoost) {
 
     /**
      * One row of the temperatures.
      *
-     * @param now   its degrees, empty on the group row
-     * @param limit its own limit, empty where it states none
-     * @param mark  "Close to its limit" on a row within 5 degrees of it, null on a quiet one
-     * @param group whether it is the row heading the drives
+     * @param now    its degrees, empty on the group row and on a drive out of use
+     * @param limit  its own limit, empty where it states none
+     * @param mark   "Close to its limit" on a row within 5 degrees of it, null on a quiet one
+     * @param group  whether it is the row heading the drives
+     * @param quiet  whether it recedes: a drive out of use
+     * @param line   the line under the row (the boost the processor's row holds, a drive out of use), null for none
+     * @param stands whether that line stands while the row is shut; else it shows only with the row opened
+     * @param open   whether the row stands opened: the one the page's address asks
+     * @param choice what opening the row offers (the processor's boost), null for a row that does not open
      */
     @HawkeyeClass
-    public record Heat(String name, String now, String limit, @Nullable String mark, boolean group) {
+    public record Heat(String name, String now, String limit, @Nullable String mark, boolean group, boolean quiet,
+                       @Nullable String line, boolean stands, boolean open, @Nullable FanChoiceView choice) {
     }
 
     /**

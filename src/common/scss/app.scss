@@ -646,11 +646,12 @@
         gap: var(--pl-space-lg);
     }
 
-    // A server's temperatures and fans (FO187 screen 1): the temperatures and the fans as two lists side by side, each
-    // with the lines under it a step apart.
+    // A server's temperatures and fans (FO187 screen 1): the temperatures and the fans as two lists side by side, the
+    // temperatures a little wider to hold the chevron beside Close to its limit, each with the lines under it a step
+    // apart.
     .hh-cooling-lists {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr);
         gap: var(--pl-space-xl);
         align-items: start;
 
@@ -666,6 +667,45 @@
             display: inline-block;
             min-inline-size: max-content;
         }
+
+        // The row's last cell: its mark, then the chevron that opens it at the cell's end (FO187 screen 6).
+        .hh-cooling-tail {
+            display: flex;
+            align-items: center;
+            gap: var(--pl-space-sm);
+
+            > pl-table-fold-trigger {
+                margin-inline-start: auto;
+            }
+        }
+
+        // The line under a row (the boost Hohenheim holds, a drive out of use), wrapping as the board's does.
+        .hh-cooling-line {
+            display: block;
+            max-inline-size: 500px;
+            white-space: normal;
+        }
+    }
+
+    // An opened row whose line stands while it is shut (FO187 screens 6, 7 and 8): what only opening it offers shows
+    // only while its fold is open; under a temperature's line, a step under it.
+    .hh-cooling-lists .hh-opened-only {
+        padding-block-start: var(--pl-space-sm);
+    }
+
+    pl-table-body:not([data-open]) .hh-opened-only {
+        display: none;
+    }
+
+    // The line under a drive's row and what its opened row offers (FO187 screens 7 and 8), one above the other.
+    .hh-drive-opened {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--pl-space-sm);
+        padding-block: var(--pl-space-xs);
+        max-inline-size: 840px;
+        white-space: normal;
     }
 
     .hh-migrate-source {

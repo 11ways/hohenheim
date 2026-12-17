@@ -162,4 +162,24 @@ public final class HohenheimParams {
     public static final ParameterDefinition<String> FAN_COOLS =
         ParameterDefinition.builder(String.class).name("cools")
             .stringResolver(value -> value).build();
+
+    /** The row of a server's temperatures its page opens: {@code processor}, the row of its boost (board FO187). */
+    public static final ParameterDefinition<String> HEAT =
+        ParameterDefinition.builder(String.class).name("heat")
+            .stringResolver(value -> value).build();
+
+    /** The processor's boost as server_set's {@code processor_boost} names it: picked on opening, set on a press. */
+    public static final ParameterDefinition<String> BOOST =
+        ParameterDefinition.builder(String.class).name("boost")
+            .stringResolver(value -> value).build();
+
+    /** The serial of the drive a press of a server's page takes out of use or puts back (board FO187). */
+    public static final ParameterDefinition<String> DRIVE =
+        ParameterDefinition.builder(String.class).name("drive")
+            .stringResolver(value -> value).build();
+
+    /** What a press does with the drive of {@link #DRIVE}, as server_set's {@code drives} names it. */
+    public static final ParameterDefinition<String> DRIVE_USE =
+        ParameterDefinition.builder(String.class).name("use")
+            .stringResolver(value -> value).build();
 }

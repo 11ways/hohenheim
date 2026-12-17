@@ -43,6 +43,7 @@ import be.elevenways.hohenheim.server.host.HostPreflight;
 import be.elevenways.hohenheim.server.host.HostProbe;
 import be.elevenways.hohenheim.server.host.IncusPreflight;
 import be.elevenways.hohenheim.server.host.PreflightFinding;
+import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.host.ServerProgramCheck;
 import be.elevenways.hohenheim.server.host.pool.JoinedPoolType;
 import be.elevenways.hohenheim.server.incus.IncusEndpoint;
@@ -289,7 +290,8 @@ public final class HostOverviewState {
                 && drives.stream().anyMatch(JoinedPoolType::mayTake)
                 ? CmsRoutes.subpage(panelSlug, HohenheimSlugs.HOSTS, serverId, MakePoolPage.SLUG).toUrl() : null;
             bands.add(band(new WidgetTree(List.of(new WidgetInstance(HohenheimWidgets.HOST_DRIVES.id(), Map.of())
-                .withData(drivesView(server, drives, locales, resolver)
+                .withData(drivesView(server, drives, locales, resolver,
+                        HohenheimAccess.isAdmin(accessContext) ? panelSlug : null)
                     .withPools(DiskPoolParts.links(server, panelSlug), makePool))))));
         }
         // Its temperatures and fans under its drives (board FO187): each against its own limit, what each fan cools.
@@ -608,50 +610,66 @@ public final class HostOverviewState {
     }
 
     /**
-     * A server's drives as its page draws them: present ones first, a mark, its reason and an open line only on one
-     * that is not fine; three queries however many drives (the server's reading is on its row).
+     * A server's drives as its page draws them: present ones first, a mark and its reason only on one that is not
+     * fine, which stands under its row as the line of a drive out of use does; four queries however many drives (the
+     * server's reading is on its row).
+     *
+     * @param managedFrom the panel whoever reads the page manages the server from, whose opened rows then take a
+     *                    drive out of use or put it back; null for a reader who does not manage it
      */
     static @NonNull DrivesView drivesView(@NonNull Row server, @NonNull List<Row> rows, @NonNull LocaleChain locales,
-                                          @Nullable MessageResolver resolver) {
+                                          @Nullable MessageResolver resolver, @Nullable String managedFrom) {
         List<StorageAreas.Area> areas = StorageAreas.of(server);
         Reader reader = Reader.of(locales, resolver);
         // A drive given whole to an app says so in its Holds: the given rows read once for every drive.
         Map<String, String> given = HostDevices.givenDrives(server);
+        Map<String, Microcopy> names = managedFrom == null ? Map.of() : ServerCooling.driveNames(server);
+        Microcopy helper = managedFrom == null ? null : DriveUseParts.helperRefusal(server);
         List<DriveView> views = new ArrayList<>();
         int marked = 0;
         int unknown = 0;
+        int out = 0;
         for (HostDrives.Shown drive : HostDrives.shown(server, HostStorage.storedOf(server), rows)) {
             Row row = drive.row();
             boolean missing = row.get(HostDriveModel.MISSING_SINCE) != null;
+            boolean outOfUse = row.get(HostDriveModel.OUT_OF_USE_SINCE) != null;
             StorageHealth state = missing || drive.health() == null ? null : drive.health().state();
             marked += drive.marked() ? 1 : 0;
-            unknown += !missing && (state == null || state == StorageHealth.NOT_KNOWN) ? 1 : 0;
+            out += outOfUse ? 1 : 0;
+            unknown += !outOfUse && !missing && (state == null || state == StorageHealth.NOT_KNOWN) ? 1 : 0;
             Long size = row.get(HostDriveModel.SIZE_BYTES);
+            String bay = HostDrives.bay(row).resolve(locales, resolver);
+            String sized = size == null ? "" : Wording.bytes(reader, size, resolver);
             String serial = Objects.toString(row.get(HostDriveModel.SERIAL), "");
-            views.add(new DriveView(HostDrives.bay(row).resolve(locales, resolver),
-                size == null ? "" : Wording.bytes(reader, size, resolver),
-                Objects.toString(row.get(HostDriveModel.DRIVE_MODEL), ""), serial,
-                HostDrives.holds(server, row, areas, given.get(row.get(HostDriveModel.IDENTITY)))
-                    .resolve(locales, resolver),
+            String identity = String.valueOf((Object) row.get(HostDriveModel.IDENTITY));
+            views.add(new DriveView(bay, sized, Objects.toString(row.get(HostDriveModel.DRIVE_MODEL), ""), serial,
+                HostDrives.holds(server, row, areas, given.get(identity)).resolve(locales, resolver),
                 !drive.marked() ? null : missing ? HohenheimMicrocopy.STORAGE_HEALTH.of("drive_missing_mark")
                     .resolve(locales, resolver) : Objects.requireNonNull(state).label().resolve(locales, resolver),
                 !drive.marked() ? null : missing || state == StorageHealth.FAILING || state == StorageHealth.FAULTED
                     ? BadgeVariant.DESTRUCTIVE : BadgeVariant.WARNING,
-                drive.marked() ? HostDrives.health(drive).resolve(locales, resolver) : null,
+                drive.marked() || outOfUse ? HostDrives.health(drive).resolve(locales, resolver) : null,
                 HostDrives.tests(drive).resolve(locales, resolver),
                 HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_tests_of").withArg("drive",
-                    serial.isEmpty() ? String.valueOf((Object) row.get(HostDriveModel.IDENTITY)) : serial)
-                    .resolve(locales, resolver),
-                drive.marked(), HostDrives.recedes(row, areas)));
+                    serial.isEmpty() ? identity : serial).resolve(locales, resolver),
+                outOfUse || HostDrives.recedes(row, areas), drive.marked() || outOfUse,
+                managedFrom == null ? null : DriveUseParts.of(server, row, names.getOrDefault(identity,
+                    HostDrives.bay(row)).resolve(locales, resolver), bay, sized, helper, managedFrom, locales,
+                    resolver)));
         }
         Microcopy summary = marked == 0 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_all_healthy")
             : HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_all_but").withArg("count", marked);
         if (unknown > 0) {
             // A drive whose health is not known is no healthy one: said once, beside what is known of the rest.
-            summary = marked == 0 && unknown == views.size()
+            summary = marked == 0 && unknown == views.size() - out
                 ? HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_none_known")
                 : HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_not_known").withArg("words", summary)
                     .withArg("count", unknown);
+        }
+        if (out > 0) {
+            // A drive out of use is no healthy one either: counted apart (board FO187 screen 8).
+            summary = HohenheimMicrocopy.SERVER_OVERVIEW.of("drives_out_of_use").withArg("words", summary)
+                .withArg("count", out);
         }
         return new DrivesView(summary.resolve(locales, resolver), views);
     }

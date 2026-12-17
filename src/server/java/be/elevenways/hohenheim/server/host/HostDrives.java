@@ -144,8 +144,9 @@ public final class HostDrives {
      *
      * @param row    the drive's row
      * @param health its device in the storage reading, null when none is stored under its identity
+     * @param readAt when that storage reading was made, null for none
      */
-    public record Shown(@NonNull Row row, @Nullable StorageDevice health) {
+    public record Shown(@NonNull Row row, @Nullable StorageDevice health, @Nullable Instant readAt) {
 
         /**
          * @return whether it is marked: missing, or in a state other than healthy or not known; never one out of use,
@@ -407,7 +408,8 @@ public final class HostDrives {
         List<Shown> shown = new ArrayList<>();
         List<Shown> missing = new ArrayList<>();
         for (Row row : rows) {
-            Shown drive = new Shown(row, health.get(row.get(HostDriveModel.IDENTITY)));
+            Shown drive = new Shown(row, health.get(row.get(HostDriveModel.IDENTITY)),
+                reading == null ? null : reading.measuredAt());
             (row.get(HostDriveModel.MISSING_SINCE) == null ? shown : missing).add(drive);
         }
         shown.addAll(missing);
@@ -494,11 +496,11 @@ public final class HostDrives {
 
     /** @return the drive's health in words: its state and reason, or why it is not known; a drive out of use as such */
     public static @NonNull Microcopy health(@NonNull Shown drive) {
+        if (drive.row().get(HostDriveModel.OUT_OF_USE_SINCE) != null) {
+            return DrivesOutOfUse.words(drive.row(), drive.health(), drive.readAt());
+        }
         Microcopy last = drive.health() != null ? drive.health().words()
             : HohenheimMicrocopy.STORAGE_HEALTH.of("drive_health_unread");
-        if (drive.row().get(HostDriveModel.OUT_OF_USE_SINCE) != null) {
-            return DrivesOutOfUse.words(drive.row(), last);
-        }
         Instant missing = drive.row().get(HostDriveModel.MISSING_SINCE);
         if (missing != null) {
             return HohenheimMicrocopy.STORAGE_HEALTH.of("drive_missing").withArg("since", missing);

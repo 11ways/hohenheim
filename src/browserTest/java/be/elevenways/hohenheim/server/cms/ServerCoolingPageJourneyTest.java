@@ -1,15 +1,28 @@
 package be.elevenways.hohenheim.server.cms;
 
 import be.elevenways.hohenheim.HohenheimSlugs;
+import be.elevenways.hohenheim.host.CoolingView;
+import be.elevenways.hohenheim.host.DriveView;
+import be.elevenways.hohenheim.model.HostDriveModel;
 import be.elevenways.hohenheim.model.HostModel;
+import be.elevenways.hohenheim.server.host.DrivesOutOfUse;
 import be.elevenways.hohenheim.server.host.HostShell;
 import be.elevenways.hohenheim.server.host.PrivilegedHelper;
+import be.elevenways.hohenheim.server.host.ProcessorBoost;
 import be.elevenways.hohenheim.server.host.ServerCooling;
 import be.elevenways.hohenheim.server.traffic.UsageCounting;
 import be.elevenways.hohenheim.test.HohenheimTestBase;
 import be.elevenways.hohenheim.test.McpCalls;
+import be.elevenways.hohenheim.test.TenantConduits;
 import be.elevenways.hohenheim.test.TrafficFixtures;
+import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.time.Now;
+import be.elevenways.protoblast.common.util.Uuids;
+import be.elevenways.zenit.auth.model.UserPrincipal;
+import be.elevenways.zenit.common.Zenit;
+import be.elevenways.zenit.common.orm.datasource.Row;
+import be.elevenways.zenit.common.orm.model.Models;
+import be.elevenways.zenit.common.security.AccessContext;
 import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import com.microsoft.playwright.Locator;
@@ -33,11 +46,15 @@ import static be.elevenways.hohenheim.server.cms.CoolingWorld.server;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The temperatures and fans part of a server's page (board FO187), its five screens walked in the browser on
+ * The temperatures and fans part of a server's page (board FO187), its eight screens walked in the browser on
  * Gobelijn's hwmon tree (CoolingWorld): this morning's warning and its link landing on a fan's open row, the one choice
  * whose sentence changes before anything is saved, Save posting server_set and the helper setting the fans at the next
- * minute, the quiet part, a refusal in the row, a fan that stands still, fans that cannot be set, and Lambik, whose
- * fans run themselves. Each screen is kept under build/cooling/ to set beside the board's render.
+ * minute, the quiet part, a refusal in the row, a fan that stands still, fans that cannot be set; the processor's boost
+ * switched each way from its row and its line standing while Hohenheim holds it; argon taken out of use through its
+ * dialog, receding with its line in the drives and the temperatures, found spinning, put back; a drive of a pool
+ * refused in words; a reader who does not manage the server given the lines and no control; and Lambik, whose fans run
+ * themselves and whose processor offers no boost. Each screen is kept under build/cooling/ to set beside the board's
+ * render.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -52,7 +69,11 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
         + " it does not know how hot the drives are.";
     private static final String DRIVES_SAY = "It will turn slowly while every drive is well under its own limit, and"
         + " at full as soon as one is within 5 degrees of it, as botany is now; never slower than the processor asks.";
-
+    private static final String PROCESSOR = "[data-hh-heat='Processor']";
+    private static final String ARGON = "[data-hh-drive='Z8414GCY']";
+    private static final String WHEN = "\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}";
+    private static final String ON_SAYS = "Hohenheim turns the boost on and keeps it on, also after a restart: the"
+        + " processor runs faster than its normal speed whenever it has work, and hotter.";
     @Test
     void theFivePartsOfGobelijnsAndLambiksPages() throws Exception {
         String tag = McpCalls.letters();
@@ -72,6 +93,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             CoolingWorld.gobelijnDrives(gobelijn, cleanUp);
             CoolingWorld.Minutes minutes = new CoolingWorld.Minutes(Now.instant().truncatedTo(ChronoUnit.HOURS)
                 .plus(Duration.ofDays(2)));
+            minutes.boost = "global 1";
             String gobelijnPage = pageOf(gobelijn);
             page.setViewportSize(1440, 900);
 
@@ -204,15 +226,210 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("4-cannot.png")).setFullPage(true));
             helper.refusal = null;
 
-            // 8. Screen 5: Lambik runs its fans itself: its temperatures and the one line, no fans, no choice.
+            // 8. Screen 6: the boost left to the machine, which says it is on: the Processor's row has its chevron
+            //    and no line. Opened, its line says what the machine says; the picker offers the three answers in
+            //    the board's order; the sentence changes with the pick and nothing is written before Save.
+            minutes.read(gobelijn, 5, 62, "nct6799 2 994 125 5\nnct6799 5 1180 235 1\nnct6799 7 1164 235 1\n");
+            helper.take();
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(PROCESSOR + " pl-table-fold-trigger").count()).as("step 8: its chevron")
+                .isEqualTo(1);
+            assertThat(page.locator(PROCESSOR + " [data-hh-heat-line]").isVisible()).as("step 8: no line").isFalse();
+            page.locator(PROCESSOR + " pl-table-fold-trigger").click();
+            page.waitForSelector(PROCESSOR + "[data-open] [data-hh-fan-choice]");
+            assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 8: what the machine says")
+                .isEqualTo("Boost is on.");
+            assertThat(text(PROCESSOR + " [data-hh-fan-choice] pl-label")).as("step 8: the one choice")
+                .isEqualTo("The processor's boost");
+            assertThat(text(PROCESSOR + " [data-hh-fan-sentence]")).as("step 8: left to the machine")
+                .isEqualTo("Hohenheim leaves the boost alone: with it on, the processor runs faster than its normal"
+                    + " speed whenever it has work, and hotter.");
+            chooseOptionOf(PROCESSOR + " pl-select", "on");
+            assertThat(text(PROCESSOR + " [data-hh-fan-sentence]")).as("step 8: kept on").isEqualTo(ON_SAYS);
+            chooseOptionOf(PROCESSOR + " pl-select", "off");
+            assertThat(text(PROCESSOR + " [data-hh-fan-sentence]")).as("step 8: kept off")
+                .isEqualTo("Hohenheim turns the boost off and keeps it off, also after a restart: the processor runs"
+                    + " cooler and a little slower.");
+            assertThat(helper.take()).as("step 8: nothing written before Save").isEmpty();
+            page.locator(PART).screenshot(new Locator.ScreenshotOptions().setPath(SHOTS.resolve("6-boost-open.png")));
+
+            // 9. Save writes at once: the helper is told off, the page lands on the row opened again, and its line
+            //    says what the machine says now, kept off since when and by whom.
+            page.locator(PROCESSOR + " [data-hh-fan-save]").click();
+            page.waitForURL("**heat=processor**");
+            waitForHydration();
+            assertThat(helper.take()).as("step 9: told off").containsExactly("processor-boost set global off");
+            assertThat(page.locator(PROCESSOR + "[data-open]").count()).as("step 9: opened again").isEqualTo(1);
+            assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 9: its line")
+                .matches("Boost is off\\. Kept off since " + WHEN + ", set by Test Admin\\.");
+            page.locator(PART).screenshot(new Locator.ScreenshotOptions().setPath(SHOTS.resolve("6-boost-saved.png")));
+
+            // 10. Shut, the line stands under the row and the choice is gone. A reader who does not manage the server
+            //     reads the same line and is offered no choice, no fan's either.
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(PROCESSOR + " [data-hh-heat-line]").isVisible()).as("step 10: the line stands")
+                .isTrue();
+            assertThat(page.locator(PROCESSOR + " [data-hh-fan-choice]").isVisible()).as("step 10: no choice shut")
+                .isFalse();
+            AccessContext reader = AccessContext.of(TenantConduits.stubFor(new UserPrincipal(Uuids.v7(),
+                "Cooling reader")));
+            CoolingView seen = Objects.requireNonNull(CoolingParts.view(server(gobelijn), HohenheimSlugs.ADMIN,
+                reader));
+            assertThat(seen.temperatures().getFirst().line()).as("step 10: the reader's line")
+                .matches("Boost is off\\. Kept off since " + WHEN + ", set by Test Admin\\.");
+            assertThat(seen.temperatures().getFirst().choice()).as("step 10: no choice for the reader").isNull();
+            assertThat(seen.fans()).as("step 10: no fan's choice either").allMatch(fan -> fan.choice() == null);
+
+            // 11. The machine said on again at the next minute: turned off again through the helper, and counted in
+            //     the line.
+            minutes.read(gobelijn, 6, 62, "nct6799 2 994 125 5\nnct6799 5 1180 235 1\nnct6799 7 1164 235 1\n");
+            assertThat(helper.take()).as("step 11: set again, beside the fans' own setting")
+                .containsExactly("set nct6799 5:235 7:235", "processor-boost set global off");
+            minutes.boost = "global 0";
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 11: counted")
+                .matches("Boost is off\\. Kept off since " + WHEN + ", set by Test Admin\\. Found on and turned off"
+                    + " again once, at " + WHEN + "\\.");
+            page.locator(PART).screenshot(new Locator.ScreenshotOptions()
+                .setPath(SHOTS.resolve("6-boost-kept-off.png")));
+
+            // 12. Kept on, then given back to the machine: each written at once, the second setting the boost to
+            //     what the machine said when Hohenheim took it; left to the machine, no line stands.
+            navigateToApp(gobelijnPage + "?heat=processor&boost=on");
+            waitForHydration();
+            assertThat(text(PROCESSOR + " [data-hh-fan-sentence]")).as("step 12: picked by the address")
+                .isEqualTo(ON_SAYS);
+            page.locator(PROCESSOR + " [data-hh-fan-save]").click();
+            page.waitForCondition(() -> ProcessorBoost.of(server(gobelijn)).chosen().choice()
+                == ProcessorBoost.HELD_ON);
+            navigateToApp(gobelijnPage + "?heat=processor");
+            waitForHydration();
+            assertThat(helper.take()).as("step 12: told on").containsExactly("processor-boost set global on");
+            assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 12: kept on")
+                .matches("Boost is on\\. Kept on since " + WHEN + ", set by Test Admin\\.");
+            navigateToApp(gobelijnPage + "?heat=processor&boost=machine");
+            waitForHydration();
+            page.locator(PROCESSOR + " [data-hh-fan-save]").click();
+            page.waitForCondition(() -> ProcessorBoost.of(server(gobelijn)).chosen().choice()
+                == ProcessorBoost.MACHINE);
+            navigateToApp(gobelijnPage + "?heat=processor");
+            waitForHydration();
+            assertThat(helper.take()).as("step 12: given back as found")
+                .containsExactly("processor-boost set global on");
+            assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 12: what it says").isEqualTo("Boost is on.");
+            minutes.boost = "global 1";
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(PROCESSOR + " [data-hh-heat-line]").isVisible()).as("step 12: no line stands")
+                .isFalse();
+
+            // 13. Screen 7: argon's row opened offers its self-tests and Take out of use; its dialog says what that
+            //     changes before anything is stopped.
+            CoolingWorld.drive(gobelijn, "ZA19D4TR", "[{\"kind\":\"pool\",\"name\":\"tardis\"}]", "8");
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            page.locator(ARGON + " pl-table-fold-trigger").click();
+            page.waitForSelector(ARGON + "[data-open] [data-hh-drive-use]");
+            assertThat(text(ARGON + " [data-hh-drive-tests]")).as("step 13: its self-tests")
+                .isEqualTo("Last self-tests started by Hohenheim: short not yet, long not yet");
+            assertThat(text(ARGON + " [data-hh-drive-use]")).as("step 13: the button").isEqualTo("Take out of use");
+            page.locator("#hh-drives").screenshot(new Locator.ScreenshotOptions()
+                .setPath(SHOTS.resolve("7-opened.png")));
+            page.locator(ARGON + " [data-hh-drive-use]").click();
+            page.waitForSelector("[data-hh-drive-dialog-title]:visible");
+            assertThat(text("[data-hh-drive-dialog-title]:visible")).as("step 13: the dialog's title")
+                .isEqualTo("Take argon out of use");
+            assertThat(text("[data-hh-drive-dialog-about]:visible")).as("step 13: which drive")
+                .isEqualTo("Not known, serial Z8414GCY");
+            assertThat(page.locator("[data-hh-drive-says]:visible p").allTextContents())
+                .as("step 13: what it changes")
+                .containsExactly("Hohenheim stops its motor and keeps it stopped. From then on it never reads the"
+                    + " drive, because reading would start it again: no health, no temperature, no self-test.",
+                    "Its last readings stay, marked with when they were read. The fans stop following it, and pulling"
+                        + " it from its bay raises no alert.",
+                    "Nothing on the drive is erased, and its bay keeps its power: only the motor stops. It can be put"
+                        + " back in use from its row.");
+            assertThat(helper.take()).as("step 13: nothing stopped yet").isEmpty();
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("7-dialog.png")));
+
+            // 14. Screen 8: confirmed, argon is stopped through the helper at once; its row recedes with its line
+            //     standing, the heading counts it apart, and in the temperatures it keeps its row with no reading of
+            //     now, its line naming its last. A reader who does not manage the server reads the line, no button.
+            page.locator("[data-hh-drive-confirm]:visible").click();
+            page.waitForCondition(() -> drive(gobelijn, "Z8414GCY").get(HostDriveModel.STOPPED_AT) != null);
+            assertThat(helper.take()).as("step 14: stopped").containsExactly("drive-stop Z8414GCY");
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(text("#hh-drives pl-section-header-lead")).as("step 14: counted apart")
+                .isEqualTo("All healthy; the health of 1 drive is not known; 1 drive is out of use");
+            assertThat(page.locator(ARGON + " pl-table-row[inactive]").count()).as("step 14: it recedes")
+                .isEqualTo(1);
+            assertThat(text(ARGON + " [data-hh-drive-line]")).as("step 14: its line")
+                .matches("Out of use since " + WHEN + ", stopped\\. Last read " + WHEN
+                    + ": Healthy\\. 48 degrees, its own limit 55\\.");
+            assertThat(page.locator(ARGON + " [data-hh-drive-tests]").isVisible()).as("step 14: shut").isFalse();
+            assertThat(rowsOf(TEMPERATURES)).as("step 14: argon keeps its row, no reading of now")
+                .contains("argon | 55 degrees");
+            assertThat(text("[data-hh-heat='argon'] [data-hh-heat-line]")).as("step 14: its last reading")
+                .matches("Out of use: no fan follows it\\. Last read " + WHEN + ": 48 degrees\\.");
+            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("8-out-of-use.png")).setFullPage(true));
+            List<Row> rows = Models.get(HostDriveModel.class).findByServerId(gobelijn);
+            DriveView unmanaged = HostOverviewState.drivesView(server(gobelijn), rows, LocaleChain.ofTags("en"),
+                Zenit.getMessageResolver(), null).drives().stream()
+                .filter(drive -> drive.serial().equals("Z8414GCY")).findFirst().orElseThrow();
+            assertThat(unmanaged.reason()).as("step 14: the reader's line").startsWith("Out of use since ");
+            assertThat(unmanaged.use()).as("step 14: no button for the reader").isNull();
+
+            // 15. Found spinning at the next minute: stopped again and counted in its line.
+            minutes.read(gobelijn, 7, 62, "nct6799 2 994 125 5\nnct6799 5 1180 235 1\nnct6799 7 1164 235 1\n");
+            assertThat(helper.take()).as("step 15: stopped again").contains("drive-stop Z8414GCY");
+            helper.stop = DrivesOutOfUse.ASLEEP;
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(text(ARGON + " [data-hh-drive-line]")).as("step 15: counted")
+                .matches("Out of use since " + WHEN + ", stopped; found spinning and stopped again once, at " + WHEN
+                    + "\\. Last read .+");
+            page.locator("#hh-drives").screenshot(new Locator.ScreenshotOptions()
+                .setPath(SHOTS.resolve("8-found-spinning.png")));
+
+            // 16. Its row opened offers Put back in use, which acts at once without a dialog: argon is in use again.
+            //     A drive of a pool is refused in the operation's own words where the button would stand.
+            page.locator(ARGON + " pl-table-fold-trigger").click();
+            page.waitForSelector(ARGON + "[data-open] [data-hh-drive-use]");
+            assertThat(text(ARGON + " [data-hh-drive-use]")).as("step 16: the button").isEqualTo("Put back in use");
+            page.locator("#hh-drives").screenshot(new Locator.ScreenshotOptions()
+                .setPath(SHOTS.resolve("8-put-back.png")));
+            page.locator(ARGON + " [data-hh-drive-use]").click();
+            page.waitForCondition(() -> drive(gobelijn, "Z8414GCY").get(HostDriveModel.OUT_OF_USE_SINCE) == null);
+            navigateToApp(gobelijnPage);
+            waitForHydration();
+            assertThat(page.locator(ARGON + " pl-table-row[inactive]").count()).as("step 16: in use").isZero();
+            assertThat(text("#hh-drives pl-section-header-lead")).as("step 16: in use again, the pool's drive unread")
+                .isEqualTo("All healthy; the health of 1 drive is not known");
+            String pooled = "[data-hh-drive='ZA19D4TR']";
+            page.locator(pooled + " pl-table-fold-trigger").click();
+            page.waitForSelector(pooled + "[data-open] [data-hh-drive-refused]");
+            assertThat(text(pooled + " [data-hh-drive-refused]")).as("step 16: refused in words")
+                .startsWith("The drive ZA19D4TR is part of tardis, a pool or set");
+            assertThat(page.locator(pooled + " [data-hh-drive-use]").count()).as("step 16: no button").isZero();
+
+            // 17. Screen 5 and 6: Lambik runs its fans itself and its processor offers no boost: its temperatures
+            //     and the two lines, no fans, no choice.
             minutes.readLambik(lambik, 0);
             navigateToApp(pageOf(lambik));
             waitForHydration();
-            assertThat(rowsOf(TEMPERATURES)).as("step 8: its temperatures")
+            assertThat(rowsOf(TEMPERATURES)).as("step 17: its temperatures")
                 .containsExactly("Processor | 47 degrees | 100 degrees");
-            assertThat(text("[data-hh-cooling-own-fans]")).as("step 8: the one line")
+            assertThat(text("[data-hh-cooling-own-fans]")).as("step 17: the one line")
                 .isEqualTo("coolpage-lambik-" + tag + " runs its fans itself: they cannot be set from here.");
-            assertThat(page.locator(FANS).count()).as("step 8: no fans").isZero();
+            assertThat(text("[data-hh-cooling-no-boost]")).as("step 17: no boost to set")
+                .isEqualTo("coolpage-lambik-" + tag + "'s processor does not offer its boost as a setting: it cannot"
+                    + " be set from here.");
+            assertThat(page.locator(FANS).count()).as("step 17: no fans").isZero();
+            assertThat(page.locator(PROCESSOR + " pl-table-fold-trigger").count()).as("step 17: no chevron").isZero();
             page.locator(PART).screenshot(new Locator.ScreenshotOptions().setPath(SHOTS.resolve("5-own-fans.png")));
         } finally {
             while (!cleanUp.isEmpty()) {
@@ -223,6 +440,11 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
 
     private static String pageOf(int serverId) {
         return CmsRoutes.subpage(HohenheimSlugs.ADMIN, HohenheimSlugs.HOSTS, serverId, RecordOverview.SLUG).toUrl();
+    }
+
+    private static Row drive(int serverId, String serial) {
+        return Models.get(HostDriveModel.class).find().noCache().where(HostDriveModel.SERVER_ID.eq(serverId))
+            .where(HostDriveModel.IDENTITY.eq(serial)).first();
     }
 
     private String text(String selector) {

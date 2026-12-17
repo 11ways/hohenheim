@@ -668,13 +668,16 @@ public final class ServerCooling {
     /**
      * One temperature of the part's list.
      *
-     * @param thing the thing it is the temperature of, null for a drive
-     * @param drive the drive's identity (its serial), null for a thing
-     * @param near  whether it is within {@link DriveTemperature#NEAR} of its limit or over it: the only row marked
+     * @param thing   the thing it is the temperature of, null for a drive
+     * @param drive   the drive's identity (its serial), null for a thing
+     * @param celsius its degrees; for a drive out of use the last it read, null where none was kept
+     * @param near    whether it is within {@link DriveTemperature#NEAR} of its limit or over it: the only row marked;
+     *                never a drive out of use
+     * @param out     the drive out of use it is the last reading of, null for a reading of now
      */
     public record Temperature(@NonNull Microcopy name, ThermalSources.@Nullable Thing thing,
-                              @Nullable String drive, int celsius, @Nullable Integer limit,
-                              boolean near) {
+                              @Nullable String drive, @Nullable Integer celsius, @Nullable Integer limit,
+                              boolean near, @Nullable OutOfUse out) {
     }
 
     /**
@@ -695,10 +698,12 @@ public final class ServerCooling {
     /**
      * A drive of the machine out of use: said beside the temperatures, never followed.
      *
-     * @param drive its identity (its serial)
-     * @param since when it was taken out of use
+     * @param drive    its identity (its serial)
+     * @param since    when it was taken out of use
+     * @param lastRead when the temperature its row keeps was read, null where none is kept
      */
-    public record OutOfUse(@NonNull Microcopy name, @NonNull String drive, @NonNull Instant since) {
+    public record OutOfUse(@NonNull Microcopy name, @NonNull String drive, @NonNull Instant since,
+                           @Nullable Instant lastRead) {
     }
 
     /**
@@ -823,25 +828,37 @@ public final class ServerCooling {
         if (state != null) {
             for (ThingHeat thing : state.things()) {
                 temperatures.add(new Temperature(thing.thing().words(), thing.thing(), null, thing.celsius(),
-                    thing.limit(), near(thing.celsius(), thing.limit())));
+                    thing.limit(), near(thing.celsius(), thing.limit()), null));
             }
         }
         HostStorage.Reading storage = freshestStorage(records);
+        Map<String, OutOfUse> outOfUse = new LinkedHashMap<>();
         Set<String> listed = new LinkedHashSet<>();
         if (storage != null) {
             for (StorageDevice device : storage.devices()) {
                 DriveTemperature heat = device.temperature();
-                if (device.source().equals(StorageHealthSources.SMART.id()) && device.name() != null && heat != null
-                        && !names.outOfUse().containsKey(device.name()) && listed.add(device.name())) {
-                    temperatures.add(new Temperature(names.names().getOrDefault(device.name(),
-                        Microcopy.literal(device.name())), null, device.name(), heat.celsius(), heat.limit(),
-                        heat.near(DriveTemperature.NEAR)));
+                if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
+                        || !listed.add(device.name())) {
+                    continue;
+                }
+                Microcopy drive = names.names().getOrDefault(device.name(), Microcopy.literal(device.name()));
+                Instant since = names.outOfUse().get(device.name());
+                if (since != null) {
+                    // Out of use: its row stays in place, its last reading kept with when it was read, never near.
+                    Instant read = heat == null ? null : device.heldFrom() != null ? device.heldFrom()
+                        : storage.measuredAt();
+                    OutOfUse out = new OutOfUse(drive, device.name(), since, read);
+                    outOfUse.put(device.name(), out);
+                    temperatures.add(new Temperature(drive, null, device.name(), heat == null ? null : heat.celsius(),
+                        heat == null ? null : heat.limit(), false, out));
+                } else if (heat != null) {
+                    temperatures.add(new Temperature(drive, null, device.name(), heat.celsius(), heat.limit(),
+                        heat.near(DriveTemperature.NEAR), null));
                 }
             }
         }
-        List<OutOfUse> outOfUse = new ArrayList<>();
-        names.outOfUse().forEach((drive, since) -> outOfUse.add(new OutOfUse(names.names().getOrDefault(drive,
-            Microcopy.literal(drive)), drive, since)));
+        names.outOfUse().forEach((drive, since) -> outOfUse.putIfAbsent(drive, new OutOfUse(
+            names.names().getOrDefault(drive, Microcopy.literal(drive)), drive, since, null)));
         boolean drivable = state != null && state.chip() != null;
         Map<Integer, FanCools> chosen = through == null ? Map.of() : chosenOf(through);
         List<FanRow> fans = new ArrayList<>();
@@ -862,11 +879,11 @@ public final class ServerCooling {
             String drive = state.follows().drive();
             follows = new Temperature(names.names().getOrDefault(drive, Microcopy.literal(drive)), null, drive,
                 state.follows().celsius(), state.follows().limit(), near(state.follows().celsius(),
-                state.follows().limit()));
+                state.follows().limit()), null);
         }
         return new Cooling(name, List.copyOf(temperatures), drivable, List.copyOf(fans), List.copyOf(empty), follows,
             state == null ? null : state.refusal(), state == null ? null : state.at(),
-            drivable ? refusedDriving(Objects.requireNonNull(through)) : null, List.copyOf(outOfUse));
+            drivable ? refusedDriving(Objects.requireNonNull(through)) : null, List.copyOf(outOfUse.values()));
     }
 
     /** @return why server_set refuses giving a fan of the machine to the drives or the processor, null where not */
@@ -968,6 +985,9 @@ public final class ServerCooling {
             }
             List<Microcopy> heat = new ArrayList<>();
             for (Temperature temperature : cooling.temperatures()) {
+                if (temperature.out() != null || temperature.celsius() == null) {
+                    continue;
+                }
                 heat.add(HohenheimMicrocopy.SERVER_OVERVIEW.of(temperature.limit() == null ? "cooling_read_heat"
                     : temperature.near() ? "cooling_read_heat_near" : "cooling_read_heat_limit")
                     .withArg("name", temperature.name()).withArg("celsius", temperature.celsius())
