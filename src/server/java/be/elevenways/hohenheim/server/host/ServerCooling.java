@@ -54,7 +54,9 @@ import java.util.function.Function;
  * ({@link #PEAK_FILE}), never at one instant a minute: under load it swings by twenty degrees within seconds. A drive
  * asleep or reporting no temperature is not followed (it makes no heat); a machine none of whose drives reports one
  * has no drive to follow. A drive out of use (DrivesOutOfUse) is never followed and its last temperature is no
- * temperature not known: it is said as out of use beside the temperatures.
+ * temperature not known: it is said as out of use beside the temperatures. The drive the page and the read name as
+ * followed is the rule's answer at the moment they are read ({@link #followedDrive}), never the one the last minute
+ * set the fans by: a drive taken out of use between two minutes is no longer named as followed.
  *
  * AIDEV-NOTE: SAFE WHEN IN DOUBT is the helper's part: each successful {@code fan-control set} is Hohenheim's last word,
  * and a unit of the machine sets every connector Hohenheim drives to full at its start and whenever that word is older
@@ -224,12 +226,10 @@ public final class ServerCooling {
      * @param connectors its connectors, by number
      * @param things     the things of the machine with a temperature, hottest reading each
      * @param taken      the connectors Hohenheim drives on the machine, given back to the chip when released
-     * @param follows    the drive the drives' fans follow now, null for none
      * @param refusal    why the fans were not set at the last minute, null when they were
      */
     public record State(@Nullable String chip, @NonNull List<Connector> connectors, @NonNull List<ThingHeat> things,
-                        @NonNull Set<Integer> taken, @Nullable Followed follows, @Nullable Refusal refusal,
-                        @NonNull Instant at) {
+                        @NonNull Set<Integer> taken, @Nullable Refusal refusal, @NonNull Instant at) {
 
         public State {
             connectors = List.copyOf(connectors);
@@ -360,9 +360,7 @@ public final class ServerCooling {
                 }
             }
         }
-        Followed follows = chosen.containsValue(DRIVES) ? heat.closestDrive() : null;
-        State state = new State(chip, List.copyOf(connectors.values()), thingsOf(reading), taken, follows, refusal,
-            at);
+        State state = new State(chip, List.copyOf(connectors.values()), thingsOf(reading), taken, refusal, at);
         HostPreflight.recordKeyed(server, Map.of(KEY, toMap(state)), at);
     }
 
@@ -430,27 +428,41 @@ public final class ServerCooling {
                 processor = new Followed(null, thing.celsius(), thing.limit());
             }
         }
-        HostStorage.Reading storage = freshestStorage(records);
-        Set<String> outOfUse = driveNames(records).outOfUse().keySet();
-        List<Followed> drives = null;
-        if (storage != null && storage.measuredAt() != null
-                && storage.measuredAt().isAfter(Now.instant().minus(DRIVE_FOLLOW_AGE))) {
-            drives = new ArrayList<>();
-            for (StorageDevice device : storage.devices()) {
-                DriveTemperature heat = device.temperature();
-                if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
-                        || heat == null || outOfUse.contains(device.name())) {
-                    continue;
-                }
-                if (heat.limit() != null) {
-                    drives.add(new Followed(device.name(), heat.celsius(), heat.limit()));
-                } else if (heat.warned()) {
-                    // An NVMe drive that warned of its heat without saying its threshold is at its limit.
-                    drives.add(new Followed(device.name(), heat.celsius(), heat.celsius()));
-                }
+        return new Heat(processor, drivesOf(freshestStorage(records), driveNames(records).outOfUse().keySet()));
+    }
+
+    /**
+     * @return each drive of a storage reading against its limit, those out of use left out; null where the reading
+     *         is older than {@link #DRIVE_FOLLOW_AGE} or there is none
+     */
+    private static @Nullable List<Followed> drivesOf(HostStorage.@Nullable Reading storage,
+                                                     @NonNull Set<String> outOfUse) {
+        if (storage == null || storage.measuredAt() == null
+                || !storage.measuredAt().isAfter(Now.instant().minus(DRIVE_FOLLOW_AGE))) {
+            return null;
+        }
+        List<Followed> drives = new ArrayList<>();
+        for (StorageDevice device : storage.devices()) {
+            DriveTemperature heat = device.temperature();
+            if (!device.source().equals(StorageHealthSources.SMART.id()) || device.name() == null
+                    || heat == null || outOfUse.contains(device.name())) {
+                continue;
+            }
+            if (heat.limit() != null) {
+                drives.add(new Followed(device.name(), heat.celsius(), heat.limit()));
+            } else if (heat.warned()) {
+                // An NVMe drive that warned of its heat without saying its threshold is at its limit.
+                drives.add(new Followed(device.name(), heat.celsius(), heat.celsius()));
             }
         }
-        return new Heat(processor, drives);
+        return drives;
+    }
+
+    /** @return the drive the drives' fans follow by the rule now, null where no fan cools them or none is known */
+    private static @Nullable Followed followedDrive(@NonNull Map<Integer, FanCools> chosen,
+                                                    HostStorage.@Nullable Reading storage,
+                                                    @NonNull Set<String> outOfUse) {
+        return chosen.containsValue(DRIVES) ? new Heat(null, drivesOf(storage, outOfUse)).closestDrive() : null;
     }
 
     /** @return the newest storage reading of a machine's records, null where none was read */
@@ -595,12 +607,6 @@ public final class ServerCooling {
                 }
             });
         }
-        Followed follows = null;
-        if (stored.get("follows") instanceof Map<?, ?> one && whole(one.get("celsius")) != null
-                && whole(one.get("limit")) != null) {
-            follows = new Followed(one.get("drive") instanceof String drive ? drive : null,
-                Objects.requireNonNull(whole(one.get("celsius"))), Objects.requireNonNull(whole(one.get("limit"))));
-        }
         Refusal refusal = null;
         if (stored.get("refusal") instanceof Map<?, ?> one && instant(one.get("since")) != null) {
             List<Integer> refused = new ArrayList<>();
@@ -615,8 +621,8 @@ public final class ServerCooling {
             refusal = new Refusal(one.get("words") instanceof String words ? words : null,
                 Objects.requireNonNull(instant(one.get("since"))), refused);
         }
-        return new State(stored.get("chip") instanceof String chip ? chip : null, connectors, things, taken, follows,
-            refusal, at);
+        return new State(stored.get("chip") instanceof String chip ? chip : null, connectors, things, taken, refusal,
+            at);
     }
 
     private static @NonNull Map<String, Object> toMap(@NonNull State state) {
@@ -645,13 +651,6 @@ public final class ServerCooling {
         }
         map.put("things", things);
         map.put("taken", List.copyOf(state.taken()));
-        if (state.follows() != null) {
-            Map<String, Object> follows = new LinkedHashMap<>();
-            follows.put("drive", state.follows().drive());
-            follows.put("celsius", state.follows().celsius());
-            follows.put("limit", state.follows().limit());
-            map.put("follows", follows);
-        }
         if (state.refusal() != null) {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("words", state.refusal().words());
@@ -874,12 +873,12 @@ public final class ServerCooling {
                     && !state.taken().contains(connector.number())));
             }
         }
+        Followed followed = state == null ? null : followedDrive(chosen, storage, names.outOfUse().keySet());
         Temperature follows = null;
-        if (state != null && state.follows() != null && state.follows().drive() != null) {
-            String drive = state.follows().drive();
+        if (followed != null && followed.drive() != null) {
+            String drive = followed.drive();
             follows = new Temperature(names.names().getOrDefault(drive, Microcopy.literal(drive)), null, drive,
-                state.follows().celsius(), state.follows().limit(), near(state.follows().celsius(),
-                state.follows().limit()), null);
+                followed.celsius(), followed.limit(), near(followed.celsius(), followed.limit()), null);
         }
         return new Cooling(name, List.copyOf(temperatures), drivable, List.copyOf(fans), List.copyOf(empty), follows,
             state == null ? null : state.refusal(), state == null ? null : state.at(),

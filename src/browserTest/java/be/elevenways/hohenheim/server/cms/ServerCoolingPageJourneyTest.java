@@ -27,6 +27,8 @@ import be.elevenways.zenit.cms.common.page.CmsRoutes;
 import be.elevenways.zenit.cms.common.resource.RecordOverview;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.ColorScheme;
+import com.microsoft.playwright.options.ScreenshotAnimations;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
@@ -38,6 +40,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static be.elevenways.hohenheim.server.cms.CoolingWorld.drives;
 import static be.elevenways.hohenheim.server.cms.CoolingWorld.gobelijnHeat;
@@ -54,7 +57,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * dialog, receding with its line in the drives and the temperatures, found spinning, put back; a drive of a pool
  * refused in words; a reader who does not manage the server given the lines and no control; and Lambik, whose fans run
  * themselves and whose processor offers no boost. Each screen is kept under build/cooling/ to set beside the board's
- * render.
+ * render, screens 3, 6, 7 and 8 in the light and the dark scheme.
  *
  * @author Jelle De Loecker
  * @since  0.10.0
@@ -155,7 +158,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(text(five + " [data-hh-fan-sentence]")).as("step 3: the drives', before saving")
                 .isEqualTo(DRIVES_SAY);
             assertThat(ServerCooling.chosenOf(server(gobelijn))).as("step 3: nothing saved yet").isEmpty();
-            page.locator(PART).screenshot(new Locator.ScreenshotOptions().setPath(SHOTS.resolve("3-choice.png")));
+            shot("3-choice", page.locator(PART));
             page.locator(five + " [data-hh-fan-save]").click();
             page.waitForCondition(() -> ServerCooling.chosenOf(server(gobelijn)).containsKey(5));
             navigateToApp(gobelijnPage + "?fan=7&cools=drives");
@@ -252,7 +255,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .isEqualTo("Hohenheim turns the boost off and keeps it off, also after a restart: the processor runs"
                     + " cooler and a little slower.");
             assertThat(helper.take()).as("step 8: nothing written before Save").isEmpty();
-            page.locator(PART).screenshot(new Locator.ScreenshotOptions().setPath(SHOTS.resolve("6-boost-open.png")));
+            shot("6-boost-open", page.locator(PART));
 
             // 9. Save writes at once: the helper is told off, the page lands on the row opened again, and its line
             //    says what the machine says now, kept off since when and by whom.
@@ -263,7 +266,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(page.locator(PROCESSOR + "[data-open]").count()).as("step 9: opened again").isEqualTo(1);
             assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 9: its line")
                 .matches("Boost is off\\. Kept off since " + WHEN + ", set by Test Admin\\.");
-            page.locator(PART).screenshot(new Locator.ScreenshotOptions().setPath(SHOTS.resolve("6-boost-saved.png")));
+            shot("6-boost-saved", page.locator(PART));
 
             // 10. Shut, the line stands under the row and the choice is gone. A reader who does not manage the server
             //     reads the same line and is offered no choice, no fan's either.
@@ -293,8 +296,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(text(PROCESSOR + " [data-hh-heat-line]")).as("step 11: counted")
                 .matches("Boost is off\\. Kept off since " + WHEN + ", set by Test Admin\\. Found on and turned off"
                     + " again once, at " + WHEN + "\\.");
-            page.locator(PART).screenshot(new Locator.ScreenshotOptions()
-                .setPath(SHOTS.resolve("6-boost-kept-off.png")));
+            shot("6-boost-kept-off", page.locator(PART));
 
             // 12. Kept on, then given back to the machine: each written at once, the second setting the boost to
             //     what the machine said when Hohenheim took it; left to the machine, no line stands.
@@ -336,8 +338,7 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(text(ARGON + " [data-hh-drive-tests]")).as("step 13: its self-tests")
                 .isEqualTo("Last self-tests started by Hohenheim: short not yet, long not yet");
             assertThat(text(ARGON + " [data-hh-drive-use]")).as("step 13: the button").isEqualTo("Take out of use");
-            page.locator("#hh-drives").screenshot(new Locator.ScreenshotOptions()
-                .setPath(SHOTS.resolve("7-opened.png")));
+            shot("7-opened", page.locator("#hh-drives"));
             page.locator(ARGON + " [data-hh-drive-use]").click();
             page.waitForSelector("[data-hh-drive-dialog-title]:visible");
             assertThat(text("[data-hh-drive-dialog-title]:visible")).as("step 13: the dialog's title")
@@ -353,11 +354,13 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                     "Nothing on the drive is erased, and its bay keeps its power: only the motor stops. It can be put"
                         + " back in use from its row.");
             assertThat(helper.take()).as("step 13: nothing stopped yet").isEmpty();
-            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("7-dialog.png")));
+            shot("7-dialog", false);
 
             // 14. Screen 8: confirmed, argon is stopped through the helper at once; its row recedes with its line
             //     standing, the heading counts it apart, and in the temperatures it keeps its row with no reading of
-            //     now, its line naming its last. A reader who does not manage the server reads the line, no button.
+            //     now, its line naming its last. The fans are no longer said to follow it before the next minute sets
+            //     them: the sentence is the rule's answer now. A reader who does not manage the server reads the
+            //     line, no button.
             page.locator("[data-hh-drive-confirm]:visible").click();
             page.waitForCondition(() -> drive(gobelijn, "Z8414GCY").get(HostDriveModel.STOPPED_AT) != null);
             assertThat(helper.take()).as("step 14: stopped").containsExactly("drive-stop Z8414GCY");
@@ -375,7 +378,10 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
                 .contains("argon | 55 degrees");
             assertThat(text("[data-hh-heat='argon'] [data-hh-heat-line]")).as("step 14: its last reading")
                 .matches("Out of use: no fan follows it\\. Last read " + WHEN + ": 48 degrees\\.");
-            page.screenshot(new Page.ScreenshotOptions().setPath(SHOTS.resolve("8-out-of-use.png")).setFullPage(true));
+            assertThat(text("[data-hh-cooling-follows]")).as("step 14: the fans follow Bay 2, argon gone")
+                .isEqualTo("The fans that cool the drives follow Bay 2 now: at 49 degrees it is the closest to its"
+                    + " own limit, 60.");
+            shot("8-out-of-use", true);
             List<Row> rows = Models.get(HostDriveModel.class).findByServerId(gobelijn);
             DriveView unmanaged = HostOverviewState.drivesView(server(gobelijn), rows, LocaleChain.ofTags("en"),
                 Zenit.getMessageResolver(), null).drives().stream()
@@ -392,16 +398,14 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
             assertThat(text(ARGON + " [data-hh-drive-line]")).as("step 15: counted")
                 .matches("Out of use since " + WHEN + ", stopped; found spinning and stopped again once, at " + WHEN
                     + "\\. Last read .+");
-            page.locator("#hh-drives").screenshot(new Locator.ScreenshotOptions()
-                .setPath(SHOTS.resolve("8-found-spinning.png")));
+            shot("8-found-spinning", page.locator("#hh-drives"));
 
             // 16. Its row opened offers Put back in use, which acts at once without a dialog: argon is in use again.
             //     A drive of a pool is refused in the operation's own words where the button would stand.
             page.locator(ARGON + " pl-table-fold-trigger").click();
             page.waitForSelector(ARGON + "[data-open] [data-hh-drive-use]");
             assertThat(text(ARGON + " [data-hh-drive-use]")).as("step 16: the button").isEqualTo("Put back in use");
-            page.locator("#hh-drives").screenshot(new Locator.ScreenshotOptions()
-                .setPath(SHOTS.resolve("8-put-back.png")));
+            shot("8-put-back", page.locator("#hh-drives"));
             page.locator(ARGON + " [data-hh-drive-use]").click();
             page.waitForCondition(() -> drive(gobelijn, "Z8414GCY").get(HostDriveModel.OUT_OF_USE_SINCE) == null);
             navigateToApp(gobelijnPage);
@@ -445,6 +449,26 @@ class ServerCoolingPageJourneyTest extends HohenheimTestBase {
     private static Row drive(int serverId, String serial) {
         return Models.get(HostDriveModel.class).find().noCache().where(HostDriveModel.SERVER_ID.eq(serverId))
             .where(HostDriveModel.IDENTITY.eq(serial)).first();
+    }
+
+    /** Keeps the page, whole or as far as the window shows it, as {@link #shot(String, Consumer)} does. */
+    private void shot(String name, boolean fullPage) {
+        shot(name, path -> page.screenshot(new Page.ScreenshotOptions().setPath(path).setFullPage(fullPage)
+            .setAnimations(ScreenshotAnimations.DISABLED)));
+    }
+
+    /** Keeps one part of the page, as {@link #shot(String, Consumer)} does. */
+    private void shot(String name, Locator part) {
+        shot(name, path -> part.screenshot(new Locator.ScreenshotOptions().setPath(path)
+            .setAnimations(ScreenshotAnimations.DISABLED)));
+    }
+
+    /** Keeps a screen under build/cooling/ in the dark scheme ({@code <name>-dark}), then in the light one. */
+    private void shot(String name, Consumer<Path> take) {
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.DARK));
+        take.accept(SHOTS.resolve(name + "-dark.png"));
+        page.emulateMedia(new Page.EmulateMediaOptions().setColorScheme(ColorScheme.LIGHT));
+        take.accept(SHOTS.resolve(name + ".png"));
     }
 
     private String text(String selector) {

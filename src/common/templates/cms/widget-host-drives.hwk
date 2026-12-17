@@ -24,7 +24,7 @@
             <pl-table-head columnWidth="fit"></pl-table-head>
         </pl-table-row></pl-table-header>
         {% each data.drives as drive %}
-        <pl-table-body fold={% true %} attr:data-hh-drive={% drive.serial %}>
+        <pl-table-body fold={% true %} untinted={% true %} attr:data-hh-drive={% drive.serial %}>
             <pl-table-row inactive={% drive.quiet %}>
                 <pl-table-cell nowrap={% true %}>{{ drive.bay }}</pl-table-cell>
                 <pl-table-cell nowrap={% true %}>{{ drive.size }}</pl-table-cell>
@@ -35,7 +35,7 @@
                     {% if drive.mark %}<pl-badge variant={% drive.variant %}>{{ drive.mark }}</pl-badge>{% /if %}
                 </pl-table-cell>
                 <pl-table-cell>
-                    <pl-table-fold-trigger variant="ghost" ariaLabel={% drive.testsLabel %}></pl-table-fold-trigger>
+                    <pl-table-fold-trigger ariaLabel={% drive.testsLabel %}></pl-table-fold-trigger>
                 </pl-table-cell>
             </pl-table-row>
             <pl-table-row data-detail stands={% drive.stands %}>
