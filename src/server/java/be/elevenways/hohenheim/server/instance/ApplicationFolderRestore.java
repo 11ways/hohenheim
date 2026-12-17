@@ -114,21 +114,53 @@ public final class ApplicationFolderRestore {
      */
     static @NonNull PutBack putBack(@NonNull InstanceService instances, @NonNull InstanceSnapshots snapshots,
                                     @NonNull Row app, @NonNull Map<String, String> copies) {
-        InstanceOperationGuard.requireOperable(app);
+        return putBack(instances, snapshots, app, copies, false, null);
+    }
+
+    /**
+     * {@link #putBack(InstanceService, InstanceSnapshots, Row, Map)} inside a restore the caller recorded, the copies
+     * an unpack of a backup's archive it journaled there (InstanceVolumes.unpackBeside), and with what goes back in
+     * the same stop after the folders.
+     *
+     * AIDEV-NOTE: begun, the copies are no way back but the caller's unpack: they are removed before the restore's
+     * record ends, on every way out, so its journal names them until they are gone (RB2). {@code whileStopped} runs
+     * once the folders stand put back and read back, before the app starts: its failure puts the folders back as they
+     * were and its own refusal is answered. What it changed itself before failing is its own to say (an owned folder
+     * replaced part way names the backup taken just before as its way back, SandboxFolders.restore): only the folders
+     * this puts back are undone, and a start that fails after both undoes the folders alone.
+     *
+     * @param begun        whether the caller recorded the restore (InstanceSnapshots.beginRestore) and unpacked the
+     *                     copies in it
+     * @param whileStopped what goes back too while the app stands stopped, null for nothing
+     */
+    static @NonNull PutBack putBack(@NonNull InstanceService instances, @NonNull InstanceSnapshots snapshots,
+                                    @NonNull Row app, @NonNull Map<String, String> copies, boolean begun,
+                                    @Nullable Runnable whileStopped) {
         int appId = app.get(InstanceModel.ID);
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
-        InstanceVolumes.requireRestorableInPlace(app, serverName);
-        InstanceVolumes.requireCopiesThere(appId, serverName, copies, app);
+        Map<String, String> unpacked = begun ? copies : null;
+        try {
+            InstanceOperationGuard.requireOperable(app);
+            InstanceVolumes.requireRestorableInPlace(app, serverName);
+            InstanceVolumes.requireCopiesThere(appId, serverName, copies, app);
+        } catch (RuntimeException refused) {
+            if (begun) {
+                endRestore(appId, serverName, unpacked);
+            }
+            throw refused;
+        }
 
         Row serving = ApplicationReleases.ownedServing(appId);
         boolean wasRunning = serving != null
             && instances.liveStatus(serving.get(InstanceModel.ID)).running();
-        // Recorded before anything stops: a restart from here on finds it (settleInterrupted).
-        InstanceSnapshots.beginRestore(appId, null, null, wasRunning);
+        if (!begun) {
+            // Recorded before anything stops: a restart from here on finds it (settleInterrupted).
+            InstanceSnapshots.beginRestore(appId, null, null, wasRunning);
+        }
         try {
             letGo(app);
         } catch (RuntimeException notLetGo) {
-            InstanceSnapshots.endRestore(appId);
+            endRestore(appId, serverName, unpacked);
             startAgain(appId, wasRunning, notLetGo);
             throw notLetGo instanceof Violations || notLetGo instanceof DomainRefusal ? notLetGo
                 : HohenheimViolations.instanceRefusal("app_restore_not_stopped", app, notLetGo);
@@ -137,6 +169,7 @@ public final class ApplicationFolderRestore {
         InstanceVolumes.RollbackPoint point = null;
         int wayBack;
         List<InstanceVolumes.FolderRead> read;
+        boolean alongside = false;
         try {
             // From here a restart owes the folders their put back, until every one is back and read back.
             InstanceSnapshots.markPutBack(appId, true);
@@ -145,9 +178,18 @@ public final class ApplicationFolderRestore {
             InstanceVolumes.revertAll(appId, serverName, copies);
             read = InstanceVolumes.readBack(appId, serverName, copies);
             requirePresent(read);
+            if (whileStopped != null) {
+                alongside = true;
+                whileStopped.run();
+            }
             InstanceSnapshots.markPutBack(appId, false);
         } catch (RuntimeException failed) {
-            undo(snapshots, app, serverName, point, wasRunning, failed);
+            undo(snapshots, app, serverName, point, wasRunning, failed, unpacked);
+            // What went back alongside refused in its own words, which name what it did and the way back; the folders
+            // stand as they were again.
+            if (alongside && (failed instanceof Violations || failed instanceof DomainRefusal)) {
+                throw failed;
+            }
             throw HohenheimViolations.instanceRefusal("instance_restore_undone", app, failed);
         }
 
@@ -165,12 +207,12 @@ public final class ApplicationFolderRestore {
                     notStarted.addSuppressed(notLetGo);
                     throw strand(app, point.snapshots(), notStarted);
                 }
-                undo(snapshots, app, serverName, point, true, notStarted);
+                undo(snapshots, app, serverName, point, true, notStarted, unpacked);
                 throw HohenheimViolations.instanceRefusal("instance_restore_undone", app, notStarted);
             }
         }
         // The rollback point is the way back's payload now: kept, never closed.
-        InstanceSnapshots.endRestore(appId);
+        endRestore(appId, serverName, unpacked);
         return new PutBack(wayBack, read, wasRunning, started);
     }
 
@@ -243,11 +285,12 @@ public final class ApplicationFolderRestore {
      * Puts every folder back as the rollback point holds it, lets go of the way back (the same content now), lifts the
      * mark and starts the serving release again if it ran; a put back that fails holds the app in error.
      *
+     * @param unpacked the copies a caller's unpack made in the restore, removed before it ends; null for none
      * @throws DomainRefusal the app held, when its folders could not be put back
      */
     private static void undo(@NonNull InstanceSnapshots snapshots, @NonNull Row app, @NonNull String serverName,
                              InstanceVolumes.@Nullable RollbackPoint point, boolean wasRunning,
-                             @NonNull RuntimeException failed) {
+                             @NonNull RuntimeException failed, @Nullable Map<String, String> unpacked) {
         int appId = app.get(InstanceModel.ID);
         try {
             if (point != null) {
@@ -262,12 +305,28 @@ public final class ApplicationFolderRestore {
             // from copies already deleted.
             InstanceSnapshots.markPutBack(appId, false);
             forgetWayBack(snapshots, appId, serverName, point == null ? Map.of() : point.snapshots());
-            InstanceSnapshots.endRestore(appId);
+            endRestore(appId, serverName, unpacked);
         } catch (RuntimeException unrecorded) {
             // The folders stand as they were; a record left behind is ended by the next boot (nothing to put back).
             failed.addSuppressed(unrecorded);
         }
         startAgain(appId, wasRunning, failed);
+    }
+
+    /**
+     * Ends the restore's record, the copies an unpack made in it removed first: its journal names them until they are
+     * gone. One that could not be removed is logged by its path.
+     */
+    private static void endRestore(int appId, @NonNull String serverName, @Nullable Map<String, String> unpacked) {
+        if (unpacked != null && !unpacked.isEmpty()) {
+            try {
+                InstanceVolumes.deleteSnapshots(serverName, unpacked.values());
+            } catch (RuntimeException left) {
+                Blast.log("SNAPSHOT: could not remove what was unpacked beside the folders of application", appId,
+                    unpacked.values(), "-", left.getMessage());
+            }
+        }
+        InstanceSnapshots.endRestore(appId);
     }
 
     /** Holds the app in error, every folder's rollback copy named and kept, its put back owed to the next boot. */
@@ -395,6 +454,8 @@ public final class ApplicationFolderRestore {
         }
         // A copy planned and never confirmed whole (a restart cut off its taking) holds nothing a put back reads.
         InstanceVolumes.RollbackPoint.recorded(appId, serverName, unconfirmed).close();
+        // What an in-place restore of a backup unpacked beside the folders is never a way back: it goes (RB2).
+        InstanceVolumes.removeUnpacked(serverName, app.get(InstanceModel.RESTORE_MADE));
         InstanceSnapshots.endRestore(appId);
         Blast.log("SNAPSHOT: settled the interrupted folder restore of application", appId,
             owed ? "- put back as it was" : "- the restored folders stand");
@@ -504,30 +565,53 @@ public final class ApplicationFolderRestore {
         }
         for (Row database : Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.in(ids))
                 .orderBy(DatabaseModel.ID, SortOrder.ASC).all()) {
-            String name = String.valueOf((Object) database.get(DatabaseModel.NAME));
-            Row nearest = null;
-            long nearestGap = Long.MAX_VALUE;
-            for (Row dump : Models.get(DatabaseDumpModel.class).find()
-                    .where(DatabaseDumpModel.DATABASE_ID.eq(database.get(DatabaseModel.ID))).all()) {
-                Instant at = dump.get(DatabaseDumpModel.CREATED_AT);
-                if (at == null || taken == null || !DatabaseDumpModel.isRestorable(dump)) {
-                    continue;
-                }
-                long gap = Duration.between(at, taken).abs().toSeconds();
-                if (gap < nearestGap) {
-                    nearest = dump;
-                    nearestGap = gap;
-                }
-            }
-            String code = nearest == null ? null : RecordCodes.codeUnjudged(DatabaseDumpModel.MODEL_ID,
-                String.valueOf((Object) nearest.get(DatabaseDumpModel.ID)));
-            words.add(nearest == null
-                ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_database_no_dump").withArg("database", name)
-                : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_database").withArg("database", name)
-                    .withArg("dump", code == null ? "#" + nearest.get(DatabaseDumpModel.ID) : code)
-                    .withArg("at", (Instant) nearest.get(DatabaseDumpModel.CREATED_AT)));
+            words.add(databaseWord(database.get(DatabaseModel.ID), String.valueOf((Object) database.get(
+                DatabaseModel.NAME)), taken));
         }
         return words;
+    }
+
+    /** @return a database by its name with its restorable dump nearest to {@code taken}, or that none is known */
+    static @NonNull Microcopy databaseWord(int databaseId, @NonNull String name, @Nullable Instant taken) {
+        Row nearest = nearestDump(databaseId, taken);
+        return nearest == null
+            ? HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_database_no_dump").withArg("database", name)
+            : HohenheimMicrocopy.INSTANCE_SNAPSHOT.of("app_restore_database").withArg("database", name)
+                .withArg("dump", dumpCode(nearest))
+                .withArg("at", (Instant) nearest.get(DatabaseDumpModel.CREATED_AT));
+    }
+
+    /**
+     * @return the restorable dump of a database nearest to {@code taken}, before or after it; null when none is known
+     *         or the moment is not
+     */
+    static @Nullable Row nearestDump(int databaseId, @Nullable Instant taken) {
+        if (taken == null) {
+            return null;
+        }
+        Row nearest = null;
+        long nearestGap = Long.MAX_VALUE;
+        // A dump outlives its database (DatabaseDumpModel): one of a database deleted since is found by its id.
+        for (Row dump : Models.get(DatabaseDumpModel.class).find()
+                .where(DatabaseDumpModel.DATABASE_ID.eq(databaseId)).all()) {
+            Instant at = dump.get(DatabaseDumpModel.CREATED_AT);
+            if (at == null || !DatabaseDumpModel.isRestorable(dump)) {
+                continue;
+            }
+            long gap = Duration.between(at, taken).abs().toSeconds();
+            if (gap < nearestGap) {
+                nearest = dump;
+                nearestGap = gap;
+            }
+        }
+        return nearest;
+    }
+
+    /** @return a dump's short code, or its number where it has none */
+    static @NonNull String dumpCode(@NonNull Row dump) {
+        String code = RecordCodes.codeUnjudged(DatabaseDumpModel.MODEL_ID,
+            String.valueOf((Object) dump.get(DatabaseDumpModel.ID)));
+        return code == null ? "#" + dump.get(DatabaseDumpModel.ID) : code;
     }
 
     /** Says what the restore read back: the folders, the way back, each folder's bytes, and whether the app runs. */

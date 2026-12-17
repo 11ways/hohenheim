@@ -448,6 +448,10 @@ public final class InstanceOperationHandlers {
             // A database it uses that does not serve (its server stopped or failed) is said, in the verdict's words.
             DatabasePower.appLines(apps, access).forEach((key, more) ->
                 lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
+            // A restored app that waits for its database says what for, each database's nearest dump, and the calls
+            // that follow, to whoever reads the app (RestoreWaits).
+            RestoreWaits.lines(apps, access).forEach((key, more) ->
+                lines.computeIfAbsent(key, nothing -> new ArrayList<>()).addAll(more));
             // An app still on named volumes says it moves first, and how, to whoever may move it.
             if (InstanceOperations.MOVE_VOLUMES.gate().admits(access)) {
                 for (Row app : apps) {

@@ -251,6 +251,11 @@ public final class InstanceBackupOperationHandlers {
             // Its own step: the folders the backup carries that the new app does not get.
             call.reportStepDone(outcome.foldersLeft());
         }
+        RestoreWaits.Waits waits = created == null ? null : RestoreWaits.stored(created);
+        if (waits != null) {
+            // Its own step: made and not started, what it waits for and the calls that follow (RestoreWaits).
+            call.reportStepDone(RestoreWaits.words(created, waits));
+        }
         call.reportStepDone(told(restored, key));
         return restored;
     }

@@ -29,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -182,6 +183,48 @@ public class InstanceBackupModel extends Model {
 
     /** The summary key naming the folders a backup left out because they are not kept; absent when there are none. */
     public static final String SUMMARY_NOT_KEPT = "not_kept";
+
+    /**
+     * The summary key naming the managed databases the app used when the backup was taken, each with the facts that
+     * name it without a secret ({@link UsedDatabase}); absent in a backup of an older build, whose databases are not
+     * known from it.
+     */
+    public static final String SUMMARY_DATABASES = "databases";
+
+    /**
+     * A managed database an app used when its backup was taken, as its summary names it: its record, its name, the
+     * database's own name on its engine and the address the app reached it at.
+     */
+    public record UsedDatabase(int id, @NonNull String name, @Nullable String dbName, @Nullable String host) {
+
+        /** @return the summary's form of it */
+        public @NonNull Map<String, Object> toSummary() {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("id", this.id);
+            entry.put("name", this.name);
+            entry.put("db_name", this.dbName);
+            entry.put("host", this.host);
+            return entry;
+        }
+    }
+
+    /** @return the databases the app used when the backup was taken, null for a backup that did not note them */
+    public static @Nullable List<UsedDatabase> databasesOf(@NonNull Row backup) {
+        Map<String, Object> summary = RawValues.map((Object) backup.get(SUMMARY));
+        if (!summary.containsKey(SUMMARY_DATABASES)) {
+            return null;
+        }
+        List<UsedDatabase> used = new ArrayList<>();
+        for (Object value : RawValues.list(summary.get(SUMMARY_DATABASES))) {
+            Map<String, Object> entry = RawValues.map(value);
+            String name = Texts.stringOrNull(entry.get("name"));
+            if (entry.get("id") instanceof Number id && name != null) {
+                used.add(new UsedDatabase(id.intValue(), name, Texts.stringOrNull(entry.get("db_name")),
+                    Texts.stringOrNull(entry.get("host"))));
+            }
+        }
+        return used;
+    }
 
     /**
      * The data disks (device names) this backup carries, read off its stored summary: the one read every surface

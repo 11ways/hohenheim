@@ -776,6 +776,10 @@ public final class InstanceSnapshots {
                     standIn = values.getFirst();
                 } else if (volume != null) {
                     standInVolumes.add(volume);
+                } else if (InstanceVolumes.UNPACKING.equals(line.kind())
+                        || InstanceVolumes.UNPACKED.equals(line.kind())) {
+                    // What an unpack made beside the folders is no way back: InstanceVolumes.removeUnpacked removes it.
+                    continue;
                 } else {
                     throw new IOException("the record of its restore holds a line it cannot read: " + line);
                 }

@@ -778,6 +778,9 @@ public final class InstanceBackups {
                 // The answer of every surface says how the app was held still for it, as the backup's read does.
                 OperationTold.tell(taken.words());
             }
+            // The databases it uses now, by the facts that name them: what an app restored from it waits for, also once
+            // the app and its databases are gone (RestoreWaits).
+            summary.put(InstanceBackupModel.SUMMARY_DATABASES, RestoreWaits.summaryOf(instanceId));
             backup.set(InstanceBackupModel.SUMMARY, summary);
             backup.set(InstanceBackupModel.FINISHED_AT, Now.instant());
             this.instances.operations().afterRelease(instanceId, () -> {
@@ -1519,7 +1522,7 @@ public final class InstanceBackups {
                     moved.attach().landed(newId);
                 }
                 Restored restored = landRestore(backupId, manifest, opened, staging, profile, application, record,
-                    newId, notRestored, ports.moved(), arrival.told(), moved == null);
+                    newId, notRestored, ports.moved(), arrival.told(), moved == null, sourceId);
                 if (moved != null) {
                     moved.landed().landed(newId);
                     // Landed: an ordinary app from here on, its destroy the ordinary one.
@@ -1553,10 +1556,12 @@ public final class InstanceBackups {
 
     /**
      * Land a verified archive in the record {@link #restoreToNew} just created: its table rows, then the payload,
-     * then the first start through the ordinary deploy.
+     * then the first start through the ordinary deploy; a new app that waits for a database (RestoreWaits) is made
+     * whole and left stopped, never started and never taken back for not having started.
      *
      * @param backupId the backup restored, named by the restore's fact; null for a move
      * @param records  whether the restore's fact is written: a move writes its own
+     * @param sourceId the app the backup was made of, null when unknown here
      * @throws Violations naming the failure; the caller takes the record back
      */
     private @NonNull Restored landRestore(@Nullable Object backupId, @NonNull BackupManifest manifest,
@@ -1564,13 +1569,28 @@ public final class InstanceBackups {
                                           @Nullable InstanceProfile profile, boolean application, @NonNull Row record,
                                           int newId, @NonNull List<String> notRestored,
                                           @NonNull List<String> movedPorts, @Nullable Microcopy poolMoved,
-                                          boolean records) {
+                                          boolean records, @Nullable Integer sourceId) {
         // The table-backed rows the settings map cannot carry, BEFORE resolve():
         // variable values substitute into the spec's command and environment, so a
         // spec resolved without them is a spec for a different workload. The host volumes
         // are declared here for the same reason: the spec binds what the record declares.
         restoreVariables(newId, profile);
         restoreFiles(newId, profile, notRestored);
+        // A restore never attaches a database: a new app whose source used one, or one of whose own variables names
+        // one, is made and waits for a person's deploy (RB2). A move lands with its databases attached (attach).
+        Row backupRow = records && backupId != null ? Models.get(InstanceBackupModel.class).findById(backupId) : null;
+        RestoreWaits.Waits waits = backupRow == null ? null
+            : RestoreWaits.judge(backupRow, sourceId, newId, application ? manifest.imageId() : null);
+        boolean holds = waits != null && waits.holds();
+        if (holds) {
+            // An older backup's folders ride through the program (manifest volumes) and land only through its start.
+            if (application && !manifest.volumes().isEmpty()) {
+                throw prerequisite(HohenheimMicrocopy.VIOLATIONS.of("restore_waits_old_folders")
+                    .withArg("name", manifest.instanceName()));
+            }
+            // Marked before anything of it could start: from here only a person's deploy starts it.
+            RestoreWaits.begin(newId, waits);
+        }
         for (BackupManifest.HostVolumeEntry volume : manifest.hostVolumes()) {
             BackupManifest.VolumeDeclaration declared = volume.declaration();
             InstanceVolumes.markManaged(InstanceVolumes.declare(newId, declared.name(), declared.containerPath(),
@@ -1617,17 +1637,20 @@ public final class InstanceBackups {
                 InstanceVolumes.markFilled(newId, folders.keySet());
                 Map<String, Path> tars = BackupArchive.extractVolumes(opened,
                     staging.resolve("volumes"));
-                ApplicationReleases.restore(newId, manifest.imageId(), candidate -> {
-                    Map<String, String> declared = applicationVolumes(newId);
-                    Set<String> carried = new HashSet<>(tars.keySet());
-                    carried.addAll(folders.keySet());
-                    if (!declared.keySet().equals(carried)) {
-                        throw new IOException("Restored application volume inventory differs from backup");
-                    }
-                    if (!tars.isEmpty()) {
-                        InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(), declared, tars);
-                    }
-                });
+                Map<String, String> declared = applicationVolumes(newId);
+                Set<String> carried = new HashSet<>(tars.keySet());
+                carried.addAll(folders.keySet());
+                if (!declared.keySet().equals(carried)) {
+                    throw new IOException("Restored application volume inventory differs from backup");
+                }
+                if (!holds) {
+                    ApplicationReleases.restore(newId, manifest.imageId(), candidate -> {
+                        if (!tars.isEmpty()) {
+                            InstanceSnapshots.requireSupport(candidate).restoreVolumes(candidate.spec(), declared,
+                                tars);
+                        }
+                    });
+                }
                 Restored restored = new Restored(newId, List.copyOf(notRestored), movedPorts, poolMoved,
                     foldersLeft(manifest));
                 if (records) {
@@ -1651,7 +1674,7 @@ public final class InstanceBackups {
             // included) until the caller takes it back, while success starts it through the ordinary deploy funnel.
             InstanceMaintenanceWindow.run(this.instances, resolved,
                 new InstanceMaintenanceWindow.Plan(InstanceModel.STATUS_RESTORING, false,
-                    InstanceModel.STATUS_STOPPED, true,
+                    InstanceModel.STATUS_STOPPED, !holds,
                     InstanceMaintenanceWindow.Failure.HOLD_ERROR),
                 () -> restorePayload(profile, newId, manifest, resolved, credentials, opened, staging));
         } catch (IOException error) {
@@ -1891,12 +1914,19 @@ public final class InstanceBackups {
         }
         String name = String.valueOf(summary.get("name"));
         Integer sourceId = backup.get(InstanceBackupModel.INSTANCE_ID);
+        Instant taken = backup.get(InstanceBackupModel.STARTED_AT);
+        // The databases its summary noted, else the ones the app it came from uses (a backup of an older build).
+        List<InstanceBackupModel.UsedDatabase> noted = InstanceBackupModel.databasesOf(backup);
+        List<Microcopy> each = new ArrayList<>();
+        if (noted != null) {
+            noted.forEach(used -> each.add(ApplicationFolderRestore.databaseWord(used.id(), used.name(), taken)));
+        } else if (sourceId != null) {
+            each.addAll(ApplicationFolderRestore.databaseWords(sourceId, taken));
+        }
         Microcopy databases;
-        if (sourceId == null) {
+        if (noted == null && sourceId == null) {
             databases = HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_databases_unknown").withArg("name", name);
         } else {
-            List<Microcopy> each = ApplicationFolderRestore.databaseWords(sourceId,
-                backup.get(InstanceBackupModel.STARTED_AT));
             databases = each.isEmpty() ? HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_no_database")
                 : HohenheimMicrocopy.INSTANCE_BACKUP.of("restore_new_databases").withArg("name", name)
                     .withArg("count", each.size()).withArg("each", Microcopy.list(each));
@@ -2093,7 +2123,6 @@ public final class InstanceBackups {
         }
         String serverName = HostModel.nameOf(HostModel.canonicalHostId(app.get(InstanceModel.HOST_ID)));
         Path staging = stagingRoot().resolve("restore-in-place-" + backupId + "-" + UtcStamp.now());
-        Map<String, String> copies = Map.of();
         try {
             BackupManifest manifest;
             try {
@@ -2152,37 +2181,47 @@ public final class InstanceBackups {
                 // The staging folder's cleanup below covers what this leaves; its room is the folders' now.
                 FileTrees.deleteQuietly(opened.zip());
             }
-            // Unpacked beside the folders while the app still runs: the app stops for the swap alone.
-            copies = InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
             Row beforeRow = Objects.requireNonNull(Models.get(InstanceBackupModel.class).findById(before),
                 "the backup taken just before");
             ApplicationFolderRestore.PutBack kept = null;
-            if (!copies.isEmpty()) {
+            List<SandboxFolders.PutBackFolders> put = new ArrayList<>(1);
+            Runnable ownedBack = manifest.folders().isEmpty() ? null : () -> put.add(SandboxFolders.restore(
+                instanceId, manifest.folders(), tars, InstanceBackupModel.title(beforeRow)));
+            Map<String, String> copies = Map.of();
+            if (!keptTars.isEmpty()) {
+                // Recorded BEFORE anything is unpacked, so each unpacked folder and its copy is a line of its journal
+                // before it exists and a restart removes them (ApplicationFolderRestore.settleInterrupted). Unpacked
+                // beside the folders while the app still runs: the app stops for the swap alone.
+                InstanceSnapshots.beginRestore(instanceId, null, before,
+                    this.instances.liveStatus(serving.get(InstanceModel.ID)).running());
+                try {
+                    copies = InstanceVolumes.unpackBeside(instanceId, serverName, keptTars);
+                } catch (RuntimeException notUnpacked) {
+                    // It removed what it made; nothing of the app changed.
+                    InstanceSnapshots.endRestore(instanceId);
+                    throw notUnpacked;
+                }
+                // The folders it owns go back in the same stop, after its kept ones: one step, or the kept ones not
+                // at all (putBack removes the unpacked copies before the restore's record ends, on every way out).
                 kept = ApplicationFolderRestore.putBack(this.instances, new InstanceSnapshots(this.instances), app,
-                    copies);
+                    copies, true, ownedBack);
                 ApplicationFolderRestore.tellRestored(app, backup.get(InstanceBackupModel.STARTED_AT),
                     copies.keySet(), kept);
+            } else if (ownedBack != null) {
+                ownedBack.run();
             }
-            SandboxFolders.PutBackFolders put = manifest.folders().isEmpty() ? null
-                : SandboxFolders.restore(instanceId, manifest.folders(), tars, InstanceBackupModel.title(beforeRow));
+            SandboxFolders.PutBackFolders folders = put.isEmpty() ? null : put.getFirst();
             History.event(Models.get(InstanceModel.class), instanceId, Change.fact(
                 HohenheimActivityAction.RESTORED_BACKUP, Map.of(HohenheimActivityAction.BACKUP_KEY, backupId)));
-            Blast.log("BACKUP: restored the folders", copies.keySet(), put == null ? List.of() : put.folders(),
+            Blast.log("BACKUP: restored the folders", copies.keySet(), folders == null ? List.of() : folders.folders(),
                 "of backup", backupId, "onto app", instanceId, "after backup", before);
             // Proven only where a start ran on the kept folders put back; owned folders alone prove nothing more.
             boolean proven = kept == null || kept.started() != null && kept.started().running();
-            return new InPlace(before, proven, put, List.copyOf(copies.keySet()),
+            return new InPlace(before, proven, folders, List.copyOf(copies.keySet()),
                 kept == null ? null : kept.wayBack());
         } catch (IOException unreadable) {
             throw unreadableBackup(unreadable);
         } finally {
-            // What was unpacked beside the folders is no way back: the rollback snapshot is, and the backup before.
-            try {
-                InstanceVolumes.deleteSnapshots(serverName, copies.values());
-            } catch (RuntimeException left) {
-                Blast.log("BACKUP: could not remove what was unpacked beside the folders of app", instanceId,
-                    copies.values(), "-", left.getMessage());
-            }
             FileTrees.deleteQuietly(staging);
         }
     }

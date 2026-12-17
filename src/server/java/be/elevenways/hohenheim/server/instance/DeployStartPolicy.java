@@ -76,9 +76,18 @@ public final class DeployStartPolicy {
         return decline(trigger, stopped, named);
     }
 
-    /** The decision itself; both readers above end here and nothing else takes it. */
+    /**
+     * The decision itself; both readers above end here and nothing else takes it.
+     *
+     * AIDEV-NOTE: a restored app that waits for its database (RestoreWaits) is started by a person's deploy alone,
+     * whatever its status says, and only once no variable of its own names a database it is not attached to (RB2).
+     */
     private static @Nullable Microcopy decline(@NonNull DeployTrigger trigger, boolean stopped,
                                                @NonNull Row named) {
+        Microcopy waits = RestoreWaits.declineToStart(trigger, named);
+        if (waits != null) {
+            return waits;
+        }
         String declinedKey = trigger.declinedStartKey();
         if (declinedKey == null || !stopped) {
             return null;

@@ -36,6 +36,7 @@ import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
 import be.elevenways.hohenheim.server.instance.PublishedPortProbe;
 import be.elevenways.hohenheim.server.instance.ReleaseCopies;
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
 import be.elevenways.hohenheim.server.notification.Alerts;
 import be.elevenways.hohenheim.server.notification.NotificationEvents;
@@ -459,6 +460,8 @@ public final class ReleaseEngine {
                 op.set(ReleaseOperationModel.IMAGE_ID, trimmed(desired.get(InstanceKindFields.IMAGE)));
                 finish(op,
                     ReleaseOperationModel.LIFECYCLE.stored(OperationStatus.SUCCEEDED), null, "deployed");
+                // Started once: a restored app that waited for its database is an ordinary app from here on.
+                RestoreWaits.end(applicationId);
                 // After the outcome is staged: the line can never make a deploy that served look failed.
                 followersStep(op, applicationId);
                 return new ApplicationReleases.Release(instanceId, status);

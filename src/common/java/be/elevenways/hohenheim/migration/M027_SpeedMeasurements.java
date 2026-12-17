@@ -67,6 +67,9 @@ import java.util.List;
  * columns only, so down() drops them first.
  * A release refused before it stops anything (lane hh-gw, 2026-12-17, wave PF1): release_operations.failure_words, the
  * failure in words that name no server, null for every existing row; an added column only, so down() drops it first.
+ * A new app restored from a backup that waits for its database (lane hh-drive, 2026-12-17, wave RB2):
+ * instances.restore_waits, what it waits for before its first start, null for every existing row; an added column
+ * only, so down() drops it first.
  *
  * AIDEV-NOTE: what a rollback does with it, as tools/deploy-host.sh does it: --rollback puts back the older jar and
  * settings, and the database copy taken at the deploy's swap (hohenheim.db.at-swap) only where the deploy it undoes
@@ -244,10 +247,15 @@ public final class M027_SpeedMeasurements extends HohenheimMigration {
         // A release refused before it stops anything (lane hh-gw, 2026-12-17, wave PF1).
         builder.alterTable("release_operations", table -> table.addColumn("failure_words", ColumnType.TEXT,
             column -> column.nullable(true)));
+        // A new app restored from a backup that waits for its database (lane hh-drive, 2026-12-17, wave RB2).
+        builder.alterTable("instances", table -> table.addColumn("restore_waits", ColumnType.TEXT,
+            column -> column.nullable(true)));
     }
 
     @Override
     public void down(@NonNull MigrationBuilder builder) {
+        // A new app restored from a backup that waits for its database (lane hh-drive, 2026-12-17, wave RB2).
+        builder.alterTable("instances", table -> table.dropColumn("restore_waits"));
         // A release refused before it stops anything (lane hh-gw, 2026-12-17, wave PF1).
         builder.alterTable("release_operations", table -> table.dropColumn("failure_words"));
         // A release's copy of an app's kept folders as a way back (lane hh-drive, 2026-12-17, wave RS1).

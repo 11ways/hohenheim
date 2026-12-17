@@ -17,6 +17,7 @@ import be.elevenways.hohenheim.model.ReleaseOperationModel;
 import be.elevenways.hohenheim.server.host.DiskFill;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.protoblast.common.i18n.Microcopy;
 import be.elevenways.protoblast.common.registry.Identifier;
 import be.elevenways.protoblast.common.time.Now;
@@ -412,6 +413,27 @@ public final class InstanceAttention {
                 InstanceParts.recordRoute(ADMIN, instance, null),
                 HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_app")
                     .withArg("name", instance.get(InstanceModel.NAME))));
+        }
+    }
+
+    /**
+     * Apps restored from a backup that wait for their database before a person deploys them (RestoreWaits): each
+     * says what for, and opens the app, read off the stored mark in one query.
+     */
+    public static void restoredAppsWaiting(List<AttentionItem> items) {
+        for (Row app : RestoreWaits.waiting()) {
+            RestoreWaits.Waits waits;
+            try {
+                waits = RestoreWaits.of(app);
+            } catch (RuntimeException unreadable) {
+                waits = null;
+            }
+            items.add(item(AttentionSeverity.WARNING, "database",
+                HohenheimMicrocopy.ATTENTION_TITLE.of("restore_waits_title")
+                    .withArg("name", app.get(InstanceModel.NAME)),
+                waits == null ? null : RestoreWaits.words(app, waits),
+                InstanceParts.recordRoute(ADMIN, app, null),
+                HohenheimMicrocopy.ATTENTION_ACTION.of("act_open_app").withArg("name", app.get(InstanceModel.NAME))));
         }
     }
 

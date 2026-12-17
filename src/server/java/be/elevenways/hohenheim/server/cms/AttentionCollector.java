@@ -166,6 +166,7 @@ public final class AttentionCollector {
             InstanceAttention.failedInstanceBackups(items);
             InstanceAttention.staleInstanceBackups(items);
             InstanceAttention.instancesLowOnDisk(items);
+            InstanceAttention.restoredAppsWaiting(items);
             MemoryAttention.appMemory(items);
             MemoryAttention.killedForMemory(items);
             InstanceAttention.failedCertificateHandOvers(items);

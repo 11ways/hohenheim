@@ -1,8 +1,10 @@
 package be.elevenways.hohenheim.test.docker;
 
+import org.checkerframework.checker.nullness.qual.NonNull;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import be.elevenways.zenit.auth.server.ApiKeyService;
 import be.elevenways.zenit.test.support.ServedApp;
+import be.elevenways.hohenheim.test.HardDeletes;
 import be.elevenways.hohenheim.test.HohenheimServedApp;
 import be.elevenways.hohenheim.test.MicrocopyText;
 import be.elevenways.hohenheim.HohenheimActivityAction;
@@ -11,8 +13,12 @@ import be.elevenways.hohenheim.HohenheimViolations;
 import be.elevenways.hohenheim.RawValues;
 import be.elevenways.hohenheim.instance.VariableDelivery;
 import be.elevenways.hohenheim.model.BackupTargetModel;
+import be.elevenways.hohenheim.model.DatabaseDumpModel;
+import be.elevenways.hohenheim.model.DatabaseModel;
+import be.elevenways.hohenheim.model.DeployTrigger;
 import be.elevenways.hohenheim.model.HostModel;
 import be.elevenways.hohenheim.model.InstanceBackupModel;
+import be.elevenways.hohenheim.model.InstanceDatabaseModel;
 import be.elevenways.hohenheim.model.InstanceModel;
 import be.elevenways.hohenheim.model.InstanceSnapshotModel;
 import be.elevenways.hohenheim.model.InstanceVariableModel;
@@ -24,6 +30,13 @@ import be.elevenways.hohenheim.server.application.ArtifactDeploys;
 import be.elevenways.hohenheim.server.application.ReleaseEngine;
 import be.elevenways.hohenheim.server.backup.BackupManifest;
 import be.elevenways.hohenheim.server.backup.BackupStorages;
+import be.elevenways.hohenheim.server.database.DatabaseBackups;
+import be.elevenways.hohenheim.server.database.DatabaseInstances;
+import be.elevenways.hohenheim.server.database.DatabaseRestores;
+import be.elevenways.hohenheim.server.database.DatabaseService;
+import be.elevenways.hohenheim.server.database.DumpForm;
+import be.elevenways.hohenheim.server.database.DumpSource;
+import be.elevenways.hohenheim.server.database.ManagedDatabase;
 import be.elevenways.zenit.server.storage.LocalDiskStorageAdapter;
 import be.elevenways.zenit.server.storage.LocalFolderStorageKind;
 import be.elevenways.hohenheim.server.docker.DockerClient;
@@ -38,10 +51,13 @@ import be.elevenways.hohenheim.server.host.PrivilegedHelperCheck;
 import be.elevenways.hohenheim.server.instance.ApplicationKind;
 import be.elevenways.hohenheim.server.instance.InstanceBackups;
 import be.elevenways.hohenheim.server.instance.InstanceKinds;
+import be.elevenways.hohenheim.server.instance.InstanceOperationLock;
 import be.elevenways.hohenheim.server.instance.InstanceService;
 import be.elevenways.hohenheim.server.instance.InstanceVariables;
 import be.elevenways.hohenheim.server.instance.InstanceVolumes;
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.SharedFolders;
+import be.elevenways.hohenheim.server.runtime.Egress;
 import be.elevenways.hohenheim.server.runtime.FileStagingSupport;
 import be.elevenways.hohenheim.server.runtime.ImageIdentity;
 import be.elevenways.hohenheim.server.runtime.InstanceRuntime;
@@ -49,12 +65,15 @@ import be.elevenways.hohenheim.test.instance.FakeHostVolumes;
 import be.elevenways.hohenheim.test.instance.ForwardingKindHandler;
 import be.elevenways.hohenheim.server.runtime.InstanceSpec;
 import be.elevenways.hohenheim.server.runtime.InstanceStatus;
+import be.elevenways.hohenheim.server.runtime.LinkNetworkSupport;
 import be.elevenways.hohenheim.server.runtime.VolumeSnapshotSupport;
 import be.elevenways.hohenheim.server.sandbox.SandboxFolders;
 import be.elevenways.hohenheim.server.sandbox.SandboxKeys;
 import be.elevenways.hohenheim.test.host.HostFixtures;
 import be.elevenways.zenit.common.Zenit;
 import be.elevenways.hohenheim.test.RecordedChanges;
+import be.elevenways.hohenheim.test.database.DumpTargetFixture;
+import be.elevenways.hohenheim.test.database.EngineHandles;
 import be.elevenways.protoblast.common.i18n.LocaleChain;
 import be.elevenways.protoblast.common.i18n.MessageResolver;
 import be.elevenways.zenit.common.orm.datasource.Db;
@@ -62,8 +81,10 @@ import be.elevenways.zenit.common.orm.datasource.Row;
 import be.elevenways.zenit.common.orm.model.Models;
 import be.elevenways.zenit.common.security.ExecutionIdentity;
 import be.elevenways.zenit.server.microcopy.ShippedCatalogs;
+import be.elevenways.zenit.server.operation.RecordCodes;
 import be.elevenways.zenit.server.orm.crypto.EncryptionKeyring;
 import be.elevenways.zenit.common.validation.Violations;
+import be.elevenways.zenit.orm.SharedPostgres;
 import be.elevenways.zenit.server.orm.crypto.FieldEncryption;
 import be.elevenways.zenit.server.setting.ServerSettings;
 import org.junit.jupiter.api.Test;
@@ -71,13 +92,19 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
@@ -85,6 +112,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -640,6 +668,315 @@ class ApplicationBackupRecoveryTest {
         }
     }
 
+    /**
+     * RB2: the way from a night's dump and backup back to a working app, once the app and its database are gone. Its
+     * database lives in the tests' real PostgreSQL; only the engine's dump program is a fixture's.
+     */
+    @Test
+    void anAppAndItsDatabaseComeBackFromTheirNightsDumpAndBackupJourney(@TempDir Path tmp) throws Exception {
+        var datasource = APP.database();
+        FakeDockerDaemon daemon = new FakeDockerDaemon();
+        daemon.install();
+        daemon.installDatabaseKind();
+        SnapshotRuntime runtime = new SnapshotRuntime(daemon.runtime());
+        InstanceKinds.replace(new SnapshotKind(runtime));
+        ImageTransport transport = new ImageTransport(daemon);
+        DockerClient.overrideLocalTransportForTest(() -> transport);
+        String priorData = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Storage.DATA_PATH);
+        String priorStaging = Zenit.SETTINGS_VALUES.getValue(HohenheimSettings.Backup.STAGING_PATH);
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, tmp.resolve("data").toString());
+        Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, tmp.resolve("staging").toString());
+        FieldEncryption.installKeyring(EncryptionKeyring.loadOrCreate(tmp.resolve("ring.keys")));
+        NightlyLedger engine = new NightlyLedger();
+        try (DumpTargetFixture dumps = DumpTargetFixture.install("rb2-dumps")) {
+            Db.run(datasource, () -> {
+                HostFixtures.admitLocal();
+                HostFixtures.giveLocalVolumeQuota();
+                HostFixtures.makeLocalPlaceable(16L * 1024);
+                try {
+                    FakeHostVolumes volumes = FakeHostVolumes.install();
+                    // 1. An app made of an uploaded file, a kept folder, its database "ledger" attached, and a variable
+                    //    of its own that reaches that database by its address, as a person set it.
+                    Row image = Models.get(RuntimeImageModel.class).createEmptyRow();
+                    image.set(RuntimeImageModel.NAME, "rb2-runtime");
+                    image.set(RuntimeImageModel.DOCKER_IMAGE, "fake/runtime:1");
+                    image.set(RuntimeImageModel.BUILD_CONTEXT, "images/java-25");
+                    image.set(RuntimeImageModel.DEFAULT_COMMAND, "java -jar app.jar");
+                    image.set(RuntimeImageModel.DEFAULT_PORT, 8080);
+                    Models.get(RuntimeImageModel.class).save(image);
+                    Row app = Models.get(InstanceModel.class).createEmptyRow();
+                    app.set(InstanceModel.NAME, "rb2-ledger-app");
+                    app.set(InstanceModel.KIND, "hohenheim:application");
+                    app.set(InstanceModel.HOST_ID, HostModel.localHostId());
+                    app.set(InstanceModel.RUNTIME_IMAGE_ID, image.get(RuntimeImageModel.ID));
+                    Models.get(InstanceModel.class).save(app);
+                    int appId = app.get(InstanceModel.ID);
+                    String here = HostModel.nameOf(HostModel.localHostId());
+                    InstanceVolumes.declare(appId, "settings", "/data/settings", 8L << 20, false, false, null);
+                    int ledgerId = engine.made("ledger");
+                    Row link = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+                    link.set(InstanceDatabaseModel.INSTANCE_ID, appId);
+                    link.set(InstanceDatabaseModel.DATABASE_ID, ledgerId);
+                    link.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
+                    Models.get(InstanceDatabaseModel.class).save(link);
+                    String oldAddress = DatabaseInstances.handleOf(ledgerId);
+                    new InstanceVariables().setValue(appId, null, "LEDGER_DSN", InstanceVariableModel.KIND_SECRET,
+                        "postgres://ledger:" + NightlyLedger.PASSWORD + "@" + oldAddress + ":5432/ledger");
+                    Path jar = tmp.resolve("app.jar");
+                    try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+                        zip.putNextEntry(new ZipEntry("app.txt"));
+                        zip.write("ledger-source".getBytes(StandardCharsets.UTF_8));
+                        zip.closeEntry();
+                    }
+                    ArtifactDeploys.restoreSource(appId, jar);
+                    int servingId = ApplicationReleases.restore(appId, IMAGE, ignored -> {}).instanceId();
+                    assertThat(daemon.envOf(FakeDockerDaemon.handleOf(servingId)))
+                        .as("step 1: the app runs on its database").containsEntry("DB_NAME", engine.nameOf(ledgerId));
+                    Path settings = Files.createDirectories(volumes.directoryOf(here,
+                        InstanceVolumes.hostPathFor(appId, "settings")));
+
+                    // 2. That night: data in both, the app's backup, then the database's dump.
+                    Files.writeString(settings.resolve("conf.txt"), "that night");
+                    engine.note(ledgerId, "booked that night");
+                    var target = new LocalDiskStorageAdapter(tmp.resolve("target"));
+                    InstanceBackups backups = new InstanceBackups();
+                    int backupId = backups.backupNow(appId, null, target);
+                    Row backup = Models.get(InstanceBackupModel.class).findById(backupId);
+                    assertThat(Objects.requireNonNull(InstanceBackupModel.databasesOf(backup)))
+                        .as("step 2: THE ASSERTION, the backup names the database the app used, by its address")
+                        .containsExactly(new InstanceBackupModel.UsedDatabase(ledgerId, "ledger",
+                            engine.nameOf(ledgerId), oldAddress));
+                    int dumpId = DatabaseBackups.backUp(engine, "ledger").get(DatabaseDumpModel.ID);
+                    // The day after: more data, which the way back must not bring.
+                    Files.writeString(settings.resolve("conf.txt"), "the day after");
+                    engine.note(ledgerId, "booked the day after");
+
+                    // 3. The app and its database are deleted; the backup and the dump stay.
+                    new InstanceService().destroy(appId);
+                    engine.destroyById(ledgerId, true);
+                    assertThat(List.of(Models.get(DatabaseModel.class).findById(ledgerId) == null,
+                            DatabaseDumpModel.isRestorable(Models.get(DatabaseDumpModel.class).findById(dumpId))))
+                        .as("step 3: the database is gone, its dump is not").containsExactly(true, true);
+
+                    // 4. database_dump_restore: the dump into a new database.
+                    int backId = DatabaseRestores.restoreToNew(engine, dumpId, "ledger-back").record()
+                        .get(DatabaseModel.ID);
+                    assertThat(engine.notes(backId)).as("step 4: the new database holds that night's data")
+                        .containsExactly("booked that night");
+
+                    // 5. backup_restore: the backup into a new app, which is made whole and NOT started: it waits for
+                    //    its database, names the database it had and its nearest dump, and the variable that names
+                    //    the database it came from by its key alone.
+                    InstanceBackups.Restored restored = backups.restoreToNew(backup, target, "rb2-ledger-back",
+                        HostModel.localHostId());
+                    int newId = restored.instanceId();
+                    Row made = Models.get(InstanceModel.class).findById(newId);
+                    String waits = MicrocopyText.say(RestoreWaits.words(made, Objects.requireNonNull(
+                        RestoreWaits.stored(made))));
+                    String dumpCode = RecordCodes.codeUnjudged(DatabaseDumpModel.MODEL_ID, String.valueOf(dumpId));
+                    assertThat(List.of(ApplicationReleases.ownedServing(newId) == null,
+                            Files.readString(volumes.directoryOf(here, InstanceVolumes.hostPathFor(newId, "settings"))
+                                .resolve("conf.txt")),
+                            Files.readAllBytes(ArtifactDeploys.acceptedArtifact(newId)).length > 0))
+                        .as("step 5: THE ASSERTION, made with its folder and its program, and not started")
+                        .containsExactly(true, "that night", true);
+                    assertThat(waits).as("step 5: what it waits for, in words")
+                        .contains("rb2-ledger-back is made and not started").contains("ledger, whose nearest dump is "
+                            + dumpCode).contains("LEDGER_DSN").doesNotContain(NightlyLedger.PASSWORD)
+                        .doesNotContain(oldAddress);
+                    assertThat(RestoreWaits.next(made, Objects.requireNonNull(RestoreWaits.stored(made))))
+                        .as("step 5: the calls that follow").startsWith("database_dump_restore code=" + dumpCode)
+                        .contains("app_database_set app=").endsWith("deploy code="
+                            + RecordCodes.codeUnjudged(InstanceModel.MODEL_ID, String.valueOf(newId)));
+
+                    // 6. Nothing but a person starts it: the system's deploy is refused in words.
+                    assertThat(said(catchThrowable(() -> new InstanceService().deployTelling(newId,
+                            DeployTrigger.SYSTEM))))
+                        .as("step 6: THE ASSERTION, the system does not start it")
+                        .contains("waits for its database").contains("only a person's deploy");
+
+                    // 7. app_database_set: the restored database attached to it, an existing one. A person's deploy
+                    //    is refused while its own variable still names the database of the app it came from.
+                    Row attach = Models.get(InstanceDatabaseModel.class).createEmptyRow();
+                    attach.set(InstanceDatabaseModel.INSTANCE_ID, newId);
+                    attach.set(InstanceDatabaseModel.DATABASE_ID, backId);
+                    attach.set(InstanceDatabaseModel.ENV_PREFIX, "DB");
+                    Models.get(InstanceDatabaseModel.class).save(attach);
+                    String refused = said(catchThrowable(() -> new InstanceService().deployTelling(newId,
+                        DeployTrigger.API)));
+                    assertThat(List.of(refused.contains("LEDGER_DSN"), refused.contains(NightlyLedger.PASSWORD),
+                            ApplicationReleases.ownedServing(newId) == null))
+                        .as("step 7: THE ASSERTION, refused naming the variable by its key, nothing started")
+                        .containsExactly(true, false, true);
+
+                    // 8. variable_set removes it; deploy: the app starts on the program of that night, against the new
+                    //    database, and finds that night's data; it waits for nothing any more.
+                    new InstanceVariables().unset(newId, "LEDGER_DSN");
+                    new InstanceService().deployTelling(newId, DeployTrigger.API);
+                    int release = ApplicationReleases.ownedServing(newId).get(InstanceModel.ID);
+                    Map<String, String> env = daemon.envOf(FakeDockerDaemon.handleOf(release));
+                    assertThat(List.of(new InstanceService().liveStatus(release).running(), env.get("DB_HOST"),
+                            engine.notes(Objects.requireNonNull(env.get("DB_NAME"))),
+                            Models.get(InstanceModel.class).find().noCache().where(InstanceModel.ID.eq(newId)).first()
+                                .get(InstanceModel.RESTORE_WAITS) == null))
+                        .as("step 8: THE ASSERTION, running against the restored database with that night's data")
+                        .containsExactly(true, DatabaseInstances.handleOf(backId), List.of("booked that night"), true);
+                    ApplicationReleases.destroyFor(newId);
+                    Files.deleteIfExists(ArtifactDeploys.acceptedArtifact(newId));
+                    engine.destroyById(backId, true);
+                } catch (IOException failed) {
+                    throw new IllegalStateException(failed);
+                } finally {
+                    FakeHostVolumes.uninstall();
+                }
+            });
+        } finally {
+            engine.dropAll();
+            daemon.close();
+            FakeDockerDaemon.restore();
+            FieldEncryption.installKeyring(null);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Backup.STAGING_PATH, priorStaging);
+            Zenit.SETTINGS_VALUES.setValue(HohenheimSettings.Storage.DATA_PATH, priorData);
+        }
+    }
+
+    /**
+     * Managed PostgreSQL databases whose data lives in the tests' shared PostgreSQL, each in a database of its own
+     * named as its record's: a dump is the ledger table as SQL, a load runs it; nothing else of the engine is faked.
+     */
+    private static final class NightlyLedger extends DatabaseService {
+
+        /** The password every ledger database signs in with. */
+        static final String PASSWORD = "ledger-night-password-1";
+
+        private final List<String> made = new CopyOnWriteArrayList<>();
+
+        /** @return a running database of that name, its table made, as a provision makes it */
+        int made(String name) throws IOException {
+            Row row = Models.get(DatabaseModel.class).createEmptyRow();
+            row.set(DatabaseModel.NAME, name);
+            row.set(DatabaseModel.ENGINE, DatabaseModel.ENGINE_POSTGRES);
+            row.set(DatabaseModel.PLACEMENT, DatabaseModel.PLACEMENT_DEDICATED);
+            row.set(DatabaseModel.DB_USER, "ledger");
+            row.set(DatabaseModel.DB_PASSWORD, PASSWORD);
+            row.set(DatabaseModel.DB_NAME, SharedPostgres.newDatabaseName("rbledger"));
+            row.set(DatabaseModel.HOST_ID, HostModel.localHostId());
+            row.set(DatabaseModel.STATUS, DatabaseModel.STATUS_PROVISIONING);
+            Models.get(DatabaseModel.class).save(row);
+            provisionInserted(row);
+            run(nameOf(row.get(DatabaseModel.ID)), "CREATE TABLE ledger (id serial PRIMARY KEY, note text)");
+            return row.get(DatabaseModel.ID);
+        }
+
+        /** @return the name of the database a record keeps its data in */
+        String nameOf(int databaseId) {
+            return Models.get(DatabaseModel.class).findById(databaseId).get(DatabaseModel.DB_NAME);
+        }
+
+        void note(int databaseId, String note) throws IOException {
+            run(nameOf(databaseId), "INSERT INTO ledger (note) VALUES ('" + note.replace("'", "''") + "')");
+        }
+
+        List<String> notes(int databaseId) throws IOException {
+            return notes(nameOf(databaseId));
+        }
+
+        /** @return the ledger's notes in the database of that name, in the order they were booked */
+        List<String> notes(String database) throws IOException {
+            try (Connection connection = SharedPostgres.address(database).connect(new Properties());
+                 Statement statement = connection.createStatement();
+                 ResultSet rows = statement.executeQuery("SELECT note FROM ledger ORDER BY id")) {
+                List<String> notes = new ArrayList<>();
+                while (rows.next()) {
+                    notes.add(rows.getString(1));
+                }
+                return notes;
+            } catch (SQLException failed) {
+                throw new IOException(failed);
+            }
+        }
+
+        @Override
+        public ManagedDatabase.Connection provisionInserted(@NonNull Row created) throws IOException {
+            int id = created.get(DatabaseModel.ID);
+            String database = created.get(DatabaseModel.DB_NAME);
+            SharedPostgres.createDatabase(database, null);
+            this.made.add(database);
+            EngineHandles.plant(id, String.valueOf((Object) created.get(DatabaseModel.NAME)),
+                DatabaseModel.ENGINE_POSTGRES, InstanceModel.STATUS_STOPPED);
+            new InstanceService().deploy(DatabaseInstances.owned(id).get(InstanceModel.ID));
+            Models.get(DatabaseModel.class).find().where(DatabaseModel.ID.eq(id))
+                .assign(DatabaseModel.STATUS, DatabaseModel.STATUS_ACTIVE).updateAll();
+            return null;
+        }
+
+        @Override
+        public Path backupToFile(Row database, Path directory, String baseName,
+                                 InstanceOperationLock.@NonNull Contention contention, @NonNull DumpForm form)
+                throws IOException {
+            StringBuilder sql = new StringBuilder("CREATE TABLE ledger (id serial PRIMARY KEY, note text);\n");
+            for (String note : notes(String.valueOf((Object) database.get(DatabaseModel.DB_NAME)))) {
+                sql.append("INSERT INTO ledger (note) VALUES ('").append(note.replace("'", "''")).append("');\n");
+            }
+            Files.createDirectories(directory);
+            Path dump = directory.resolve(baseName + ".sql" + form.suffix());
+            form.writeFile(dump, database.get(DatabaseModel.NAME), ManagedDatabase.DumpBound.ROOM,
+                plain -> plain.write(sql.toString().getBytes(StandardCharsets.UTF_8)));
+            return dump;
+        }
+
+        @Override
+        public @NonNull String restoreFromFile(Row database, DumpSource source,
+                                               InstanceOperationLock.@NonNull Contention contention)
+                throws IOException {
+            String sql;
+            try (InputStream in = source.open()) {
+                sql = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            for (String statement : sql.split(";\n")) {
+                if (!statement.isBlank()) {
+                    run(database.get(DatabaseModel.DB_NAME), statement);
+                }
+            }
+            return "";
+        }
+
+        @Override
+        public void destroyById(int recordId, boolean removeData) throws IOException {
+            Row database = Models.get(DatabaseModel.class).findById(recordId);
+            if (database == null) {
+                return;
+            }
+            Row owned = DatabaseInstances.owned(recordId);
+            if (owned != null) {
+                new InstanceService().stop(owned.get(InstanceModel.ID));
+                EngineHandles.unplant(recordId, owned.get(InstanceModel.ID));
+            }
+            String name = database.get(DatabaseModel.DB_NAME);
+            SharedPostgres.dropDatabase(name);
+            this.made.remove(name);
+            // Its attachments go with it, the trashed app's included.
+            Models.get(InstanceDatabaseModel.class).find().where(InstanceDatabaseModel.DATABASE_ID.eq(recordId))
+                .delete();
+            HardDeletes.where(Models.get(DatabaseModel.class), DatabaseModel.ID.eq(recordId));
+        }
+
+        /** Drops every database this engine made and kept. */
+        void dropAll() {
+            this.made.forEach(SharedPostgres::dropDatabase);
+            this.made.clear();
+        }
+
+        private static void run(String database, String statement) throws IOException {
+            try (Connection connection = SharedPostgres.address(database).connect(new Properties());
+                 Statement sql = connection.createStatement()) {
+                sql.execute(statement);
+            } catch (SQLException failed) {
+                throw new IOException(failed);
+            }
+        }
+    }
+
     /** @return what the app holds under {@code key}, read as the sandbox keys' own reader does */
     private static String systemHeld(int appId, String key) {
         return ExecutionIdentity.supplyAsSystem(HohenheimSystemPurposes.SANDBOXES,
@@ -711,7 +1048,9 @@ class ApplicationBackupRecoveryTest {
         return (Map<String, Object>) Zenit.DRY.parseJsonTree(answer.body());
     }
 
-    private static final class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport, FileStagingSupport {
+    /** The fake daemon's runtime with a snapshot lane of its own; its link networks are the daemon's. */
+    private static final class SnapshotRuntime implements InstanceRuntime, VolumeSnapshotSupport, FileStagingSupport,
+            LinkNetworkSupport {
         private final InstanceRuntime delegate;
         /** Every file staged, as {@code "<handle> <container path>"}: never its content. */
         final List<String> staged = new CopyOnWriteArrayList<>();
@@ -751,6 +1090,17 @@ class ApplicationBackupRecoveryTest {
         public void removeVolumesForRestore(InstanceSpec spec, Map<String, String> logical,
                                              Collection<String> names) throws IOException {
             throw new IOException("fixture never removes volumes");
+        }
+        public String ensureLinkNetwork(String linkHandle, Map<String, String> ownerLabels, Egress egress)
+                throws IOException {
+            return ((LinkNetworkSupport) delegate).ensureLinkNetwork(linkHandle, ownerLabels, egress);
+        }
+        public boolean connectToLinkNetwork(String linkHandle, String containerHandle, List<String> aliases)
+                throws IOException {
+            return ((LinkNetworkSupport) delegate).connectToLinkNetwork(linkHandle, containerHandle, aliases);
+        }
+        public void removeLinkNetwork(String linkHandle) throws IOException {
+            ((LinkNetworkSupport) delegate).removeLinkNetwork(linkHandle);
         }
     }
 

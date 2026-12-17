@@ -839,6 +839,17 @@ public class InstanceModel extends Model {
         .filterable(false).build());
 
     /**
+     * What a new app restored from a backup waits for before its first start, as RestoreWaits wrote it: the databases
+     * the app it came from used and its own variables naming a managed database; null for every other app and once a
+     * person's deploy started it.
+     *
+     * AIDEV-NOTE: while it stands, nothing but a person's deploy starts the app (DeployStartPolicy): a restored app
+     * never starts by itself against the database of the app it came from (RB2, 2026-12-17).
+     */
+    public static final TextField RESTORE_WAITS = SCHEMA.addField(TextField.builder().name("restore_waits")
+        .filterable(false).build());
+
+    /**
      * On the server an app moved away from: until when the proxy here forwards the moved app's addresses to the server
      * it runs on, kept on the record it left in the trash; null when it forwards nothing (cluster MoveForwards).
      *

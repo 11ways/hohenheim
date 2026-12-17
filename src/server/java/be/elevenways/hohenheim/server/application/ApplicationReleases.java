@@ -21,6 +21,7 @@ import be.elevenways.hohenheim.server.database.InstanceDatabaseLinks;
 import be.elevenways.hohenheim.server.docker.*;
 import be.elevenways.hohenheim.instance.InstanceKindFields;
 import be.elevenways.hohenheim.server.instance.DeployFailure;
+import be.elevenways.hohenheim.server.instance.RestoreWaits;
 import be.elevenways.hohenheim.server.instance.StaticSiteKind;
 import be.elevenways.hohenheim.source.GitSourceSchema;
 import be.elevenways.hohenheim.server.instance.InstanceKindHandler;
@@ -254,7 +255,22 @@ public final class ApplicationReleases {
     /** {@link #restore}'s body; the caller holds the application's operation lock. */
     private static @NonNull Release restoreLocked(int applicationId, @NonNull String verifiedImageId,
                                                   InstanceService.@NonNull RestoreVolumes restoreVolumes) {
-        if (ownedServing(applicationId) != null || !ImageIds.isContentAddressed(verifiedImageId)) {
+        if (ownedServing(applicationId) != null) {
+            throw new IllegalStateException("Restore requires a new application and an imported image digest");
+        }
+        return importedRelease(applicationId, verifiedImageId, restoreVolumes, false);
+    }
+
+    /**
+     * The first release of an application from the image a backup carried, imported here, its source facts kept.
+     *
+     * @param preDeploy whether the app's command before each deploy runs: never for a restore's own start, as for
+     *                  every first deploy for a person's deploy of a restored app that waited (RestoreWaits)
+     */
+    private static @NonNull Release importedRelease(int applicationId, @NonNull String verifiedImageId,
+                                                    InstanceService.@Nullable RestoreVolumes restoreVolumes,
+                                                    boolean preDeploy) {
+        if (!ImageIds.isContentAddressed(verifiedImageId)) {
             throw new IllegalStateException("Restore requires a new application and an imported image digest");
         }
         Row application = requireApplication(applicationId);
@@ -277,7 +293,7 @@ public final class ApplicationReleases {
                 }
                 desired.settings().put("source_fingerprint", fingerprint);
                 return ReleaseEngine.initialRelease(applicationId, application.get(InstanceModel.NAME),
-                    serverId, desired, fingerprint, restoreVolumes, false);
+                    serverId, desired, fingerprint, restoreVolumes, preDeploy);
             });
         } catch (RuntimeException unchecked) {
             throw unchecked;
@@ -294,6 +310,13 @@ public final class ApplicationReleases {
         // is built or started (F52: a release started with its credential family empty).
         InstanceDatabaseLinks.requireReady(applicationId);
         Row application = requireApplication(applicationId);
+        // A restored app that waited for its database (RestoreWaits): its first release runs the program the backup
+        // carried, imported at its restore, unless the deploy brings a source of its own (an upload, a checkout); the
+        // deploy policy let only a person's deploy here.
+        String held = RestoreWaits.heldImage(application);
+        if (held != null && overrides.isEmpty() && ownedServing(applicationId) == null) {
+            return importedRelease(applicationId, held, null, true);
+        }
         Map<String, Object> settings = resolvedSettings(application, overrides);
         String applicationName = application.get(InstanceModel.NAME);
         int serverId = HostModel.canonicalHostId(application.get(InstanceModel.HOST_ID));

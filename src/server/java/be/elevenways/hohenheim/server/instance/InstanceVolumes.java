@@ -1359,6 +1359,12 @@ public final class InstanceVolumes {
         }
     }
 
+    /** A line of an in-place restore's journal: the writable folder an unpack makes, "unpacking NAME PATH". */
+    static final String UNPACKING = "unpacking";
+
+    /** A line of an in-place restore's journal: the read-only copy of such an unpack, "unpacked NAME PATH". */
+    static final String UNPACKED = "unpacked";
+
     /**
      * Unpacks each named folder's archive beside it and keeps what it unpacked as a read-only copy where the folder's
      * copies lie ({@link VolumeOperations#copies}), as a release's copy of it lies: what an in-place restore of a
@@ -1368,6 +1374,11 @@ public final class InstanceVolumes {
      * on the same filesystem, so the copy taken of it and the folder's put back from that copy write no second copy
      * of the files; the writable folder goes once its copy stands. One already standing under that name is refused,
      * never removed: it is nothing this call made. A failure removes what this call made, and says why.
+     *
+     * AIDEV-NOTE: each such folder and its copy is a line of the owner's restore journal ({@link #UNPACKING},
+     * {@link #UNPACKED}, at places their names alone fix) BEFORE it is made, so the caller records the restore first
+     * (InstanceSnapshots.beginRestore) and a restart in between removes them (ApplicationFolderRestore
+     * .settleInterrupted, {@link #removeUnpacked}); before RB2 a crash left them beside the folders for good.
      *
      * @param tars folder name to the tar of its content, as a backup archives a held folder
      * @return folder name to the host path of its copy; the caller deletes them ({@link #deleteSnapshots})
@@ -1393,13 +1404,19 @@ public final class InstanceVolumes {
                 Located folder = located.get(tar.getKey());
                 VolumeOperations onArea = operations.of(folder);
                 String unpacked = folder.hostPath() + "@unpack-" + stamp;
+                RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, tar.getKey(), unpacked);
                 if (!onArea.create(unpacked)) {
+                    // Not this call's: it leaves the journal before anything could remove it.
+                    RecordJournal.withdraw(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKING, tar.getKey(),
+                        unpacked);
                     throw Violations.ofForm(HohenheimMicrocopy.VIOLATIONS.of("volume_unpack_standing")
                         .withArg("folder", tar.getKey()).withArg("path", unpacked));
                 }
                 try {
                     onArea.restore(unpacked, tar.getValue(), null, false);
-                    copies.put(tar.getKey(), onArea.snapshot(unpacked, "unpacked"));
+                    String copy = onArea.holdPath(unpacked, UNPACKED);
+                    RecordJournal.append(ownerInstanceId, InstanceModel.RESTORE_MADE, UNPACKED, tar.getKey(), copy);
+                    copies.put(tar.getKey(), onArea.hold(unpacked, UNPACKED));
                 } finally {
                     try {
                         onArea.destroy(unpacked);
@@ -1419,6 +1436,41 @@ public final class InstanceVolumes {
             throw failed;
         }
         return copies;
+    }
+
+    /**
+     * Removes what an interrupted in-place restore's journal names as unpacked beside its folders ({@link #UNPACKING},
+     * {@link #UNPACKED}): copies of a backup's archive, never a folder's content nor its way back.
+     *
+     * @return the paths that could not be removed (one a restart cut off before it was made included), each logged
+     */
+    static @NonNull List<String> removeUnpacked(@NonNull String serverName, @Nullable String journal) {
+        List<String> left = new ArrayList<>();
+        List<RecordJournal.Line> lines = RecordJournal.lines(journal);
+        if (lines.stream().noneMatch(line -> UNPACKING.equals(line.kind()) || UNPACKED.equals(line.kind()))) {
+            return left;
+        }
+        AreaOperations operations = new AreaOperations(requireHost(serverName));
+        for (RecordJournal.Line line : lines) {
+            List<String> values = line.values(2);
+            boolean copy = UNPACKED.equals(line.kind());
+            if ((!copy && !UNPACKING.equals(line.kind())) || values.size() != 2) {
+                continue;
+            }
+            String path = values.get(1);
+            try {
+                if (copy) {
+                    operations.ofPath(path).deleteSnapshot(path);
+                } else {
+                    operations.ofPath(path).destroy(path);
+                }
+            } catch (RuntimeException notRemoved) {
+                left.add(path);
+                Blast.log("VOLUMES: could not remove", path, "an interrupted restore unpacked (or never made) -",
+                    notRemoved.getMessage());
+            }
+        }
+        return left;
     }
 
     /**

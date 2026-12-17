@@ -331,7 +331,8 @@ final class InstanceOperationGuard {
                 .assign(InstanceModel.UPDATED_AT, now)
                 .assign(InstanceModel.WORKLOAD_KILLED_AT, null);
             if (started) {
-                statement = statement.assign(InstanceModel.STARTED_AT, now);
+                // Started once: a restored app that waited for its database is an ordinary app from here on.
+                statement = statement.assign(InstanceModel.STARTED_AT, now).assign(InstanceModel.RESTORE_WAITS, null);
             }
             return InstanceModel.withStatus(statement, status, cause, detail);
         };
